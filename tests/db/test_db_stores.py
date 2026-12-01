@@ -1,4 +1,4 @@
-"""DB 저장소 (STORE=db) — 실제 DB, 마이그레이션 0009 까지. DB 가 없으면 건너뜀.
+"""DB 저장소 (STORE=db) — 실제 DB, 마이그레이션 0018 필요. DB 가 없으면 건너뜀.
 
 저장소는 안에서 commit 하므로 바깥 트랜잭션 하나 안에서 commit 을 savepoint 로 돌리고 끝에 되돌린다
 (DB 에 테스트 데이터가 남지 않는다). "서버를 다시 켠 것" 은 저장소 객체를 새로 만들어 확인한다.
@@ -44,9 +44,12 @@ async def db():
     engine = create_async_engine(url)
     try:
         async with engine.connect() as c:
-            if not await c.scalar(text("SELECT EXISTS (SELECT 1 FROM information_schema.columns "
-                                       "WHERE table_name = 'agent_run' AND column_name = 'denial')")):
-                pytest.skip("마이그레이션 0009 전 DB")
+            if not await c.scalar(text("""
+                SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass('audit_log')
+                               AND conname = 'audit_log_event_type_check'
+                               AND pg_get_constraintdef(oid) LIKE '%agent_create%')
+            """)):
+                pytest.skip("마이그레이션 0018 전 DB")
             await c.rollback()
             tx = await c.begin()
 
@@ -63,10 +66,11 @@ async def db():
 
             async def person(name: str, role: str, dept_id: int) -> Principal:
                 login = f"{name}-{tag}"
+                grade = {"member": 2, "dept_head": 3, "admin": 5}[role]
                 uid = await c.scalar(text("INSERT INTO users (login_id, name, dept_id, security_grade) "
-                                          "VALUES (:l, :l, :d, 2) RETURNING id"), {"l": login, "d": dept_id})
+                                          "VALUES (:l, :l, :d, :g) RETURNING id"), {"l": login, "d": dept_id, "g": grade})
                 await c.execute(text("INSERT INTO user_role (user_id, role) VALUES (:u, :r)"), {"u": uid, "r": role})
-                people[name] = Principal(login, (role,), {"dept_id": dept_id, "security_grade": 2})
+                people[name] = Principal(login, (role,), {"dept_id": dept_id, "security_grade": grade})
                 return people[name]
 
             await person("kim", "member", dept)
@@ -100,7 +104,7 @@ async def test_agent_crud_and_visibility(db):
     assert await agents.get("없는-id") is None and await agents.get("999999999") is None
 
 
-async def test_share_request_flow(db):
+async def test_share_request_flow(db, monkeypatch):
     agents, requests, p = DbAgentStore(db["sessions"]), DbShareRequestStore(db["sessions"]), db["p"]
     a = await agents.create(p["kim"], name="공유할 것", system_prompt="x")
     r = await requests.create(a, p["kim"], p["lee"].user_id, "dept", "같이 쓰고 싶어요")
@@ -114,6 +118,27 @@ async def test_share_request_flow(db):
     assert (fresh.status, fresh.decided_by, fresh.decision_comment) == ("approved", p["lee"].user_id, "좋아요")
     assert fresh.decided_at is not None
     assert await requests.pending_for_agent(a.agent_id) is None
+
+    company = await requests.create(a, p["kim"], p["lee"].user_id, "company", "")
+    await requests.decide(company, p["lee"], approved=False)
+    await requests.decide(company, p["lee"], approved=False)
+    await agents.update(a, name="삭제할 때 이름")
+    await agents.delete(a.agent_id, actor=p["kim"])
+
+    from routers import activity_logs
+
+    monkeypatch.setattr(activity_logs, "session_scope", db["sessions"])
+    owner_logs = await activity_logs.list_activity(user_id=p["kim"].user_id)
+    approver_logs = await activity_logs.list_activity(user_id=p["lee"].user_id)
+    assert {(row.event, row.target, row.scope, row.result) for row in owner_logs.items} == {
+        ("agent_create", "공유할 것", None, "success"),
+        ("agent_share", "공유할 것", "dept", "requested"),
+        ("agent_share", "공유할 것", "company", "requested"),
+        ("agent_delete", "삭제할 때 이름", None, "success"),
+    }
+    assert sorted((row.scope, row.result) for row in approver_logs.items) == [
+        ("company", "rejected"), ("dept", "approved"),
+    ]
 
 
 async def test_chat_history_survives_restart(db):
@@ -207,6 +232,7 @@ async def test_api_with_db_stores(db, tmp_path):
         assert req.status_code == 201 and req.json()["approver_id"] == p["lee"].user_id
         ok = await client.post(f"/api/share-requests/{req.json()['request_id']}/approve", headers=lee,
                                json={"comment": "승인"})
+        assert ok.status_code == 200, ok.text
         assert ok.json()["status"] == "approved"
         assert (await client.get(f"/api/agents/{agent_id}", headers=lee)).json()["scope"] == "dept"
 

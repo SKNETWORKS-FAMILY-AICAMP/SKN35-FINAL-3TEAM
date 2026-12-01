@@ -23,6 +23,7 @@ import {
 import { AdminKnowledgePage, KnowledgeIcon, KnowledgePage } from './knowledge';
 import { PagePermissions } from './page-permissions';
 import { MembersPage } from './members';
+import { ActivityLogs } from './activity-logs';
 import AgentFlow, { summarize as summarizeFlow } from './agent-flow';
 
 // ── 백엔드 API ──────────────────────────────────────────────
@@ -136,6 +137,7 @@ const adminNavigation = [
   { id: 'admin-tools', name: '도구 관리', detail: '도구별 등급·활성 상태', icon: Wrench, color: '#74d5e4' },
   { id: 'admin-knowledge', name: '사내 문서 관리', detail: '문서 조회·등록', icon: KnowledgeIcon, color: '#a8c7fa' },
   { id: 'admin-permissions', name: '권한 설정', detail: '권한별 페이지 공개 설정', icon: ShieldCheck, color: '#ba97ff' },
+  { id: 'admin-logs', name: '사용자 로그', detail: '기간·부서·구성원별 활동', icon: ListChecks, color: '#f6b273' },
 ];
 
 function AdminHome() {
@@ -932,6 +934,7 @@ function App({ session, theme, setTheme }) {
   const adminPermissions = useCallback((path = '', options) => api(user, '/api/admin/page-permissions' + path, options), [user]);
   const adminMembers = useCallback((path = '', options) => api(user, '/api/admin/members' + path, options), [user]);
   const loadDepartments = useCallback(() => api(user, '/api/admin/departments'), [user]);
+  const loadActivity = useCallback(query => api(user, '/api/admin/activity-logs?' + query), [user]);
 
   useEffect(() => {
     if (!profileReady || isAdmin) return;
@@ -1136,6 +1139,7 @@ function App({ session, theme, setTheme }) {
         </div>
         {notice && <p role="status" className={'notice ' + notice.tone}>{notice.text}</p>}
         {page === 'admin-home' && <AdminHome />}
+        {page === 'admin-logs' && <ActivityLogs key={user} request={loadActivity} loadMembers={adminMembers} loadDepartments={loadDepartments} />}
         {page === 'create' && <CreatePage user={user} tools={tools} draft={draft} setDraft={setDraft} notify={notify} permissions={permissions}
           onCreated={agent => { refreshAgents(); setEditingId(agent.agent_id); location.hash = 'agents'; setTimeout(() => notify(`'${agent.name}' 에이전트를 만들었습니다.`, 'ok')); }} />}
         {page === 'agents' && <AgentsPage user={user} agents={agents} tools={tools} editingId={editingId} setEditingId={setEditingId}
