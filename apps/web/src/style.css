@@ -984,3 +984,45 @@ code, pre, .tool code, .catalog-tool code { font-family: Consolas, "D2Coding", u
 /* 답에 걸린 시간 */
 .answer-time { margin-left: 8px; font-size: .74rem; font-weight: 500; color: var(--muted); }
 .answer-time.live { margin-left: 4px; }
+
+/* ── 에이전트 진행 그래프 (agent-flow.jsx, 프로토타입 FlowGraph 스타일 기준) ── */
+.flow-wrap { position: relative; height: 430px; margin: 4px 0 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); overflow: hidden; }
+.flow-wrap .react-flow { --xy-background-color: transparent; --xy-background-pattern-color: var(--line); }
+.flow-wrap .react-flow__attribution { background: transparent; opacity: .6; }
+.flow-node {
+  position: relative; width: 170px; padding: 7px 10px; border-radius: 9px; border: 1.5px solid var(--line-strong);
+  background: var(--surface); font-size: 12px; line-height: 1.35; text-align: center; color: var(--muted); transition: all .3s;
+}
+.flow-node.terminal { width: 80px; border-radius: 16px; }
+.flow-node.human { border-style: dashed; }
+.flow-node-label { font-weight: 650; }
+.flow-node-sub { font-size: 10px; opacity: .8; }
+.flow-node-detail { font-size: 10px; margin-top: 3px; color: var(--accent-ink); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.flow-node-count { position: absolute; top: -8px; right: -8px; background: var(--accent); color: #fff; font-size: 10px; border-radius: 10px; padding: 1px 6px; }
+.flow-node.idle { opacity: .5; }
+.flow-node.visited { border-color: var(--accent); color: var(--text); background: var(--accent-soft); }
+.flow-node.active { border-color: var(--accent); color: #fff; background: var(--accent); animation: flow-pulse 1.4s ease-in-out infinite; }
+.flow-node.active .flow-node-detail { color: #fff; }
+.flow-node.waiting { border-color: var(--warn); color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, var(--surface)); animation: flow-pulse-warn 1.2s ease-in-out infinite; }
+.flow-node.problem { border-color: var(--danger); color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, var(--surface)); }
+.flow-node.problem .flow-node-detail { color: var(--danger); }
+.flow-node .react-flow__handle { opacity: 0; width: 1px; height: 1px; min-width: 0; min-height: 0; border: 0; }
+@keyframes flow-pulse { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent); } 50% { box-shadow: 0 0 0 8px transparent; } }
+@keyframes flow-pulse-warn { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--warn) 50%, transparent); } 50% { box-shadow: 0 0 0 8px transparent; } }
+.flow-wrap .react-flow__edge-path { stroke: var(--line-strong); stroke-width: 1; }
+.flow-wrap .react-flow__edge.optional .react-flow__edge-path { stroke-dasharray: 4 4; }
+.flow-wrap .react-flow__edge.walked .react-flow__edge-path { stroke: var(--accent); stroke-width: 2.5; stroke-dasharray: none; }
+.flow-legend { position: absolute; left: 10px; bottom: 8px; z-index: 5; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11px; color: var(--muted); background: color-mix(in srgb, var(--surface) 88%, transparent); padding: 3px 8px; border-radius: 6px; }
+.flow-legend span { display: flex; align-items: center; gap: 4px; }
+.flow-legend .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+.flow-legend .dot.active { background: var(--accent); }
+.flow-legend .dot.waiting { background: var(--warn); }
+.flow-legend .dot.visited { background: var(--accent-soft); border: 1.5px solid var(--accent); }
+.flow-legend .dot.problem { background: var(--danger); }
+.flow-legend .line.dashed { width: 16px; border-top: 1.5px dashed var(--line-strong); display: inline-block; }
+.progress-live { width: 100%; max-width: 100%; }
+.progress-live .pending-line { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.flow-toggle { display: inline-flex; align-items: center; gap: 6px; margin: 0 0 8px; padding: 0; border: 0; background: none; color: var(--muted); font-size: 12.5px; cursor: pointer; }
+.flow-toggle:hover { color: var(--accent-ink); }
+.flow-toggle .flow-path { color: var(--text); }
+@media (max-width: 640px) { .flow-wrap { height: 320px; } .flow-legend { display: none; } }
