@@ -51,7 +51,7 @@ function AlertDetail({ alert }) {
   </article>;
 }
 
-export function InboxPage({ user, notify, onChange }) {
+export function InboxPage({ user, notify, onChange, canDelete }) {
   const [items, setItems] = useState([]);
   const [selected, setSelected] = useState(null);
 
@@ -85,7 +85,7 @@ export function InboxPage({ user, notify, onChange }) {
         <span className="muted">{new Date(item.created_at).toLocaleString()}</span>
         {item.kind === 'maturity_alert' && <Counts counts={item.counts} />}
       </button>
-      <button className="icon quiet" onClick={() => remove(item.alert_id)} title="알림 지우기" aria-label={`알림 지우기: ${item.title}`}><Trash2 size={15} /></button>
+      {canDelete && <button className="icon quiet" onClick={() => remove(item.alert_id)} title="알림 지우기" aria-label={`알림 지우기: ${item.title}`}><Trash2 size={15} /></button>}
     </li>)}</ul> : <p className="muted">받은 알림이 없습니다. 채팅에서 "대출 만기 알림" 에이전트에게 요청해 보세요.</p>}
     {selected && <AlertDetail alert={selected} />}
   </>;

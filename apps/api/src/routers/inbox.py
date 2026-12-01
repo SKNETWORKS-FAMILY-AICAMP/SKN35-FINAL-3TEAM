@@ -6,9 +6,10 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 
 from contracts.permission import Principal
 from routers.deps import current_user, get_services
+from routers.page_permissions import require_features
 from services.container import AppServices
 
-router = APIRouter(tags=["inbox"])
+router = APIRouter(tags=["inbox"], dependencies=[Depends(require_features("inbox.alerts"))])
 
 
 @router.get("/api/inbox")
@@ -32,7 +33,7 @@ async def open_alert(alert_id: str, user: Principal = Depends(current_user),
     return alert
 
 
-@router.delete("/api/inbox/{alert_id}", status_code=204)
+@router.delete("/api/inbox/{alert_id}", status_code=204, dependencies=[Depends(require_features("inbox.delete"))])
 async def delete_alert(alert_id: str, user: Principal = Depends(current_user),
                        svc: AppServices = Depends(get_services)) -> Response:
     if not await svc.inbox.delete(user.user_id, alert_id):

@@ -120,7 +120,7 @@ code { font-family: Consolas, "D2Coding", monospace; }
 .sidebar-history button:hover:not(:disabled) { background: rgba(255, 255, 255, .06); }
 .sidebar-history button.selected { background: rgba(120, 170, 255, .16); color: #fff; box-shadow: inset 2px 0 #78aaff; }
 
-.sidebar-bottom { flex: none; flex-wrap: nowrap; display: flex; align-items: center; gap: 9px; padding: 10px; border-radius: 12px; background: rgba(255, 255, 255, .07); }
+.sidebar-bottom { flex: none; flex-wrap: nowrap; display: flex; align-items: center; gap: 9px; margin-top: auto; padding: 10px; border-radius: 12px; background: rgba(255, 255, 255, .07); }
 .avatar { width: 32px; height: 32px; flex: none; display: grid; place-items: center; border-radius: 50%; color: #fff; font-weight: 700; font-size: .85rem;
   background: linear-gradient(135deg, #2f6bc4, #5ee0b5); }
 .sidebar-bottom select { flex: 1; min-width: 0; padding: 6px 4px; border: 0; border-radius: 7px; background: transparent; color: #fff; font-size: .8rem; text-overflow: ellipsis; }
@@ -825,6 +825,11 @@ code, pre, .tool code, .catalog-tool code { font-family: Consolas, "D2Coding", u
 .catalog-body .tool-desc.open { display: block; -webkit-line-clamp: unset; }
 .catalog-body .desc-foot { display: block; margin-top: auto; padding-top: 6px; min-height: 1.6em; }
 .catalog-body .desc-more { margin-left: 0; }
+.tool-group.catalog-compact .group-head { padding: 8px 12px; }
+.tool-group.catalog-compact .tool-catalog { grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); gap: 8px; }
+.tool-group.catalog-compact .catalog-tool { gap: 9px; padding: 10px; border-radius: 10px; }
+.catalog-compact .catalog-body .tool-desc { min-height: 0; margin-top: 4px; }
+.catalog-compact .catalog-body .desc-foot { min-height: 0; padding-top: 2px; }
 
 /* 알림함 메뉴의 안 읽은 알림 수 */
 .nav-count { margin-left: auto; min-width: 20px; padding: 1px 6px; border-radius: 99px; background: #e5484d; color: #fff; font-size: .72rem; font-weight: 700; text-align: center; }
@@ -894,6 +899,87 @@ code, pre, .tool code, .catalog-tool code { font-family: Consolas, "D2Coding", u
 .answer-table th, .answer-table td { padding: 7px 12px; border-bottom: 1px solid var(--line, rgba(127,127,127,.18)); white-space: nowrap; }
 .answer-table th { background: var(--surface-2, rgba(127,127,127,.08)); font-weight: 600; font-size: .8rem; color: var(--muted); }
 .answer-table tbody tr:last-child td { border-bottom: 0; }
+
+.members-directory { min-width: 0; border: 1px solid var(--line); overflow: hidden; }
+.members-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 20px; }
+.members-count { margin: 0; color: var(--muted); font-size: .85rem; }
+.members-count strong { color: var(--text); font-weight: 650; }
+.members-filters { display: flex; flex-wrap: wrap; gap: 10px 16px; }
+.members-filters label { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: .82rem; }
+.members-filters select { max-width: 200px; padding: 6px 9px; color: var(--text); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 7px; }
+.members-table { overflow-x: auto; }
+.members-table table { width: 100%; min-width: 420px; border-collapse: collapse; font-size: .9rem; }
+.members-table th, .members-table td {
+  padding: 13px 20px; border-top: 1px solid var(--line); text-align: start; vertical-align: middle;
+}
+.members-table thead th { background: var(--surface-2, rgba(127,127,127,.08)); color: var(--muted); font-size: .81rem; font-weight: 650; }
+.members-table thead th:first-child { width: 34%; }
+.members-table thead th:nth-child(2), .members-table thead th:nth-child(3) { width: 24%; }
+.members-table tbody th { font-weight: 650; }
+.members-table th:last-child, .members-table td:last-child { text-align: end; white-space: nowrap; }
+.members-table td:last-child { font-variant-numeric: tabular-nums; }
+.members-table tbody tr:hover { background: var(--surface-2, rgba(127,127,127,.05)); }
+.members-table td.members-empty { text-align: center; color: var(--muted); }
+.knowledge-admin-form { display: grid; gap: 12px; padding: 16px 20px; border-top: 1px solid var(--line); }
+.knowledge-admin-form label { display: grid; gap: 5px; font-size: .85rem; }
+.knowledge-admin-form input, .knowledge-admin-form select { min-width: 0; padding: 7px 9px; border: 1px solid var(--line-strong); border-radius: 7px; color: var(--text); background: var(--surface); }
+.knowledge-admin-form button { justify-self: start; }
+.knowledge-admin-meta { display: block; margin-top: 4px; color: var(--muted); font-weight: 400; }
+.knowledge-admin-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.permission-layout { display: grid; grid-template-columns: minmax(155px, 1fr) minmax(145px, 1fr) minmax(215px, 1.6fr); gap: 12px; align-items: start; }
+.permission-section { display: grid; gap: 12px; min-width: 0; padding: 18px; }
+.member-permission-table table { min-width: 580px; }
+.member-permission-table thead th:first-child { width: 23%; }
+.member-permission-table thead th:nth-child(2), .member-permission-table thead th:nth-child(3) { width: 25%; }
+.member-permission-table select, .member-permission-table input { width: 100%; min-width: 78px; padding: 6px 9px; border-radius: 7px; color: var(--text); background: var(--surface); border: 1px solid var(--line-strong); }
+.member-row-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.member-permission-drawer {
+  position: fixed; inset: 0 0 0 auto; width: min(100%, 465px); height: 100dvh; max-width: none; max-height: none;
+  margin: 0; padding: 20px; overflow: auto; border: 0; border-inline-start: 1px solid var(--line);
+  background: var(--surface); color: var(--text); box-shadow: var(--shadow);
+}
+.member-permission-drawer::backdrop { background: rgba(0, 0, 0, .42); }
+.member-permission-header { display: flex; align-items: start; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
+.member-permission-header p { margin-top: 5px; }
+.member-permission-fields, .member-permission-pickers { display: grid; gap: 14px; }
+.member-permission-pickers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.member-permission-pickers label { display: grid; gap: 5px; }
+.member-permission-pickers select { min-width: 0; padding: 8px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--surface); color: var(--text); }
+.member-permission-summary { display: grid; gap: 8px; margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+.member-permission-summary div { display: flex; justify-content: space-between; gap: 8px; }
+.member-permission-summary dd { margin: 0; font-weight: 650; }
+.member-permission-fields fieldset { display: grid; gap: 8px; border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+.member-permission-fields fieldset label { display: flex; align-items: center; gap: 8px; }
+.member-permission-fields button { justify-self: start; }
+.member-permission-drawer .notice { margin-top: 12px; }
+.permission-menu { display: grid; gap: 3px; padding: 7px; }
+.permission-menu button { display: flex; align-items: center; gap: 8px; padding: 9px; border: 0; border-radius: 7px; text-align: start; color: var(--text); background: transparent; }
+.permission-menu button:hover, .permission-menu button[aria-current] { background: var(--code-bg); }
+.permission-menu button[aria-current] { color: var(--accent-ink); font-weight: 700; }
+.permission-editor { display: grid; gap: 14px; padding: 18px; }
+.permission-editor fieldset { display: flex; flex-wrap: wrap; gap: 8px 12px; padding: 0; border: 0; }
+.permission-editor legend { margin-bottom: 8px; font-weight: 600; }
+.permission-editor label { display: inline-flex; align-items: center; gap: 5px; }
+.permission-editor button { justify-self: start; }
+.permission-requests { display: grid; gap: 10px; }
+.admin-home-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr)); gap: 12px; }
+.admin-home-link {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: center;
+  min-height: 85px; padding: 15px; color: var(--text); text-decoration: none;
+}
+.admin-home-link:hover { border-color: var(--item-accent); }
+.admin-home-link:focus-visible { outline: 2px solid var(--item-accent); outline-offset: 2px; }
+.admin-home-icon {
+  width: 40px; height: 40px; display: grid; place-items: center; border-radius: 10px;
+  background: color-mix(in srgb, var(--item-accent) 20%, var(--surface));
+}
+.admin-home-link strong, .admin-home-link small { display: block; }
+.admin-home-link small { margin-top: 3px; color: var(--muted); }
+.admin-home-arrow { color: var(--muted); }
+@media (max-width: 870px) {
+  .permission-layout { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .permission-editor { grid-column: 1 / -1; }
+}
 
 /* 답에 걸린 시간 */
 .answer-time { margin-left: 8px; font-size: .74rem; font-weight: 500; color: var(--muted); }

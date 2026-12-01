@@ -18,6 +18,7 @@ from services.container import AppServices, build_from_env
 from services.db_stores import UnknownUser
 from services.scheduler import scheduler_from_env
 from routers.knowledge_docs import router as knowledge_docs_router
+from routers.page_permissions import router as page_permissions_router
 
 
 def create_app(build: Callable[[], AppServices] = build_from_env) -> FastAPI:
@@ -37,6 +38,7 @@ def create_app(build: Callable[[], AppServices] = build_from_env) -> FastAPI:
     app = FastAPI(title="Team Agent API", lifespan=lifespan)
     app.include_router(auth.router)
     app.include_router(knowledge_docs_router)  # 사내 문서 목록
+    app.include_router(page_permissions_router)
     app.include_router(chat.router)
     app.include_router(mail.router)
     app.include_router(approvals.router)

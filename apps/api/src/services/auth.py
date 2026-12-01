@@ -146,6 +146,41 @@ class DbUserDirectory(UserDirectory):
             rows = (await s.execute(text(_USER_SQL + " WHERE u.is_active GROUP BY u.id ORDER BY u.id"))).all()
         self._users = {r.login_id: principal_from_row(r) for r in rows}
 
+    async def list_members(self) -> list[dict[str, Any]]:
+        async with self._sessions() as s:
+            rows = (await s.execute(text("""
+                SELECT u.login_id AS user_id, u.name, u.position, u.security_grade,
+                       d.id AS dept_id, d.name AS dept_name
+                FROM users u JOIN dept d ON d.id = u.dept_id
+                ORDER BY u.name, u.login_id
+            """))).mappings().all()
+        return [dict(row) for row in rows]
+
+    async def list_departments(self) -> list[dict[str, Any]]:
+        async with self._sessions() as session:
+            rows = (await session.execute(text("SELECT id AS dept_id, name AS dept_name FROM dept ORDER BY name, id"))
+                    ).mappings().all()
+        return [dict(row) for row in rows]
+
+    async def update_member(self, login_id: str, dept_id: int, position: str | None, grade: int) -> dict[str, Any] | None:
+        async with self._sessions() as session:
+            dept = await session.scalar(text("SELECT id FROM dept WHERE id = :id FOR KEY SHARE"), {"id": dept_id})
+            if dept is None:
+                raise ValueError("등록된 부서를 선택해 주세요.")
+            row = (await session.execute(text("""
+                UPDATE users u SET dept_id = d.id, position = :position, security_grade = :grade
+                FROM dept d WHERE u.login_id = :login_id AND d.id = :dept_id
+                RETURNING u.login_id AS user_id, u.name, u.position, u.security_grade, d.id AS dept_id, d.name AS dept_name
+            """), {"login_id": login_id, "dept_id": dept_id, "position": position, "grade": grade})).mappings().one_or_none()
+            if row is None:
+                return None
+            member = (await session.execute(text(_USER_SQL + " WHERE u.is_active AND u.login_id = :login_id GROUP BY u.id"),
+                                            {"login_id": login_id})).one_or_none()
+            await session.commit()
+        if member is not None:
+            self._users[login_id] = principal_from_row(member)
+        return dict(row)
+
 
 # ── 로그인 서비스 ───────────────────────────────────────
 

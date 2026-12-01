@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from contracts.permission import Principal
 from routers.deps import current_user, get_services
+from routers.page_permissions import can_access, load_rules, require_features
 from services import agents as agent_rules
 from services.agents import Agent
 from services.chat import past_turns, send_message
@@ -138,6 +139,9 @@ async def post_message(
     user: Principal = Depends(current_user),
     svc: AppServices = Depends(get_services),
 ) -> ChatResponse:
+    grants = await load_rules(user)
+    if not can_access(user, grants, "chat.send") or (req.file_ids and not can_access(user, grants, "chat.attach")):
+        raise HTTPException(403, "이 작업 채팅 기능을 사용할 권한이 없습니다.")
     if req.session_id is None:
         agent = await usable_agent(svc, user, req.agent_id)
         session = None
@@ -182,7 +186,7 @@ async def post_message(
     )
 
 
-@router.get("/sessions/{session_id}/messages", response_model=list[MessageOut])
+@router.get("/sessions/{session_id}/messages", response_model=list[MessageOut], dependencies=[Depends(require_features("chat"))])
 async def get_messages(
     session_id: str,
     user: Principal = Depends(current_user),
@@ -198,7 +202,7 @@ async def get_messages(
     ]
 
 
-@router.get("/sessions", response_model=list[SessionSummaryOut])
+@router.get("/sessions", response_model=list[SessionSummaryOut], dependencies=[Depends(require_features("chat"))])
 async def list_sessions(
     user: Principal = Depends(current_user),
     svc: AppServices = Depends(get_services),
@@ -207,7 +211,7 @@ async def list_sessions(
     return [SessionSummaryOut(**s.__dict__) for s in await svc.sessions.summaries(user.user_id)]
 
 
-@router.delete("/sessions/{session_id}", status_code=204)
+@router.delete("/sessions/{session_id}", status_code=204, dependencies=[Depends(require_features("chat.history_delete"))])
 async def delete_session(
     session_id: str,
     user: Principal = Depends(current_user),
@@ -224,7 +228,7 @@ async def delete_session(
     return Response(status_code=204)
 
 
-@router.get("/sessions/{session_id}/turns", response_model=list[PastTurnOut])
+@router.get("/sessions/{session_id}/turns", response_model=list[PastTurnOut], dependencies=[Depends(require_features("chat"))])
 async def get_turns(
     session_id: str,
     user: Principal = Depends(current_user),

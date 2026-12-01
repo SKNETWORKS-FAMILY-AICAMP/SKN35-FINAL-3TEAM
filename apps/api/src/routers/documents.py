@@ -14,13 +14,14 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 
 from contracts.permission import Principal
 from routers.deps import current_user, get_services
+from routers.page_permissions import require_features
 from services.container import AppServices
 from services.document_render import FORMATS, FontNotFound, InvalidDocument, file_name, render
 
 router = APIRouter(tags=["documents"])
 
 
-@router.get("/api/documents")
+@router.get("/api/documents", dependencies=[Depends(require_features("documents"))])
 async def list_documents(user: Principal = Depends(current_user), svc: AppServices = Depends(get_services)) -> list[dict]:
     return await svc.documents.list(user.user_id)
 
@@ -32,13 +33,13 @@ async def _own(svc: AppServices, user: Principal, document_id: str) -> dict:
     return document
 
 
-@router.get("/api/documents/{document_id}")
+@router.get("/api/documents/{document_id}", dependencies=[Depends(require_features("documents"))])
 async def get_document(document_id: str, user: Principal = Depends(current_user),
                        svc: AppServices = Depends(get_services)) -> dict:
     return await _own(svc, user, document_id)
 
 
-@router.delete("/api/documents/{document_id}", status_code=204)
+@router.delete("/api/documents/{document_id}", status_code=204, dependencies=[Depends(require_features("documents.delete"))])
 async def delete_document(document_id: str, user: Principal = Depends(current_user),
                           svc: AppServices = Depends(get_services)) -> Response:
     """내 문서함에서 지운다. 본인 문서만, 다른 사람 것·없는 것은 404."""
@@ -47,7 +48,7 @@ async def delete_document(document_id: str, user: Principal = Depends(current_us
     return Response(status_code=204)
 
 
-@router.get("/api/documents/{document_id}/download")
+@router.get("/api/documents/{document_id}/download", dependencies=[Depends(require_features("documents.download"))])
 async def download(document_id: str, format: Literal["pdf", "docx"] = "pdf",
                    user: Principal = Depends(current_user), svc: AppServices = Depends(get_services)) -> Response:
     record = await _own(svc, user, document_id)

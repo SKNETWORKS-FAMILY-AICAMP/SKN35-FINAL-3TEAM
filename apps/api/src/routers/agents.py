@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from contracts.permission import Principal
 from routers.deps import current_user, get_services
+from routers.page_permissions import can_access, load_rules, require_features
 from services import agents as rules
 from services.agent_draft import draft_agent
 from services.agents import Agent, ShareRequest
@@ -151,7 +152,7 @@ class DraftOut(BaseModel):
     missing: list[str]  # 필요하지만 등록된 툴로는 못 하는 일 (관리자에게 툴 요청할 때 근거)
 
 
-@router.post("/api/agents/draft", response_model=DraftOut)
+@router.post("/api/agents/draft", response_model=DraftOut, dependencies=[Depends(require_features("create.draft"))])
 async def make_draft(
     body: DraftIn, _: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
 ) -> DraftOut:
@@ -163,7 +164,7 @@ async def make_draft(
     return DraftOut(**d.__dict__)
 
 
-@router.post("/api/agents", response_model=AgentOut, status_code=201)
+@router.post("/api/agents", response_model=AgentOut, status_code=201, dependencies=[Depends(require_features("create.save"))])
 async def create_agent(
     body: AgentIn, user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
 ) -> AgentOut:
@@ -192,7 +193,7 @@ async def get_agent(
     return await to_out(await load(svc, agent_id, user, rules.can_view), user, svc)
 
 
-@router.patch("/api/agents/{agent_id}", response_model=AgentOut)
+@router.patch("/api/agents/{agent_id}", response_model=AgentOut, dependencies=[Depends(require_features("agents.edit"))])
 async def update_agent(
     agent_id: str, body: AgentPatch,
     user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
@@ -206,7 +207,7 @@ async def update_agent(
     return await to_out(await svc.agents.update(a, **changes), user, svc)
 
 
-@router.post("/api/agents/{agent_id}/disable", response_model=AgentOut)
+@router.post("/api/agents/{agent_id}/disable", response_model=AgentOut, dependencies=[Depends(require_features("agents.disable"))])
 async def disable_agent(
     agent_id: str, user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
 ) -> AgentOut:
@@ -214,7 +215,7 @@ async def disable_agent(
     return await to_out(await svc.agents.update(a, status="disabled", disabled_by=user.user_id), user, svc)
 
 
-@router.post("/api/agents/{agent_id}/enable", response_model=AgentOut)
+@router.post("/api/agents/{agent_id}/enable", response_model=AgentOut, dependencies=[Depends(require_features("agents.enable"))])
 async def enable_agent(
     agent_id: str, user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
 ) -> AgentOut:
@@ -222,7 +223,7 @@ async def enable_agent(
     return await to_out(await svc.agents.update(a, status="active", disabled_by=None), user, svc)
 
 
-@router.delete("/api/agents/{agent_id}", status_code=204)
+@router.delete("/api/agents/{agent_id}", status_code=204, dependencies=[Depends(require_features("agents.delete"))])
 async def delete_agent(
     agent_id: str, user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
 ) -> None:
@@ -258,7 +259,7 @@ class ShareRequestOut(BaseModel):
     can_decide: bool
 
 
-async def request_out(r: ShareRequest, p: Principal, svc: AppServices) -> ShareRequestOut:
+async def request_out(r: ShareRequest, p: Principal, svc: AppServices, *, may_decide: bool = True) -> ShareRequestOut:
     a = await svc.agents.get(r.agent_id)
     return ShareRequestOut(
         **{k: getattr(r, k) for k in (
@@ -266,11 +267,12 @@ async def request_out(r: ShareRequest, p: Principal, svc: AppServices) -> ShareR
             "status", "decided_by", "decision_comment", "requested_at", "decided_at",
         )},
         agent_name=a.name if a else "(삭제된 에이전트)",
-        can_decide=r.status == "pending" and rules.can_decide(p, r),
+        can_decide=may_decide and r.status == "pending" and rules.can_decide(p, r),
     )
 
 
-@router.post("/api/agents/{agent_id}/share-requests", response_model=ShareRequestOut, status_code=201)
+@router.post("/api/agents/{agent_id}/share-requests", response_model=ShareRequestOut, status_code=201,
+             dependencies=[Depends(require_features("agents.share"))])
 async def request_share(
     agent_id: str, body: ShareRequestIn,
     user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
@@ -296,23 +298,33 @@ async def request_share(
 
 @router.get("/api/share-requests", response_model=list[ShareRequestOut])
 async def list_share_requests(
-    box: Literal["inbox", "outbox", "all"] = "all",
+    box: Literal["inbox", "received", "outbox", "all"] = "all",
+    surface: Literal["inbox", "shares"] = "shares",
     user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
 ) -> list[ShareRequestOut]:
-    """inbox: 내가 결정할 대기 요청 / outbox: 내가 보낸 요청 / all: 볼 수 있는 전부 (최근 순)."""
+    """내가 보냈거나 받은 요청 중 해당 화면에서 볼 수 있는 항목."""
+    grants = await load_rules(user)
+    sent = box in ("outbox", "all") and can_access(user, grants, f"{surface}.sent")
+    received = box in ("inbox", "received", "all") and can_access(user, grants, f"{surface}.received")
+    may_decide = received and any(can_access(user, grants, f"{surface}.{action}") for action in ("approve", "reject"))
+    if not sent and not received:
+        return []
     items = await svc.share_requests.visible_to(user)
-    if box == "inbox":
-        items = [r for r in items if r.status == "pending" and rules.can_decide(user, r)]
-    elif box == "outbox":
-        items = [r for r in items if r.requester_id == user.user_id]
-    return [await request_out(r, user, svc) for r in items]
+    return [await request_out(r, user, svc, may_decide=may_decide)
+            for r in items if (sent and r.requester_id == user.user_id)
+            or (received and r.approver_id == user.user_id and (box != "inbox" or r.status == "pending"))]
 
 
-async def _decide(svc: AppServices, request_id: str, user: Principal, approved: bool, comment: str) -> ShareRequestOut:
+async def _decide(svc: AppServices, request_id: str, user: Principal, approved: bool, comment: str,
+                  surface: Literal["inbox", "shares"]) -> ShareRequestOut:
     r = await svc.share_requests.get(request_id)
     if r is None or not rules.can_see_request(user, r):
         raise HTTPException(404, "공유 요청을 찾을 수 없습니다")
     if not rules.can_decide(user, r):
+        raise HTTPException(403, "이 요청을 결정할 권한이 없습니다")
+    grants = await load_rules(user)
+    action = "approve" if approved else "reject"
+    if not all(can_access(user, grants, f"{surface}.{feature}") for feature in ("received", action)):
         raise HTTPException(403, "이 요청을 결정할 권한이 없습니다")
     if r.status != "pending":
         raise HTTPException(409, "이미 처리된 요청입니다")
@@ -329,19 +341,21 @@ async def _decide(svc: AppServices, request_id: str, user: Principal, approved: 
 async def approve_share(
     request_id: str, body: DecisionIn | None = None,
     user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
+    surface: Literal["inbox", "shares"] = "shares",
 ) -> ShareRequestOut:
-    return await _decide(svc, request_id, user, True, body.comment if body else "")
+    return await _decide(svc, request_id, user, True, body.comment if body else "", surface)
 
 
 @router.post("/api/share-requests/{request_id}/reject", response_model=ShareRequestOut)
 async def reject_share(
     request_id: str, body: DecisionIn | None = None,
     user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
+    surface: Literal["inbox", "shares"] = "shares",
 ) -> ShareRequestOut:
-    return await _decide(svc, request_id, user, False, body.comment if body else "")
+    return await _decide(svc, request_id, user, False, body.comment if body else "", surface)
 
 
-@router.post("/api/agents/{agent_id}/unshare", response_model=AgentOut)
+@router.post("/api/agents/{agent_id}/unshare", response_model=AgentOut, dependencies=[Depends(require_features("agents.unshare"))])
 async def unshare_agent(
     agent_id: str, user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
 ) -> AgentOut:

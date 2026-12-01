@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  ArrowUp, Bell, Bot, CalendarClock, FolderOpen, Braces, Check, ChevronRight, CircleAlert, FileText, Inbox, LayoutTemplate, ListChecks,
-  LoaderCircle, Lock, Pencil, MessageSquare, Paperclip, Plus, Power, PowerOff, Search, Settings2, Share2, ShieldCheck,
+  ArrowUp, Bell, Bot, FolderOpen, Braces, Check, ChevronRight, CircleAlert, FileText, Inbox, LayoutDashboard, LayoutTemplate, ListChecks,
+  LoaderCircle, Lock, Pencil, MessageSquare, Paperclip, Plus, Power, PowerOff, Search, Share2, ShieldCheck,
   LogOut, Moon, PanelLeftClose, PanelLeftOpen, Sparkles, Sun, Trash2, Undo2, UserRound, Workflow, Wrench, X,
 } from 'lucide-react';
 import './style.css';
@@ -12,7 +12,6 @@ import AgentSelect from './AgentSelect';
 import { failedToolSummary } from './tool-status';
 import { request } from './api';
 import { InboxPage } from './inbox';
-import { SchedulesPage } from './schedules';
 import { DocumentDownloads, DocumentsPage, documentsFromEvents } from './documents';
 import { savedReports, ReportContent } from './report-export';
 import { MailComposer } from './mail-compose';
@@ -21,7 +20,9 @@ import {
   startNewConversation, openConversation, conversationTitle, recentConversations,
   addSavedConversations, loadConversation, turnsToMessages, removeConversation,
 } from './chat-history';
-import { KnowledgeIcon, KnowledgePage } from './knowledge';
+import { AdminKnowledgePage, KnowledgeIcon, KnowledgePage } from './knowledge';
+import { PagePermissions } from './page-permissions';
+import { MembersPage } from './members';
 
 // ── 백엔드 API ──────────────────────────────────────────────
 // /api 는 vite.config.js 의 프록시가 FastAPI 서버(기본 http://localhost:8000)로 넘긴다.
@@ -59,15 +60,35 @@ async function api(user, path, { method = 'GET', body, signal } = {}) {
 const navigation = [
   { id: 'chat', name: '작업 채팅', detail: '에이전트와 대화', icon: MessageSquare, color: '#78aaff' },
   { id: 'create', name: '에이전트 만들기', detail: '자연어로 초안 생성', icon: Sparkles, color: '#ba97ff' },
-  { id: 'agents', name: '에이전트 관리', detail: '내 것·공유받은 것', icon: Settings2, color: '#65ddb0' },
+  { id: 'agents', name: '에이전트 목록', detail: '내 것·공유받은 것', icon: Bot, color: '#65ddb0' },
   { id: 'inbox', name: '알림함', detail: '만기 알림·고객 안내 결과', icon: Bell, color: '#ffd166' },
   { id: 'documents', name: '내 문서', detail: '만든 문서 PDF·DOCX 받기', icon: FolderOpen, color: '#9be38c' },
   { id: 'shares', name: '공유 요청', detail: '승인·요청 내역', icon: Inbox, color: '#f17fa8' },
   { id: 'templates', name: '시나리오 템플릿', detail: '사전 구성으로 시작', icon: LayoutTemplate, color: '#f6b273' },
   { id: 'tools', name: '도구 목록', detail: '등록된 도구 보기', icon: Wrench, color: '#74d5e4' },
   { id: 'knowledge', name: '사내 문서', detail: '검색할 수 있는 문서 보기', icon: KnowledgeIcon, color: '#a8c7fa' },
-  { id: 'schedules', name: '예약 작업', detail: '수집·리포트·만기 알림 (관리자)', icon: CalendarClock, color: '#c3a6ff', adminOnly: true },
 ];
+
+const adminNavigation = [
+  { id: 'admin-home', name: '홈', detail: '관리 메뉴 바로가기', icon: LayoutDashboard, color: '#78aaff' },
+  { id: 'admin-agents', name: '에이전트 관리', detail: '부서·용도·권한별 분류', icon: Bot, color: '#65ddb0' },
+  { id: 'admin-members', name: '구성원', detail: '부서·직급·권한 등급', icon: UserRound, color: '#78aaff' },
+  { id: 'admin-tools', name: '도구 관리', detail: '도구별 등급·활성 상태', icon: Wrench, color: '#74d5e4' },
+  { id: 'admin-knowledge', name: '사내 문서 관리', detail: '문서 조회·등록', icon: KnowledgeIcon, color: '#a8c7fa' },
+  { id: 'admin-permissions', name: '권한 설정', detail: '권한별 페이지 공개 설정', icon: ShieldCheck, color: '#ba97ff' },
+];
+
+function AdminHome() {
+  return <nav className="admin-home-grid" aria-label="관리 메뉴 바로가기">
+    {adminNavigation.slice(1).map(({ id, name, detail, icon: Icon, color }) => (
+      <a key={id} className="panel admin-home-link" href={`#${id}`} style={{ '--item-accent': color }}>
+        <span className="admin-home-icon"><Icon size={21} aria-hidden="true" /></span>
+        <span><strong>{name}</strong><small>{detail}</small></span>
+        <ChevronRight className="admin-home-arrow" size={16} aria-hidden="true" />
+      </a>
+    ))}
+  </nav>;
+}
 
 // 채팅 첫 화면의 빠른 예시 (시나리오 템플릿은 서버의 /api/templates)
 const quickExamples = [
@@ -105,7 +126,7 @@ const userKey = 'agent-workspace.user.v2';  // v2: 아이디가 사번(E1001…)
 
 function currentPage() {
   const route = location.hash.slice(1);
-  return navigation.some(({ id }) => id === route) ? route : 'chat';
+  return [...navigation, ...adminNavigation].some(({ id }) => id === route) ? route : 'chat';
 }
 
 function readUser() {
@@ -363,7 +384,7 @@ function ReadOnlyConversation({ thread, agentName, reason, onLeave }) {
   </>;
 }
 
-function ChatPage({ user, tools, agents, activeId, setActiveId, chatHistory, changeConversation, newConversation, notify, onBusyChange }) {
+function ChatPage({ user, tools, agents, activeId, setActiveId, chatHistory, changeConversation, newConversation, notify, onBusyChange, permissions }) {
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [sentAt, setSentAt] = useState(0);  // 답을 기다리기 시작한 시각 (걸린 시간 표시)
@@ -439,7 +460,8 @@ function ChatPage({ user, tools, agents, activeId, setActiveId, chatHistory, cha
     event.preventDefault();
     const content = input.trim();
     if ((!content && !attachments.length) || busy) return;
-    const sentAttachments = attachments;
+    const sentAttachments = permissions['chat.attach'] ? attachments : [];
+    if (!content && !sentAttachments.length) return;
     setInput('');
     setAttachments([]);
     update(c => ({ ...c, messages: [...c.messages, { role: 'user', content, attachments: sentAttachments }] }));
@@ -468,7 +490,7 @@ function ChatPage({ user, tools, agents, activeId, setActiveId, chatHistory, cha
 
   return <>
     <div className="chat-toolbar">
-      <AgentSelect agents={usable} value={active.agent_id} user={user} disabled={busy}
+      <AgentSelect agents={usable} value={active.agent_id} user={user} disabled={busy} showCatalog={permissions.agents}
         recentIds={recentConversations(chatHistory).map(thread => thread.agentId)}
         onChange={id => { setActiveId(id); setInput(''); setAttachments([]); }} />
       <button className="quiet" disabled={busy} onClick={() => { newConversation(active.agent_id); setInput(''); setAttachments([]); }}><Plus size={17} />새 대화</button>
@@ -487,7 +509,7 @@ function ChatPage({ user, tools, agents, activeId, setActiveId, chatHistory, cha
               <ReportContent document={report.document} markdown={report.markdown} />
             </section>)
             : message.role === 'agent' ? <Formatted text={message.content} /> : <div>{message.content}</div>}
-          {message.role === 'agent' && <DocumentDownloads user={user} documents={documentsFromEvents(message.events)} notify={notify} />}
+          {message.role === 'agent' && permissions['documents.download'] && <DocumentDownloads user={user} documents={documentsFromEvents(message.events)} notify={notify} />}
           {message.role === 'agent' && canMail && conversation.sessionId && message.content && !message.events?.some(event => event.tool_name === 'send_mail') &&
             <MailComposer key={conversation.sessionId + ':' + index} user={user} sessionId={conversation.sessionId} text={message.content} api={api} busy={busy}
               onBusyChange={setMailBusy} onResult={response => notify(response.message, response.status === 'sent' ? 'ok' : response.status === 'simulated' ? 'info' : 'error')} />}
@@ -522,11 +544,11 @@ function ChatPage({ user, tools, agents, activeId, setActiveId, chatHistory, cha
         </span>
       )}</div>}
       {uploading && <p role="status" className="attachment-help">파일을 업로드하는 중입니다…</p>}
-      <form className="composer" onSubmit={send}>
+      {permissions['chat.send'] && <><form className="composer" onSubmit={send}>
       <input type="file" ref={fileInput} hidden multiple onChange={attachFiles} aria-label="문서 파일 선택"
         accept=".hwp,.hwpx,.pdf,.docx,.xlsx,.pptx,.html,.htm,.eml,.csv,.tsv,.md,.markdown,.png,.jpg,.jpeg,.tif,.tiff,.gif,.bmp" />
-      <button className="attach-button" type="button" aria-label="파일 첨부" disabled={!canParse || busy || attachments.length >= 5}
-        title={canParse ? '파일 첨부 · 최대 5개, 각 20MB' : '에이전트에 업로드 문서 읽기 도구를 추가해 주세요.'} onClick={() => fileInput.current.click()}><Paperclip size={20} /></button>
+      {permissions['chat.attach'] && <button className="attach-button" type="button" aria-label="파일 첨부" disabled={!canParse || busy || attachments.length >= 5}
+        title={canParse ? '파일 첨부 · 최대 5개, 각 20MB' : '에이전트에 업로드 문서 읽기 도구를 추가해 주세요.'} onClick={() => fileInput.current.click()}><Paperclip size={20} /></button>}
       <textarea aria-label="메시지" readOnly={sending} rows={2} maxLength={4000} value={input} onChange={event => setInput(event.target.value)}
         placeholder="에이전트에게 작업을 요청하세요"
         onKeyDown={event => {
@@ -536,13 +558,13 @@ function ChatPage({ user, tools, agents, activeId, setActiveId, chatHistory, cha
           }
         }} />
       <button className="send" aria-label="메시지 보내기" disabled={(!input.trim() && !attachments.length) || busy}><ArrowUp size={20} /></button>
-    </form><p className="footnote">{canParse ? '문서·이미지 첨부 가능 · 파일당 20MB, 최대 5개' : '파일을 읽으려면 에이전트에 업로드 문서 읽기 도구를 추가하세요.'}</p></div>
+    </form>{permissions['chat.attach'] && <p className="footnote">{canParse ? '문서·이미지 첨부 가능 · 파일당 20MB, 최대 5개' : '파일을 읽으려면 에이전트에 업로드 문서 읽기 도구를 추가하세요.'}</p>}</>}</div>
   </>;
 }
 
 // ── 에이전트 만들기 ─────────────────────────────────────────
 
-function CreatePage({ user, tools, draft, setDraft, onCreated, notify }) {
+function CreatePage({ user, tools, draft, setDraft, onCreated, notify, permissions }) {
   const [brief, setBrief] = useState('');
   const [drafting, setDrafting] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -582,20 +604,20 @@ function CreatePage({ user, tools, draft, setDraft, onCreated, notify }) {
   }
 
   return <>
-    <form className="panel editor" onSubmit={makeDraft}>
-      <label>어떤 에이전트가 필요한가요?<textarea rows={4} value={brief} maxLength={1200} onChange={event => setBrief(event.target.value)} placeholder="예: 회의 메모를 요약하고 후속 작업을 체크리스트로 정리하는 에이전트를 만들어 줘." /></label>
+    {(permissions['create.draft'] || permissions['create.save']) && <form className="panel editor" onSubmit={permissions['create.draft'] ? makeDraft : event => event.preventDefault()}>
+      {permissions['create.draft'] && <label>어떤 에이전트가 필요한가요?<textarea rows={4} value={brief} maxLength={1200} onChange={event => setBrief(event.target.value)} placeholder="예: 회의 메모를 요약하고 후속 작업을 체크리스트로 정리하는 에이전트를 만들어 줘." /></label>}
       <div className="actions">
-        <button type="button" className="quiet" onClick={() => { setDraft({ value: blank, version: Date.now() }); setInfo(''); }}>직접 입력</button>
-        <button className="primary" disabled={!brief.trim() || drafting}>{drafting ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />}{drafting ? 'LLM이 초안을 만드는 중… (20~40초)' : '초안 생성'}</button>
+        {permissions['create.save'] && <button type="button" className="quiet" onClick={() => { setDraft({ value: blank, version: Date.now() }); setInfo(''); }}>직접 입력</button>}
+        {permissions['create.draft'] && <button className="primary" disabled={!brief.trim() || drafting}>{drafting ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />}{drafting ? 'LLM이 초안을 만드는 중… (20~40초)' : '초안 생성'}</button>}
       </div>
-    </form>
+    </form>}
     {info && <p className="notice" role="status">{info}</p>}
     {missing.length > 0 && <div className="missing-tools" role="status">
       <strong>등록된 도구로는 아직 할 수 없는 일</strong>
       <ul>{missing.map(item => <li key={item}>{item}</li>)}</ul>
       <p className="muted">이 일은 에이전트가 할 수 없다고 안내합니다. 필요하면 관리자에게 도구 등록을 요청하세요.</p>
     </div>}
-    {draft && <><h2>에이전트 설정</h2><p className="muted">저장하면 개인용으로 만들어집니다. 부서·전사 공유는 저장 후 상사 승인을 받아야 합니다.</p>
+    {draft && permissions['create.save'] && <><h2>에이전트 설정</h2><p className="muted">저장하면 개인용으로 만들어집니다. 부서·전사 공유는 저장 후 상사 승인을 받아야 합니다.</p>
       <AgentEditor key={draft.version} draft={draft.value} suggested={draft.suggested || []} tools={tools} onSave={save} submitLabel="에이전트 저장" busy={saving} /></>}
   </>;
 }
@@ -615,7 +637,7 @@ function ShareForm({ agent, onRequest }) {
   </form>;
 }
 
-function AgentsPage({ user, agents, tools, editingId, setEditingId, refresh, openChat, notify }) {
+function AgentsPage({ user, agents, tools, editingId, setEditingId, refresh, openChat, notify, permissions }) {
   const [query, setQuery] = useState('');
   const [mineOnly, setMineOnly] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -655,20 +677,20 @@ function AgentsPage({ user, agents, tools, editingId, setEditingId, refresh, ope
     {editing && <>
       <div className="section-heading"><h2>{editing.name}</h2>
         <div className="actions wrap">
-          {editing.status === 'active' && <button className="quiet" onClick={() => openChat(editing.agent_id)}><MessageSquare size={16} />이 에이전트로 작업</button>}
-          {editing.can_unshare && <button className="quiet" onClick={() => run(`/api/agents/${editing.agent_id}/unshare`, { method: 'POST' }, '공유를 해제했습니다. 이제 수정할 수 있습니다.')}><Undo2 size={16} />공유 해제</button>}
-          {editing.can_disable && <button className="quiet" onClick={() => run(`/api/agents/${editing.agent_id}/disable`, { method: 'POST' }, '비활성화했습니다.')}><PowerOff size={16} />비활성화</button>}
-          {editing.can_enable && <button className="quiet" onClick={() => run(`/api/agents/${editing.agent_id}/enable`, { method: 'POST' }, '다시 활성화했습니다.')}><Power size={16} />활성화</button>}
-          {editing.can_delete && <button className="quiet danger" onClick={() => {
+          {permissions['agents.run'] && permissions.chat && editing.status === 'active' && <button className="quiet" onClick={() => openChat(editing.agent_id)}><MessageSquare size={16} />이 에이전트로 작업</button>}
+          {permissions['agents.unshare'] && editing.can_unshare && <button className="quiet" onClick={() => run(`/api/agents/${editing.agent_id}/unshare`, { method: 'POST' }, '공유를 해제했습니다. 이제 수정할 수 있습니다.')}><Undo2 size={16} />공유 해제</button>}
+          {permissions['agents.disable'] && editing.can_disable && <button className="quiet" onClick={() => run(`/api/agents/${editing.agent_id}/disable`, { method: 'POST' }, '비활성화했습니다.')}><PowerOff size={16} />비활성화</button>}
+          {permissions['agents.enable'] && editing.can_enable && <button className="quiet" onClick={() => run(`/api/agents/${editing.agent_id}/enable`, { method: 'POST' }, '다시 활성화했습니다.')}><Power size={16} />활성화</button>}
+          {permissions['agents.delete'] && editing.can_delete && <button className="quiet danger" onClick={() => {
             if (confirm(`'${editing.name}' 에이전트를 삭제할까요? 되돌릴 수 없습니다.`)) run('/api/agents/' + editing.agent_id, { method: 'DELETE' }, '삭제했습니다.');
           }}><Trash2 size={16} />삭제</button>}
         </div>
       </div>
-      {editing.can_request_share && <ShareForm key={editing.agent_id + editing.scope} agent={editing} onRequest={(scope, comment) =>
+      {permissions['agents.share'] && editing.can_request_share && <ShareForm key={editing.agent_id + editing.scope} agent={editing} onRequest={(scope, comment) =>
         run(`/api/agents/${editing.agent_id}/share-requests`, { method: 'POST', body: { scope, comment } }, '공유 요청을 보냈습니다. 바로 위 관리자가 승인하면 공유됩니다.')} />}
       {!editing.can_edit && <p className="notice lock"><Lock size={15} />{lockReason(editing, user)}</p>}
       <AgentEditor key={editing.agent_id + JSON.stringify(editing)} draft={editing} tools={tools} onSave={save}
-        submitLabel="변경사항 저장" disabled={!editing.can_edit} busy={saving} />
+        submitLabel="변경사항 저장" disabled={!editing.can_edit || !permissions['agents.edit']} busy={saving} />
     </>}
   </>;
 }
@@ -680,7 +702,7 @@ function AgentsPage({ user, agents, tools, editingId, setEditingId, refresh, ope
 
 const emptyTemplate = { ...blank, example: '' };
 
-function TemplatesPage({ user, me, tools, setDraft, notify }) {
+function TemplatesPage({ user, me, tools, setDraft, notify, canUse }) {
   const [items, setItems] = useState([]);
   const [editing, setEditing] = useState(null); // null | 'new' | 템플릿
   const [busy, setBusy] = useState(false);
@@ -736,48 +758,49 @@ function TemplatesPage({ user, me, tools, setDraft, notify }) {
           <button className="quiet" title="수정" onClick={() => setEditing(template)}><Pencil size={15} />수정</button>
           <button className="quiet danger" title="삭제" onClick={() => remove(template)}><Trash2 size={15} />삭제</button>
         </>}
-        <button className="primary" disabled={!template.available} onClick={() => use(template)}><Plus size={16} />{template.available ? '템플릿 사용' : '도구 준비 중'}</button>
+        {canUse && <button className="primary" disabled={!template.available} onClick={() => use(template)}><Plus size={16} />{template.available ? '템플릿 사용' : '도구 준비 중'}</button>}
       </div>
     </article>)}</div>
     {!items.length && <p className="muted">등록된 템플릿이 없습니다.</p>}
   </>;
 }
 
-function SharesPage({ user, notify, refreshAgents }) {
+function SharesPage({ user, notify, refreshAgents, permissions, surface = 'shares' }) {
   const [items, setItems] = useState([]);
   const [comments, setComments] = useState({});
   const load = useCallback(async () => {
-    try { setItems(await api(user, '/api/share-requests')); } catch (error) { notify(error.message); }
-  }, [user, notify]);
+    try { setItems(await api(user, '/api/share-requests?surface=' + surface)); } catch (error) { notify(error.message); }
+  }, [user, notify, surface, permissions]);
   useEffect(() => { load(); }, [load]);
 
   async function decide(id, approve) {
     try {
-      await api(user, `/api/share-requests/${id}/${approve ? 'approve' : 'reject'}`, { method: 'POST', body: { comment: comments[id] ?? '' } });
+      await api(user, `/api/share-requests/${id}/${approve ? 'approve' : 'reject'}?surface=${surface}`, { method: 'POST', body: { comment: comments[id] ?? '' } });
       notify(approve ? '승인했습니다.' : '반려했습니다.', 'ok');
     } catch (error) { notify(error.message); }
     await load(); await refreshAgents();
   }
 
-  const inbox = items.filter(item => item.can_decide);
-  const others = items.filter(item => !item.can_decide);
-  return <>
-    <h2>받은 요청 <small className="muted">· 내가 승인할 대기 요청</small></h2>
-    {inbox.length ? inbox.map(item => <div key={item.request_id} className="panel request">
-      <div><strong>{item.agent_name}</strong> <Badge tone="wait">{SCOPE[item.requested_scope]}</Badge>
-        <p className="muted">요청자 {item.requester_id} · {new Date(item.requested_at).toLocaleString()}</p>
-        {item.comment && <p>사유: {item.comment}</p>}</div>
-      <div className="request-actions">
-        <input placeholder="의견 (선택)" value={comments[item.request_id] ?? ''} onChange={event => setComments(previous => ({ ...previous, [item.request_id]: event.target.value }))} />
-        <button className="quiet" onClick={() => decide(item.request_id, false)}><X size={16} />반려</button>
-        <button className="primary" onClick={() => decide(item.request_id, true)}><Check size={16} />승인</button>
-      </div>
-    </div>) : <p className="muted">승인할 요청이 없습니다.</p>}
-    <h2>요청 내역</h2>
-    {others.length ? <ul className="request-log">{others.map(item => <li key={item.request_id} className="panel">
+  const canApprove = permissions[surface + '.approve'];
+  const canReject = permissions[surface + '.reject'];
+  function renderRequests(title, entries, received) {
+    return <section className="permission-requests">
+    <h2>{title}</h2>
+    {entries.length ? <ul className="request-log">{entries.map(item => <li key={item.request_id} className="panel">
       <strong>{item.agent_name}</strong> <Badge tone={item.status === 'approved' ? 'ok' : item.status === 'rejected' ? 'off' : 'wait'}>{SCOPE[item.requested_scope]} · {REQUEST_STATUS[item.status]}</Badge>
       <p className="muted">요청 {item.requester_id} → 승인자 {item.approver_id}{item.decided_by ? ` · 처리 ${item.decided_by}` : ''}{item.decision_comment ? ` · "${item.decision_comment}"` : ''}</p>
+      {item.comment && <p>{item.comment}</p>}
+      {received && item.can_decide && (canApprove || canReject) && <div className="request-actions">
+        <input aria-label="처리 의견" placeholder="의견 (선택)" value={comments[item.request_id] ?? ''} onChange={event => setComments(previous => ({ ...previous, [item.request_id]: event.target.value }))} />
+        {canReject && <button className="quiet" onClick={() => decide(item.request_id, false)}><X size={16} />반려</button>}
+        {canApprove && <button className="primary" onClick={() => decide(item.request_id, true)}><Check size={16} />승인</button>}
+      </div>}
     </li>)}</ul> : <p className="muted">내역이 없습니다.</p>}
+    </section>;
+  }
+  return <>
+    {permissions[surface + '.received'] && renderRequests('받은 요청', items.filter(item => item.approver_id === user), true)}
+    {permissions[surface + '.sent'] && renderRequests('보낸 요청', items.filter(item => item.requester_id === user), false)}
   </>;
 }
 
@@ -785,7 +808,7 @@ function SharesPage({ user, notify, refreshAgents }) {
 
 function App({ session, theme, setTheme }) {
   const [chatBusy, setChatBusy] = useState(false);
-  const [page, setPage] = useState(currentPage);
+  const [requestedPage, setRequestedPage] = useState(currentPage);
   const [user, setUser] = useState(() => session?.userId ?? readUser());
   const [users, setUsers] = useState([]);
   const [me, setMe] = useState(null);
@@ -808,7 +831,13 @@ function App({ session, theme, setTheme }) {
   const [viewingId, setViewingId] = useState(null);  // 읽기 전용으로 연 지난 대화
   const [notice, setNotice] = useState(null);
   const [unread, setUnread] = useState(0);  // 알림함의 안 읽은 알림 수 (메뉴 배지)
-  const route = navigation.find(({ id }) => id === page);
+  const [grants, setGrants] = useState(null);
+  const profileReady = me?.user_id === user;
+  const isAdmin = profileReady && me.roles.includes('admin');
+  const permissions = grants?.user === user ? grants.rules : null;
+  const accessibleRoutes = profileReady ? (isAdmin ? adminNavigation : navigation.filter(item => permissions?.[item.id])) : [];
+  const route = accessibleRoutes.find(({ id }) => id === requestedPage) ?? accessibleRoutes[0];
+  const page = route?.id;
 
   const notify = useCallback((text, tone = 'error') => setNotice(text ? { text, tone } : null), []);
 
@@ -816,6 +845,22 @@ function App({ session, theme, setTheme }) {
     try { setAgents(await api(user, '/api/agents')); } catch (error) { notify(error.message); }
   }, [user, notify]);
   const loadKnowledge = useCallback(() => api(user, '/api/knowledge/docs'), [user]);
+  const adminKnowledge = useCallback((path = '', options) => api(user, '/api/admin/knowledge/docs' + path, options), [user]);
+  const adminPermissions = useCallback((path = '', options) => api(user, '/api/admin/page-permissions' + path, options), [user]);
+  const adminMembers = useCallback((path = '', options) => api(user, '/api/admin/members' + path, options), [user]);
+  const loadDepartments = useCallback(() => api(user, '/api/admin/departments'), [user]);
+
+  useEffect(() => {
+    if (!profileReady || isAdmin) return;
+    let current = true;
+    const refresh = () => api(user, '/api/page-permissions')
+      .then(rules => { if (current) setGrants(previous =>
+        previous?.user === user && JSON.stringify(previous.rules) === JSON.stringify(rules) ? previous : { user, rules }); })
+      .catch(error => { if (current) { setGrants(null); notify(error.message); } });
+    refresh();
+    const interval = setInterval(refresh, 30000);
+    return () => { current = false; clearInterval(interval); };
+  }, [user, profileReady, isAdmin, notify]);
 
   useEffect(() => {
     if (session) return;  // 로그인 모드에서는 사용자 목록을 열 수 없다
@@ -824,12 +869,15 @@ function App({ session, theme, setTheme }) {
 
   useEffect(() => {
     if (!session) try { localStorage.setItem(userKey, user); } catch { /* 저장 못 해도 동작 */ }
+    let current = true;
+    setMe(null);
+    setGrants(null);
     setChatHistory(emptyChatHistory()); setActiveId(null); setEditingId(null); setNotice(null); setViewingId(null);
-    api(user, '/api/me').then(setMe).catch(error => { setMe(null); notify(error.message); });
+    api(user, '/api/me').then(profile => { if (current) setMe(profile); })
+      .catch(error => { if (current) notify(error.message); });
     api(user, '/api/tools').then(setTools).catch(() => setTools([]));
     refreshAgents();
     // 서버에 저장된 내 대화 목록 (STORE=db 면 나갔다 와도, 서버를 다시 켜도 남아 있다)
-    let current = true;
     api(user, '/api/chat/sessions')
       .then(list => { if (current) setChatHistory(previous => addSavedConversations(previous, list)); })
       .catch(() => { /* 목록을 못 받아도 새 대화는 할 수 있다 */ });
@@ -842,14 +890,15 @@ function App({ session, theme, setTheme }) {
     // 배지는 뒤에서 도는 조회라 실패해도 로그인 화면으로 보내지 않는다 (request 는 auth-expired 를 보내지 않음)
     const count = () => request(user, '/inbox/unread-count')
       .then(data => { if (current) setUnread(data.unread ?? 0); }).catch(() => { /* 못 세도 메뉴는 그대로 */ });
+    if (!permissions?.['inbox.alerts']) return;
     count();
     const timer = setInterval(count, 30000);
     return () => { current = false; clearInterval(timer); };
-  }, [user, page, chatBusy]);
+  }, [user, page, chatBusy, permissions]);
 
   useEffect(() => {
     const updatePage = () => {
-      setPage(currentPage()); setNotice(null);
+      setRequestedPage(currentPage()); setNotice(null);
       if (currentPage() !== 'chat') setViewingId(null);
     };
     addEventListener('hashchange', updatePage);
@@ -925,18 +974,18 @@ function App({ session, theme, setTheme }) {
   const viewingAgent = viewing && agents.find(item => item.agent_id === viewing.agentId);
   const currentThreadId = viewing ? viewing.id : currentConversation(chatHistory, activeId).id;
 
-  return <div className={'shell' + (navCollapsed ? ' nav-collapsed' : '')} style={{ '--accent': route.color }}>
+  return <div className={'shell' + (navCollapsed ? ' nav-collapsed' : '')} style={{ '--accent': route?.color }}>
     <aside className="sidebar">
       <div className="sidebar-heading"><span><strong>Agent Argus</strong><small>사내 업무 에이전트</small></span>
         <button type="button" className="nav-toggle" onClick={toggleNav} aria-expanded={!navCollapsed}
           aria-label={navCollapsed ? '메뉴 펼치기' : '메뉴 접기'} title={navCollapsed ? '메뉴 펼치기' : '메뉴 접기'}>
           {navCollapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}</button></div>
-      <nav aria-label="워크스페이스 메뉴">{navigation.filter(item => !item.adminOnly || me?.roles?.includes('admin')).map(({ id, name, detail, icon: Icon, color }) => <a key={id} href={'#' + id} aria-current={page === id ? 'page' : undefined} style={{ '--item-accent': color }} title={navCollapsed ? name : undefined}>
+      <nav aria-label={isAdmin ? '관리자 메뉴' : '사용자 메뉴'}>{accessibleRoutes.map(({ id, name, detail, icon: Icon, color }) => <a key={id} href={'#' + id} aria-current={page === id ? 'page' : undefined} style={{ '--item-accent': color }} title={navCollapsed ? name : undefined}>
         <span className="nav-icon"><Icon size={19} /></span><span><strong>{name}</strong><small>{detail}</small></span>
-        {id === 'inbox' && unread > 0 && <span className="nav-count" aria-label={`안 읽은 알림 ${unread}개`}>{unread > 99 ? '99+' : unread}</span>}
+        {id === 'inbox' && permissions?.['inbox.alerts'] && unread > 0 && <span className="nav-count" aria-label={`안 읽은 알림 ${unread}개`}>{unread > 99 ? '99+' : unread}</span>}
         <ChevronRight size={15} className="nav-chevron" />
       </a>)}</nav>
-      <section className="sidebar-history" aria-label="최근 대화">
+      {permissions?.chat && <section className="sidebar-history" aria-label="최근 대화">
         <h2>최근 대화</h2>
         {!recent.length && <p className="history-empty">시작한 대화가 여기에 표시됩니다.</p>}
         {recent.map(thread => {
@@ -951,12 +1000,12 @@ function App({ session, theme, setTheme }) {
               <MessageSquare size={15} />
               <span><strong>{title}</strong><small>{agentName}</small></span>
             </button>
-            <button type="button" className="history-delete" disabled={chatBusy || !!deletingThread}
+            {permissions['chat.history_delete'] && <button type="button" className="history-delete" disabled={chatBusy || !!deletingThread}
               aria-label={`대화 지우기: ${title}`} title="대화 지우기" onClick={() => deleteConversation(thread)}>
-              {deletingThread === thread.id ? <LoaderCircle size={14} className="spin" /> : <Trash2 size={14} />}</button>
+              {deletingThread === thread.id ? <LoaderCircle size={14} className="spin" /> : <Trash2 size={14} />}</button>}
           </div>;
         })}
-      </section>
+      </section>}
       {session && <div className="sidebar-bottom user-card">
         <span className="avatar" aria-hidden="true">{(me?.attributes?.name ?? session.userId).charAt(0)}</span>
         <span className="user-meta"><strong>{me?.attributes?.name ?? session.userId}</strong>
@@ -973,7 +1022,7 @@ function App({ session, theme, setTheme }) {
       </div>}
     </aside>
     <main className={'workspace ' + (page === 'chat' ? 'chat-workspace' : '')}>
-      <header className="topbar"><span className="breadcrumb"><route.icon size={16} />{route.name}</span>
+      <header className="topbar"><span className="breadcrumb">{route && <><route.icon size={16} />{route.name}</>}</span>
         <span className="topbar-right">
           {me && <span className="whoami"><span className="status-dot" />{me.attributes?.name ?? me.user_id} · {me.roles.map(role => ROLE[role] ?? role).join(', ')}</span>}
           <button type="button" className="theme-toggle" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
@@ -981,40 +1030,53 @@ function App({ session, theme, setTheme }) {
             {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}</button>
         </span></header>
       {notice && page === 'chat' && <p role="status" className={'notice floating ' + notice.tone}>{notice.text}<button className="icon" onClick={() => setNotice(null)} aria-label="닫기"><X size={14} /></button></p>}
-      {page === 'chat' && viewing ? <ReadOnlyConversation thread={viewing}
+      {!route ? <div className="page"><p role="status">{notice?.text ?? (permissions ? '볼 수 있는 페이지가 없습니다.' : '계정 권한을 확인하는 중입니다.')}</p></div>
+      : page === 'chat' && viewing ? <ReadOnlyConversation thread={viewing}
         agentName={viewingAgent?.name ?? '사용할 수 없는 에이전트'}
         reason={viewingAgent ? '이 대화의 에이전트가 비활성화되었습니다.' : '이 대화의 에이전트가 삭제되었거나 사용 권한이 없습니다.'}
         onLeave={() => newConversation(activeId)} />
       : page === 'chat' ? <ChatPage key={`${user}:${chatView}`} user={user} tools={tools} agents={agents} activeId={activeId} setActiveId={setActiveId} onBusyChange={setChatBusy}
-        chatHistory={chatHistory} changeConversation={changeConversation} newConversation={newConversation} notify={notify} />
+        chatHistory={chatHistory} changeConversation={changeConversation} newConversation={newConversation} notify={notify} permissions={permissions} />
       : <div className="page">
         <div className="page-heading"><div className="hero-icon small"><route.icon size={25} /></div><h1>{route.name}</h1>
           <p>{{
             create: '필요한 역할을 설명하면 LLM이 이름, 프롬프트, 도구를 골라 초안을 만듭니다.',
             agents: '내가 만든 에이전트와 공유받은 에이전트를 관리하세요. 부서장은 부서원의 에이전트를 비활성화할 수 있습니다.',
             inbox: '에이전트가 보낸 알림입니다. 본인 알림만 보입니다.',
-            schedules: '평일 정해진 시각에 도는 작업입니다. 지금 실행으로 바로 돌릴 수 있습니다.',
             documents: '에이전트가 양식으로 만든 문서입니다. 본인 문서만 보이고, PDF·DOCX 중 골라 받습니다.',
             shares: '부서·전사 공유는 바로 위 관리자가 승인해야 적용됩니다.',
             templates: '관리자가 미리 만든 업무 에이전트로 시작하세요. 고른 뒤 내용을 고쳐 내 에이전트로 저장합니다.',
             tools: '관리자가 등록한 도구입니다. 에이전트를 만들 때 이 중에서 고릅니다.',
+            'admin-tools': '등록된 도구와 도구별 사용 권한을 확인할 수 있습니다.',
             knowledge: '에이전트가 검색해서 답할 수 있는 사내 문서입니다. 지금은 전사 공개 문서만 보여 줍니다.',
           }[page]}</p>
         </div>
         {notice && <p role="status" className={'notice ' + notice.tone}>{notice.text}</p>}
-        {page === 'create' && <CreatePage user={user} tools={tools} draft={draft} setDraft={setDraft} notify={notify}
+        {page === 'admin-home' && <AdminHome />}
+        {page === 'create' && <CreatePage user={user} tools={tools} draft={draft} setDraft={setDraft} notify={notify} permissions={permissions}
           onCreated={agent => { refreshAgents(); setEditingId(agent.agent_id); location.hash = 'agents'; setTimeout(() => notify(`'${agent.name}' 에이전트를 만들었습니다.`, 'ok')); }} />}
         {page === 'agents' && <AgentsPage user={user} agents={agents} tools={tools} editingId={editingId} setEditingId={setEditingId}
-          refresh={refreshAgents} openChat={openChat} notify={notify} />}
-        {page === 'inbox' && <InboxPage user={user} notify={notify} onChange={setUnread} />}
-        {page === 'schedules' && <SchedulesPage user={user} notify={notify} />}
-        {page === 'documents' && <DocumentsPage user={user} notify={notify} />}
-        {page === 'shares' && <SharesPage user={user} notify={notify} refreshAgents={refreshAgents} />}
-        {page === 'tools' && <>
-          <ToolCatalog tools={tools} effectLabel={EFFECT} Badge={Badge} />
-          {me?.roles.includes('admin') && <p className="muted">도구 등록(MCP 연결)은 관리자 기능으로 준비 중입니다.</p>}
+          refresh={refreshAgents} openChat={openChat} notify={notify} permissions={permissions} />}
+        {page === 'inbox' && <>
+          {(permissions['inbox.sent'] || permissions['inbox.received']) &&
+            <SharesPage user={user} notify={notify} refreshAgents={refreshAgents} permissions={permissions} surface="inbox" />}
+          {permissions['inbox.alerts'] && <InboxPage user={user} notify={notify} onChange={setUnread} canDelete={permissions['inbox.delete']} />}
         </>}
-        {page === 'templates' && <TemplatesPage user={user} me={me} tools={tools} setDraft={setDraft} notify={notify} />}
+        {page === 'admin-agents' &&
+          <p className="muted">{route.detail} 기능을 준비 중입니다.</p>}
+        {page === 'admin-permissions' &&
+          <section className="panel permission-section" aria-labelledby="page-permissions-title">
+            <h2 id="page-permissions-title">페이지·기능별 권한 설정</h2>
+            <PagePermissions key={user} pages={navigation} request={adminPermissions} />
+          </section>}
+        {page === 'admin-members' && <MembersPage key={user} request={adminMembers} loadDepartments={loadDepartments} pages={navigation} />}
+        {page === 'admin-knowledge' && <AdminKnowledgePage key={user} request={adminKnowledge} />}
+        {page === 'documents' && <DocumentsPage user={user} notify={notify} canDownload={permissions['documents.download']} canDelete={permissions['documents.delete']} />}
+        {page === 'shares' && <SharesPage user={user} notify={notify} refreshAgents={refreshAgents} permissions={permissions} />}
+        {(page === 'tools' || page === 'admin-tools') && <ToolCatalog tools={tools} effectLabel={EFFECT} Badge={Badge} compact
+          canSearch={isAdmin || permissions?.['tools.search']} canExpand={isAdmin || permissions?.['tools.detail']} />}
+        {page === 'templates' && <TemplatesPage user={user} me={me} tools={tools} setDraft={setDraft} notify={notify}
+          canUse={permissions['templates.use'] && permissions['create.save']} />}
         {page === 'knowledge' && <KnowledgePage key={user} load={loadKnowledge} notify={notify} />}
       </div>}
     </main>

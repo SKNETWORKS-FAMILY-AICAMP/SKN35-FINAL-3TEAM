@@ -58,7 +58,7 @@ export function DocumentDownloads({ user, documents, notify }) {
   </div>)}</div>;
 }
 
-export function DocumentsPage({ user, notify }) {
+export function DocumentsPage({ user, notify, canDownload, canDelete }) {
   const [items, setItems] = useState(null);
   const [deleting, setDeleting] = useState('');
   const load = useCallback(async () => {
@@ -82,10 +82,10 @@ export function DocumentsPage({ user, notify }) {
   if (items === null) return <p className="muted">불러오는 중…</p>;
   if (!items.length) return <p className="muted">만든 문서가 없습니다. 채팅에서 "만기 대출 정리표" 에이전트에게 요청해 보세요.</p>;
   return <ul className="request-log">{items.map(item => <li key={item.document_id} className="panel inbox-item document-item">
-    <DocumentDownloads user={user} documents={[item]} notify={notify} />
+    {canDownload ? <DocumentDownloads user={user} documents={[item]} notify={notify} /> : <strong>{item.title}</strong>}
     <small className="muted">{new Date(item.created_at).toLocaleString()}</small>
-    <button type="button" className="icon document-delete" disabled={!!deleting} onClick={() => remove(item)}
+    {canDelete && <button type="button" className="icon document-delete" disabled={!!deleting} onClick={() => remove(item)}
       aria-label={`${item.title} 지우기`} title="지우기">
-      {deleting === item.document_id ? <LoaderCircle size={15} className="spin" /> : <Trash2 size={15} />}</button>
+      {deleting === item.document_id ? <LoaderCircle size={15} className="spin" /> : <Trash2 size={15} />}</button>}
   </li>)}</ul>;
 }

@@ -209,11 +209,15 @@ async def test_share_to_dept_needs_dept_head_approval(tmp_path):
     rid = req["request_id"]
     assert [x["request_id"] for x in (await client.get("/api/share-requests?box=inbox", headers=h(LEE))).json()] == [rid]
     assert (await client.get("/api/share-requests?box=inbox", headers=h(KIM))).json() == []
+    assert (await client.get("/api/share-requests?surface=inbox&box=received", headers=h(KIM))).json() == []
+    assert (await client.get("/api/share-requests?surface=inbox&box=outbox", headers=h(LEE))).json() == []
+    assert [x["request_id"] for x in
+            (await client.get("/api/share-requests?surface=inbox&box=outbox", headers=h(KIM))).json()] == [rid]
     assert (await client.post(f"/api/share-requests/{rid}/approve", headers=h(CHOI))).status_code == 404
     assert (await client.post(f"/api/share-requests/{rid}/approve", headers=h(HAN))).status_code == 404
     assert (await client.post(f"/api/share-requests/{rid}/approve", headers=h(KIM))).status_code == 403  # 셀프 승인 불가
 
-    done = await client.post(f"/api/share-requests/{rid}/approve", json={"comment": "좋아요"}, headers=h(LEE))
+    done = await client.post(f"/api/share-requests/{rid}/approve?surface=inbox", json={"comment": "좋아요"}, headers=h(LEE))
     assert done.json()["status"] == "approved" and done.json()["decided_by"] == "lee"
     assert (await client.post(f"/api/share-requests/{rid}/approve", headers=h(LEE))).status_code == 409
 
@@ -221,6 +225,8 @@ async def test_share_to_dept_needs_dept_head_approval(tmp_path):
     assert [a["scope"] for a in (await client.get("/api/agents", headers=h(CHOI))).json()] == ["dept"]
     assert (await client.get("/api/agents", headers=h(PARK))).json() == []
     assert [x["status"] for x in (await client.get("/api/share-requests?box=outbox", headers=h(KIM))).json()] == ["approved"]
+    assert [x["status"] for x in
+            (await client.get("/api/share-requests?surface=inbox&box=received", headers=h(LEE))).json()] == ["approved"]
 
 
 async def test_reject_keeps_personal_and_admin_can_decide(tmp_path):

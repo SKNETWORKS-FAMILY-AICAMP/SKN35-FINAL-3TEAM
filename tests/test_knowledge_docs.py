@@ -6,6 +6,8 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
 import routers.knowledge_docs as knowledge_docs
+from contracts.permission import Principal
+from services.users import UserDirectory
 from tests.test_api import KIM, make
 
 
@@ -41,3 +43,16 @@ async def test_needs_login(tmp_path, monkeypatch):
     monkeypatch.setenv("DOC_STORE", "db")
     client, _ = make([], tmp_path)
     assert (await client.get("/api/knowledge/docs")).status_code in (400, 401)
+
+
+async def test_admin_doc_actions_reject_dev_accounts(tmp_path, monkeypatch):
+    monkeypatch.setenv("DOC_STORE", "db")
+    client, svc = make([], tmp_path)
+    svc.users = UserDirectory({"kim": svc.users.get("kim"), "admin": Principal("admin", ("admin",), {})})
+    path = "/api/admin/knowledge/docs"
+    for headers in (KIM, {"X-User-Id": "admin"}):
+        assert (await client.get(path, headers=headers)).status_code == 403
+        assert (await client.post(path, headers=headers, files={"file": ("doc.txt", b"text")},
+                                  data={"title": "doc", "category": "내규", "security_grade": "1"})).status_code == 403
+        assert (await client.delete(f"{path}/1", headers=headers)).status_code == 403
+    assert (await client.patch(f"{path}/1", headers=KIM, json={"active": False})).status_code == 405

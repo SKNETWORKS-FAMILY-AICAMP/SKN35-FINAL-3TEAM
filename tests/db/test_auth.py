@@ -191,17 +191,19 @@ async def test_superior_lookup_from_db(env):
     assert auth.users.superior_of(auth.users.get(kim)).user_id == head
 
 
-async def test_api_session_mode(env, tmp_path):
+async def test_api_session_mode(env, tmp_path, monkeypatch):
     """API 로: 로그인 → 쿠키 → /api/me, X-User-Id 무시, 개발용 목록 막힘, 로그아웃 → 401."""
     from contracts.permission import Decision
     from permission import create_checker
     from permission.approval import FutureApprovalHandler
     from permission.audit import JsonlAuditLogger
+    from routers import page_permissions
     from services.container import AppServices
     from tests.fakes import ScriptedLLM
     from tools.registry import SimpleToolRegistry
 
     auth = env["auth"]
+    monkeypatch.setattr(page_permissions, "session_scope", auth._sessions)
     kim = await env["add_user"]("kim", grade=3)
     svc = AppServices(llm=ScriptedLLM([]), tools=SimpleToolRegistry([]), checker=create_checker(rules=[], default=Decision.DENY),
                       approvals=FutureApprovalHandler(5), audit=JsonlAuditLogger(tmp_path / "a.jsonl"),
@@ -212,6 +214,7 @@ async def test_api_session_mode(env, tmp_path):
         assert (await client.get("/api/auth/mode")).json() == {"mode": "session"}
         assert (await client.get("/api/me", headers={"X-User-Id": "admin"})).status_code == 401  # 헤더로는 못 들어옴
         assert (await client.get("/api/dev/users")).status_code == 404
+        assert (await client.get("/api/admin/members")).status_code == 401
 
         bad = await client.post("/api/auth/login", json={"login_id": kim, "password": "nope"})
         assert bad.status_code == 401
@@ -224,6 +227,59 @@ async def test_api_session_mode(env, tmp_path):
 
         me = await client.get("/api/me")
         assert me.status_code == 200 and me.json()["attributes"]["security_grade"] == 3
+        assert (await client.get("/api/admin/members")).status_code == 403
+        member_path = f"/api/admin/members/{kim}"
+        changes = {"dept_id": env["dept"], "position": "대리", "security_grade": 2}
+        assert (await client.patch(member_path, json=changes)).status_code == 403
+        assert (await client.get("/api/admin/departments")).status_code == 403
+        member_cookie = client.cookies.get(auth.cookie_name)
+        override_path = f"{member_path}/permissions"
+        assert (await client.get(override_path)).status_code == 403
+        assert (await client.put(f"{override_path}/shares.received", json={"mode": "allow"})).status_code == 403
+
+        admin = await env["add_user"]("admin", roles=("admin",))
+        assert (await client.post("/api/auth/login", json={"login_id": admin, "password": PASSWORD})).status_code == 200
+        members = await client.get("/api/admin/members")
+        assert members.status_code == 200
+        by_id = {member["user_id"]: member for member in members.json()}
+        assert by_id[kim]["security_grade"] == 3
+        assert by_id[kim]["dept_id"] == env["dept"]
+        assert by_id[kim]["dept_name"].startswith("테스트부서-")
+        assert set(by_id[kim]) == {"user_id", "name", "position", "dept_id", "dept_name", "security_grade"}
+
+        dept_name = f"이동부서-{uuid.uuid4().hex[:8]}"
+        dept_id = await env["conn"].scalar(text("INSERT INTO dept (name) VALUES (:name) RETURNING id"), {"name": dept_name})
+        departments = await client.get("/api/admin/departments")
+        assert departments.status_code == 200 and {"dept_id": dept_id, "dept_name": dept_name} in departments.json()
+        assert (await client.patch(member_path, json={**changes, "security_grade": 6})).status_code == 422
+        assert (await client.patch(member_path, json={**changes, "dept_id": 2**63 - 1})).status_code == 422
+        saved = await client.patch(member_path, json={**changes, "dept_id": dept_id, "position": " 대리 "})
+        assert saved.status_code == 200
+        assert saved.json() == {**by_id[kim], **changes, "dept_id": dept_id, "dept_name": dept_name}
+        assert auth.users.get(kim).attributes["dept_id"] == dept_id
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
+                                     cookies={auth.cookie_name: member_cookie}) as member_client:
+            updated = (await member_client.get("/api/me")).json()
+            assert updated["attributes"]["security_grade"] == 2
+            assert updated["attributes"]["dept_id"] == dept_id
+            assert updated["attributes"]["position"] == "대리"
+            assert updated["roles"] == ["member"]
+            # Set explicit fixture defaults in the rollback transaction, independent of the local workspace's choices.
+            for key, grades in {"shares": [2], "shares.received": [], "shares.approve": [], "chat": [2]}.items():
+                assert (await client.put(f"/api/admin/page-permissions/{key}", json={"grades": grades})).status_code == 200
+            panel = (await client.get(override_path)).json()
+            assert panel["permissions"]["shares.received"] == {
+                "default_allowed": False, "mode": "inherit", "allowed": False,
+            }
+            assert (await client.put(f"{override_path}/shares.approve", json={"mode": "allow"})).status_code == 200
+            assert not (await member_client.get("/api/page-permissions")).json()["shares.approve"]
+            assert (await client.put(f"{override_path}/shares.received", json={"mode": "allow"})).status_code == 200
+            assert (await member_client.get("/api/page-permissions")).json()["shares.approve"]
+            assert (await client.put(f"{override_path}/chat", json={"mode": "deny"})).status_code == 200
+            assert (await member_client.get("/api/chat/sessions")).status_code == 403
+            assert (await client.put(f"{override_path}/chat", json={"mode": "inherit"})).status_code == 200
+            assert (await member_client.get("/api/chat/sessions")).status_code == 200
+            assert (await client.put(f"/api/admin/members/{admin}/permissions/chat", json={"mode": "deny"})).status_code == 403
 
         assert (await client.post("/api/auth/logout")).status_code == 204
         assert (await client.get("/api/me")).status_code == 401

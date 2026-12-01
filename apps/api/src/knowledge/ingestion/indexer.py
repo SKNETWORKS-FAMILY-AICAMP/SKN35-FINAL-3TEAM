@@ -17,6 +17,8 @@
 """
 from __future__ import annotations
 
+import asyncio
+
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -52,10 +54,14 @@ async def index_doc_version(session: AsyncSession, doc_version_id: int, parsed: 
         await session.flush()
         return 0
     meta = {"owner_dept_id": doc.owner_dept_id, "scope": doc.scope, "security_grade": doc.security_grade}
-    chunks = chunk_doc({**parsed, "doc_version_id": doc_version_id}, max_tokens=max_tokens,
-                            count_tokens=count_tokens, tokenizer_path=tokenizer_path, doc_meta=meta)
-    vectors = embedder.embed_docs([c["embed_text"] for c in chunks]) if chunks else []
-    session.add_all(chunk_rows(chunks, vectors))
+    def build_rows():
+        chunks = chunk_doc({**parsed, "doc_version_id": doc_version_id}, max_tokens=max_tokens,
+                           count_tokens=count_tokens, tokenizer_path=tokenizer_path, doc_meta=meta)
+        vectors = embedder.embed_docs([c["embed_text"] for c in chunks]) if chunks else []
+        return chunk_rows(chunks, vectors)
+
+    rows = await asyncio.to_thread(build_rows)
+    session.add_all(rows)
     dv.status = "ready"
     await session.flush()
-    return len(chunks)
+    return len(rows)

@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from contracts.permission import Principal
 from routers.agents import MAX_TOOLS, check_tools
 from routers.deps import current_user, get_services
+from routers.page_permissions import require_features
 from services.container import AppServices
 from services.templates import AgentTemplate, can_manage_templates
 
@@ -74,7 +75,7 @@ def load(svc: AppServices, template_id: str) -> AgentTemplate:
     return t
 
 
-@router.get("/api/templates", response_model=list[TemplateOut])
+@router.get("/api/templates", response_model=list[TemplateOut], dependencies=[Depends(require_features("templates"))])
 async def list_templates(
     _: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
 ) -> list[TemplateOut]:

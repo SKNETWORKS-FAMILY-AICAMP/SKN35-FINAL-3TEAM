@@ -6,6 +6,87 @@ import { BookOpen } from 'lucide-react';
 // '내 문서'(에이전트가 만든 PDF·DOCX) 와는 다른 화면이다.
 export const KnowledgeIcon = BookOpen;
 
+const CATEGORIES = ['내규', '매뉴얼', '상품', '법령', '공문'];
+
+export function AdminKnowledgePage({ request }) {
+  const [docs, setDocs] = useState(null);
+  const [initialError, setInitialError] = useState('');
+  const [feedback, setFeedback] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [adding, setAdding] = useState(false);
+
+  useEffect(() => {
+    let current = true;
+    request().then(items => { if (current) setDocs(items); })
+      .catch(error => { if (current) setInitialError(error.message); });
+    return () => { current = false; };
+  }, [request]);
+
+  async function change(path, options, message) {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await request(path, options);
+      setAdding(false);
+      try {
+        setDocs(await request());
+        setFeedback({ text: message, tone: 'ok' });
+      } catch (error) {
+        setInitialError(`${message} 목록을 다시 불러오지 못했습니다. ${error.message}`);
+      }
+    } catch (error) {
+      setFeedback({ text: error.message, tone: 'error' });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (initialError) return <p className="notice error" role="alert">{initialError}</p>;
+  if (!docs) return <p role="status">문서 목록을 불러오는 중입니다.</p>;
+
+  return <section className="panel members-directory" aria-label="사내 문서 목록">
+    <div className="members-toolbar">
+      <p className="members-count">전체 <strong>{docs.length}개</strong></p>
+      <button type="button" className="quiet" disabled={busy} aria-expanded={adding} onClick={() => setAdding(value => !value)}>
+        {adding ? '등록 폼 닫기' : '문서 추가'}
+      </button>
+    </div>
+    {adding && <form className="knowledge-admin-form" onSubmit={event => {
+      event.preventDefault();
+      change('', { method: 'POST', body: new FormData(event.currentTarget) }, '문서를 등록했습니다.');
+    }}>
+      <label>제목 <input name="title" required maxLength={255} disabled={busy} /></label>
+      <label>분류 <select name="category" disabled={busy}>{CATEGORIES.map(category => <option key={category}>{category}</option>)}</select></label>
+      <label>권한 등급 <select name="security_grade" disabled={busy}>
+        {[1, 2, 3, 4, 5].map(grade => <option key={grade} value={grade}>{grade}등급</option>)}
+      </select></label>
+      <label>파일 <input name="file" type="file" required disabled={busy} accept=".hwp,.hwpx,.pdf,.docx,.png,.jpg,.jpeg,.txt,.md" /></label>
+      <p className="muted">전사 문서로 등록되며, 선택한 등급 이상인 사용자가 볼 수 있습니다.</p>
+      <button className="quiet" disabled={busy}>{busy ? '문서 처리 중…' : '등록'}</button>
+    </form>}
+    {feedback && <p role="status" className={`notice ${feedback.tone}`}>{feedback.text}</p>}
+    {docs.length ? <div className="members-table">
+      <table aria-label="관리 문서">
+        <thead><tr><th scope="col">문서</th><th scope="col">공개 범위</th><th scope="col">상태</th><th scope="col">관리</th></tr></thead>
+        <tbody>{docs.map(doc => {
+          const active = doc.status === 'active';
+          return <tr key={doc.doc_id}>
+            <th scope="row">{doc.title}<small className="knowledge-admin-meta">{doc.category}{doc.file_name && ` · ${doc.file_name}`}</small></th>
+            <td>{doc.scope === 'company' ? '전사' : '부서'} · {doc.security_grade}등급</td>
+            <td>{!active ? '비활성' : doc.ready ? '활성' : '색인 없음'}</td>
+            <td><div className="knowledge-admin-actions">
+              <button type="button" className="quiet" disabled={busy} onClick={() => {
+                if (!window.confirm(`‘${doc.title}’ 문서를 정말 삭제할까요?\n삭제하면 사용자 목록과 에이전트 검색에서 제외됩니다.`)) return;
+                change(`/${doc.doc_id}`, { method: 'DELETE' }, '문서를 삭제했습니다.');
+              }}>삭제</button>
+            </div></td>
+          </tr>;
+        })}</tbody>
+      </table>
+    </div> : <p className="members-count knowledge-admin-form">등록된 문서가 없습니다.</p>}
+  </section>;
+}
+
 function formatDate(value) {
   const d = new Date(value);
   return Number.isNaN(d.getTime()) ? '-' : `${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`;

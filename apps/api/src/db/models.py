@@ -257,6 +257,7 @@ class Doc(Base):
     scope: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'company'"))
     security_grade: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
     status: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'active'"))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class DocVersion(Base):

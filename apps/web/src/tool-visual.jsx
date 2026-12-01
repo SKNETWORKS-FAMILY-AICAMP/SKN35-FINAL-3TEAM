@@ -53,12 +53,12 @@ export function splitDesc(text = '') {
   return { short: first.length > 90 ? first.slice(0, 88) + '…' : first, more: t.length > first.length || first.length > 90 };
 }
 
-function Desc({ text }) {
+function Desc({ text, canExpand = true }) {
   const [open, setOpen] = useState(false);
   const { short, more } = splitDesc(text);
   return <>
-    <p className={'tool-desc' + (open ? ' open' : '')}>{open ? text : short}</p>
-    <span className="desc-foot">{more && <button type="button" className="desc-more" onClick={event => { event.preventDefault(); event.stopPropagation(); setOpen(value => !value); }}>
+    <p className={'tool-desc' + (canExpand && open ? ' open' : '')}>{canExpand && open ? text : short}</p>
+    <span className="desc-foot">{canExpand && more && <button type="button" className="desc-more" onClick={event => { event.preventDefault(); event.stopPropagation(); setOpen(value => !value); }}>
       {open ? '접기' : '자세히'}</button>}</span>
   </>;
 }
@@ -140,27 +140,27 @@ export function ToolPicker({ tools, selected, suggested = [], onChange, effectLa
 }
 
 // 도구 목록 화면: 검색 + 분류별 접기
-export function ToolCatalog({ tools, effectLabel, Badge }) {
+export function ToolCatalog({ tools, effectLabel, Badge, compact = false, canSearch = true, canExpand = true }) {
   const [query, setQuery] = useState('');
   const [closed, setClosed] = useState(() => new Set());
-  const q = norm(query.trim());
+  const q = canSearch ? norm(query.trim()) : '';
   const groups = group(tools.filter(tool => matches(tool, q)));
   return <>
-    <div className="picker-bar">
+    {canSearch && <div className="picker-bar">
       <label className="search"><Search size={16} /><input aria-label="도구 검색" placeholder={`도구 ${tools.length}개 중 검색`} value={query} onChange={event => setQuery(event.target.value)} /></label>
-    </div>
+    </div>}
     {groups.map(([domain, items]) => {
       const isOpen = Boolean(q) || !closed.has(domain);
-      return <section key={domain} className={'tool-group catalog' + (isOpen ? ' open' : '')} style={{ '--hue': toolHue(domain) }}>
+      return <section key={domain} className={'tool-group catalog' + (compact ? ' catalog-compact' : '') + (isOpen ? ' open' : '')} style={{ '--hue': toolHue(domain) }}>
         <button type="button" className="group-head" aria-expanded={isOpen} onClick={() => !q && setClosed(prev => {
           const next = new Set(prev); next.has(domain) ? next.delete(domain) : next.add(domain); return next;
         })}><ChevronRight size={15} className="chev" /><span className="group-dot" /><strong>{domain}</strong><span className="muted">{items.length}개</span></button>
         {isOpen && <ul className="tool-catalog">{items.map(tool => <li className="panel catalog-tool" key={tool.name}>
-          <ToolIcon tool={tool} size={20} box={42} />
+          <ToolIcon tool={tool} size={compact ? 17 : 20} box={compact ? 32 : 42} />
           <div className="catalog-body">
             <h2 title={tool.display_name}>{tool.display_name}</h2>
             <p className="catalog-sub"><code title={tool.name}>{tool.name}</code><Badge tone={'effect-' + tool.effect}>{effectLabel[tool.effect] ?? tool.effect}</Badge></p>
-            <Desc text={tool.description} />
+            <Desc text={tool.description} canExpand={canExpand} />
           </div>
         </li>)}</ul>}
       </section>;

@@ -4,11 +4,11 @@ import { ArrowRight, Bot, Check, ChevronDown, Search, X } from 'lucide-react';
 // 작업 에이전트 고르기: 에이전트가 많아져도 찾기 쉽게
 //  - 맨 위 검색칸 (이름·설명·만든 사람)
 //  - 검색하지 않을 때는 묶음: 최근 쓴 것 / 기본 / 내 에이전트 / 부서 공유 / 전사 공유 (묶음마다 5개까지, 나머지는 '더 보기')
-//  - 맨 아래 '모든 에이전트 관리'는 에이전트 관리 화면으로
+//  - 맨 아래 링크는 에이전트 목록 화면으로
 // 키보드: ↑↓ 이동, Enter 선택, Esc 닫기. 바깥을 누르면 닫힌다.
 const PER_GROUP = 5;
 
-export default function AgentSelect({ agents, value, onChange, disabled, user, recentIds = [] }) {
+export default function AgentSelect({ agents, value, onChange, disabled, user, recentIds = [], showCatalog = true }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [expanded, setExpanded] = useState(() => new Set());
@@ -101,7 +101,7 @@ export default function AgentSelect({ agents, value, onChange, disabled, user, r
         </section>)}
         {q && !flat.length && <p className="agent-menu-empty">"{query}"에 맞는 에이전트가 없습니다.</p>}
       </div>
-      <a className="agent-menu-foot" href="#agents" onClick={() => setOpen(false)}>모든 에이전트 관리<ArrowRight size={14} /></a>
+      {showCatalog && <a className="agent-menu-foot" href="#agents" onClick={() => setOpen(false)}>에이전트 목록 보기<ArrowRight size={14} /></a>}
     </div>}
   </div>;
 }
