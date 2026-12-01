@@ -23,7 +23,6 @@ import {
 import { AdminKnowledgePage, KnowledgeIcon, KnowledgePage } from './knowledge';
 import { PagePermissions } from './page-permissions';
 import { MembersPage } from './members';
-import { KnowledgeIcon, KnowledgePage } from './knowledge';
 import AgentFlow, { summarize as summarizeFlow } from './agent-flow';
 
 // ── 백엔드 API ──────────────────────────────────────────────
