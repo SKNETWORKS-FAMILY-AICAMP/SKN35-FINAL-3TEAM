@@ -52,6 +52,21 @@ async def _user_pk(s: AsyncSession, login_id: str) -> int:
     return pk
 
 
+async def _audit_agent(s: AsyncSession, event: str, actor_id: int, agent_id: int,
+                       agent_name: str, *, scope: str | None = None, outcome: str | None = None,
+                       request_id: int | None = None) -> None:
+    details = {"agent_name": agent_name, "scope": scope, "request_id": request_id, "outcome": outcome}
+    await s.execute(text("""
+        INSERT INTO audit_log (event_type, user_id, agent_id, arguments, principal_snapshot,
+                               executed, target_type, target_id)
+        SELECT :event, u.id, :agent_id, CAST(:details AS jsonb),
+               jsonb_build_object('user_id', u.login_id, 'dept_id', u.dept_id),
+               TRUE, 'agent', :agent_id
+        FROM users u WHERE u.id = :actor_id
+    """), {"event": event, "actor_id": actor_id, "agent_id": agent_id,
+           "details": json.dumps(details, ensure_ascii=False)})
+
+
 # ── 에이전트 ───────────────────────────────────────────
 
 _AGENT_SQL = """
@@ -81,11 +96,13 @@ class DbAgentStore:
     async def create(self, owner: Principal, *, name: str, system_prompt: str,
                      tools: tuple[str, ...] = (), description: str = "") -> Agent:
         async with self._sessions() as s:
+            actor_id = await _user_pk(s, owner.user_id)
             pk = await s.scalar(text("""
                 INSERT INTO agent (owner_user_id, name, description, system_prompt)
                 VALUES (:o, :n, :d, :p) RETURNING id"""),
-                {"o": await _user_pk(s, owner.user_id), "n": name, "d": description, "p": system_prompt})
+                {"o": actor_id, "n": name, "d": description, "p": system_prompt})
             await self._set_tools(s, pk, tools)
+            await _audit_agent(s, "agent_create", actor_id, pk, name, outcome="success")
             await s.commit()
         return await self.get(str(pk))
 
@@ -119,14 +136,16 @@ class DbAgentStore:
     async def update(self, agent: Agent, **changes: object) -> Agent:
         return await self.save(replace(agent, **changes))
 
-    async def delete(self, agent_id: str) -> None:
+    async def delete(self, agent_id: str, *, actor: Principal | None = None) -> None:
         pk = _num(agent_id)
         if pk is None:
             return
         async with self._sessions() as s:
             # 이 에이전트로 하던 대화는 기록은 남기되 더 이어가지 못하게 표시 (agent_id 는 FK 로 NULL 이 된다)
             await s.execute(text("UPDATE chat_session SET agent_removed = TRUE WHERE agent_id = :i"), {"i": pk})
-            await s.execute(text("DELETE FROM agent WHERE id = :i"), {"i": pk})
+            name = await s.scalar(text("DELETE FROM agent WHERE id = :i RETURNING name"), {"i": pk})
+            if name is not None and actor is not None:
+                await _audit_agent(s, "agent_delete", await _user_pk(s, actor.user_id), pk, name, outcome="success")
             await s.commit()
 
     @staticmethod
@@ -164,11 +183,15 @@ class DbShareRequestStore:
     async def create(self, agent: Agent, requester: Principal, approver_id: str, scope: SharedScope,
                      comment: str) -> ShareRequest:
         async with self._sessions() as s:
+            actor_id = await _user_pk(s, requester.user_id)
+            agent_id = _num(agent.agent_id)
             pk = await s.scalar(text("""
                 INSERT INTO agent_share_request (agent_id, requester_id, approver_id, requested_scope, comment)
                 VALUES (:a, :rq, :ap, :sc, :c) RETURNING id"""),
-                {"a": _num(agent.agent_id), "rq": await _user_pk(s, requester.user_id),
+                {"a": agent_id, "rq": actor_id,
                  "ap": await _user_pk(s, approver_id), "sc": scope, "c": comment})
+            await _audit_agent(s, "agent_share", actor_id, agent_id, agent.name,
+                               scope=scope, outcome="requested", request_id=pk)
             await s.commit()
         return await self.get(str(pk))
 
@@ -194,20 +217,27 @@ class DbShareRequestStore:
             rows = (await s.execute(text(_REQUEST_SQL + " ORDER BY r.requested_at DESC, r.id DESC"))).all()
         return [r for r in map(_request, rows) if can_see_request(p, r)]
 
-    async def decide(self, r: ShareRequest, by: Principal, approved: bool, comment: str = "") -> ShareRequest:
+    async def decide(self, r: ShareRequest, by: Principal, approved: bool, comment: str = "",
+                     *, audit: bool = True) -> ShareRequest:
         async with self._sessions() as s:
-            await s.execute(text("""
-                UPDATE agent_share_request SET status = :st, decided_by = :by, decision_comment = :c, decided_at = now()
-                WHERE id = :i"""),
-                {"st": "approved" if approved else "rejected", "by": await _user_pk(s, by.user_id), "c": comment,
-                 "i": _num(r.request_id)})
+            actor_id = await _user_pk(s, by.user_id)
+            status = "approved" if approved else "rejected"
+            request_id = _num(r.request_id)
+            updated = (await s.execute(text("""
+                UPDATE agent_share_request r SET status = :st, decided_by = :by, decision_comment = :c, decided_at = now()
+                FROM agent a WHERE r.id = :i AND r.status = 'pending' AND a.id = r.agent_id
+                RETURNING a.id, a.name, r.requested_scope
+            """), {"st": status, "by": actor_id, "c": comment, "i": request_id})).one_or_none()
+            if updated is not None and audit:
+                await _audit_agent(s, "agent_share", actor_id, updated.id, updated.name,
+                                   scope=updated.requested_scope, outcome=status, request_id=request_id)
             await s.commit()
         return await self.get(r.request_id) or r
 
     async def cancel_pending(self, agent_id: str, by: Principal, reason: str) -> None:
         r = await self.pending_for_agent(agent_id)
         if r is not None:
-            await self.decide(r, by, approved=False, comment=reason)
+            await self.decide(r, by, approved=False, comment=reason, audit=False)
 
 
 # ── 대화 ───────────────────────────────────────────────

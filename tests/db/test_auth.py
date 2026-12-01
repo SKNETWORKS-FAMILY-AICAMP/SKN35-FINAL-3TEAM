@@ -197,13 +197,14 @@ async def test_api_session_mode(env, tmp_path, monkeypatch):
     from permission import create_checker
     from permission.approval import FutureApprovalHandler
     from permission.audit import JsonlAuditLogger
-    from routers import page_permissions
+    from routers import activity_logs, page_permissions
     from services.container import AppServices
     from tests.fakes import ScriptedLLM
     from tools.registry import SimpleToolRegistry
 
     auth = env["auth"]
     monkeypatch.setattr(page_permissions, "session_scope", auth._sessions)
+    monkeypatch.setattr(activity_logs, "session_scope", auth._sessions)
     kim = await env["add_user"]("kim", grade=3)
     svc = AppServices(llm=ScriptedLLM([]), tools=SimpleToolRegistry([]), checker=create_checker(rules=[], default=Decision.DENY),
                       approvals=FutureApprovalHandler(5), audit=JsonlAuditLogger(tmp_path / "a.jsonl"),
@@ -215,6 +216,8 @@ async def test_api_session_mode(env, tmp_path, monkeypatch):
         assert (await client.get("/api/me", headers={"X-User-Id": "admin"})).status_code == 401  # 헤더로는 못 들어옴
         assert (await client.get("/api/dev/users")).status_code == 404
         assert (await client.get("/api/admin/members")).status_code == 401
+        logs_path = "/api/admin/activity-logs"
+        assert (await client.get(logs_path)).status_code == 401
 
         bad = await client.post("/api/auth/login", json={"login_id": kim, "password": "nope"})
         assert bad.status_code == 401
@@ -228,6 +231,7 @@ async def test_api_session_mode(env, tmp_path, monkeypatch):
         me = await client.get("/api/me")
         assert me.status_code == 200 and me.json()["attributes"]["security_grade"] == 3
         assert (await client.get("/api/admin/members")).status_code == 403
+        assert (await client.get(logs_path)).status_code == 403
         member_path = f"/api/admin/members/{kim}"
         changes = {"dept_id": env["dept"], "position": "대리", "security_grade": 2}
         assert (await client.patch(member_path, json=changes)).status_code == 403
@@ -257,6 +261,22 @@ async def test_api_session_mode(env, tmp_path, monkeypatch):
         assert saved.status_code == 200
         assert saved.json() == {**by_id[kim], **changes, "dept_id": dept_id, "dept_name": dept_name}
         assert auth.users.get(kim).attributes["dept_id"] == dept_id
+        session_id = await env["conn"].scalar(text("""
+            INSERT INTO chat_session (user_id) SELECT id FROM users WHERE login_id = :login_id RETURNING id
+        """), {"login_id": kim})
+        await env["conn"].execute(text("""
+            INSERT INTO agent_run (session_id, stop_reason, started_at)
+            VALUES (:session_id, 'completed', TIMESTAMPTZ '2026-11-25 15:00:00+00')
+        """), {"session_id": session_id})
+        old_dept_logs = await client.get(logs_path, params={"dept_id": env["dept"], "user_id": kim})
+        assert old_dept_logs.status_code == 200
+        assert {row["event"] for row in old_dept_logs.json()["items"]} == {"login", "login_failed"}
+        filters = {"dept_id": dept_id, "user_id": kim, "start": "2026-11-26", "end": "2026-11-26"}
+        chat_logs = await client.get(logs_path, params=filters)
+        assert chat_logs.status_code == 200
+        assert [row["event"] for row in chat_logs.json()["items"]] == ["chat_run"]
+        assert (await client.get(logs_path, params={**filters, "user_id": admin})).json()["items"] == []
+        assert (await client.get(logs_path, params={**filters, "end": "2026-11-25"})).status_code == 422
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
                                      cookies={auth.cookie_name: member_cookie}) as member_client:
             updated = (await member_client.get("/api/me")).json()

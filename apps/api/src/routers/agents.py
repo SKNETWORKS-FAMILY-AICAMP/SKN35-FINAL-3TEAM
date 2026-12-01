@@ -229,7 +229,7 @@ async def delete_agent(
 ) -> None:
     await load(svc, agent_id, user, rules.can_edit)
     await svc.share_requests.cancel_pending(agent_id, user, "에이전트가 삭제됨")
-    await svc.agents.delete(agent_id)
+    await svc.agents.delete(agent_id, actor=user)
 
 
 # ── 공유 요청 ──────────────────────────────────────────────

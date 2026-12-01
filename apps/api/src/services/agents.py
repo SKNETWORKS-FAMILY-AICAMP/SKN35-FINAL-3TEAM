@@ -137,7 +137,7 @@ class InMemoryAgentStore:
     async def update(self, agent: Agent, **changes: object) -> Agent:
         return await self.save(replace(agent, **changes))
 
-    async def delete(self, agent_id: str) -> None:
+    async def delete(self, agent_id: str, *, actor: Principal | None = None) -> None:
         self._agents.pop(agent_id, None)
 
 

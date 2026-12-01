@@ -976,6 +976,15 @@ code, pre, .tool code, .catalog-tool code { font-family: Consolas, "D2Coding", u
 .admin-home-link strong, .admin-home-link small { display: block; }
 .admin-home-link small { margin-top: 3px; color: var(--muted); }
 .admin-home-arrow { color: var(--muted); }
+.activity-filters { justify-content: flex-start; }
+.activity-filters input {
+  min-width: 0; padding: 6px 9px; color: var(--text); background: var(--surface);
+  border: 1px solid var(--line-strong); border-radius: 7px;
+}
+.activity-pagination { display: flex; align-items: center; gap: 8px; }
+.activity-table table { min-width: 740px; }
+.activity-table th, .activity-table td { white-space: nowrap; padding-inline: 12px; }
+.activity-table thead th:nth-child(-n+3) { width: auto; }
 @media (max-width: 870px) {
   .permission-layout { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .permission-editor { grid-column: 1 / -1; }

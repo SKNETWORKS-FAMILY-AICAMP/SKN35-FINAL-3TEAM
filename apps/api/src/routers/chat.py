@@ -135,18 +135,11 @@ async def usable_agent(svc: AppServices, user: Principal, agent_id: str | None, 
     return agent
 
 
-@router.post("/messages", response_model=ChatResponse)
-async def post_message(
-    req: ChatRequest,
-    user: Principal = Depends(current_user),
-    svc: AppServices = Depends(get_services),
-) -> ChatResponse:
+async def _prepare(req: ChatRequest, user: Principal, svc: AppServices):
+    """채팅 권한과 세션·에이전트·첨부 접근을 검사한 뒤 세션을 준비한다."""
     grants = await load_rules(user)
     if not can_access(user, grants, "chat.send") or (req.file_ids and not can_access(user, grants, "chat.attach")):
         raise HTTPException(403, "이 작업 채팅 기능을 사용할 권한이 없습니다.")
-
-async def _prepare(req: ChatRequest, user: Principal, svc: AppServices):
-    """두 엔드포인트가 같이 쓰는 검사: 세션 소유권, 에이전트 사용 가능 여부, 첨부 열람 권한. 통과하면 세션을 연다."""
     if req.session_id is None:
         agent = await usable_agent(svc, user, req.agent_id)
         session = None
