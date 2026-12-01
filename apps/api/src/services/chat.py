@@ -220,8 +220,9 @@ async def mail_recipient_lookup(svc: AppServices, tools):
 
 async def send_message(
     svc: AppServices, principal: Principal, session: ChatSession, content: str, agent: Agent | None = None,
-    *, attachments: list[dict] | None = None,
+    *, attachments: list[dict] | None = None, on_event=None,
 ) -> ChatTurn:
+    """on_event: 진행 이벤트를 받을 async 콜백 (harness/progress.py). 스트리밍 엔드포인트만 넘긴다."""
     tools = await agent_tools(svc, agent)
     specs = await tools.specs()
     harness = create_harness(
@@ -233,6 +234,7 @@ async def send_message(
                                            role=(agent.name + " " + agent.system_prompt) if agent else ""),
         regulation_min_score=float(os.environ.get("DOC_EVIDENCE_MIN_SCORE", "0")),
         mail_recipients=await mail_recipient_lookup(svc, tools),
+        on_event=on_event,
     )
     run_id = str(uuid.uuid4())
     async with session.lock:

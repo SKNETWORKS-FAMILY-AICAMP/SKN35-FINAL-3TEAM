@@ -22,6 +22,7 @@ import {
   addSavedConversations, loadConversation, turnsToMessages, removeConversation,
 } from './chat-history';
 import { KnowledgeIcon, KnowledgePage } from './knowledge';
+import AgentFlow, { summarize as summarizeFlow } from './agent-flow';
 
 // ── 백엔드 API ──────────────────────────────────────────────
 // /api 는 vite.config.js 의 프록시가 FastAPI 서버(기본 http://localhost:8000)로 넘긴다.
@@ -52,6 +53,65 @@ async function api(user, path, { method = 'GET', body, signal } = {}) {
     throw new ApiError(res.status, text);
   }
   return data;
+}
+
+// 답을 기다리는 동안 진행 단계를 받는 스트리밍 요청 (POST /api/chat/messages/stream, SSE).
+// 이벤트마다 onEvent 를 부르고, 마지막 result 는 POST /api/chat/messages 응답과 같은 모양으로 돌려준다.
+// 스트리밍 엔드포인트가 없거나(옛 서버) 연결부터 안 되면 null → 부르는 쪽이 기존 POST /messages 로 다시 보낸다.
+// 진행 중에 끊기면 서버는 답을 끝까지 만들어 대화에 저장하므로, 같은 질문을 다시 보내지 않고 오류로 알린다.
+async function streamChat(user, body, { signal, onEvent }) {
+  let res;
+  try {
+    res = await fetch('/api/chat/messages/stream', {
+      method: 'POST', signal, headers: { 'X-User-Id': user, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+  } catch (error) {
+    if (error.name === 'AbortError') throw error;
+    return null;
+  }
+  if (!res.ok) {
+    const data = await res.json().catch(() => null);
+    if (res.status === 405 || (res.status === 404 && data?.detail === 'Not Found')) return null;  // 스트리밍을 모르는 서버
+    if (res.status === 401) dispatchEvent(new Event('auth-expired'));
+    const detail = data?.detail;
+    throw new ApiError(res.status, typeof detail === 'string' ? detail : Array.isArray(detail) ? detail.map(d => d.msg).join(', ') : res.statusText);
+  }
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = '';
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += value;
+      let end;
+      while ((end = buffer.indexOf('\n\n')) >= 0) {
+        const chunk = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        for (const line of chunk.split('\n')) {
+          if (!line.startsWith('data: ')) continue;  // ': keepalive' 같은 줄은 건너뜀
+          const event = JSON.parse(line.slice(6));
+          if (event.type === 'result') return event;
+          if (event.type === 'error') throw new ApiError(event.status, event.message);
+          onEvent(event);
+        }
+      }
+    }
+  } catch (error) {
+    if (error instanceof ApiError || error.name === 'AbortError') throw error;
+  }
+  throw Object.assign(new ApiError(0, '진행 상황 연결이 끊겼습니다. 답은 서버에서 계속 만들어 대화 기록에 저장되니, 잠시 뒤 최근 대화에서 다시 열어 확인해 주세요.'), { streamLost: true });
+}
+
+// 지나간 답의 진행 과정. 답이 오면 그래프를 접고 한 줄 요약만 남긴다 (누르면 다시 펼침)
+function ProgressReplay({ steps }) {
+  const [open, setOpen] = useState(false);
+  if (!steps?.length) return null;
+  return <>
+    <button type="button" className="flow-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <Workflow size={14} />{open ? '진행 과정 접기' : '진행 과정'} <span className="flow-path">{summarizeFlow(steps)}</span>
+    </button>
+    {open && <AgentFlow steps={steps} finished />}
+  </>;
 }
 
 // ── 화면 정의 ───────────────────────────────────────────────
@@ -369,6 +429,7 @@ function ChatPage({ user, tools, agents, activeId, setActiveId, chatHistory, cha
   const [sentAt, setSentAt] = useState(0);  // 답을 기다리기 시작한 시각 (걸린 시간 표시)
   const [mailBusy, setMailBusy] = useState(false);
   const [approvals, setApprovals] = useState([]);
+  const [progress, setProgress] = useState([]);  // 지금 답을 기다리는 요청의 진행 단계 (agent-flow.jsx)
   const [attachments, setAttachments] = useState([]);
   const [uploading, setUploading] = useState(false);
   const fileInput = useRef(null);
@@ -445,24 +506,39 @@ function ChatPage({ user, tools, agents, activeId, setActiveId, chatHistory, cha
     update(c => ({ ...c, messages: [...c.messages, { role: 'user', content, attachments: sentAttachments }] }));
     const started = Date.now();
     setSentAt(started);
+    setProgress([]);
     setSending(true);
+    const steps = [];
+    let streamSession = null;
     try {
       const body = conversation.sessionId ? { content, session_id: conversation.sessionId } : { content, agent_id: active.agent_id };
       body.file_ids = sentAttachments.map(file => file.file_id);
-      const reply = await api(user, '/api/chat/messages', { method: 'POST', body, signal: controller.current.signal });
+      const onEvent = event => {
+        if (event.type === 'start') streamSession = event.session_id;
+        if (event.type !== 'step' || !alive.current) return;
+        steps.push(event);
+        setProgress([...steps]);
+      };
+      const reply = await streamChat(user, body, { signal: controller.current.signal, onEvent })
+        ?? await api(user, '/api/chat/messages', { method: 'POST', body, signal: controller.current.signal });
       if (!alive.current) return;
       update(c => ({ sessionId: reply.session_id, messages: [...c.messages, {
         role: 'agent', name: active.name, content: reply.message, events: reply.tool_events, denial: reply.denial, sources: reply.sources,
-        seconds: (Date.now() - started) / 1000,
+        seconds: (Date.now() - started) / 1000, progress: steps,
       }] }));
     } catch (error) {
       if (!alive.current) return;
-      setInput(content);
-      setAttachments(sentAttachments);
-      if (error.status === 404 && conversation.sessionId) update(c => ({ ...c, sessionId: null })); // 서버 재시작 등으로 세션이 사라짐
+      if (error.streamLost) {
+        // 서버는 답을 계속 만든다. 같은 질문을 다시 보내지 않도록 입력은 되돌리지 않고, 새 대화였다면 세션만 이어 둔다
+        if (streamSession) update(c => ({ ...c, sessionId: c.sessionId ?? streamSession }));
+      } else {
+        setInput(content);
+        setAttachments(sentAttachments);
+        if (error.status === 404 && conversation.sessionId) update(c => ({ ...c, sessionId: null })); // 서버 재시작 등으로 세션이 사라짐
+      }
       update(c => ({ ...c, messages: [...c.messages, { role: 'error', content: error.message }] }));
     } finally {
-      if (alive.current) setSending(false);
+      if (alive.current) { setSending(false); setProgress([]); }
     }
   }
 
@@ -481,6 +557,7 @@ function ChatPage({ user, tools, agents, activeId, setActiveId, chatHistory, cha
           {message.attachments?.length > 0 && <div className="attachment-list">{message.attachments.map(file =>
             <span className="attachment-chip" key={file.file_id}><FileText size={15} />{file.filename}</span>
           )}</div>}
+          {message.role === 'agent' && <ProgressReplay steps={message.progress} />}
           <ToolEvents events={message.events} denial={message.denial} />
           {message.role === 'agent' && savedReports(message.events).length > 0
             ? savedReports(message.events).map(report => <section key={report.report_id} className="saved-report">
@@ -495,7 +572,13 @@ function ChatPage({ user, tools, agents, activeId, setActiveId, chatHistory, cha
             searched={message.events?.some(event => event.tool_name === 'search_doc')}
             cited={/(^|\n)\s*\**근거\**\s*[:：]/.test(message.content)} />}
         </article>)}
-        {sending && <article className="message agent pending"><LoaderCircle size={16} className="spin" /> 답을 만드는 중입니다… <Elapsed since={sentAt} /></article>}
+        {sending && (progress.length
+          ? <article className="message agent progress-live" aria-busy="true">
+            <span className="message-label">{active.name}</span>
+            <AgentFlow steps={progress} />
+            <div className="pending-line" role="status"><LoaderCircle size={16} className="spin" /> {summarizeFlow(progress)} … <Elapsed since={sentAt} /></div>
+          </article>
+          : <article className="message agent pending"><LoaderCircle size={16} className="spin" /> 답을 만드는 중입니다… <Elapsed since={sentAt} /></article>)}
         <ApprovalCards user={user} approvals={approvals} onAnswered={pollApprovals} />
         <div ref={chatEnd} />
       </div> : <div className="welcome">

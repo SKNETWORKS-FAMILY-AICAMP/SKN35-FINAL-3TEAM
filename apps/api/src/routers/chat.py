@@ -1,12 +1,14 @@
 from __future__ import annotations
 
-import logging
 import asyncio
+import json
+import logging
 import sqlite3
 from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi.responses import StreamingResponse
 from openai import APIConnectionError, APIError, APITimeoutError
 from pydantic import BaseModel, Field, model_validator
 
@@ -132,12 +134,8 @@ async def usable_agent(svc: AppServices, user: Principal, agent_id: str | None, 
     return agent
 
 
-@router.post("/messages", response_model=ChatResponse)
-async def post_message(
-    req: ChatRequest,
-    user: Principal = Depends(current_user),
-    svc: AppServices = Depends(get_services),
-) -> ChatResponse:
+async def _prepare(req: ChatRequest, user: Principal, svc: AppServices):
+    """두 엔드포인트가 같이 쓰는 검사: 세션 소유권, 에이전트 사용 가능 여부, 첨부 열람 권한. 통과하면 세션을 연다."""
     if req.session_id is None:
         agent = await usable_agent(svc, user, req.agent_id)
         session = None
@@ -160,14 +158,10 @@ async def post_message(
             raise HTTPException(503, "첨부 파일 정보를 읽을 수 없습니다.") from error
     if session is None:
         session = await svc.sessions.create(user.user_id, agent.agent_id if agent else None)
-    try:
-        turn = await send_message(svc, user, session, attachment_context(req.content, attachments), agent,
-                                  attachments=attachments)
-    except (APITimeoutError, APIConnectionError, APIError) as e:  # NFR-06: LLM 장애는 사용자에게 알린다
-        log.warning("LLM 호출 실패: %s", e)
-        raise HTTPException(502, "LLM 서버 응답이 없습니다. 잠시 후 다시 시도해 주세요.") from e
-    except (OSError, sqlite3.Error) as e:
-        raise HTTPException(503, "첨부 파일 정보를 읽을 수 없습니다.") from e
+    return session, agent, attachments
+
+
+def chat_response(turn) -> ChatResponse:
     return ChatResponse(
         session_id=turn.session_id,
         run_id=turn.run_id,
@@ -180,6 +174,94 @@ async def post_message(
         ) if turn.denial else None,
         sources=[SourceOut(**s.__dict__) for s in turn.sources],
     )
+
+
+LLM_DOWN = "LLM 서버 응답이 없습니다. 잠시 후 다시 시도해 주세요."
+FILES_DOWN = "첨부 파일 정보를 읽을 수 없습니다."
+
+
+@router.post("/messages", response_model=ChatResponse)
+async def post_message(
+    req: ChatRequest,
+    user: Principal = Depends(current_user),
+    svc: AppServices = Depends(get_services),
+) -> ChatResponse:
+    session, agent, attachments = await _prepare(req, user, svc)
+    try:
+        turn = await send_message(svc, user, session, attachment_context(req.content, attachments), agent,
+                                  attachments=attachments)
+    except (APITimeoutError, APIConnectionError, APIError) as e:  # NFR-06: LLM 장애는 사용자에게 알린다
+        log.warning("LLM 호출 실패: %s", e)
+        raise HTTPException(502, LLM_DOWN) from e
+    except (OSError, sqlite3.Error) as e:
+        raise HTTPException(503, FILES_DOWN) from e
+    return chat_response(turn)
+
+
+# 화면이 연결을 끊어도 답은 끝까지 만들어 대화에 저장한다 (그사이 작업이 사라지지 않게 참조를 잡아 둔다)
+_RUNNING: set[asyncio.Task] = set()
+KEEPALIVE_SECONDS = 15.0  # LLM 이 오래 생각하는 동안 프록시가 연결을 끊지 않게 보내는 빈 줄 간격
+
+
+def _sse(event: dict) -> str:
+    return "data: " + json.dumps(event, ensure_ascii=False) + "\n\n"
+
+
+@router.post("/messages/stream")
+async def stream_message(
+    req: ChatRequest,
+    user: Principal = Depends(current_user),
+    svc: AppServices = Depends(get_services),
+) -> StreamingResponse:
+    """POST /messages 와 같은 일을 하면서 진행 단계를 SSE(text/event-stream)로 보낸다.
+
+    data 한 줄마다 JSON 하나:
+      {"type": "start", "session_id"}                       맨 처음 (새 대화면 여기서 세션 id 를 안다)
+      {"type": "step", "id", "kind", "label", "status", "detail"}   단계 변화 (harness/progress.py)
+      {"type": "result", ...ChatResponse}                   마지막. POST /messages 응답과 같은 모양
+      {"type": "error", "status", "message"}                실패 (502 LLM 장애, 503 첨부, 500 그 밖)
+    세션·에이전트·첨부 검사는 POST /messages 와 같고, 실패하면 스트림을 열기 전에 HTTP 오류로 돌려준다.
+    """
+    session, agent, attachments = await _prepare(req, user, svc)
+    queue: asyncio.Queue[dict | None] = asyncio.Queue()
+
+    async def on_event(event: dict) -> None:
+        queue.put_nowait(event)
+
+    async def work() -> None:
+        try:
+            turn = await send_message(svc, user, session, attachment_context(req.content, attachments), agent,
+                                      attachments=attachments, on_event=on_event)
+            queue.put_nowait({"type": "result", **chat_response(turn).model_dump(mode="json")})
+        except (APITimeoutError, APIConnectionError, APIError) as e:
+            log.warning("LLM 호출 실패: %s", e)
+            queue.put_nowait({"type": "error", "status": 502, "message": LLM_DOWN})
+        except (OSError, sqlite3.Error):
+            queue.put_nowait({"type": "error", "status": 503, "message": FILES_DOWN})
+        except Exception:
+            log.exception("스트리밍 답변 실패")
+            queue.put_nowait({"type": "error", "status": 500, "message": "답을 만드는 중 오류가 발생했습니다."})
+        finally:
+            queue.put_nowait(None)
+
+    task = asyncio.create_task(work())
+    _RUNNING.add(task)
+    task.add_done_callback(_RUNNING.discard)
+
+    async def events():
+        yield _sse({"type": "start", "session_id": session.session_id})
+        while True:
+            try:
+                event = await asyncio.wait_for(queue.get(), KEEPALIVE_SECONDS)
+            except TimeoutError:
+                yield ": keepalive\n\n"
+                continue
+            if event is None:
+                return
+            yield _sse(event)
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @router.get("/sessions/{session_id}/messages", response_model=list[MessageOut])

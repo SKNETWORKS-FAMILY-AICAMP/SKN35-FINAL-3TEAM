@@ -33,6 +33,7 @@ from contracts.permission import (
     ToolCall,
 )
 from harness.denial import DoneTool, template_reply
+from harness.progress import APPROVAL, DONE, OnEvent, Progress, tool_kind
 from harness.answer_check import WRITE_EFFECTS, check_answer, drop_sentences_with, log_blocked
 from harness.grounding import LookupRule, RequireSearch
 from harness.review_grounding import LOOKUP_TOOL, SUBMISSION_TOOL, ReviewLookupGuard
@@ -80,6 +81,7 @@ class AgentRunner:
         regulation_mode: bool = False,
         regulation_min_score: float = MIN_SCORE,
         mail_recipients=None,
+        on_event: OnEvent | None = None,
     ) -> None:
         self.llm = llm
         self.tools = tools
@@ -104,8 +106,32 @@ class AgentRunner:
         # 메일 받는 사람 목록 (services/mail_recipients.py). async (principal) -> [{"user_id","name","email"}]
         # 플래너의 메일 보내기 단계가 받는 사람을 이 목록에서만 고른다. None 이면 그 단계를 건너뛴다
         self.mail_recipients = mail_recipients
+        # 진행 이벤트 (harness/progress.py). 없으면 아무것도 보내지 않는다 — 기존 동작 그대로
+        self.progress = Progress(on_event)
 
     async def run(
+        self,
+        user_input: str,
+        principal: Principal,
+        session_id: str,
+        history: list[Message] | None = None,
+        *,
+        agent_id: str | None = None,
+        run_id: str | None = None,
+        attachments: list[dict] | None = None,
+        attachment_role: str = "",
+    ) -> RunResult:
+        try:
+            result = await self._run(user_input, principal, session_id, history, agent_id=agent_id, run_id=run_id,
+                                     attachments=attachments, attachment_role=attachment_role)
+        except Exception:
+            await self.progress.step("done", "done", DONE, "error")
+            raise
+        status = {"completed": "done", "denied": "denied"}.get(result.stop_reason, "error")
+        await self.progress.step("done", "done", DONE, status)
+        return result
+
+    async def _run(
         self,
         user_input: str,
         principal: Principal,
@@ -606,15 +632,26 @@ class AgentRunner:
 
         result = await self.checker.check(call)
         spec = tool.spec
+        # 진행 이벤트에는 툴의 화면 이름만 싣는다 (인자 원문은 싣지 않는다)
+        step_id, kind = f"tool:{call.call_id}", tool_kind(spec)
+        await self.progress.step(step_id, kind, spec.label, "running")
 
         approval: ApprovalOutcome | None = None
         if result.decision is Decision.ASK:
+            approval_id = f"approval:{call.call_id}"
+            await self.progress.step(approval_id, "approval", APPROVAL, "waiting", spec.label)
             approval = await self.approver.request_approval(call, result)
             allowed = approval == "approved"
+            await self.progress.step(approval_id, "approval", APPROVAL, "done" if allowed else "denied",
+                                     {"approved": "승인됨", "rejected": "반려됨", "timeout": "시간 초과"}.get(approval))
+            if allowed:  # 승인 뒤 실제 실행으로 돌아간다
+                await self.progress.step(step_id, kind, spec.label, "running")
         else:
             allowed = result.decision is Decision.ALLOW
 
         if not allowed:
+            await self.progress.step(step_id, kind, spec.label, "denied",
+                                     "권한 정책으로 막힘" if result.decision is Decision.DENY else "실행하지 않음")
             await self.audit.log(AuditRecord(call, result, approval=approval, executed=False))
             hook = getattr(tool, "on_not_approved", None)
             if approval is not None and hook is not None:  # 승인 카드에서 반려·시간 초과 (예: 고객 안내 반려 기록)
@@ -647,6 +684,7 @@ class AgentRunner:
             content = f"error: tool '{call.tool_name}' raised {type(e).__name__}: {e}"
 
         await self.audit.log(AuditRecord(call, result, approval=approval, executed=True, tool_ok=ok))
+        await self.progress.step(step_id, kind, spec.label, "done" if ok else "error", None if ok else "실행 실패")
         return _Outcome(tool_msg(content or "(empty result)"), ok=ok, label=spec.label)
 
 
@@ -667,6 +705,7 @@ def create_harness(
     regulation_mode: bool = False,
     regulation_min_score: float = MIN_SCORE,
     mail_recipients=None,
+    on_event: OnEvent | None = None,
 ) -> AgentRunner:
     return AgentRunner(
         llm=llm, tools=tools, checker=checker,
@@ -674,7 +713,7 @@ def create_harness(
         tool_timeout=tool_timeout, require_search=require_search, require_review_lookup=require_review_lookup,
         lookup_rules=lookup_rules, check_answers=check_answers, planner=planner,
         regulation_mode=regulation_mode, regulation_min_score=regulation_min_score,
-        mail_recipients=mail_recipients,
+        mail_recipients=mail_recipients, on_event=on_event,
     )
 
 
