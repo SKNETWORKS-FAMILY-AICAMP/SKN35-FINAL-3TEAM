@@ -197,7 +197,7 @@ async def test_api_session_mode(env, tmp_path, monkeypatch):
     from permission import create_checker
     from permission.approval import FutureApprovalHandler
     from permission.audit import JsonlAuditLogger
-    from routers import activity_logs, page_permissions
+    from routers import activity_logs, page_permissions, workflows
     from services.container import AppServices
     from tests.fakes import ScriptedLLM
     from tools.registry import SimpleToolRegistry
@@ -205,6 +205,7 @@ async def test_api_session_mode(env, tmp_path, monkeypatch):
     auth = env["auth"]
     monkeypatch.setattr(page_permissions, "session_scope", auth._sessions)
     monkeypatch.setattr(activity_logs, "session_scope", auth._sessions)
+    monkeypatch.setattr(workflows, "session_scope", auth._sessions)
     kim = await env["add_user"]("kim", grade=3)
     svc = AppServices(llm=ScriptedLLM([]), tools=SimpleToolRegistry([]), checker=create_checker(rules=[], default=Decision.DENY),
                       approvals=FutureApprovalHandler(5), audit=JsonlAuditLogger(tmp_path / "a.jsonl"),
@@ -237,12 +238,46 @@ async def test_api_session_mode(env, tmp_path, monkeypatch):
         assert (await client.patch(member_path, json=changes)).status_code == 403
         assert (await client.get("/api/admin/departments")).status_code == 403
         member_cookie = client.cookies.get(auth.cookie_name)
+        workflows_path = "/api/workflows"
+        if not await env["conn"].scalar(text("SELECT to_regclass('private_workflow') IS NOT NULL")):
+            from runpy import run_path
+            from alembic.migration import MigrationContext
+            from alembic.operations import Operations
+
+            migration = run_path(str(ROOT / "alembic/versions/0019_private_workflows.py"))
+
+            def upgrade_workflows(connection):
+                with Operations.context(MigrationContext.configure(connection)):
+                    migration["upgrade"]()
+
+            await env["conn"].run_sync(upgrade_workflows)
+        graph = {
+            "nodes": [
+                {"id": "1", "position": {"x": 28, "y": 120}, "data": {"kind": "start", "name": "시작", "variable": "input"}},
+                {"id": "2", "position": {"x": 100, "y": 180}, "data": {"kind": "agent", "name": "요약", "systemPrompt": "요약하세요."}},
+            ],
+            "edges": [{"source": "1", "target": "2", "sourceHandle": "out", "targetHandle": "in"}],
+        }
+        saved_workflow = await client.post(workflows_path, json={"name": " 개인 초안 ", "graph": graph})
+        assert saved_workflow.status_code == 201, saved_workflow.text
+        saved_graph = saved_workflow.json()["graph"]
+        workflow_path = f"{workflows_path}/{saved_workflow.json()['id']}"
+        assert [item["name"] for item in (await client.get(workflows_path)).json()] == ["개인 초안"]
+        assert (await client.get(workflow_path)).json()["graph"] == saved_graph
+        updated_workflow = await client.put(workflow_path, json={"name": "수정 초안", "graph": graph, "version": 1})
+        assert updated_workflow.status_code == 200 and updated_workflow.json()["version"] == 2
+        assert (await client.put(workflow_path, json={"name": "오래된 편집", "graph": graph, "version": 1})).status_code == 409
+        invalid = {**graph, "edges": [{"source": "1", "target": "5", "sourceHandle": "out", "targetHandle": "in"}]}
+        assert (await client.post(workflows_path, json={"name": "끊긴 연결", "graph": invalid})).status_code == 422
         override_path = f"{member_path}/permissions"
         assert (await client.get(override_path)).status_code == 403
         assert (await client.put(f"{override_path}/shares.received", json={"mode": "allow"})).status_code == 403
 
         admin = await env["add_user"]("admin", roles=("admin",))
         assert (await client.post("/api/auth/login", json={"login_id": admin, "password": PASSWORD})).status_code == 200
+        assert (await client.get(workflows_path)).json() == []
+        assert (await client.get(workflow_path)).status_code == 404
+        assert (await client.put(workflow_path, json={"name": "다른 사람의 초안", "graph": graph, "version": 2})).status_code == 404
         members = await client.get("/api/admin/members")
         assert members.status_code == 200
         by_id = {member["user_id"]: member for member in members.json()}

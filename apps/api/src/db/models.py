@@ -84,6 +84,18 @@ class LoginSession(Base):
 
 # ── 에이전트 ────────────────────────────────────────────
 
+class PrivateWorkflow(Base):
+    __tablename__ = "private_workflow"
+    __table_args__ = (Index("idx_private_workflow_owner_updated", "owner_user_id", "updated_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    owner_user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    graph: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
+    updated_at: Mapped[datetime] = _now()
+
+
 class AgentTemplate(Base):
     __tablename__ = "agent_template"
     id: Mapped[int] = _id()
