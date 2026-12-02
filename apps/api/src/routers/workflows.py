@@ -16,6 +16,11 @@ from routers.deps import current_user
 router = APIRouter(prefix="/api/workflows", tags=["workflows"])
 NodeId = Annotated[str, StringConstraints(pattern=r"^[1-9][0-9]{0,8}$")]
 Text = Annotated[str, StringConstraints(max_length=4000)]
+BRANCH_OUTPUTS = {
+    "condition": {"true", "false"},
+    "router": {"case_1", "case_2", "default"},
+    "human_approval": {"approved", "rejected"},
+}
 
 
 class NodePosition(BaseModel):
@@ -24,12 +29,19 @@ class NodePosition(BaseModel):
 
 
 class NodeData(BaseModel):
-    kind: Literal["start", "end", "llm", "agent", "tool"]
+    kind: Literal["start", "end", "llm", "agent", "tool", "condition", "router", "human_approval", "rag_search"]
     name: str = Field(max_length=100)
     variable: str | None = Field(default=None, max_length=100)
     systemPrompt: Text | None = None
     prompt: Text | None = None
     toolName: str | None = Field(default=None, max_length=200)
+    expression: Text | None = None
+    operator: Literal["==", "!=", "contains", "not_contains", ">", "<", ">=", "<="] | None = None
+    compareValue: Text | None = None
+    query: Text | None = None
+    case1: str | None = Field(default=None, max_length=200)
+    case2: str | None = Field(default=None, max_length=200)
+    approvalMessage: Text | None = None
 
     @model_validator(mode="after")
     def tool_has_reference(self):
@@ -47,7 +59,7 @@ class WorkflowNode(BaseModel):
 class WorkflowEdge(BaseModel):
     source: NodeId
     target: NodeId
-    sourceHandle: Literal["out", "resource"]
+    sourceHandle: Literal["out", "resource", "true", "false", "case_1", "case_2", "default", "approved", "rejected"]
     targetHandle: Literal["in", "model", "tool"]
 
 
@@ -62,6 +74,7 @@ class WorkflowGraph(BaseModel):
             raise ValueError("요소 식별자가 중복됩니다.")
         links = set()
         models = set()
+        branch_links = set()
         outgoing: dict[str, list[str]] = {node_id: [] for node_id in kinds}
         incoming = dict.fromkeys(kinds, 0)
         for edge in self.edges:
@@ -72,7 +85,13 @@ class WorkflowGraph(BaseModel):
             if link in links:
                 raise ValueError("같은 연결이 중복됩니다.")
             links.add(link)
-            if edge.sourceHandle == "out" and edge.targetHandle == "in" and kinds[src] != "end" and kinds[dst] != "start":
+            outputs = BRANCH_OUTPUTS.get(kinds[src], {"out"} if kinds[src] != "end" else set())
+            if edge.sourceHandle in outputs and edge.targetHandle == "in" and kinds[dst] != "start":
+                if kinds[src] in BRANCH_OUTPUTS:
+                    port = (src, edge.sourceHandle)
+                    if port in branch_links:
+                        raise ValueError("분기 출력마다 한 경로만 연결할 수 있습니다.")
+                    branch_links.add(port)
                 outgoing[src].append(dst)
                 incoming[dst] += 1
             elif (edge.sourceHandle == "resource" and kinds[dst] == "agent"

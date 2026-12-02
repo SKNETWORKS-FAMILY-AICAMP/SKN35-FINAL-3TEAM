@@ -994,7 +994,7 @@ code, pre, .tool code, .catalog-tool code { font-family: Consolas, "D2Coding", u
 .workflow-palette, .workflow-inspector { display: grid; align-content: start; gap: 10px; padding: 14px; min-width: 0; }
 .workflow-palette h2, .workflow-inspector h2 { font-size: .92rem; }
 .workflow-palette label, .workflow-inspector label { display: grid; min-width: 0; gap: 4px; color: var(--muted); font-size: .82rem; }
-.workflow-palette select, .workflow-inspector input, .workflow-inspector textarea {
+.workflow-palette select, .workflow-inspector input, .workflow-inspector select, .workflow-inspector textarea {
   width: 100%; min-width: 0; padding: 7px 8px; border: 1px solid var(--line-strong); border-radius: 7px;
   background: var(--surface); color: var(--text); font: inherit;
 }
@@ -1015,6 +1015,9 @@ code, pre, .tool code, .catalog-tool code { font-family: Consolas, "D2Coding", u
 .workflow-node small { display: flex; align-items: center; gap: 5px; color: var(--muted); }
 .workflow-node strong { overflow-wrap: anywhere; font-size: .86rem; }
 .workflow-node-ports { display: flex; justify-content: space-around; color: var(--muted); font-size: .70rem; }
+.workflow-branch-ports { display: grid; gap: 4px; color: var(--muted); font-size: .74rem; }
+.workflow-branch-ports > div { position: relative; text-align: end; padding-inline-end: 6px; }
+.workflow-branch-ports .react-flow__handle-right { right: -12px; }
 .workflow-node .react-flow__handle { width: 11px; height: 11px; border: 2px solid var(--surface); }
 .workflow-node .workflow-resource-handle { background: var(--surface); border-color: var(--accent-ink); }
 .workflow-resources { display: grid; gap: 4px; margin: 0; font-size: .80rem; }

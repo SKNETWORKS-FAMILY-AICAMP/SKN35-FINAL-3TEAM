@@ -1,14 +1,18 @@
 import React, { useCallback, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { addEdge, applyEdgeChanges, applyNodeChanges, Background, Controls, Handle, Position, ReactFlow, ReactFlowProvider, useReactFlow } from '@xyflow/react';
-import { Bot, Braces, Flag, Play, Plus, Trash2, Wrench } from 'lucide-react';
+import { Bot, Braces, Flag, GitBranch, Play, Plus, Search, ShieldCheck, Split, Trash2, Wrench } from 'lucide-react';
 import '@xyflow/react/dist/style.css';
-import { canConnectWorkflow, workflowEdge } from './workflow-graph';
+import { branchOutputs, canConnectWorkflow, workflowEdge } from './workflow-graph';
 
 const kinds = {
   llm: { label: 'LLM', icon: Braces },
   agent: { label: '에이전트', icon: Bot },
   tool: { label: '도구', icon: Wrench },
+  condition: { label: '조건문', icon: GitBranch },
+  router: { label: '라우터', icon: Split },
+  human_approval: { label: '사람 승인', icon: ShieldCheck },
+  rag_search: { label: '사내 문서 검색', icon: Search },
   start: { label: '시작', icon: Play },
   end: { label: '종료', icon: Flag },
 };
@@ -20,11 +24,16 @@ function WorkflowNode({ data, selected }) {
   const { label, icon: Icon } = kinds[kind];
   return <div className={`workflow-node workflow-node-${kind}${selected ? ' selected' : ''}`}>
     {kind !== 'start' && <Handle type="target" id="in" position={Position.Left} aria-label="실행 입력" />}
-    {kind !== 'end' && <Handle type="source" id="out" position={Position.Right} aria-label="실행 출력" />}
+    {kind !== 'end' && !branchOutputs[kind] && <Handle type="source" id="out" position={Position.Right} aria-label="실행 출력" />}
     {(kind === 'llm' || kind === 'tool') && <Handle type="source" id="resource" position={Position.Top}
       className="workflow-resource-handle" aria-label={kind === 'llm' ? '모델 연결' : '도구 연결'} />}
     <small><Icon size={14} aria-hidden="true" />{label}</small>
     <strong>{name || label}</strong>
+    {branchOutputs[kind] && <div className="workflow-branch-ports">
+      {branchOutputs[kind].map(([id, title]) => <div key={id}>
+        <span>{title}</span><Handle type="source" id={id} position={Position.Right} aria-label={title + ' 출력'} />
+      </div>)}
+    </div>}
     {kind === 'agent' && <div className="workflow-node-ports"><span>모델</span><span>도구</span></div>}
     {kind === 'agent' && <>
       <Handle type="target" id="model" position={Position.Bottom} style={{ left: '32%' }}
@@ -126,6 +135,10 @@ function WorkflowCanvas({ graph, setGraph, tools, theme, paletteHost, busy }) {
           </select>
         </label>
         {paletteButton('tool')}
+        {paletteButton('rag_search')}
+        {paletteButton('condition')}
+        {paletteButton('router')}
+        {paletteButton('human_approval')}
         {paletteButton('start')}
         {paletteButton('end')}
       </section>, paletteHost)}
@@ -136,6 +149,7 @@ function WorkflowCanvas({ graph, setGraph, tools, theme, paletteHost, busy }) {
         event.dataTransfer.dropEffect = 'copy';
       }}>
         <ReactFlow nodes={graph.nodes} edges={graph.edges} nodeTypes={nodeTypes}
+          deleteKeyCode={['Backspace', 'Delete']}
           onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onConnect={onConnect}
           isValidConnection={connection => canConnectWorkflow(graph, connection)}
           fitView fitViewOptions={fitOptions} colorMode={theme}>
@@ -163,6 +177,31 @@ function WorkflowCanvas({ graph, setGraph, tools, theme, paletteHost, busy }) {
             <p>도구 · {selectedTool?.display_name ?? selected.data.toolName}</p>
             <p className="muted">{selectedTool?.description}</p>
           </>}
+          {(selected.data.kind === 'condition' || selected.data.kind === 'router') && <label>
+            {selected.data.kind === 'condition' ? '비교할 값 또는 변수' : '분기 기준'}
+            <textarea rows={3} maxLength={4000} value={selected.data.expression ?? ''}
+              onChange={event => edit('expression', event.target.value)} />
+          </label>}
+          {selected.data.kind === 'condition' && <>
+            <label>비교 방식<select value={selected.data.operator ?? '=='} onChange={event => edit('operator', event.target.value)}>
+              {[['==', '같음'], ['!=', '다름'], ['contains', '포함'], ['not_contains', '포함하지 않음'],
+                ['>', '큼'], ['<', '작음'], ['>=', '크거나 같음'], ['<=', '작거나 같음']].map(([value, label]) =>
+                <option key={value} value={value}>{label}</option>)}
+            </select></label>
+            <label>기준값<input maxLength={4000} value={selected.data.compareValue ?? ''}
+              onChange={event => edit('compareValue', event.target.value)} /></label>
+          </>}
+          {selected.data.kind === 'rag_search' && <label>검색 질문
+            <textarea rows={4} maxLength={4000} value={selected.data.query ?? ''} placeholder="{{input}}"
+              onChange={event => edit('query', event.target.value)} />
+          </label>}
+          {selected.data.kind === 'router' && [['case1', '경로 1 값'], ['case2', '경로 2 값']].map(([field, label]) =>
+            <label key={field}>{label}<input maxLength={200} value={selected.data[field] ?? ''}
+              onChange={event => edit(field, event.target.value)} /></label>)}
+          {selected.data.kind === 'human_approval' && <label>승인 요청 메시지
+            <textarea rows={4} maxLength={4000} value={selected.data.approvalMessage ?? ''}
+              onChange={event => edit('approvalMessage', event.target.value)} />
+          </label>}
           {(selected.data.kind === 'start' || selected.data.kind === 'end') && <label>
             {selected.data.kind === 'start' ? '입력 변수' : '반환 변수'}
             <input value={selected.data.variable ?? ''} maxLength={100} onChange={event => edit('variable', event.target.value)} />

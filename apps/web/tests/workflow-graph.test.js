@@ -50,3 +50,15 @@ test('saved graphs restore node configuration and edge type without editor state
   assert.equal(restored.edges[0].className, 'workflow-resource-edge');
   assert.deepEqual(serializeWorkflow(restored), stored);
 });
+
+test('branch ports accept one edge per outcome and reject cycles across branches', () => {
+  const draft = graph();
+  draft.nodes.push({ id: '7', data: { kind: 'condition' } }, { id: '8', data: { kind: 'human_approval' } });
+  assert.equal(canConnectWorkflow(draft, connect('7', '8', 'out')), false);
+  assert.equal(canConnectWorkflow(draft, connect('7', '8', 'true')), true);
+  draft.edges.push(connect('7', '8', 'true'));
+  assert.equal(canConnectWorkflow(draft, connect('7', '2', 'true')), false);
+  assert.equal(canConnectWorkflow(draft, connect('7', '2', 'false')), true);
+  assert.equal(canConnectWorkflow(draft, connect('8', '7', 'approved')), false);
+  assert.equal(canConnectWorkflow(draft, connect('8', '2', 'rejected')), true);
+});
