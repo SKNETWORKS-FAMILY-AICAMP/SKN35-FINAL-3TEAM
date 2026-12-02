@@ -1097,3 +1097,74 @@ code, pre, .tool code, .catalog-tool code { font-family: Consolas, "D2Coding", u
 .flow-toggle:hover { color: var(--accent-ink); }
 .flow-toggle .flow-path { color: var(--text); }
 @media (max-width: 640px) { .flow-wrap { height: 320px; } .flow-legend { display: none; } }
+
+/* 워크플로 실행 패널·노드 실행 상태 (workflow-run.jsx) */
+.workflow-node-id { margin-inline-start: auto; font-variant-numeric: tabular-nums; opacity: .75; }
+.workflow-vars { font-size: .78rem; line-height: 1.5; }
+.workflow-vars code { font-size: .76rem; }
+.react-flow__node.run-running .workflow-node { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+.react-flow__node.run-waiting .workflow-node { border-color: #d99a1e; box-shadow: 0 0 0 3px color-mix(in srgb, #d99a1e 25%, transparent); }
+.react-flow__node.run-done .workflow-node { border-color: #2f9e6b; }
+.react-flow__node.run-denied .workflow-node, .react-flow__node.run-error .workflow-node { border-color: #d64545; }
+.react-flow__node.run-skipped .workflow-node { opacity: .45; }
+.workflow-run { display: grid; gap: 10px; padding: 12px 14px; min-width: 0; }
+.workflow-run-bar { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+.workflow-run-bar label { flex: 1 1 280px; display: grid; gap: 4px; }
+.workflow-run-note { font-size: .80rem; margin: 0; }
+.workflow-trace { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.workflow-trace li { border: 1px solid var(--line-strong); border-radius: 8px; padding: 8px 10px; display: grid; gap: 4px; min-width: 0; }
+.workflow-trace .trace-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.workflow-trace .trace-status, .workflow-trace .trace-branch { font-size: .78rem; color: var(--muted); }
+.workflow-trace li.trace-done { border-color: color-mix(in srgb, #2f9e6b 55%, var(--line-strong)); }
+.workflow-trace li.trace-waiting { border-color: #d99a1e; }
+.workflow-trace li.trace-denied, .workflow-trace li.trace-error { border-color: #d64545; }
+.workflow-trace p { margin: 0; font-size: .82rem; }
+.workflow-trace pre, .workflow-result pre { margin: 4px 0 0; max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .80rem; }
+.workflow-result { border-radius: 8px; padding: 10px 12px; border: 1px solid var(--line-strong); }
+.workflow-result.completed { border-color: #2f9e6b; }
+.workflow-result.denied, .workflow-result.error { border-color: #d64545; }
+.workflow-run .spin { animation: workflow-spin 1s linear infinite; }
+@keyframes workflow-spin { to { transform: rotate(360deg); } }
+
+/* 시작 노드 입력 항목 (편집기 설정 패널) */
+.workflow-inputs { display: grid; gap: 8px; margin: 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
+.workflow-inputs legend { padding: 0 4px; font-size: .82rem; font-weight: 600; }
+.workflow-inputs > .quiet { justify-self: start; }
+.workflow-input-field { display: grid; gap: 6px; padding: 8px; border-radius: 7px; background: color-mix(in srgb, var(--line) 35%, transparent); min-width: 0; }
+.workflow-input-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; align-items: end; min-width: 0; }
+.workflow-input-row:first-child { grid-template-columns: 1fr auto; }
+.workflow-input-field .icon { display: grid; place-items: center; padding: 6px; }
+.workflow-inspector label.checkbox { display: flex; align-items: center; gap: 6px; }
+.workflow-inspector label.checkbox input { width: auto; }
+.workflow-input-field small { font-size: .76rem; overflow-wrap: anywhere; }
+.workflow-input-field small.error { color: var(--danger); }
+.workflow-input-field input[aria-invalid] { border-color: var(--danger); }
+
+/* 실행 패널 입력 항목 */
+.workflow-run-fields { flex: 1 1 100%; display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; }
+.workflow-run-fields label { display: grid; gap: 4px; font-size: .82rem; color: var(--muted); }
+.workflow-run-fields input, .workflow-run-fields select, .workflow-run-fields textarea {
+  width: 100%; min-width: 0; padding: 7px 8px; border: 1px solid var(--line-strong); border-radius: 7px;
+  background: var(--surface); color: var(--text); font: inherit;
+}
+
+/* 게시 상태 · 실패 경로 · 기록 */
+.workflow-publish-state { flex-basis: 100%; font-size: .78rem; }
+.workflow-error-port { color: var(--danger); }
+.react-flow__edge.workflow-error-edge path { stroke: var(--danger); stroke-dasharray: 5 3; }
+.workflow-history { display: grid; gap: 10px; padding: 12px 14px; min-width: 0; }
+.workflow-history-tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--line); }
+.workflow-history-tabs button { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 0;
+  border-bottom: 2px solid transparent; background: transparent; color: var(--muted); font: inherit; cursor: pointer; }
+.workflow-history-tabs button.active { color: var(--text); border-bottom-color: var(--accent, currentColor); font-weight: 600; }
+.workflow-history-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.workflow-history-list > li { border: 1px solid var(--line-strong); border-radius: 8px; min-width: 0; }
+.workflow-history-list > li.open { border-color: var(--text); }
+.workflow-history-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 100%; padding: 8px 10px;
+  border: 0; background: transparent; color: inherit; font: inherit; text-align: start; min-width: 0; }
+button.workflow-history-row { cursor: pointer; }
+.workflow-history-row > .quiet { margin-inline-start: auto; display: inline-flex; align-items: center; gap: 4px; }
+.workflow-history-input { flex: 1 1 160px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workflow-history-detail { display: grid; gap: 8px; padding: 0 10px 10px; min-width: 0; }
+.badge.run-completed { color: var(--ok, #15803d); }
+.badge.run-error, .badge.run-denied { color: var(--danger); }

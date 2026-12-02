@@ -71,7 +71,7 @@ async def _audit_agent(s: AsyncSession, event: str, actor_id: int, agent_id: int
 
 _AGENT_SQL = """
     SELECT a.id, o.login_id AS owner, o.dept_id AS owner_dept, a.name, a.description, a.system_prompt,
-           a.scope, a.status, d.login_id AS disabled_by,
+           a.scope, a.status, d.login_id AS disabled_by, a.workflow_id,
            COALESCE(array_agg(t.tool_name ORDER BY t.tool_name) FILTER (WHERE t.tool_name IS NOT NULL), '{}') AS tools
     FROM agent a
     JOIN users o ON o.id = a.owner_user_id
@@ -86,6 +86,7 @@ def _agent(row: Any) -> Agent:
         agent_id=str(row.id), owner_user_id=row.owner, owner_dept_id=row.owner_dept, name=row.name,
         system_prompt=row.system_prompt, tools=tuple(row.tools or ()), description=row.description or "",
         scope=row.scope, status=row.status, disabled_by=row.disabled_by,
+        workflow_id=str(row.workflow_id) if row.workflow_id else None,
     )
 
 
@@ -94,13 +95,13 @@ class DbAgentStore:
         self._sessions = sessions
 
     async def create(self, owner: Principal, *, name: str, system_prompt: str,
-                     tools: tuple[str, ...] = (), description: str = "") -> Agent:
+                     tools: tuple[str, ...] = (), description: str = "", workflow_id: str | None = None) -> Agent:
         async with self._sessions() as s:
             actor_id = await _user_pk(s, owner.user_id)
             pk = await s.scalar(text("""
-                INSERT INTO agent (owner_user_id, name, description, system_prompt)
-                VALUES (:o, :n, :d, :p) RETURNING id"""),
-                {"o": actor_id, "n": name, "d": description, "p": system_prompt})
+                INSERT INTO agent (owner_user_id, name, description, system_prompt, workflow_id)
+                VALUES (:o, :n, :d, :p, CAST(:w AS uuid)) RETURNING id"""),
+                {"o": actor_id, "n": name, "d": description, "p": system_prompt, "w": workflow_id})
             await self._set_tools(s, pk, tools)
             await _audit_agent(s, "agent_create", actor_id, pk, name, outcome="success")
             await s.commit()

@@ -49,6 +49,7 @@ class Agent:
     scope: Scope = "personal"
     status: Status = "active"
     disabled_by: str | None = None  # 누가 비활성화했는지 (주인이 직접 끈 것만 주인이 다시 켤 수 있다)
+    workflow_id: str | None = None  # 개발자 모드 워크플로로 동작하는 에이전트면 그 워크플로 id (채팅이 워크플로를 실행)
 
 
 # ── 권한 판단 ───────────────────────────────────────────────
@@ -110,7 +111,7 @@ class InMemoryAgentStore:
 
     async def create(
         self, owner: Principal, *, name: str, system_prompt: str,
-        tools: tuple[str, ...] = (), description: str = "",
+        tools: tuple[str, ...] = (), description: str = "", workflow_id: str | None = None,
     ) -> Agent:
         a = Agent(
             agent_id=str(uuid.uuid4()),
@@ -120,6 +121,7 @@ class InMemoryAgentStore:
             system_prompt=system_prompt,
             tools=tools,
             description=description,
+            workflow_id=workflow_id,
         )
         self._agents[a.agent_id] = a
         return a

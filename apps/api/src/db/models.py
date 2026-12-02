@@ -96,6 +96,41 @@ class PrivateWorkflow(Base):
     updated_at: Mapped[datetime] = _now()
 
 
+class PrivateWorkflowRelease(Base):
+    """[0021] 게시한 워크플로 스냅샷. 채팅·일정 실행은 가장 큰 release_no 를 쓴다 (초안 편집은 반영되지 않는다)."""
+    __tablename__ = "private_workflow_release"
+    id: Mapped[int] = _id()
+    workflow_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("private_workflow.id", ondelete="CASCADE"),
+                                                   nullable=False)
+    release_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    graph: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    note: Mapped[str | None] = mapped_column(String(200))
+    published_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    published_at: Mapped[datetime] = _now()
+
+
+class WorkflowRun(Base):
+    """[0021] 워크플로 실행 기록. 실행한 본인만 본다. steps 는 노드별 상태·결과 미리보기."""
+    __tablename__ = "workflow_run"
+    __table_args__ = (Index("idx_workflow_run_list", "workflow_id", "user_id", "started_at"),)
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    workflow_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("private_workflow.id", ondelete="CASCADE"),
+                                                   nullable=False)
+    release_no: Mapped[int | None] = mapped_column(Integer)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    trigger: Mapped[str] = mapped_column(String(20), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    input: Mapped[str | None] = mapped_column(Text)
+    inputs: Mapped[dict | None] = mapped_column(JSONB)
+    output: Mapped[str | None] = mapped_column(Text)
+    detail: Mapped[str | None] = mapped_column(Text)
+    steps: Mapped[list] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    llm_calls: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    started_at: Mapped[datetime] = _now()
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class AgentTemplate(Base):
     __tablename__ = "agent_template"
     id: Mapped[int] = _id()
@@ -127,6 +162,9 @@ class Agent(Base):
     created_at: Mapped[datetime] = _now()
     updated_at: Mapped[datetime] = _now()
     disabled_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))  # [0008]
+    # [0020] 개발자 모드 워크플로로 동작하는 에이전트 (채팅에서 고르면 워크플로를 실행한다)
+    workflow_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True),
+                                                         ForeignKey("private_workflow.id", ondelete="SET NULL"))
 
 
 class AgentTool(Base):

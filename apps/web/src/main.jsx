@@ -776,9 +776,13 @@ function AgentsPage({ user, agents, tools, editingId, setEditingId, refresh, ope
       </div>
       {permissions['agents.share'] && editing.can_request_share && <ShareForm key={editing.agent_id + editing.scope} agent={editing} onRequest={(scope, comment) =>
         run(`/api/agents/${editing.agent_id}/share-requests`, { method: 'POST', body: { scope, comment } }, '공유 요청을 보냈습니다. 바로 위 관리자가 승인하면 공유됩니다.')} />}
-      {!editing.can_edit && <p className="notice lock"><Lock size={15} />{lockReason(editing, user)}</p>}
-      <AgentEditor key={editing.agent_id + JSON.stringify(editing)} draft={editing} tools={tools} onSave={save}
-        submitLabel="변경사항 저장" disabled={!editing.can_edit || !permissions['agents.edit']} busy={saving} />
+      {editing.workflow_id
+        ? <p className="notice"><Workflow size={15} />개발자 모드 워크플로로 동작하는 에이전트입니다. 실행 순서·프롬프트는 개발자 모드에서 고친 뒤 게시하면 다음 대화부터 반영됩니다.</p>
+        : <>
+          {!editing.can_edit && <p className="notice lock"><Lock size={15} />{lockReason(editing, user)}</p>}
+          <AgentEditor key={editing.agent_id + JSON.stringify(editing)} draft={editing} tools={tools} onSave={save}
+            submitLabel="변경사항 저장" disabled={!editing.can_edit || !permissions['agents.edit']} busy={saving} />
+        </>}
     </>}
   </>;
 }
@@ -1166,7 +1170,8 @@ function App({ session, theme, setTheme }) {
         </div>}
         {notice && <p role="status" className={'notice ' + notice.tone}>{notice.text}</p>}
         {page === 'admin-home' && <AdminHome />}
-        {developerMode && <WorkflowWorkspace key={user} draft={workflow} setDraft={setWorkflow} request={requestWorkflows}
+        {developerMode && <WorkflowWorkspace key={user} user={user} agents={agents} refreshAgents={refreshAgents} openChat={openChat}
+          canPublish={!!permissions?.['create.save'] && !!permissions?.chat} draft={workflow} setDraft={setWorkflow} request={requestWorkflows}
           tools={tools} theme={theme} paletteHost={workflowPaletteHost}
           editing={editingWorkflow} setEditing={setWorkflowEditorOpen} />}
         {page === 'admin-logs' && <ActivityLogs key={user} request={loadActivity} loadMembers={adminMembers} loadDepartments={loadDepartments} />}
