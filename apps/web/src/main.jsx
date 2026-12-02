@@ -33,7 +33,7 @@ import AgentFlow, { summarize as summarizeFlow } from './agent-flow';
 // AUTH_MODE=session 이면 로그인 쿠키로 누구인지 정하고, 서버는 X-User-Id 를 무시한다.
 
 class ApiError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
+  constructor(status, message, data = null) { super(message); this.status = status; this.data = data; }
 }
 
 async function api(user, path, { method = 'GET', body, signal } = {}) {
@@ -52,8 +52,9 @@ async function api(user, path, { method = 'GET', body, signal } = {}) {
   if (res.status === 401) dispatchEvent(new Event('auth-expired'));  // 로그인 모드: 로그인 화면으로
   if (!res.ok) {
     const detail = data?.detail;
-    const text = typeof detail === 'string' ? detail : Array.isArray(detail) ? detail.map(d => d.msg).join(', ') : res.statusText;
-    throw new ApiError(res.status, text);
+    const text = typeof detail === 'string' ? detail : Array.isArray(detail) ? detail.map(d => d.msg).join(', ')
+      : detail?.message ?? res.statusText;
+    throw new ApiError(res.status, text, data);
   }
   return data;
 }
@@ -323,6 +324,41 @@ function AgentEditor({ draft, tools, onSave, submitLabel, disabled = false, busy
   </form>;
 }
 
+// ── 역할 지시 검토 표시 (가드레일 HITL) ──────────────────────
+// 서버 규칙이 역할 지시에서 검토가 필요한 문장을 찾으면 표시만 한다. 막지 않고 사람이 보고 정한다.
+// 주의(빨강): 저장·공유할 때 사유가 필요하다. 확인(노랑): 그대로 저장되고 공유 승인자에게 같이 보인다.
+const REVIEW_LEVEL = { caution: '주의', check: '확인' };
+
+// 409 응답에 검토 결과가 있으면 돌려준다 (사유 없이 '주의' 문장을 저장하려 할 때)
+const reviewOf = error => (error?.status === 409 && error.data?.detail?.review) || null;
+
+function PromptReview({ review, title = '역할 지시 검토' }) {
+  if (!review || review.level === 'ok' || !review.flags?.length) return null;
+  return <div className={'prompt-review ' + review.level} role="status">
+    <strong><CircleAlert size={15} /> {title} · {REVIEW_LEVEL[review.level]}</strong>
+    <ul>{review.flags.map((flag, index) => <li key={index} className={flag.level}>
+      <Badge tone={flag.level === 'caution' ? 'off' : 'wait'}>{REVIEW_LEVEL[flag.level]}</Badge>
+      <q>{flag.sentence}</q>
+      <small>{flag.reasons.join(' · ')}</small>
+    </li>)}</ul>
+  </div>;
+}
+
+// 저장하려는데 '주의' 표시가 있을 때: 고치거나, 사유를 적고 이대로 저장한다
+function ReviewGate({ pending, onEdit, onConfirm, busy }) {
+  const [reason, setReason] = useState('');
+  if (!pending) return null;
+  return <div className="panel review-gate">
+    <PromptReview review={pending.review} title="저장 전에 확인해 주세요" />
+    <p className="muted">규칙이 표시한 문장입니다. 업무상 필요한 문장이면 사유를 적고 이대로 저장할 수 있습니다. 결정은 기록에 남습니다.</p>
+    <label>이대로 저장하는 사유<input maxLength={500} value={reason} onChange={event => setReason(event.target.value)} placeholder="예: 조회 전용이라 승인 단계가 없음을 안내하는 문장" /></label>
+    <div className="actions">
+      <button type="button" className="quiet" onClick={onEdit}><Pencil size={15} />고치기</button>
+      <button type="button" className="primary" disabled={!reason.trim() || busy} onClick={() => onConfirm(reason.trim())}><Check size={16} />이대로 저장</button>
+    </div>
+  </div>;
+}
+
 // ── 작업 채팅 ───────────────────────────────────────────────
 
 // 툴 실행 내역을 사람이 읽는 한 줄로. 모르는 툴은 결과 앞부분만 보여 준다.
@@ -412,7 +448,11 @@ function ApprovalCards({ user, approvals, onAnswered }) {
   }
   return approvals.map(item => <div key={item.call_id} className="panel approval">
     <div><strong><ShieldCheck size={16} /> 승인이 필요합니다 · {item.display_name}</strong>
-      <p className="muted">{item.reason}</p><code>{JSON.stringify(item.arguments)}</code></div>
+      {/* 가드레일 경고(⚠로 시작하는 줄)는 따로 띄워 노랑으로 강조한다 */}
+      {String(item.reason || '').split('\n').filter(Boolean).map((line, i) => line.startsWith('⚠')
+        ? <p key={i} className="approval-warn" role="alert">{line}</p>
+        : <p key={i} className="muted">{line}</p>)}
+      <code>{JSON.stringify(item.arguments)}</code></div>
     <div className="actions">
       <button className="quiet" disabled={busy === item.call_id} onClick={() => answer(item.call_id, false)}><X size={16} />거절</button>
       <button className="primary" disabled={busy === item.call_id} onClick={() => answer(item.call_id, true)}><Check size={16} />승인</button>
@@ -658,6 +698,7 @@ function CreatePage({ user, tools, draft, setDraft, onCreated, notify, permissio
   const [saving, setSaving] = useState(false);
   const [info, setInfo] = useState('');
   const [missing, setMissing] = useState([]);
+  const [pendingReview, setPendingReview] = useState(null);  // 가드레일 HITL: 사유를 기다리는 저장
 
   async function makeDraft(event) {
     event.preventDefault();
@@ -682,10 +723,12 @@ function CreatePage({ user, tools, draft, setDraft, onCreated, notify, permissio
     setSaving(true);
     try {
       const agent = await api(user, '/api/agents', { method: 'POST', body: value });
-      setDraft(null); setBrief(''); setInfo(''); setMissing([]);
+      setDraft(null); setBrief(''); setInfo(''); setMissing([]); setPendingReview(null);
       onCreated(agent);
     } catch (error) {
-      notify(error.message);
+      const review = reviewOf(error);
+      if (review) setPendingReview({ value, review });  // 막지 않고 사람에게 되묻는다
+      else notify(error.message);
     } finally {
       setSaving(false);
     }
@@ -706,7 +749,9 @@ function CreatePage({ user, tools, draft, setDraft, onCreated, notify, permissio
       <p className="muted">이 일은 에이전트가 할 수 없다고 안내합니다. 필요하면 관리자에게 도구 등록을 요청하세요.</p>
     </div>}
     {draft && permissions['create.save'] && <><h2>에이전트 설정</h2><p className="muted">저장하면 개인용으로 만들어집니다. 부서·전사 공유는 저장 후 상사 승인을 받아야 합니다.</p>
-      <AgentEditor key={draft.version} draft={draft.value} suggested={draft.suggested || []} tools={tools} onSave={save} submitLabel="에이전트 저장" busy={saving} /></>}
+      <AgentEditor key={draft.version} draft={draft.value} suggested={draft.suggested || []} tools={tools} onSave={save} submitLabel="에이전트 저장" busy={saving} />
+      <ReviewGate key={pendingReview ? JSON.stringify(pendingReview.review) : 'none'} pending={pendingReview} busy={saving}
+        onEdit={() => setPendingReview(null)} onConfirm={reason => save({ ...pendingReview.value, review_reason: reason })} /></>}
   </>;
 }
 
@@ -720,7 +765,9 @@ function ShareForm({ agent, onRequest }) {
       {agent.scope === 'personal' && <option value="dept">부서 공유</option>}
       <option value="company">전사 공유</option>
     </select>
-    <input value={comment} maxLength={1000} onChange={event => setComment(event.target.value)} placeholder="요청 사유 (선택)" />
+    <input value={comment} maxLength={1000} onChange={event => setComment(event.target.value)}
+      required={agent.prompt_review?.level === 'caution'}
+      placeholder={agent.prompt_review?.level === 'caution' ? '요청 사유 (필수 · 역할 지시에 검토 표시가 있음)' : '요청 사유 (선택)'} />
     <button className="quiet"><Share2 size={16} />공유 요청</button>
   </form>;
 }
@@ -729,6 +776,7 @@ function AgentsPage({ user, agents, tools, editingId, setEditingId, refresh, ope
   const [query, setQuery] = useState('');
   const [mineOnly, setMineOnly] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [pendingReview, setPendingReview] = useState(null);  // 가드레일 HITL: 사유를 기다리는 저장
   const filtered = agents
     .filter(agent => !mineOnly || agent.owner_user_id === user)
     .filter(({ name, description }) => (name + ' ' + description).toLowerCase().includes(query.trim().toLowerCase()));
@@ -746,8 +794,18 @@ function AgentsPage({ user, agents, tools, editingId, setEditingId, refresh, ope
 
   async function save(value) {
     setSaving(true);
-    await run('/api/agents/' + editing.agent_id, { method: 'PATCH', body: value }, '변경사항을 저장했습니다. 변경된 설정은 새 대화에서 테스트해 주세요');
-    setSaving(false);
+    try {
+      await api(user, '/api/agents/' + editing.agent_id, { method: 'PATCH', body: value });
+      setPendingReview(null);
+      notify('변경사항을 저장했습니다. 변경된 설정은 새 대화에서 테스트해 주세요', 'ok');
+      await refresh();
+    } catch (error) {
+      const review = reviewOf(error);
+      if (review) setPendingReview({ value, review });  // 막지 않고 사람에게 되묻는다
+      else { notify(error.message); await refresh(); }
+    } finally {
+      setSaving(false);
+    }
   }
 
   return <>
@@ -780,8 +838,11 @@ function AgentsPage({ user, agents, tools, editingId, setEditingId, refresh, ope
         ? <p className="notice"><Workflow size={15} />개발자 모드 워크플로로 동작하는 에이전트입니다. 실행 순서·프롬프트는 개발자 모드에서 고친 뒤 게시하면 다음 대화부터 반영됩니다.</p>
         : <>
           {!editing.can_edit && <p className="notice lock"><Lock size={15} />{lockReason(editing, user)}</p>}
+          {!pendingReview && <PromptReview review={editing.prompt_review} />}
           <AgentEditor key={editing.agent_id + JSON.stringify(editing)} draft={editing} tools={tools} onSave={save}
             submitLabel="변경사항 저장" disabled={!editing.can_edit || !permissions['agents.edit']} busy={saving} />
+          <ReviewGate key={pendingReview ? JSON.stringify(pendingReview.review) : 'none'} pending={pendingReview} busy={saving}
+            onEdit={() => setPendingReview(null)} onConfirm={reason => save({ ...pendingReview.value, review_reason: reason })} />
         </>}
     </>}
   </>;
@@ -882,6 +943,7 @@ function SharesPage({ user, notify, refreshAgents, permissions, surface = 'share
       <strong>{item.agent_name}</strong> <Badge tone={item.status === 'approved' ? 'ok' : item.status === 'rejected' ? 'off' : 'wait'}>{SCOPE[item.requested_scope]} · {REQUEST_STATUS[item.status]}</Badge>
       <p className="muted">요청 {item.requester_id} → 승인자 {item.approver_id}{item.decided_by ? ` · 처리 ${item.decided_by}` : ''}{item.decision_comment ? ` · "${item.decision_comment}"` : ''}</p>
       {item.comment && <p>{item.comment}</p>}
+      <PromptReview review={item.prompt_review} title="공유할 에이전트의 역할 지시 검토" />
       {received && item.can_decide && (canApprove || canReject) && <div className="request-actions">
         <input aria-label="처리 의견" placeholder="의견 (선택)" value={comments[item.request_id] ?? ''} onChange={event => setComments(previous => ({ ...previous, [item.request_id]: event.target.value }))} />
         {canReject && <button className="quiet" onClick={() => decide(item.request_id, false)}><X size={16} />반려</button>}

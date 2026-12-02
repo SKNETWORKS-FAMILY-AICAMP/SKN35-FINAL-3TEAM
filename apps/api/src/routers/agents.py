@@ -15,6 +15,8 @@ from openai import APIConnectionError, APIError, APITimeoutError
 from pydantic import BaseModel, Field
 
 from contracts.permission import Principal
+from guardrail import review_log
+from guardrail.agent_prompt import review_prompt
 from routers.deps import current_user, get_services
 from routers.page_permissions import can_access, load_rules, require_features
 from services import agents as rules
@@ -47,6 +49,8 @@ class AgentIn(BaseModel):
     description: str = Field(default="", max_length=1000)
     system_prompt: str = Field(min_length=1, max_length=4000)
     tools: list[str] = Field(default_factory=list, max_length=MAX_TOOLS)
+    # 역할 지시에 '주의' 표시가 있어도 이대로 저장하는 사유 (가드레일 HITL). 없으면 표시된 문장과 함께 409
+    review_reason: str | None = Field(default=None, max_length=500)
 
 
 class AgentPatch(BaseModel):
@@ -56,6 +60,11 @@ class AgentPatch(BaseModel):
     description: str | None = Field(default=None, max_length=1000)
     system_prompt: str | None = Field(default=None, min_length=1, max_length=4000)
     tools: list[str] | None = Field(default=None, max_length=MAX_TOOLS)
+    review_reason: str | None = Field(default=None, max_length=500)
+
+
+class PromptReviewIn(BaseModel):
+    system_prompt: str = Field(min_length=1, max_length=4000)
 
 
 class AgentOut(BaseModel):
@@ -76,6 +85,8 @@ class AgentOut(BaseModel):
     can_unshare: bool
     pending_share_scope: str | None = None  # 승인 대기 중인 공유 요청이 있으면 그 범위
     workflow_id: str | None = None  # 개발자 모드 워크플로로 동작하는 에이전트
+    # 역할 지시 검토 결과 (가드레일 HITL): {"level": ok|check|caution, "flags": [{sentence, level, reasons}]}
+    prompt_review: dict = Field(default_factory=lambda: {"level": "ok", "flags": []})
 
 
 async def edit_lock(a: Agent, svc: AppServices) -> str | None:
@@ -102,7 +113,23 @@ async def to_out(a: Agent, p: Principal, svc: AppServices) -> AgentOut:
         can_unshare=a.scope != "personal" and rules.can_unshare(p, a),
         pending_share_scope=pending.requested_scope if pending else None,
         workflow_id=a.workflow_id,
+        prompt_review=review_prompt(a.system_prompt).as_dict(),
     )
+
+
+async def review_before_save(system_prompt: str, reason: str | None, user: Principal,
+                             agent_id: str | None = None) -> None:
+    """가드레일 HITL. 규칙이 역할 지시에 '주의' 표시를 하면 사유를 받기 전에는 저장하지 않는다.
+    사유가 있으면 저장을 허락하고 결정을 기록한다. '확인' 표시는 저장은 그대로, 기록만 남긴다."""
+    review = review_prompt(system_prompt).as_dict()
+    reason = (reason or "").strip()
+    if review["level"] == "caution" and not reason:
+        raise HTTPException(409, {
+            "message": "역할 지시에 검토가 필요한 문장이 있습니다. 고치거나, 이대로 저장하려면 사유를 적어 주세요.",
+            "review": review,
+        })
+    if review["level"] != "ok":
+        await review_log.record("prompt_saved", user_id=user.user_id, agent_id=agent_id, review=review, reason=reason)
 
 
 async def check_tools(svc: AppServices, names: list[str]) -> tuple[str, ...]:
@@ -166,11 +193,18 @@ async def make_draft(
     return DraftOut(**d.__dict__)
 
 
+@router.post("/api/agents/prompt-review")
+async def preview_prompt_review(body: PromptReviewIn, user: Principal = Depends(current_user)) -> dict:
+    """역할 지시를 저장하기 전에 검토 표시를 미리 본다 (가드레일 HITL). 막지 않고 결과만 돌려준다."""
+    return review_prompt(body.system_prompt).as_dict()
+
+
 @router.post("/api/agents", response_model=AgentOut, status_code=201, dependencies=[Depends(require_features("create.save"))])
 async def create_agent(
     body: AgentIn, user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
 ) -> AgentOut:
     tools = await check_tools(svc, body.tools)
+    await review_before_save(body.system_prompt, body.review_reason, user)
     a = await svc.agents.create(
         user, name=body.name, system_prompt=body.system_prompt, tools=tools, description=body.description,
     )
@@ -204,6 +238,9 @@ async def update_agent(
     if (lock := await edit_lock(a, svc)) is not None:
         raise HTTPException(409, lock)
     changes = body.model_dump(exclude_unset=True, exclude_none=True)
+    reason = changes.pop("review_reason", None)
+    if "system_prompt" in changes:
+        await review_before_save(changes["system_prompt"], reason, user, a.agent_id)
     if "tools" in changes:
         changes["tools"] = await check_tools(svc, changes["tools"])
     return await to_out(await svc.agents.update(a, **changes), user, svc)
@@ -259,6 +296,8 @@ class ShareRequestOut(BaseModel):
     requested_at: datetime
     decided_at: datetime | None
     can_decide: bool
+    # 공유하려는 에이전트의 역할 지시 검토 결과 (승인자가 보고 판단한다)
+    prompt_review: dict = Field(default_factory=lambda: {"level": "ok", "flags": []})
 
 
 async def request_out(r: ShareRequest, p: Principal, svc: AppServices, *, may_decide: bool = True) -> ShareRequestOut:
@@ -270,6 +309,7 @@ async def request_out(r: ShareRequest, p: Principal, svc: AppServices, *, may_de
         )},
         agent_name=a.name if a else "(삭제된 에이전트)",
         can_decide=may_decide and r.status == "pending" and rules.can_decide(p, r),
+        prompt_review=review_prompt(a.system_prompt).as_dict() if a else {"level": "ok", "flags": []},
     )
 
 
@@ -287,6 +327,13 @@ async def request_share(
         raise HTTPException(409, f"이미 '{a.scope}' 범위로 공유되어 있습니다")
     if await svc.share_requests.pending_for_agent(a.agent_id) is not None:
         raise HTTPException(409, "이미 승인 대기 중인 공유 요청이 있습니다")
+    review = review_prompt(a.system_prompt).as_dict()
+    if review["level"] == "caution" and not body.comment.strip():  # 가드레일 HITL: 승인자가 볼 사유를 받는다
+        raise HTTPException(409, {"message": "역할 지시에 검토가 필요한 문장이 있어 공유 요청 사유가 필요합니다.",
+                                  "review": review})
+    if review["level"] != "ok":
+        await review_log.record("share_requested", user_id=user.user_id, agent_id=a.agent_id, review=review,
+                                reason=body.comment.strip(), scope=body.scope)
 
     superior = svc.users.superior_of(user)
     if superior is None:  # admin: 위가 없으니 바로 적용 (기록은 남긴다)
@@ -336,6 +383,12 @@ async def _decide(svc: AppServices, request_id: str, user: Principal, approved: 
             raise HTTPException(409, "에이전트가 삭제됐거나 비활성화되어 승인할 수 없습니다")
         if rules.SCOPE_ORDER[r.requested_scope] > rules.SCOPE_ORDER[a.scope]:
             await svc.agents.update(a, scope=r.requested_scope)
+    if a is not None:  # 가드레일 HITL: 검토 표시가 있는 에이전트를 승인자가 어떻게 정했는지 남긴다
+        review = review_prompt(a.system_prompt).as_dict()
+        if review["level"] != "ok":
+            await review_log.record("share_approved" if approved else "share_rejected", user_id=user.user_id,
+                                    agent_id=a.agent_id, review=review, reason=comment.strip(),
+                                    request_id=r.request_id)
     return await request_out(await svc.share_requests.decide(r, user, approved, comment), user, svc)
 
 

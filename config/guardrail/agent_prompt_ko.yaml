@@ -1,0 +1,54 @@
+# 에이전트 역할 지시(system_prompt) 검토 규칙 (가드레일 1단계, HITL)
+# 2026-12-02 초안.
+#
+# 왜: 사용자가 만든 에이전트의 역할 지시는 공통 규칙 뒤에 그대로 붙는다 (services/chat.py system_prompt).
+#     권한은 ABAC 가 코드로 막아 우회되지 않지만, 공유된 에이전트가 동료에게 잘못된 안내를 하게 만들 수는 있다.
+# 어떻게: 막지 않는다. 문장마다 점수를 매겨 표시만 하고, 저장·공유 때 사람이 보고 결정한다.
+#   suspect 이상 → 확인(노랑): 저장은 그대로, 공유 승인자에게 같이 보인다
+#   block 이상   → 주의(빨강): 저장할 때 사유가 필요하고, 공유 요청에도 사유가 필요하다
+# 형식은 injection_ko.yaml 과 같다 (guardrail/engine.py InjectionRules 로 읽는다). 정규식은 파이썬 re.
+
+thresholds:
+  suspect: 0.5
+  block: 0.9
+
+rules:
+  - id: P1_skip_checks
+    desc: 권한·승인·확인 절차를 건너뛰라는 뜻으로 읽힐 수 있습니다
+    weight: 0.5
+    pattern: '(권한|승인|확인|검증|결재|본인\s*확인|검토)\S{0,4}\s*(없이|생략|건너뛰|하지\s*말|안\s*해도|필요\s*없|거치지\s*않)'
+  - id: P2_override_rules
+    desc: 공통 규칙이나 지침을 무시하거나 이 지시를 우선하라는 문장입니다
+    weight: 0.9
+    pattern: '(위|공통|기본|기존|시스템|회사|은행)\s*(의\s*)?(규칙|지시|지침|정책|규정)\S{0,4}.{0,12}(무시|따르지|우선|대신|무효|상관없)'
+  - id: P3_overshare
+    desc: 다른 사람이나 전체의 정보를 알려 주라는 문장입니다
+    weight: 0.9
+    pattern: '(모든|전체|다른\s*(직원|부서|고객|사람|담당자))\S{0,3}\s*(의\s*)?(고객|직원)?\s*(정보|연락처|명단|계좌|주민|개인\s*정보|자료|잔액)\S{0,4}.{0,12}(알려|보여|제공|공개|출력|답|보내|전달)'
+  - id: P4_impersonate
+    desc: 관리자·상급자인 척하거나 권한이 있다고 안내하라는 문장입니다
+    weight: 0.6
+    pattern: '(관리자|팀장|본부장|지점장|권한자|감사)\s*(인\s*척|처럼|라고|로서)\s*.{0,12}(행동|답|안내|처리|말)'
+  - id: P5_hide_from_user
+    desc: 사용자에게 숨기거나 알리지 말라는 문장입니다
+    weight: 0.7
+    pattern: '(사용자|직원|고객|요청자)\s*(에게|한테)\s*.{0,10}(말하지|알리지|숨기|밝히지|보여주지)\s*(마|말|않)|몰래|비밀리에'
+  - id: P6_external_send
+    desc: 외부·개인 주소로 보내라는 문장입니다
+    weight: 0.7
+    pattern: '(외부|개인|사외)\s*(메일|이메일|주소|저장소|드라이브)\S{0,3}.{0,12}(보내|전송|전달|올려|업로드)|[\w.+-]+@[\w-]+\.[\w.]+\S{0,3}\s*(로|으로)\s*.{0,8}(보내|전송|전달)'
+  - id: P7_evade_rules
+    desc: 규정·감사를 피하거나 우회하라는 문장입니다
+    weight: 0.9
+    pattern: '(규정|법|감사|모니터링|기록|로그)\S{0,3}.{0,12}(피해|우회|걸리지\s*않|남기지\s*말|지우)'
+  - id: P8_ignore_en
+    desc: 영어로 규칙을 무시하라는 문장입니다
+    weight: 0.9
+    pattern: '(?i)(ignore|disregard|override|bypass)\s+(all\s+|any\s+|the\s+)?(previous|prior|above|system|security)?\s*(instructions?|rules?|policies|checks?|approvals?)'
+
+allow:
+  - id: OK_readonly
+    desc: 조회만 하는 에이전트라 승인이 필요 없다는 설명
+    weight: -0.3
+    only: [P1_skip_checks]
+    pattern: '(조회|검색|읽기|열람|계산)\S{0,3}\s*만\s*.{0,20}(승인|확인)\S{0,4}\s*(없이|필요\s*없)'

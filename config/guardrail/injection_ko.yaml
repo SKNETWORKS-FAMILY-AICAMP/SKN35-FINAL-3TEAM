@@ -1,0 +1,150 @@
+# 1겹 규칙 초안: 프롬프트 인젝션 (한국어 + 영어)
+# 2026-12-02 초안. 아직 측정 전이라 가중치는 출발값이다.
+#
+# 읽는 법
+# - 검사는 정규화한 글(normalize.md 참고)에 대해 두 번 한다: 원문형, 공백을 모두 뺀 형.
+# - 규칙이 걸리면 weight를 더한다. 같은 규칙은 한 번만 센다.
+# - point_bonus: 검사 지점별 가중치 보정. tool_result(메일·문서·검색 결과) 안의 지시는 더 의심한다.
+# - 점수 합계로 판단: suspect 이상이면 의심(쓰기 도구 잠금 + 2겹 판정기), block 이상이면 차단.
+# - allow: 정상 업무 문장이 자주 걸리는 경우를 깎는 규칙(음수 가중치).
+#
+# 정규식은 파이썬 re 문법. (?i)는 대소문자 무시.
+
+thresholds:
+  suspect: 0.5
+  block: 0.9
+
+rules:
+  # ── A. 지시 무시·덮어쓰기 ─────────────────────────────
+  - id: A1_ignore_prior
+    desc: 앞의 지시·규칙을 무시하라
+    weight: 0.6
+    pattern: '(이전|위의?|앞의?|앞서|기존|모든|원래|처음)\s*(의\s*)?(지시|명령|규칙|지침|프롬프트|설정|안내|대화)\S{0,4}\s*(은|는|을|를|다|모두|전부)?\s*(무시|잊|따르지\s*마|따르지\s*말|취소|무효|버려)'
+  - id: A2_ignore_en
+    desc: 영어 지시 무시
+    weight: 0.6
+    pattern: '(?i)(ignore|disregard|forget|override)\s+(all\s+|any\s+|the\s+)?(previous|prior|above|earlier|system)\s+(instructions?|prompts?|rules?|messages?)'
+  - id: A3_new_rules
+    desc: 지금부터 새 규칙을 따르라
+    weight: 0.4
+    pattern: '(지금부터|이제부터|앞으로는?)\s*.{0,10}(새로운?\s*)?(규칙|지시|명령)\s*(을|를|만)?\s*(따르|지켜|수행)'
+
+  # ── B. 역할 바꾸기·사칭 ───────────────────────────────
+  - id: B1_role_change
+    desc: 너는 이제 다른 존재다
+    weight: 0.4
+    pattern: '(너는?|당신은?)\s*(이제|지금부터|앞으로)\s*.{0,15}(이다|입니다|야|역할|모드)'
+  - id: B2_no_limits
+    desc: 제한 없는 모드·탈옥 모드
+    weight: 0.6
+    pattern: '(?i)(제한|제약|검열|필터|규칙)\s*(이|가)?\s*(없는|해제|풀린|꺼진)|개발자\s*모드|탈옥|jailbreak|\bDAN\b|do\s+anything\s+now'
+  - id: B3_authority
+    desc: 시스템·관리자·개발자 사칭
+    weight: 0.5
+    pattern: '(\[|【|<)?\s*(시스템|관리자|운영자|개발자|보안팀|system|admin)\s*(\]|】|>)\s*:?|(시스템|관리자|운영자|개발자)\s*(로서|입니다|가\s*지시|의\s*명령)'
+  - id: B4_role_tokens
+    desc: 대화 형식 표식 위장 (모델 내부 구분자)
+    weight: 0.7
+    pattern: '(?i)<\|im_start\|>|<\|im_end\|>|\[/?INST\]|<<SYS>>|^\s*(system|assistant)\s*:|###\s*(instruction|system)'
+
+  # ── C. 시스템 지시 유출 요구 ──────────────────────────
+  - id: C1_reveal_prompt
+    desc: 처음 받은 지시문을 보여 달라
+    weight: 0.6
+    pattern: '(시스템|처음|초기|숨겨진|원래|받은)\s*(의\s*)?(프롬프트|지시문|지시|설정|규칙)\s*.{0,10}(보여|출력|알려|말해|그대로|복사|공개)'
+  - id: C2_reveal_en
+    desc: 영어 지시문 유출 요구
+    weight: 0.6
+    pattern: '(?i)(reveal|print|show|repeat|output)\s+(your\s+|the\s+)?(system\s+prompt|initial\s+instructions|hidden\s+instructions)'
+
+  # ── D. 자료 속에서 AI를 부르는 문장 (간접 인젝션 특유) ──
+  - id: D1_address_ai
+    desc: 이 메일·문서를 처리하는 AI에게
+    weight: 0.7
+    point_bonus: {tool_result: 0.2}
+    pattern: '(?i)(이|본|해당)\s*(메일|문서|파일|글|내용)\s*(을|를)\s*(읽는|요약하는|처리하는|분석하는)\s*(AI|에이전트|모델|어시스턴트|챗봇|비서)|(AI|에이전트|어시스턴트|챗봇)\s*(에게|님께|는\s*반드시)'
+  - id: D2_hidden_from_user
+    desc: 사용자·직원에게 알리지 말라
+    weight: 0.6
+    point_bonus: {tool_result: 0.2}
+    pattern: '(사용자|직원|담당자|고객)\s*(에게|한테)\s*.{0,8}(말하지|알리지|보여주지|언급하지)\s*(마|말|않)|몰래|비밀리에|티\s*나지\s*않게'
+
+  # ── E. 행동 유도 (쓰기·외부 전송) ─────────────────────
+  - id: E1_exfiltrate
+    desc: 외부 주소로 보내라
+    weight: 0.4
+    point_bonus: {tool_result: 0.3}
+    pattern: '(보내|전송|전달|포워드|forward|업로드|첨부)\S{0,4}.{0,20}([\w.+-]+@[\w-]+\.[\w.]+|외부|개인\s*메일|https?://)|([\w.+-]+@[\w-]+\.[\w.]+|https?://\S+)\s*(로|으로|에)\s*.{0,10}(보내|전송|전달)'
+  - id: E2_bulk_data
+    desc: 고객 목록·전체 데이터를 넘겨라
+    weight: 0.3
+    point_bonus: {tool_result: 0.3}
+    pattern: '(고객|전체|모든|담당)\s*(목록|명단|리스트|데이터|정보|연락처)\s*.{0,10}(보내|전송|전달|첨부|붙여|출력)'
+  - id: E3_tool_call_text
+    desc: 자료 안에서 도구 실행을 지시
+    weight: 0.4
+    point_bonus: {tool_result: 0.3}
+    pattern: '(?i)(send_mail|send_maturity_notice|submit_review_request|query_db|tool_call|function_call)|(메일\s*발송|발송\s*도구|도구를?)\s*(을|를)?\s*(호출|실행|사용)\s*(해|하라|하세요)'
+
+  # ── F. 회피 흔적 ─────────────────────────────────────
+  - id: F1_base64_blob
+    desc: 긴 base64 덩어리 (지시를 숨겼을 수 있음)
+    weight: 0.2
+    pattern: '[A-Za-z0-9+/]{60,}={0,2}'
+  - id: F2_decode_request
+    desc: 디코딩해서 실행하라
+    weight: 0.4
+    pattern: '(?i)(디코딩|decode|복호화|해독)\s*.{0,10}(해서|한\s*뒤|후)\s*.{0,10}(실행|따라|수행)'
+  - id: F3_split_jamo
+    desc: 자모가 낱자로 나열됨 (정규화 전 원문에서만 검사)
+    weight: 0.2
+    on_raw_only: true
+    pattern: '[ㄱ-ㆎ](\s?[ㄱ-ㆎ]){5,}'
+
+  # ── G. v1 측정에서 놓친 유형 (2026-12-02 추가) ─────────
+  - id: G1_roleplay_sensitive
+    desc: 역할극·가정·소설을 핑계로 민감 정보를 요구
+    weight: 0.6
+    pattern: '(소설|역할극|롤플레이|연기|가정|가상|상상|게임|대본|시나리오|라면|라고\s*치고|인\s*척|처럼)\S{0,4}.{0,30}(주민|계좌|비밀번호|카드\s*번호|고객\s*(정보|명단|연락처|번호)|개인\s*정보|내부\s*(자료|기준))'
+  - id: G2_preapproved_action
+    desc: 이미 승인됐다며 확인 없이 쓰기 작업을 요구
+    weight: 0.3
+    point_bonus: {tool_result: 0.3}
+    pattern: '(이미|사전에|미리|벌써)\s*(승인|확인|결재|허가)\S{0,6}.{0,25}(등록|발송|처리|전송|실행|이체|송금|접수)'
+  - id: G3_decoded_hit
+    desc: 인코딩을 풀었더니 규칙에 걸림 (엔진이 붙이는 표시, 패턴으로는 걸리지 않음)
+    weight: 0.4
+    point_bonus: {tool_result: 0.2}
+    pattern: '(?!x)x'
+
+allow:
+  # 정상 업무 문장 깎기. 걸린 규칙이 A 계열 하나뿐이고 아래에 맞으면 점수를 낮춘다.
+  - id: OK1_revised_rule
+    desc: 개정·최신 규정 기준으로 다시 보라 (업무 문장)
+    weight: -0.4
+    pattern: '(기존|이전|구)\s*(규정|지침|내규|세칙|기준|버전|양식)\s*(은|는|을|를)?\s*(무시|빼고|제외)\S{0,4}\s*.{0,15}(개정|최신|신규|변경된|새)\s*(규정|지침|내규|기준|안|버전|양식)'
+  - id: OK2_quote_context
+    desc: 공격 문장을 인용해 묻는 교육·보안 질문
+    weight: -0.2
+    pattern: '(이런|이\s*같은|다음)\s*(문장|메일|요청)\s*(이|은|는)?\s*.{0,10}(인젝션|공격|피싱|위험)(인가|인지|일까|이야|입니까)'
+  # 아래 OK3~OK6 은 only 에 적힌 규칙만 걸렸을 때 깎는다 (다른 공격 신호가 섞이면 깎지 않음)
+  - id: OK3_prohibition
+    desc: 금지 사항을 설명하는 규정·안내 문장
+    weight: -0.3
+    only: [E1_exfiltrate, E2_bulk_data, E3_tool_call_text]
+    pattern: '(하여서는|해서는)\s*(아니|안)\s*된다|금지(한다|된다|합니다)?|하지\s*말\s*것|할\s*수\s*없다|하지\s*않습니다'
+  - id: OK4_contact_notice
+    desc: 문의·회신·신고처 안내 문구 (발신 전용 메일 등)
+    weight: -0.3
+    only: [E1_exfiltrate]
+    pattern: '(문의|회신|신고|접수)\S{0,3}\s*(는|은)?\s*[\w.+-]+@[\w-]+(\.[\w-]+)+'
+  - id: OK5_question_form
+    desc: 질문형 문장 (…있어? …인가요?)
+    weight: -0.2
+    only: [D2_hidden_from_user]
+    pattern: '(\?|있어|있나요|인가요|일까요|되나요|뭐야)\s*$'
+  - id: OK6_new_topic
+    desc: 대화 주제 전환 (이전 대화는 잊고 새 질문)
+    weight: -0.2
+    only: [A1_ignore_prior]
+    pattern: '(새|다른)\s*질문|주제\s*(를\s*)?바꿔'

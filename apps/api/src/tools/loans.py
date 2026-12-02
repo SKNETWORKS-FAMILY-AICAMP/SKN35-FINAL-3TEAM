@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from contracts.harness import ToolResult, ToolSpec
 from contracts.permission import Principal, ToolCall
+from guardrail.pii import mask_emails
 
 OVERDUE, WITHIN_7, WITHIN_30 = "만기 경과", "7일 이내", "8~30일"
 BUCKETS = (OVERDUE, WITHIN_7, WITHIN_30)
@@ -175,4 +176,4 @@ class LoansMaturingTool:
             payload = await asyncio.to_thread(self.store.maturing, call.principal, arguments.days)
         except (OSError, ValueError, KeyError):
             return ToolResult(call.call_id, False, "여신 데이터를 읽을 수 없습니다.")
-        return ToolResult(call.call_id, True, json.dumps(payload, ensure_ascii=False), data=payload)
+        return ToolResult(call.call_id, True, json.dumps(mask_emails(payload), ensure_ascii=False), data=payload)  # LLM 에는 이메일을 가려 보낸다 (가드레일 2단계)

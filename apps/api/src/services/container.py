@@ -17,6 +17,7 @@ from harness.local_math import LocalMathClient
 from permission import create_checker
 from permission.approval import FutureApprovalHandler
 from permission.audit import JsonlAuditLogger
+from guardrail.pii import PiiMailRule
 from permission.customer_mail import CustomerMailRule
 from permission.policy import load_policy
 from services.agents import InMemoryAgentStore, InMemoryShareRequestStore
@@ -295,7 +296,8 @@ def build_from_env(*, gmail_account_resolver: GmailAccountResolver | None = None
         inbox=inbox,
         documents=documents,
         uploads=uploads,
-        checker=CustomerMailRule(create_checker(rules=rules, default=default), loan_store, notices),
+        # 가드레일 2단계: 발송 메일 개인정보 검사를 맨 앞에 둔다 (주민·카드 거부, 계좌·휴대전화 등은 승인 카드에 경고)
+        checker=PiiMailRule(CustomerMailRule(create_checker(rules=rules, default=default), loan_store, notices)),
         approvals=FutureApprovalHandler(float(env("PERMISSION_APPROVAL_TIMEOUT_SECONDS", "120"))),
         audit=JsonlAuditLogger(env("PERMISSION_AUDIT_LOG_PATH", "logs/permission_audit.jsonl")),
         users=users,
