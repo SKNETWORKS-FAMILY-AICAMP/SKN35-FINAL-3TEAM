@@ -23,6 +23,7 @@ import {
 import { AdminKnowledgePage, KnowledgeIcon, KnowledgePage } from './knowledge';
 import { PagePermissions } from './page-permissions';
 import { MembersPage } from './members';
+import { WorkflowWorkspace } from './workflow-workspace';
 import { ActivityLogs } from './activity-logs';
 import AgentFlow, { summarize as summarizeFlow } from './agent-flow';
 
@@ -140,6 +141,8 @@ const adminNavigation = [
   { id: 'admin-logs', name: '사용자 로그', detail: '기간·부서·구성원별 활동', icon: ListChecks, color: '#f6b273' },
 ];
 
+const developerPage = { id: 'developer', name: '내 워크플로', detail: '개발자 모드', icon: Workflow, color: '#ba97ff' };
+
 function AdminHome() {
   return <nav className="admin-home-grid" aria-label="관리 메뉴 바로가기">
     {adminNavigation.slice(1).map(({ id, name, detail, icon: Icon, color }) => (
@@ -188,7 +191,7 @@ const userKey = 'agent-workspace.user.v2';  // v2: 아이디가 사번(E1001…)
 
 function currentPage() {
   const route = location.hash.slice(1);
-  return [...navigation, ...adminNavigation].some(({ id }) => id === route) ? route : 'chat';
+  return [...navigation, developerPage, ...adminNavigation].some(({ id }) => id === route) ? route : 'chat';
 }
 
 function readUser() {
@@ -898,6 +901,9 @@ function App({ session, theme, setTheme }) {
   const [users, setUsers] = useState([]);
   const [me, setMe] = useState(null);
   const [tools, setTools] = useState([]);
+  const [workflow, setWorkflow] = useState(null);
+  const [workflowEditorOpen, setWorkflowEditorOpen] = useState(false);
+  const [workflowPaletteHost, setWorkflowPaletteHost] = useState(null);
   const [agents, setAgents] = useState([]);
   const [activeId, setActiveId] = useState(null);
   const [editingId, setEditingId] = useState(null);
@@ -920,8 +926,14 @@ function App({ session, theme, setTheme }) {
   const profileReady = me?.user_id === user;
   const isAdmin = profileReady && me.roles.includes('admin');
   const permissions = grants?.user === user ? grants.rules : null;
+  const developerReturnPage = useRef('chat');
+  const canDevelop = profileReady && !isAdmin;
+  const developerMode = canDevelop && requestedPage === developerPage.id;
+  const editingWorkflow = developerMode && workflowEditorOpen && workflow !== null;
   const accessibleRoutes = profileReady ? (isAdmin ? adminNavigation : navigation.filter(item => permissions?.[item.id])) : [];
-  const route = accessibleRoutes.find(({ id }) => id === requestedPage) ?? accessibleRoutes[0];
+  const route = developerMode ? developerPage : accessibleRoutes.find(({ id }) => id === requestedPage) ?? accessibleRoutes[0];
+  const returnPage = accessibleRoutes.some(item => item.id === developerReturnPage.current)
+    ? developerReturnPage.current : accessibleRoutes[0]?.id ?? 'chat';
   const page = route?.id;
 
   const notify = useCallback((text, tone = 'error') => setNotice(text ? { text, tone } : null), []);
@@ -934,6 +946,7 @@ function App({ session, theme, setTheme }) {
   const adminPermissions = useCallback((path = '', options) => api(user, '/api/admin/page-permissions' + path, options), [user]);
   const adminMembers = useCallback((path = '', options) => api(user, '/api/admin/members' + path, options), [user]);
   const loadDepartments = useCallback(() => api(user, '/api/admin/departments'), [user]);
+  const requestWorkflows = useCallback((path = '', options) => api(user, '/api/workflows' + path, options), [user]);
   const loadActivity = useCallback(query => api(user, '/api/admin/activity-logs?' + query), [user]);
 
   useEffect(() => {
@@ -958,10 +971,13 @@ function App({ session, theme, setTheme }) {
     let current = true;
     setMe(null);
     setGrants(null);
+    setWorkflow(null);
+    setWorkflowEditorOpen(false);
+    setTools([]);
     setChatHistory(emptyChatHistory()); setActiveId(null); setEditingId(null); setNotice(null); setViewingId(null);
     api(user, '/api/me').then(profile => { if (current) setMe(profile); })
       .catch(error => { if (current) notify(error.message); });
-    api(user, '/api/tools').then(setTools).catch(() => setTools([]));
+    api(user, '/api/tools').then(items => { if (current) setTools(items); }).catch(() => {});
     refreshAgents();
     // 서버에 저장된 내 대화 목록 (STORE=db 면 나갔다 와도, 서버를 다시 켜도 남아 있다)
     api(user, '/api/chat/sessions')
@@ -984,8 +1000,11 @@ function App({ session, theme, setTheme }) {
 
   useEffect(() => {
     const updatePage = () => {
-      setRequestedPage(currentPage()); setNotice(null);
-      if (currentPage() !== 'chat') setViewingId(null);
+      const next = currentPage();
+      setRequestedPage(next);
+      setNotice(null);
+      if (next !== 'chat') setViewingId(null);
+      if (next !== developerPage.id) setWorkflowEditorOpen(false);
     };
     addEventListener('hashchange', updatePage);
     return () => removeEventListener('hashchange', updatePage);
@@ -1060,8 +1079,11 @@ function App({ session, theme, setTheme }) {
   const viewingAgent = viewing && agents.find(item => item.agent_id === viewing.agentId);
   const currentThreadId = viewing ? viewing.id : currentConversation(chatHistory, activeId).id;
 
-  return <div className={'shell' + (navCollapsed ? ' nav-collapsed' : '')} style={{ '--accent': route?.color }}>
-    <aside className="sidebar">
+  const layout = developerMode ? (editingWorkflow ? ' workflow-edit-shell' : ' workflow-list-shell')
+    : navCollapsed ? ' nav-collapsed' : '';
+  return <div className={'shell' + layout} style={{ '--accent': route?.color }}>
+    {editingWorkflow && <aside className="workflow-sidebar" ref={setWorkflowPaletteHost} />}
+    {!developerMode && <aside className="sidebar">
       <div className="sidebar-heading"><span><strong>Agent Argus</strong><small>사내 업무 에이전트</small></span>
         <button type="button" className="nav-toggle" onClick={toggleNav} aria-expanded={!navCollapsed}
           aria-label={navCollapsed ? '메뉴 펼치기' : '메뉴 접기'} title={navCollapsed ? '메뉴 펼치기' : '메뉴 접기'}>
@@ -1106,10 +1128,15 @@ function App({ session, theme, setTheme }) {
           </option>)}
         </select>
       </div>}
-    </aside>
+    </aside>}
     <main className={'workspace ' + (page === 'chat' ? 'chat-workspace' : '')}>
       <header className="topbar"><span className="breadcrumb">{route && <><route.icon size={16} />{route.name}</>}</span>
         <span className="topbar-right">
+          {developerMode && <a className="quiet developer-switch" href={'#' + returnPage}><Undo2 size={15} />사용자 화면으로 돌아가기</a>}
+          {canDevelop && !developerMode && <button type="button" className="quiet developer-switch" disabled={chatBusy}
+            onClick={() => { developerReturnPage.current = page ?? 'chat'; location.hash = developerPage.id; }}>
+            <Workflow size={15} />개발자 모드
+          </button>}
           {me && <span className="whoami"><span className="status-dot" />{me.attributes?.name ?? me.user_id} · {me.roles.map(role => ROLE[role] ?? role).join(', ')}</span>}
           <button type="button" className="theme-toggle" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
             aria-label={theme === 'dark' ? '라이트 모드로' : '다크 모드로'} title={theme === 'dark' ? '라이트 모드로' : '다크 모드로'}>
@@ -1123,8 +1150,8 @@ function App({ session, theme, setTheme }) {
         onLeave={() => newConversation(activeId)} />
       : page === 'chat' ? <ChatPage key={`${user}:${chatView}`} user={user} tools={tools} agents={agents} activeId={activeId} setActiveId={setActiveId} onBusyChange={setChatBusy}
         chatHistory={chatHistory} changeConversation={changeConversation} newConversation={newConversation} notify={notify} permissions={permissions} />
-      : <div className="page">
-        <div className="page-heading"><div className="hero-icon small"><route.icon size={25} /></div><h1>{route.name}</h1>
+      : <div className={'page' + (editingWorkflow ? ' developer-page' : '')}>
+        {!editingWorkflow && <div className="page-heading"><div className="hero-icon small"><route.icon size={25} /></div><h1>{route.name}</h1>
           <p>{{
             create: '필요한 역할을 설명하면 LLM이 이름, 프롬프트, 도구를 골라 초안을 만듭니다.',
             agents: '내가 만든 에이전트와 공유받은 에이전트를 관리하세요. 부서장은 부서원의 에이전트를 비활성화할 수 있습니다.',
@@ -1136,9 +1163,12 @@ function App({ session, theme, setTheme }) {
             'admin-tools': '등록된 도구와 도구별 사용 권한을 확인할 수 있습니다.',
             knowledge: '에이전트가 검색해서 답할 수 있는 사내 문서입니다. 지금은 전사 공개 문서만 보여 줍니다.',
           }[page]}</p>
-        </div>
+        </div>}
         {notice && <p role="status" className={'notice ' + notice.tone}>{notice.text}</p>}
         {page === 'admin-home' && <AdminHome />}
+        {developerMode && <WorkflowWorkspace key={user} draft={workflow} setDraft={setWorkflow} request={requestWorkflows}
+          tools={tools} theme={theme} paletteHost={workflowPaletteHost}
+          editing={editingWorkflow} setEditing={setWorkflowEditorOpen} />}
         {page === 'admin-logs' && <ActivityLogs key={user} request={loadActivity} loadMembers={adminMembers} loadDepartments={loadDepartments} />}
         {page === 'create' && <CreatePage user={user} tools={tools} draft={draft} setDraft={setDraft} notify={notify} permissions={permissions}
           onCreated={agent => { refreshAgents(); setEditingId(agent.agent_id); location.hash = 'agents'; setTimeout(() => notify(`'${agent.name}' 에이전트를 만들었습니다.`, 'ok')); }} />}
