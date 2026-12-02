@@ -37,7 +37,7 @@ from docling_core.types.doc import DoclingDocument, TableCell, TableData, TableI
 from knowledge.ingestion.parsers.pdf.thresholds import (ABSORB, EXTRA_MAX, INSERT_MIN_COLS as MIN_COLS,  # 고르기 기준 (5단계)
                                                        INSERT_MIN_ROWS as MIN_ROWS, INSERT_OVERLAP_MAX as OVERLAP_MAX,
                                                        KEEP_CHARS, NEIGHBOR_PAGES, PAIR_IOU, PAIR_TXT, TEXT_ABSORB,
-                                                       TEXT_MIN_CHARS, TEXT_X_SLACK)
+                                                       TEXT_MIN_CHARS, TEXT_X_SLACK, DUP_INSIDE, DUP_CHARS)
 from knowledge.ingestion.parsers.pdf import apply
 
 
@@ -133,8 +133,10 @@ def clip_choice(doc: DoclingDocument, t, cands: list, used: set, tables: list, w
         if s > score:
             best, score, how = j, s, h
     info = {"page": p.page_no, "ref": t.self_ref, "ours": f"{t.data.num_rows}x{t.data.num_cols}"}
+    keep_ours = ((t.self_ref in (always_keep or set()) or t.self_ref in protected) and not trusted)
     if best is None:
-        return {"j": None, "info": info, "why": "kordoc 짝 없음"}
+        sp = None if keep_ours else _split_choice(doc, t, box, cands, used, words, info)
+        return sp or {"j": None, "info": info, "why": "kordoc 짝 없음"}
     k = cands[best]
     info["kordoc"] = f"{k.data.num_rows}x{k.data.num_cols}"
     out = {"j": best, "info": info}
@@ -148,7 +150,9 @@ def clip_choice(doc: DoclingDocument, t, cands: list, used: set, tables: list, w
     theirs = _chars(" ".join(c.text for c in k.data.table_cells))
     share = sum((before & theirs).values()) / max(1, sum(before.values()))
     if share < KEEP_CHARS:
-        return {**out, "why": f"kordoc 글자 보존 부족({share:.2f})"}
+        # 후보 하나로는 그 자리 글자를 못 담는다 → 그 자리를 후보 여럿이 나눠 덮는지 본다 (쌓인 표를 모델이 한 표로 잡은 경우)
+        sp = _split_choice(doc, t, box, cands, used, words, info)
+        return sp or {**out, "why": f"kordoc 글자 보존 부족({share:.2f})"}
     extra = 1 - sum((before & theirs).values()) / max(1, sum(theirs.values()))
     group, text_group = [], []
     if extra > EXTRA_MAX:
@@ -204,6 +208,61 @@ def clip_choice(doc: DoclingDocument, t, cands: list, used: set, tables: list, w
     return {**out, "group": group, "text_group": text_group, "rec": rec}
 
 
+def _split_choice(doc: DoclingDocument, t, box, cands: list, used: set, words, info: dict) -> dict | None:
+    """자리 하나 ↔ 칸 클립 후보 여럿 (1:N 짝). 문서를 고치지 않는다. 안 되면 None.
+
+    왜: Docling 레이아웃 모델이 위아래로 쌓인 두 표를 한 표 자리로 잡는 일이 있다 (v4 금융위 규제영향분석서 16쪽: 정답 2x5·10x8
+      → 출력 12x8 하나. GriTS 로 드러남, 2026-12-02). 칸 클립은 두 표를 따로 갖고 있지만 '자리 하나에 후보 하나' 짝짓기라
+      위 표만 견주고 글자 보존 0.61 로 버렸다. 흡수(후보 하나 ↔ 이웃 쪽 자리 여럿, N:1)의 반대 방향이다.
+    조건 — 새 기준값 없이 1:1 짝과 같은 기준을 묶음에 그대로 쓴다:
+      - 묶음 = 같은 쪽, 아직 안 쓴, 한 쪽짜리 후보 중 상자 가운데가 그 자리 안에 있는 것. 2개 이상.
+      - 같은 자리: 묶음 상자들을 감싼 상자와 그 자리의 IoU ≥ PAIR_IOU (1:1 짝과 같은 기준)
+      - 글자 보존: 그 자리 글자의 KEEP_CHARS 이상이 묶음 칸 글자에 있다. 자리 밖 글자: EXTRA_MAX 이하.
+    반환: clip_choice 와 같은 꼴 + split (위→아래 후보 번호 목록). j 는 맨 위 후보."""
+    p = t.prov[0]
+    js = [j for j, k in enumerate(cands)
+          if j not in used and k.page == p.page_no and k.box is not None and len(k.pages or [k.page]) <= 1
+          and box[0] <= (k.box[0] + k.box[2]) / 2 <= box[2] and box[1] <= (k.box[1] + k.box[3]) / 2 <= box[3]]
+    if len(js) < 2:
+        return None
+    js.sort(key=lambda j: (cands[j].box[1], cands[j].box[0]))     # 위 → 아래 (같은 높이면 왼 → 오른)
+    hull = (min(cands[j].box[0] for j in js), min(cands[j].box[1] for j in js),
+            max(cands[j].box[2] for j in js), max(cands[j].box[3] for j in js))
+    if _iou(box, hull) < PAIR_IOU:
+        return None
+    before = _region_chars(doc, t, words)
+    theirs = sum((_chars(" ".join(c.text for c in cands[j].get_data().table_cells)) for j in js), Counter())
+    share = sum((before & theirs).values()) / max(1, sum(before.values()))
+    extra = 1 - sum((before & theirs).values()) / max(1, sum(theirs.values()))
+    if share < KEEP_CHARS or extra > EXTRA_MAX:
+        return None
+    sizes = [f"{cands[j].get_data().num_rows}x{cands[j].get_data().num_cols}" for j in js]
+    info = {**info, "kordoc": " + ".join(sizes)}
+    rec = {**info, "pair": "나눔", "kept_chars": round(share, 2), "extra": round(extra, 2), "split": sizes}
+    return {"j": js[0], "split": js, "info": info, "group": [], "text_group": [], "rec": rec}
+
+
+def apply_clip(doc: DoclingDocument, t, cands: list, ch: dict) -> list:
+    """④ 반영 — clip_choice 가 고른 후보로 표 t 를 바꾼다. 나눔(split)이면 맨 위 후보로 t 를 바꾸고(상자도 그 후보로)
+    나머지는 t 바로 뒤에 새 표로 넣는다 → 새로 넣은 표들 (본문 순서 위 → 아래)."""
+    k = cands[ch["j"]]
+    if not ch.get("split"):
+        apply.set_table(doc, t, k.data)
+        return []
+    pg = t.prov[0].page_no
+    apply.set_table(doc, t, k.get_data().model_copy(deep=True), k.box)
+    new = []
+    for j in reversed(ch["split"][1:]):                         # 뒤에서부터 '바로 뒤'에 넣어야 순서가 위 → 아래
+        o = cands[j]
+        new.append(apply.insert_table(doc, pg, o.box, o.get_data().model_copy(deep=True), t, after=True))
+    # 나눈 표는 모두 '그 자리에 새로 생긴 표'다 → 넣기 경로와 같게, 표마다 자기 상자 안에서 글자가 이미 그 표 칸에 있는 글을 지운다.
+    # 모델이 한 표로 잡을 때 표 밖으로 빼 둔 줄이 나눈 표에 다시 들어가 두 번 나오는 일 방지 (v2 금감원 보도자료 머리 상자:
+    # '보도 … 석간 배포 …' 줄이 글 문단과 표 1x4 에 둘 다 → 원화대출 정밀도 0.927 → 0.915). 지우는 조건(DUP_INSIDE·DUP_CHARS)은 선 격자와 같다.
+    for tt, j in zip([t] + new[::-1], ch["split"]):
+        apply.drop_duplicates(doc, tt, pg, cands[j].box, DUP_INSIDE, DUP_CHARS)
+    return new[::-1]
+
+
 def apply_kordoc_tables(doc: DoclingDocument, kordoc_tables: list[dict], words: dict[int, list] | None,
                         protected: set[str], always_keep: set[str] | None = None, trusted: bool = False) -> KordocLog:
     """우리 표마다 짝 kordoc 표가 있고, 보호 대상(선 격자·규칙선 표)이 아니고, 글자 보존을 넘으면 구조를 kordoc 것으로 바꾼다.
@@ -233,7 +292,7 @@ def apply_kordoc_tables(doc: DoclingDocument, kordoc_tables: list[dict], words: 
         if ch.get("why"):
             log.kept.append({**ch["info"], "why": ch["why"]})
             continue
-        apply.set_table(doc, t, kordoc_tables[ch["j"]].data)    # ④ 반영 (pdf/apply.py)
+        log.items.extend(apply_clip(doc, t, kordoc_tables, ch))   # ④ 반영 (나눔이면 새로 넣은 표들)
         for o in ch["group"]:
             absorbed.add(o.self_ref)
         absorbed_text.extend(ch["text_group"])
