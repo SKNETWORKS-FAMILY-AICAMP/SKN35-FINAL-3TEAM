@@ -127,3 +127,19 @@ def test_outer_line_with_other_right_end_still_splits():
     hs = [(100, 50, 500), (130, 50, 500), (160, 50, 500), (190, 50, 500),
           (220, 50, 560), (250, 50, 560), (280, 50, 560), (310, 50, 560)]
     assert len(find_regions(PageLines(height=H, h=hs, v=[]), 600)) == 2
+
+
+def test_closed_two_row_grid_is_region():
+    """머리 행 + 쪽 대부분을 차지하는 본문 행 하나(가로선 3개, 간격 672pt)인 신구조문표 쪽도, 네 변·열 경계가 그려져
+    있으면 표 자리다. 양옆만 그린 상자·세로선 없는 선은 아니다 (v4 금융위 규제영향분석서 4쪽, 2026-12-02)."""
+    from knowledge.ingestion.parsers.pdf.pdf_lines import PageLines
+    from knowledge.ingestion.parsers.pdf.rule_tables import find_regions
+    hs = [(82.0, 58.0, 538.0), (106.0, 58.0, 538.0), (778.0, 58.0, 538.0)]
+    closed = PageLines(height=841, h=hs, v=[(58.0, 82.0, 778.0), (298.0, 82.0, 778.0), (538.0, 82.0, 778.0)])
+    assert find_regions(closed, 595, chain=True) == [(58.0, 82.0, 538.0, 778.0)]
+    # 평소(이어지는 표 근거 없음)에는 받지 않는다: 보도자료 머리 상자·흐름도가 표가 되던 문제 (2026-12-02 전후 비교)
+    assert find_regions(closed, 595) == []
+    box_only = PageLines(height=841, h=hs, v=[(58.0, 82.0, 778.0), (538.0, 82.0, 778.0)])     # 안쪽 열 경계 없음
+    assert find_regions(box_only, 595, chain=True) == []
+    no_sides = PageLines(height=841, h=hs, v=[])
+    assert find_regions(no_sides, 595, chain=True) == []

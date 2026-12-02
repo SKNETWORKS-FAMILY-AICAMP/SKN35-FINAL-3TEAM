@@ -1,11 +1,7 @@
 # -*- coding: utf-8 -*-
-"""공통 단계: Grid + 낱말 → Docling TableData (모든 인식기가 같은 방법으로 칸 글자를 채운다)."""
+"""낱말 읽는 순서 — 칸 안 낱말을 줄(위→아래)·줄 안(왼→오른) 순서로 (선 격자·규칙선·칸 클립·반영이 같은 방법으로 칸 글자를 채운다).
+예전 위치: table_backends/fill.py (표 인식기 바꿔 끼우기 뼈대 — 쓰지 않아 5단계에서 지움)."""
 from __future__ import annotations
-
-from docling_core.types.doc import BoundingBox, CoordOrigin, TableCell, TableData
-
-from knowledge.ingestion.parsers.pdf.table_backends.base import Grid
-
 
 LINE_OVERLAP = 0.5    # 두 낱말의 세로 겹침이 낮은 쪽 높이의 이 비율 이상이면 같은 줄
 
@@ -32,14 +28,3 @@ def word_lines(words) -> list[list]:
                 continue
         lines.append([w])
     return [sorted(ln, key=lambda w: w[1]) for ln in lines]
-
-
-def grid_to_tabledata(grid: Grid, words) -> TableData:
-    """낱말 가운데가 칸 안에 있으면 그 칸 글자. 칸 안 순서는 order_words (줄 위→아래, 줄 안 왼→오른)."""
-    out = []
-    for r0, r1, c0, c1, (l, t, r, b) in grid.cells:
-        inside = order_words([w for w in words if l <= (w[1] + w[3]) / 2 <= r and t <= (w[2] + w[4]) / 2 <= b])
-        out.append(TableCell(start_row_offset_idx=r0, end_row_offset_idx=r1, start_col_offset_idx=c0, end_col_offset_idx=c1,
-                             row_span=r1 - r0, col_span=c1 - c0, text=" ".join(w[0] for w in inside),
-                             bbox=BoundingBox(l=l, t=t, r=r, b=b, coord_origin=CoordOrigin.TOPLEFT)))
-    return TableData(num_rows=grid.num_rows, num_cols=grid.num_cols, table_cells=out)

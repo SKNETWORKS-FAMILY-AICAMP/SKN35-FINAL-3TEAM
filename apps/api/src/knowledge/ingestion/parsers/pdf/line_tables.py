@@ -32,9 +32,12 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field
 
+from knowledge.ingestion.parsers.pdf.thresholds import (DUP_CHARS, DUP_INSIDE, GREEDY_IOU, KEEP_CHARS,  # 고르기 기준 (5단계)
+                                                       PAIR_IOU as MATCH_IOU, VIRTUAL_IOU)
+from knowledge.ingestion.parsers.pdf import apply
 from knowledge.ingestion.parsers.pdf.open_edges import close_open_edges
 from knowledge.ingestion.parsers.pdf.pdf_lines import PageLines
-from knowledge.ingestion.parsers.pdf.table_backends.fill import order_words, word_lines
+from knowledge.ingestion.parsers.pdf.words import order_words, word_lines
 from docling_core.types.doc import (BoundingBox, CoordOrigin, DocItemLabel, DoclingDocument, PictureItem, ProvenanceItem,
                                     TableCell, TableData, TableItem, TextItem)
 
@@ -42,21 +45,14 @@ SNAP = 2.0          # 이만큼 안의 선 위치는 같은 경계로 본다 (pt
 TOUCH = 3.0         # 선 끝이 이만큼 안이면 닿았다고 본다 (pt)
 COVER = 0.6         # 경계 길이의 이 비율 이상 선이 있어야 '칸을 가르는 선'
 MIN_CELL = 4.0      # 이보다 좁은 행·열은 이중선 틈으로 보고 합친다 (pt)
-MATCH_IOU = 0.5     # Docling 표와 같은 표로 볼 겹침
 BORDER = 0.8        # 바깥 테두리 네 변이 각각 이 비율 이상 그려져 있어야 '선이 다 그려진 표'
 COL_LINE = 0.5      # 안쪽 열 경계마다 세로선이 표 높이의 이 비율 이상 있어야 한다
 WIDTH_COVER = 0.9   # 선 묶음 너비가 Docling 표 너비의 이 비율 미만이면 '양옆이 트인 표'로 보고 손대지 않는다
 SIDE_TOL = 6.0      # 가로선이 바깥 세로선보다 이만큼(pt) 넘게 나가면 '튀어나감'
 OPEN_MIN = 2        # 튀어나간 가로선이 이 개수 이상이면 그쪽이 트인 표
 EDGE_ROW = 20.0     # 맨 위·맨 아래 빈 행이 이보다 얇으면(pt) 쪽에서 잘린 행 조각으로 보고 버린다
-KEEP_CHARS = 0.9   # 원래 표 글자의 이 비율 이상이 바꾼 뒤에도 나와야 바꾼다 (글자 보존 안전장치)
-DUP_INSIDE = 0.5   # 본문 글자·그림 상자의 이 비율 이상이 새 표 자리 안이면 중복 후보
-DUP_CHARS = 0.8     # 그 글자의 이 비율 이상이 표 칸 글자에 있으면 중복으로 보고 지운다
 OPEN_EDGES = True   # 양옆이 트인 표에 가상 세로 테두리를 합성해 선 격자로 만든다 (open_edges — kordoc 이식)
-VIRTUAL_IOU = 0.9   # 가상 테두리로 만든 격자는 Docling 표 자리와 이만큼 겹칠 때만 쓴다 — 위아래로 쌓인 두 표를 한 격자로
-                    # 붙이는 일 방지 (v3 장애인시설 9x2 → 16x4 IoU 0.56, v2 식약처 16x6 → 18x6 IoU 0.86; 목표 표는 0.93 이상)
 GREEDY = True       # 우리 격자가 포기한 표를 kordoc createMatrix 방식(build_grid_greedy)으로 다시 만든다
-GREEDY_IOU = 0.9    # 그때도 Docling 표 자리와 이만큼 겹칠 때만 (가상 테두리와 같은 기준)
 GREEDY_COVER = 0.75 # kordoc: 칸 경계 길이의 75% 이상을 선이 덮어야 칸을 가르는 선
 GREEDY_TOL = 4.0    # kordoc: 선 위치 오차 max(4 × 선 굵기, 4) — 굵기 정보가 없어 4
 
@@ -286,93 +282,6 @@ def _iou(a, b):
     return inter / u if u > 0 else 0.0
 
 
-def _inside(a, box) -> float:
-    """상자 a 넓이 중 box 안에 든 비율."""
-    x0, y0, x1, y1 = max(a[0], box[0]), max(a[1], box[1]), min(a[2], box[2]), min(a[3], box[3])
-    area = (a[2] - a[0]) * (a[3] - a[1])
-    return max(0.0, x1 - x0) * max(0.0, y1 - y0) / area if area > 0 else 0.0
-
-
-def _char_share(text: str, pool: Counter) -> float:
-    """text 글자(공백 뺌) 중 pool에 있는 비율."""
-    c = Counter("".join(text.split()))
-    n = sum(c.values())
-    return sum((c & pool).values()) / n if n else 1.0
-
-
-def _drop_duplicates(doc: DoclingDocument, table: TableItem, page_no: int, box) -> list[str]:
-    """새 표 자리(box, 왼쪽 위 원점) 안의 본문 글자·그림 중 글자가 이미 표 칸에 있는 것을 지운다.
-
-    왜: Docling이 표 일부(선 없는 정보 칸 등)를 그림·글자로 잡으면, 그 글자가 그림 글자 꺼내기(picture_text)로 본문에 나오고
-    선 격자 표 안에도 들어가 두 번 나온다(시험셋 v2 기계설비 점검표: 정확도 0.894).
-    지우는 조건: 상자의 DUP_INSIDE 이상이 표 자리 안 + 글자의 DUP_CHARS 이상이 표 칸 글자에 있음.
-    그림은 자식 글자까지 함께 지운다(자식 글자가 없거나 모두 표 글자일 때만)."""
-    pool = Counter("".join("".join(c.text.split()) for c in table.data.table_cells))
-    H = doc.pages[page_no].size.height
-    gone, dropped = [], []
-    for it, _ in doc.iterate_items():
-        if it is table or not getattr(it, "prov", None) or it.prov[0].page_no != page_no:
-            continue
-        if not isinstance(it, (TextItem, PictureItem)):
-            continue
-        if isinstance(it.parent.resolve(doc), (TableItem, PictureItem)) if it.parent else False:
-            continue                                          # 표·그림 안 자식은 부모와 함께 처리
-        b = it.prov[0].bbox.to_top_left_origin(H)
-        if _inside((b.l, b.t, b.r, b.b), box) < DUP_INSIDE:
-            continue
-        if isinstance(it, PictureItem):
-            kids = [c.resolve(doc) for c in it.children]
-            text = " ".join(k.text for k in kids if isinstance(k, TextItem))
-            # 글자 없는 그림은 진짜 그림이다(사진·그래프) — 지우지 않는다. 예전엔 빈 글자를 '모두 표 글자'로 보아 지웠다
-            # (최종 비교 그림 채점에서 발견: v2 요양원 3쪽 사진이 선 격자 표와 겹쳐 사라짐)
-            if not "".join(text.split()) or _char_share(text, pool) < DUP_CHARS:
-                continue
-            gone += kids + [it]
-            dropped.append("그림")
-        else:
-            if _char_share(it.text, pool) < DUP_CHARS:
-                continue
-            gone.append(it)
-            dropped.append(it.text[:20])
-    if gone:
-        doc.delete_items(node_items=gone)
-    return dropped
-
-
-def _restore_outside_words(doc: DoclingDocument, table: TableItem, page_no: int, old_box, new_box, words) -> list[str]:
-    """예전 Docling 표 자리 안이었지만 새 선 격자 밖인 낱말을 본문 글자로 되살린다 (표 위쪽은 표 앞, 아래쪽은 표 뒤).
-
-    왜: Docling 표 상자가 표 아래 글자(서명란 등)까지 잡은 경우, 예전엔 그 글자가 표 칸에 들어 있었다.
-    선 격자는 선 테두리 안 낱말만 칸에 넣으므로 그 글자가 아무 데도 안 나왔다(dev 붙임4: 보존율 0.995 → 0.961).
-    다른 본문 글자 항목 자리와 겹치는 낱말은 이미 나온 글자로 보고 넣지 않는다."""
-    H = doc.pages[page_no].size.height
-    others = []
-    for it, _ in doc.iterate_items():
-        if it is not table and isinstance(it, TextItem) and getattr(it, "prov", None) and it.prov[0].page_no == page_no:
-            b = it.prov[0].bbox.to_top_left_origin(H)
-            others.append((b.l, b.t, b.r, b.b))
-
-    def center_in(w, box):
-        cx, cy = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2
-        return box[0] <= cx <= box[2] and box[1] <= cy <= box[3]
-
-    out = [w for w in words if center_in(w, old_box) and not center_in(w, new_box)
-           and not any(center_in(w, o) for o in others)]
-    added = []
-    for after, part in ((False, [w for w in out if (w[2] + w[4]) / 2 < new_box[1]]),
-                        (True, [w for w in out if (w[2] + w[4]) / 2 > new_box[3]])):
-        if not part:
-            continue
-        text = "\n".join(" ".join(w[0] for w in ln) for ln in word_lines(part))
-        nb = BoundingBox(l=min(w[1] for w in part), t=min(w[2] for w in part), r=max(w[3] for w in part),
-                         b=max(w[4] for w in part), coord_origin=CoordOrigin.TOPLEFT)
-        prov = ProvenanceItem(page_no=page_no, charspan=(0, len(text)),
-                              bbox=nb if table.prov[0].bbox.coord_origin == CoordOrigin.TOPLEFT else nb.to_bottom_left_origin(H))
-        doc.insert_text(sibling=table, label=DocItemLabel.TEXT, text=text, prov=prov, after=after)
-        added.append(text[:20])
-    return added
-
-
 def _kept_share(old: TableData, new: TableData, words, old_box, new_box) -> float:
     """원래 표 칸 글자(공백 뺌) 중 바꾼 뒤에도 나오는 비율 = 새 표 칸 글자 + 되살릴 낱말(예전 표 자리 안, 새 격자 밖)에 있는 것.
 
@@ -392,84 +301,127 @@ def _kept_share(old: TableData, new: TableData, words, old_box, new_box) -> floa
     return sum((before & after).values()) / sum(before.values())
 
 
-def apply_line_tables(doc: DoclingDocument, lines: dict[int, PageLines], words: dict[int, list],
-                      relaxed: bool = True, only: set[int] | None = None, fallback: bool = False) -> LineTableLog:
-    """글자층이 있는 쪽에서, Docling 표와 겹치는 선 격자 표가 있으면 표 구조를 선 격자로 바꾼다.
+# ------------------------------------------------------------------ 후보 (설계: 파서 구조 정리 2단계)
+def line_candidates(page_no: int, pl: PageLines, ws: list, virtual: bool) -> list:
+    """한 쪽의 선 묶음마다 후보 두 개 — 엄격 격자(line)와 늘려 만들기 격자(line_greedy). 문서를 고치지 않는다.
 
-    relaxed: 트인 표 가상 테두리(OPEN_EDGES)와 늘려 만들기 격자(GREEDY)를 쓸지. 한컴 PDF 는 칸 클립(clip_tables)이 원본 칸을
-      그대로 주므로 끈다 — 켜면 이 격자가 먼저 표를 바꿔 혼합 단계가 흔들렸다(v2 금감원 전자금융업 구조 일치 −1).
-    only: 이 표 객체(id)들만 본다. None 이면 모든 표.
-    fallback: 한컴 PDF 의 두 번째 호출 — 칸 클립 혼합이 끝난 뒤에도 표 모델(TableFormer) 그대로 남은 표(only)에만
-      늘려 만들기 격자(GREEDY)를 시도한다. 가상 테두리는 쓰지 않고, 엄격 격자는 첫 호출에서 이미 해 봤으므로 건너뛴다.
-      왜(2026-11-27 v4 재측정 C 진단): 규제영향분석서 16쪽 비용표 — Docling 이 붙은 두 표를 12x8 하나로 읽고 칸도 틀렸는데,
-      칸 클립은 위 2x5 만 내 혼합에서 거절, 바깥 테두리가 덜 그려져 엄격 격자도 포기. 늘려 만들기 격자는 두 표를 정답 그대로 냈다
-      (13/13, 21/21). 첫 호출에서 켜면 혼합이 흔들리므로(위 relaxed) 혼합 뒤 남은 표에만 쓴다."""
+    virtual: 양옆이 트인 표에 가상 세로 테두리를 더한 선으로 묶는다 (kordoc closeOpenTableEdges 이식, open_edges) —
+      안쪽 세로선이 가로 괘선 묶음과 실제로 교차할 때만 합성하므로, 선 없는 글 영역에는 생기지 않는다.
+    격자는 처음 쓸 때 만든다(get_data) — 예전처럼 고른 묶음만 계산한다.
+    box: 선 묶음 상자(세로선 x 범위 × 가로선 y 범위), raw: 선 묶음(hs, vs)·묶음 번호."""
+    from knowledge.ingestion.parsers.pdf.candidates import TableCandidate
+
+    virt: set = set()
+    if virtual:
+        added = close_open_edges(pl.h, pl.v)
+        pl, virt = PageLines(pl.height, list(pl.h), list(pl.v) + added), set(added)
+    out = []
+    for gi, (hs, vs) in enumerate(_groups(pl)):
+        box = (min(v[0] for v in vs), min(h[0] for h in hs), max(v[0] for v in vs), max(h[0] for h in hs))
+        raw = {"group": gi, "hs": hs, "vs": vs}
+        flags = {"virtual_edges": True} if any(v in virt for v in vs) else {}
+        out.append(TableCandidate("line", page_no, box, None, flags=dict(flags), raw=raw,
+                                  build=lambda hs=hs, vs=vs: grid_table(hs, vs, ws)))
+        out.append(TableCandidate("line_greedy", page_no, box, None, flags={**flags, "greedy": True}, raw=raw,
+                                  build=lambda hs=hs, vs=vs: grid_table(hs, vs, ws, greedy=True)))
+    return out
+
+
+class LineCandidates:
+    """쪽·가상 테두리 여부마다 선 격자 후보를 한 번만 만든다 (격자는 처음 쓸 때 만든다)."""
+
+    def __init__(self, lines: dict, words: dict):
+        self.lines, self.words, self._cache = lines or {}, words or {}, {}
+
+    def get(self, page_no: int, virtual: bool) -> list:
+        key = (page_no, virtual)
+        if key not in self._cache:
+            pl, ws = self.lines.get(page_no), self.words.get(page_no)
+            self._cache[key] = line_candidates(page_no, pl, ws, virtual) if pl is not None and ws else []
+        return self._cache[key]
+
+
+def line_choice(doc: DoclingDocument, t: TableItem, pc: list, ws: list, strict_ok: bool = True, greedy_ok: bool = False):
+    """③ 고르기 — 모델 표 t 자리에 쓸 선 격자 후보와 그 칸 구조. 문서를 고치지 않는다.
+
+    pc: 그 쪽 선 격자 후보 (line_candidates). strict_ok: 엄격 격자를 써 볼지, greedy_ok: 엄격 격자가 포기하면 늘려 만들기를 써 볼지.
+    반환: (선택 | None, 거절 이유 | None). 짝 선 묶음이 없으면 (None, None) — 기록하지 않는 거절.
+      선택 = {cand, data, greedy, gbox(선 묶음 상자), tbox(모델 표 상자), iou, virtual_edges}"""
+    p = t.prov[0]
+    bb = p.bbox.to_top_left_origin(doc.pages[p.page_no].size.height)
+    tbox = (bb.l, bb.t, bb.r, bb.b)
+    # Docling 표와 가장 많이 겹치는 선 묶음
+    best, best_iou = None, 0.0
+    for c in pc:
+        if c.source != "line":
+            continue
+        iou = _iou(tbox, c.box)
+        if iou > best_iou:
+            best, best_iou = c, iou
+    if best is None or best_iou < MATCH_IOU:
+        return None, None
+    greedy_c = next(c for c in pc if c.source == "line_greedy" and c.raw["group"] == best.raw["group"])
+    used_virtual = best.flags.get("virtual_edges", False)
+    if used_virtual and best_iou < VIRTUAL_IOU:
+        return None, f"가상 테두리 격자가 표 자리와 덜 겹침({best_iou:.2f})"
+    # 양옆이 트인 표: 맨 왼쪽·오른쪽 열에 세로선이 없으면 안쪽 세로선을 바깥 테두리로 잘못 보고 바깥 열을 버린다.
+    # 이때 선 묶음은 Docling 표보다 가로로 좁다(시험셋 v2 진단: 금감원 통계표 0.77·0.83, 공연예술제 13x5 0.76 /
+    # 잘 된 표는 약 1.0). 세로로만 다른 경우(Docling이 표 아래 글자까지 잡음, dev 붙임4)는 선 격자가 바로잡으므로 가로만 본다.
+    hs, vs = best.raw["hs"], best.raw["vs"]
+    gl, gr = min(v[0] for v in vs), max(v[0] for v in vs)
+    if gr - gl < WIDTH_COVER * (tbox[2] - tbox[0]):
+        return None, f"양옆이 트인 표(선 너비 {(gr - gl) / (tbox[2] - tbox[0]):.2f})"
+    # 한쪽만 트인 표: 가로선이 맨 바깥 세로선 밖으로 튀어나가면 그쪽에 세로선 없는 열이 있다.
+    # 너비 비율(위)로는 못 잡는다 — 시험셋 v3 진단: 기술금융 평가결과 5x12, 왼쪽 '대형/소형' 열만 트여 너비 0.95 → 첫 열을 버림.
+    side = _open_side(hs, gl, gr)
+    if side:
+        return None, f"한쪽이 트인 표({side})"
+    data = best.get_data() if strict_ok else None
+    greedy = False
+    if data is None and greedy_ok and best_iou >= GREEDY_IOU:
+        # 우리 격자가 포기한 표(바깥 테두리 덜 그려짐·ㄱ자 병합)는 kordoc 방식(왼쪽 위부터 늘리기)으로 다시 만든다
+        data, greedy = greedy_c.get_data(), True
+    if data is None:
+        return None, "격자가 직사각형 칸으로 안 나뉨"
+    gbox = best.box
+    share = _kept_share(t.data, data, ws, tbox, gbox)
+    if share < KEEP_CHARS:
+        return None, f"글자 보존 안 됨({share:.2f})"
+    return {"cand": greedy_c if greedy else best, "data": data, "greedy": greedy, "gbox": gbox, "tbox": tbox,
+            "iou": best_iou, "virtual_edges": used_virtual}, None
+
+
+def apply_line_tables(doc: DoclingDocument, lines: dict[int, PageLines], words: dict[int, list],
+                      relaxed: bool = True, cands: "LineCandidates | None" = None) -> LineTableLog:
+    """선 격자만으로 표를 고르고 바꾸는 단독 경로 (단위 테스트·실험용). 파서 본 경로는 고르기 층(arbiter.arrange_tables)이
+    같은 line_choice 를 다른 근거와 함께 순위로 고른다.
+
+    relaxed: 가상 테두리(OPEN_EDGES)·늘려 만들기(GREEDY)를 쓸지."""
     log = LineTableLog()
-    tables = [t for t, _ in doc.iterate_items() if isinstance(t, TableItem) and len(t.prov) == 1
-              and (only is None or id(t) in only)]
-    closed: dict[int, tuple] = {}                       # 쪽 → (가상 테두리를 더한 선, 가상 테두리 목록)
+    cands = cands if cands is not None else LineCandidates(lines, words)
+    tables = [t for t, _ in doc.iterate_items() if isinstance(t, TableItem) and len(t.prov) == 1]
     for t in tables:
         p = t.prov[0]
-        pl, ws = lines.get(p.page_no), words.get(p.page_no)
-        if pl is None or not ws:
+        ws = words.get(p.page_no)
+        if lines.get(p.page_no) is None or not ws:
             continue
-        if OPEN_EDGES and relaxed and not fallback:
-            # 양옆이 트인 표에 가상 세로 테두리를 더한다 (kordoc closeOpenTableEdges 이식, open_edges) — 안쪽 세로선이
-            # 가로 괘선 묶음과 실제로 교차할 때만 합성하므로, 선 없는 글 영역에는 생기지 않는다
-            if p.page_no not in closed:
-                virt = close_open_edges(pl.h, pl.v)
-                closed[p.page_no] = (PageLines(pl.height, list(pl.h), list(pl.v) + virt), set(virt))
-            pl, virt = closed[p.page_no]
-        else:
-            virt = set()
-        bb = p.bbox.to_top_left_origin(doc.pages[p.page_no].size.height)
-        tbox = (bb.l, bb.t, bb.r, bb.b)
-        best, best_iou = None, 0.0
-        for hs, vs in _groups(pl):
-            gbox = (min(v[0] for v in vs), min(h[0] for h in hs), max(v[0] for v in vs), max(h[0] for h in hs))
-            iou = _iou(tbox, gbox)
-            if iou > best_iou:
-                best, best_iou = (hs, vs), iou
-        if best is None or best_iou < MATCH_IOU:
+        # ③ 고르기 (지금 규칙): line_choice — 문서를 고치지 않고 쓸 격자와 이유만 돌려준다
+        ch, why = line_choice(doc, t, cands.get(p.page_no, OPEN_EDGES and relaxed), ws,
+                              strict_ok=True, greedy_ok=GREEDY and relaxed)
+        if ch is None:
+            if why:
+                log.skipped.append({"page": p.page_no, "why": why})
             continue
-        if virt and any(v in virt for v in best[1]) and best_iou < VIRTUAL_IOU:
-            log.skipped.append({"page": p.page_no, "why": f"가상 테두리 격자가 표 자리와 덜 겹침({best_iou:.2f})"})
-            continue
-        # 양옆이 트인 표: 맨 왼쪽·오른쪽 열에 세로선이 없으면 안쪽 세로선을 바깥 테두리로 잘못 보고 바깥 열을 버린다.
-        # 이때 선 묶음은 Docling 표보다 가로로 좁다(시험셋 v2 진단: 금감원 통계표 0.77·0.83, 공연예술제 13x5 0.76 /
-        # 잘 된 표는 약 1.0). 세로로만 다른 경우(Docling이 표 아래 글자까지 잡음, dev 붙임4)는 선 격자가 바로잡으므로 가로만 본다.
-        gl, gr = min(v[0] for v in best[1]), max(v[0] for v in best[1])
-        if gr - gl < WIDTH_COVER * (tbox[2] - tbox[0]):
-            log.skipped.append({"page": p.page_no, "why": f"양옆이 트인 표(선 너비 {(gr - gl) / (tbox[2] - tbox[0]):.2f})"})
-            continue
-        # 한쪽만 트인 표: 가로선이 맨 바깥 세로선 밖으로 튀어나가면 그쪽에 세로선 없는 열이 있다.
-        # 너비 비율(위)로는 못 잡는다 — 시험셋 v3 진단: 기술금융 평가결과 5x12, 왼쪽 '대형/소형' 열만 트여 너비 0.95 → 첫 열을 버림.
-        side = _open_side(best[0], gl, gr)
-        if side:
-            log.skipped.append({"page": p.page_no, "why": f"한쪽이 트인 표({side})"})
-            continue
-        data = None if fallback else grid_table(best[0], best[1], ws)
-        greedy = False
-        if data is None and GREEDY and (relaxed or fallback) and best_iou >= GREEDY_IOU:
-            # 우리 격자가 포기한 표(바깥 테두리 덜 그려짐·ㄱ자 병합)는 kordoc 방식(왼쪽 위부터 늘리기)으로 다시 만든다
-            data, greedy = grid_table(best[0], best[1], ws, greedy=True), True
-        if data is None:
-            log.skipped.append({"page": p.page_no, "why": "격자가 직사각형 칸으로 안 나뉨"})
-            continue
-        gbox = (min(v[0] for v in best[1]), min(h[0] for h in best[0]), max(v[0] for v in best[1]), max(h[0] for h in best[0]))
-        share = _kept_share(t.data, data, ws, tbox, gbox)
-        if share < KEEP_CHARS:
-            log.skipped.append({"page": p.page_no, "why": f"글자 보존 안 됨({share:.2f})"})
-            continue
+        data, greedy, gbox, tbox, best_iou, used_virtual = (ch["data"], ch["greedy"], ch["gbox"], ch["tbox"], ch["iou"],
+                                                            ch["virtual_edges"])
         before = f"{t.data.num_rows}x{t.data.num_cols}"
-        t.data = data
-        # 표 위치도 선 격자 상자로 (뒤 단계 — 쪽 넘김 합치기·그림 글자 판단 — 가 실제 표 자리를 쓰도록)
-        H = doc.pages[p.page_no].size.height
-        nb = BoundingBox(l=gbox[0], t=gbox[1], r=gbox[2], b=gbox[3], coord_origin=CoordOrigin.TOPLEFT)
-        p.bbox = nb if p.bbox.coord_origin == CoordOrigin.TOPLEFT else nb.to_bottom_left_origin(H)
-        dropped = _drop_duplicates(doc, t, p.page_no, gbox)
-        restored = _restore_outside_words(doc, t, p.page_no, tbox, gbox, ws)
-        used_virtual = any(v in virt for v in best[1])
+        # 후보는 여러 표·여러 호출이 함께 본다 — 표에는 사본을 넣는다 (뒤 단계가 칸을 고쳐도 후보가 변하지 않게,
+        # 예전처럼 표마다 따로 만든 격자와 같게)
+        data = data.model_copy(deep=True)
+        # ④ 반영 (pdf/apply.py): 구조·자리 바꾸기 → 자리 안 중복 글 지우기 → 예전 자리 밖 낱말 되살리기
+        apply.set_table(doc, t, data, gbox)
+        dropped = apply.drop_duplicates(doc, t, p.page_no, gbox, DUP_INSIDE, DUP_CHARS)
+        restored = apply.restore_outside_words(doc, t, p.page_no, tbox, gbox, ws)
         log.items.append(t)
         log.replaced.append({"page": p.page_no, "ref": t.self_ref, "before": before, "after": f"{data.num_rows}x{data.num_cols}",
                              "iou": round(best_iou, 2), **({"virtual_edges": True} if used_virtual else {}),

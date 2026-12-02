@@ -49,3 +49,43 @@ def test_pipeline_reads_hwpml_named_hwp(tmp_path):
     assert "가나다 내부 규정" not in r.markdown                                            # 머리말은 본문 마크다운에 없음
     table = next(e for e in r.elements if e["type"] == "table")
     assert table["table"]["source"] == "원본(HWPML)"
+
+
+def test_table_caption_becomes_paragraph():
+    """표 캡션은 칸 밖이라 예전에는 빠졌다 → 위 캡션은 표 앞, 아래 캡션은 표 뒤 문단 (칸 안 중첩 표의 캡션은 넣지 않음)."""
+    cell = '<CELL ColAddr="0" RowAddr="0" ColSpan="1" RowSpan="1"><PARALIST><P><TEXT><CHAR>{}</CHAR>{}</TEXT></P></PARALIST></CELL>'
+    inner = ('<TABLE RowCount="1" ColCount="1"><SHAPEOBJECT><CAPTION Side="Top"><PARALIST><P><TEXT><CHAR>안쪽 캡션</CHAR>'
+             '</TEXT></P></PARALIST></CAPTION></SHAPEOBJECT><ROW>' + cell.format("안", "") + '</ROW></TABLE>')
+    doc = ('<HWPML Version="2.1"><HEAD/><BODY><SECTION Id="0"><P><TEXT><TABLE RowCount="1" ColCount="1"><SHAPEOBJECT>'
+           '<CAPTION Side="Top"><PARALIST><P><TEXT><CHAR>* 억원</CHAR></TEXT></P></PARALIST></CAPTION></SHAPEOBJECT>'
+           '<ROW>' + cell.format("값", inner) + '</ROW></TABLE>'
+           '<TABLE RowCount="1" ColCount="1"><SHAPEOBJECT><CAPTION Side="Bottom"><PARALIST><P><TEXT><CHAR>&lt;표 2&gt;</CHAR>'
+           '</TEXT></P></PARALIST></CAPTION></SHAPEOBJECT><ROW>' + cell.format("둘", "") + '</ROW></TABLE></TEXT></P>'
+           '</SECTION></BODY></HWPML>')
+    b = read_hwpml(doc.encode("utf-8"))["blocks"]
+    assert [x["type"] for x in b] == ["para", "table", "table", "para"]
+    assert b[0]["text"] == "* 억원" and b[3]["text"] == "<표 2>"
+    assert not any(x.get("text") == "안쪽 캡션" for x in b)
+
+
+def test_hwpx_table_caption_becomes_paragraph():
+    """HWPX 도 같은 규칙 (hp:caption side)."""
+    import io
+    import zipfile
+    from knowledge.ingestion.parsers.hangul.hwpx import read_hwpx
+    ns = 'xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section"'
+    tc = ('<hp:tc><hp:subList><hp:p><hp:run><hp:t>값</hp:t></hp:run></hp:p></hp:subList>'
+          '<hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/></hp:tc>')
+    sec = (f'<hs:sec {ns}><hp:p><hp:run><hp:tbl rowCnt="1" colCnt="1">'
+           '<hp:caption side="TOP"><hp:subList><hp:p><hp:run><hp:t>* 억원</hp:t></hp:run></hp:p></hp:subList></hp:caption>'
+           f'<hp:tr>{tc}</hp:tr></hp:tbl></hp:run></hp:p>'
+           '<hp:p><hp:run><hp:tbl rowCnt="1" colCnt="1">'
+           '<hp:caption side="BOTTOM"><hp:subList><hp:p><hp:run><hp:t>표 2</hp:t></hp:run></hp:p></hp:subList></hp:caption>'
+           f'<hp:tr>{tc}</hp:tr></hp:tbl></hp:run></hp:p></hs:sec>')
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("Contents/header.xml", '<hh:head xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head"/>')
+        z.writestr("Contents/section0.xml", sec)
+    b = read_hwpx(buf.getvalue())["blocks"]
+    assert [x["type"] for x in b] == ["para", "table", "table", "para"]
+    assert b[0]["text"] == "* 억원" and b[3]["text"] == "표 2"

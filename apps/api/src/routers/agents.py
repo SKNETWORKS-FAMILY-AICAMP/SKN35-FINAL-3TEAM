@@ -75,6 +75,7 @@ class AgentOut(BaseModel):
     can_request_share: bool
     can_unshare: bool
     pending_share_scope: str | None = None  # 승인 대기 중인 공유 요청이 있으면 그 범위
+    workflow_id: str | None = None  # 개발자 모드 워크플로로 동작하는 에이전트
 
 
 async def edit_lock(a: Agent, svc: AppServices) -> str | None:
@@ -100,6 +101,7 @@ async def to_out(a: Agent, p: Principal, svc: AppServices) -> AgentOut:
                            and rules.can_request_share(p, a)),
         can_unshare=a.scope != "personal" and rules.can_unshare(p, a),
         pending_share_scope=pending.requested_scope if pending else None,
+        workflow_id=a.workflow_id,
     )
 
 

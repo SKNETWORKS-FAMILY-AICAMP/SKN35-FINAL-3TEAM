@@ -19,6 +19,7 @@
   - 행이 쪽에서 잘린 경우: 앞 표에 '번호 열'(머리글 아래 행의 80% 이상이 채워져 있고, 채워진 값이 모두 다른 열)이
     있는데 뒤 표 첫 행의 그 열이 비어 있으면, 그 행은 앞 표 마지막 행의 이어진 글자로 보고 칸마다 붙인다.
     (80%: 2줄 머리글의 아래 줄처럼 번호 칸이 빈 행이 있어도 번호 열로 인정하려고. 스캔 S2에서 확인.)
+    번호 열이 없어도 앞 조각이 문서의 본문 맨 아래까지 닿으면(쪽 끝까지 참) 잘린 행으로 본다 (_merge_pair 의 근거 (나)).
   - 세로 병합이 쪽을 넘는 경우: 앞 표 마지막 행을 덮는 세로 병합 칸(2행 이상)이 있고, 뒤 표 위쪽 몇 행의
     같은 열이 비어 있으면, 그 칸이 아래로 이어진 것으로 보고 병합 칸을 늘린다.
     (Word는 쪽 위에 테두리를 다시 그리므로 선으로는 알 수 없다 → 표 구조로 판단한다.)
@@ -60,7 +61,8 @@ MIN_ROWS_FOR_ID_COL = 3   # 번호 열을 판단하려면 머리글 아래 행�
 ID_FILL = 0.80            # 번호 열: 머리글 아래 행 중 이 비율 이상이 채워져 있어야
 LINE_SNAP = 4.0           # 글자 왼쪽에서 이만큼 오른쪽까지의 세로선도 '앞 선'으로 본다 (pt)
                           # 표 모델 칸 bbox는 몇 pt 어긋난다 (신구조문 대조표: 글자 212, 선 214)
-LINE_MIN_COVER = 0.10     # 표 높이의 이 비율 이상을 덮는 세로선만 열 경계로 (일부 행에만 있는 경계도 잡으려고 낮게)
+BOTTOM_TOL = 3.0          # 쪽에서 잘린 행 (나): 앞 조각 아래 끝이 본문 맨 아래에서 이만큼(pt) 안 (같은 문서 4~7쪽 표 끝 778·779)
+LINE_MIN_COVER = 0.10    # 표 높이의 이 비율 이상을 덮는 세로선만 열 경계로 (일부 행에만 있는 경계도 잡으려고 낮게)
 
 
 @dataclass
@@ -375,8 +377,30 @@ def _extend_vertical_spans(cells: list[TableCell], last: int, b_cells: list[Tabl
     return done
 
 
-def _merge_pair(doc: DoclingDocument, a: TableItem, b: TableItem, lines: dict | None = None) -> dict | None:
-    """a 아래에 b를 붙인다. 성공하면 내역 dict, 열을 못 맞추면 None (문서는 그대로)."""
+def _body_bottom(doc: DoclingDocument) -> dict[int, float]:
+    """쪽 높이(반올림)별 본문 맨 아래 y (왼쪽 위 원점): 그 높이의 쪽들에서 본문 항목 상자 아래 끝의 최댓값.
+    머리말·꼬리말(쪽 번호)은 본문 층이 아니라 빠진다. 쪽 끝까지 채운 표의 아래 테두리가 보통 이 값이다."""
+    # 쪽마다 본문 아래 끝 → 높이별 최댓값. 그 값에 BOTTOM_TOL 안으로 닿은 쪽이 둘 이상일 때만 쓴다:
+    # 한 쪽에서만 나온 최댓값은 '그 쪽 표가 문서에서 가장 낮은 항목'일 뿐 본문 아래 여백선이라는 근거가 못 된다.
+    per_page: dict[tuple[int, int], float] = {}
+    for it in _body_sequence(doc):
+        for p in it.prov:
+            b, h = _box(doc, p)
+            k = (round(h), p.page_no)
+            per_page[k] = max(per_page.get(k, 0.0), b.b)
+    out: dict[int, float] = {}
+    for hk in {k[0] for k in per_page}:
+        ys = [y for (h, _), y in per_page.items() if h == hk]
+        top = max(ys)
+        if sum(1 for y in ys if y >= top - BOTTOM_TOL) >= 2:
+            out[hk] = top
+    return out
+
+
+def _merge_pair(doc: DoclingDocument, a: TableItem, b: TableItem, lines: dict | None = None,
+                body_bottom: dict | None = None) -> dict | None:
+    """a 아래에 b를 붙인다. 성공하면 내역 dict, 열을 못 맞추면 None (문서는 그대로).
+    body_bottom: _body_bottom 결과 — 쪽에서 잘린 행 판단 (나)에 쓴다. 없으면 (가)만."""
     da, db = a.data, b.data
     mp = _map_pair(doc, a, b, lines)
     if mp is None:
@@ -396,26 +420,35 @@ def _merge_pair(doc: DoclingDocument, a: TableItem, b: TableItem, lines: dict | 
             else:
                 break
 
-    # 행이 쪽에서 잘렸는지: 앞 표 번호 열이 뒤 표 첫 행(머리글 버린 다음)에서 비어 있으면 이어진 행
+    # 행이 쪽에서 잘렸는지 — 근거 둘 중 하나:
+    #  (가) 앞 표 번호 열이 뒤 표 첫 행(머리글 버린 다음)에서 비어 있음
+    #  (나) 앞 조각이 문서의 본문 맨 아래(body_bottom)까지 닿음. 한컴·Word 는 행이 쪽을 넘으면 행을 잘라 쪽 끝까지 채운다.
+    #       행이 쪽 끝에서 딱 끝나는 일은 드물고, 행을 안 자르는 표는 마지막 행 아래에 빈자리가 남는다.
+    #       번호 열이 없는 표(신구조문표: 본문 칸 하나가 5쪽에 걸침)는 (가)로 알 수 없었다 (v4 금융위 규제영향분석서, 2026-12-02).
     cont = False
+    first = [c for c in db.table_cells if c.start_row_offset_idx == drop] if drop < db.num_rows else []
+    target_cols = {(bmap[c.start_col_offset_idx][0] if bmap else c.start_col_offset_idx) for c in first if c.text.strip()}
     idc = _id_column(da)
-    if idc is not None and drop < db.num_rows:
-        first = [c for c in db.table_cells if c.start_row_offset_idx == drop]
-        target_cols = {(bmap[c.start_col_offset_idx][0] if bmap else c.start_col_offset_idx) for c in first if c.text.strip()}
-        if target_cols and (amap[idc][0] if amap else idc) not in target_cols:
-            cont = True
-            last = da.num_rows - 1
-            for c in first:
-                if not c.text.strip():
-                    continue
-                col = bmap[c.start_col_offset_idx][0] if bmap else c.start_col_offset_idx
-                host = _cell_at(cells, last, col)
-                if host is not None:
-                    host.text = (host.text + " " + c.text).strip()    # 잘린 글자 이어 붙이기
-                else:
-                    cells.append(TableCell(start_row_offset_idx=last, end_row_offset_idx=last + 1,
-                                           start_col_offset_idx=col, end_col_offset_idx=col + 1,
-                                           row_span=1, col_span=1, text=c.text))
+    by_id = idc is not None and bool(target_cols) and (amap[idc][0] if amap else idc) not in target_cols
+    by_bottom = False
+    if idc is None and target_cols and body_bottom is not None:     # 번호 열이 있으면 그 근거(가)가 더 직접적 → (가)만
+        ba, ha = _box(doc, a.prov[-1])
+        bottom = body_bottom.get(round(ha))
+        by_bottom = bottom is not None and ba.b >= bottom - BOTTOM_TOL
+    if by_id or by_bottom:
+        cont = "번호 열" if by_id else "쪽 끝까지 참"
+        last = da.num_rows - 1
+        for c in first:
+            if not c.text.strip():
+                continue
+            col = bmap[c.start_col_offset_idx][0] if bmap else c.start_col_offset_idx
+            host = _cell_at(cells, last, col)
+            if host is not None:
+                host.text = (host.text + " " + c.text).strip()    # 잘린 글자 이어 붙이기
+            else:
+                cells.append(TableCell(start_row_offset_idx=last, end_row_offset_idx=last + 1,
+                                       start_col_offset_idx=col, end_col_offset_idx=col + 1,
+                                       row_span=1, col_span=1, text=c.text))
 
     # 뒤 표 칸: 버린 행·이어 붙인 행을 빼고 앞 표 아래로 옮긴다
     skip = drop + (1 if cont else 0)
@@ -440,6 +473,7 @@ def merge_split_tables(doc: DoclingDocument, lines: dict[int, PageLines] | None 
     3쪽 이상 이어진 표도 합친다: 합친 결과를 다시 '앞 표'로 두고 다음 표와 비교한다.
     """
     log = MergeLog()
+    bottom = _body_bottom(doc)                          # 합치기 전에 한 번 (합쳐도 본문 맨 아래는 안 바뀐다)
     changed = True
     while changed:                                      # 하나 합치면 순서가 바뀌므로 처음부터 다시 본다
         changed = False
@@ -456,7 +490,7 @@ def merge_split_tables(doc: DoclingDocument, lines: dict[int, PageLines] | None 
                 continue
             why = _why_not(doc, x, y)
             if why is None:
-                info = _merge_pair(doc, x, y, lines)
+                info = _merge_pair(doc, x, y, lines, bottom)
                 if info is not None:
                     log.merged.append(info)
                     changed = True

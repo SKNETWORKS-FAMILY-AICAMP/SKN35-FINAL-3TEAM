@@ -29,6 +29,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from knowledge.ingestion.parsers.pdf import apply
 from knowledge.ingestion.parsers.pdf.pdf_lines import PageLines
 from knowledge.ingestion.parsers.pdf.table_merge import LINE_MIN_COVER, _box, _col_starts
 from docling_core.types.doc import BoundingBox, DoclingDocument, TableCell, TableData, TableItem
@@ -541,21 +542,37 @@ def fix_table_spans(doc: DoclingDocument, lines: dict[int, PageLines] | None = N
     lines: 쪽 번호 → 선 (image_lines.read_lines). words: 쪽 번호 → 낱말 위치 (pdf_lines.read_pdf_words).
     """
     log = SpanLog()
+    for c in model_candidates(doc, lines, words):
+        apply.set_table(doc, c.model, c.data)      # ④ 반영 (지금은 보정한 모델 후보를 늘 쓴다 — 예전 동작)
+        log.tables.append(c.raw["log"])
+    return log
+
+
+# ------------------------------------------------------------------ 후보 (설계: 파서 구조 정리 2단계)
+def model_candidates(doc: DoclingDocument, lines: dict[int, PageLines] | None = None,
+                     words: dict[int, list] | None = None) -> list:
+    """모델 표(Docling TableFormer)를 선으로 보정한 후보 (근거 순위 4, source="model_spans"). 문서를 고치지 않는다 —
+    표의 사본에 보정을 적용하고, 실제로 바뀐 표만 후보로 낸다 (model = 원래 표 객체, raw["log"] = 보정 기록)."""
+    from knowledge.ingestion.parsers.pdf.candidates import TableCandidate
+
     lines = lines or {}
     words = words or {}
+    out = []
     for t, _ in doc.iterate_items():
         if not isinstance(t, TableItem) or not t.prov or len(t.prov) != 1:
             continue
+        tc = t.model_copy(deep=True)               # 사본에 보정 — 보정 함수들은 문서에서 쪽 높이만 읽는다
         pl = lines.get(t.prov[0].page_no)
-        n_cols = _collapse_split_columns(doc, t, pl) if pl is not None else 0    # 쪼개진 열부터
-        n_split = _split_fused_columns(doc, t, pl, words.get(t.prov[0].page_no)) if pl is not None else 0
-        n_rows = _collapse_wrapped_rows(doc, t, pl) if pl is not None else 0     # 줄바꿈 행
-        res = _fix_by_lines(doc, t, pl) if pl is not None else None
+        n_cols = _collapse_split_columns(doc, tc, pl) if pl is not None else 0    # 쪼개진 열부터
+        n_split = _split_fused_columns(doc, tc, pl, words.get(t.prov[0].page_no)) if pl is not None else 0
+        n_rows = _collapse_wrapped_rows(doc, tc, pl) if pl is not None else 0     # 줄바꿈 행
+        res = _fix_by_lines(doc, tc, pl) if pl is not None else None
         # 선으로 판단 못 한 열(선이 없는 표 전체, 또는 안쪽 선이 안 잡힌 열)만 머리글 구조 규칙으로
         n_line, decided = res if res is not None else (0, set())
-        n_head = _fix_header(t, decided)
+        n_head = _fix_header(tc, decided)
         if n_line or n_head or n_cols or n_rows or n_split:
-            log.tables.append({"page": t.prov[0].page_no, "size": f"{t.data.num_rows}x{t.data.num_cols}",
-                               "cols_joined": n_cols, "cols_split": n_split, "rows_joined": n_rows,
-                               "by_lines": n_line, "by_header": n_head})
-    return log
+            rec = {"page": t.prov[0].page_no, "size": f"{tc.data.num_rows}x{tc.data.num_cols}",
+                   "cols_joined": n_cols, "cols_split": n_split, "rows_joined": n_rows,
+                   "by_lines": n_line, "by_header": n_head}
+            out.append(TableCandidate("model_spans", t.prov[0].page_no, None, tc.data, raw={"log": rec}, model=t))
+    return out

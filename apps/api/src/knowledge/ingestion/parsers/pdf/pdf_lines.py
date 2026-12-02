@@ -23,6 +23,9 @@ MIN_LEN = 3.0       # 이보다 짧은 변은 글자 장식·점으로 보고 �
 DASH_GAP = 6.0      # 점선: 같은 높이(너비)의 짧은 조각 사이 틈이 이 이하이면 한 줄로 잇는다 (pt)
 DASH_MIN_PIECES = 4  # 점선으로 볼 최소 조각 수
 DASH_MIN_SPAN = 20.0  # 점선으로 볼 최소 길이 (pt)
+UNDERLINE_GAP = 2.0  # 글자 밑줄: 가로선이 바로 위 낱말 아래 끝에서 이 거리(pt) 안 (v4 규제영향분석서 신구조문표 밑줄 0.0~1.0,
+                     # 머리 행 아래 칸 구분선 6.9 — 2026-12-02 측정)
+UNDERLINE_TOL = 3.0  # 글자 밑줄: 가로선 좌우 끝이 그 낱말들 좌우 범위를 이만큼(pt)까지만 벗어남 (선 격자 TOUCH 와 같은 값)
 
 
 @dataclass
@@ -144,3 +147,31 @@ def read_pdf_words(pdf_bytes: bytes) -> dict[int, list[tuple[str, float, float, 
     finally:
         pdf.unload()
     return out
+
+
+def split_underlines(pl: PageLines, words: list) -> tuple[PageLines, list]:
+    """가로선 중 글자 밑줄을 가린다 → (밑줄 뺀 선, 밑줄 목록). 세로선은 그대로.
+
+    왜: 법령 개정안 신구조문표는 개정 문구에 밑줄을 긋는다. 밑줄은 칸 경계 길이의 대부분(93%)을 덮어 선 격자가 칸을 가르는
+      가로선으로 읽고, 머리 행 + 내용 행 하나인 표(정답 2x2)를 쪽마다 15~24행으로 쪼갰다 (v4 금융위 규제영향분석서 5~8쪽, 2026-12-02).
+    밑줄로 보는 조건 (둘 다): 선 바로 위(낱말 아래 끝과 −1 ~ UNDERLINE_GAP pt)에 그 선과 x가 겹치는 낱말이 있고,
+      선의 좌우 끝이 그 낱말들 좌우 범위 안(± UNDERLINE_TOL)이다. 칸 구분선·테두리는 글자보다 넓게(칸 끝에서 칸 끝까지) 그어진다.
+    words: [(글자, l, t, r, b)] 왼쪽 위 원점. 낱말이 없는 쪽(스캔)은 건드리지 않는다."""
+    if not words or not pl.h:
+        return pl, []
+    keep, under = [], []
+    for y, x0, x1 in pl.h:
+        near = [w for w in words if -1.0 <= y - w[4] <= UNDERLINE_GAP and w[3] > x0 and w[1] < x1]
+        # 글자 아래 끝은 글자마다 조금씩 다르다(한글 '으로' 2.5pt, '정하는' 0.6pt — 같은 줄). 선에 붙은 낱말이 있으면
+        # 그 낱말들과 같은 글자 줄(세로 가운데가 그 줄 높이 안)의 낱말까지 모아 좌우 범위를 잰다.
+        above = []
+        if near:
+            top, bot = min(w[2] for w in near), max(w[4] for w in near)
+            above = [w for w in words if top <= (w[2] + w[4]) / 2 <= bot and w[3] > x0 - UNDERLINE_TOL and w[1] < x1 + UNDERLINE_TOL]
+        if above and x0 >= min(w[1] for w in above) - UNDERLINE_TOL and x1 <= max(w[3] for w in above) + UNDERLINE_TOL:
+            under.append((y, x0, x1))
+        else:
+            keep.append((y, x0, x1))
+    if not under:
+        return pl, []
+    return PageLines(height=pl.height, h=keep, v=list(pl.v)), under

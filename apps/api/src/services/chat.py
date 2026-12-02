@@ -223,6 +223,9 @@ async def send_message(
     *, attachments: list[dict] | None = None, on_event=None,
 ) -> ChatTurn:
     """on_event: 진행 이벤트를 받을 async 콜백 (harness/progress.py). 스트리밍 엔드포인트만 넘긴다."""
+    if agent is not None and agent.workflow_id:  # 개발자 모드 워크플로 에이전트 (services/workflow_runs.py)
+        from services.workflow_runs import workflow_turn
+        return await workflow_turn(svc, principal, session, content, agent, on_event)
     tools = await agent_tools(svc, agent)
     specs = await tools.specs()
     harness = create_harness(

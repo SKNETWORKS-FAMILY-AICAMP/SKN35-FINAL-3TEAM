@@ -5,7 +5,7 @@ import json
 from docling_core.types.doc import (BoundingBox, CoordOrigin, DoclingDocument, ProvenanceItem, Size, TableCell,
                                     TableData, TableItem)
 
-from knowledge.ingestion.parsers.pdf.kordoc_tables import apply_kordoc_tables, kordoc_table_data, load_kordoc_tables
+from knowledge.ingestion.parsers.pdf.clip_select import apply_kordoc_tables, kordoc_table_data, load_kordoc_tables
 
 H = 800
 

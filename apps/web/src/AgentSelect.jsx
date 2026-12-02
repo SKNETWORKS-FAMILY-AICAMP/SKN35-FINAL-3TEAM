@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Bot, Check, ChevronDown, Search, X } from 'lucide-react';
+import { ArrowRight, Bot, Check, ChevronDown, Search, Workflow, X } from 'lucide-react';
 
 // 작업 에이전트 고르기: 에이전트가 많아져도 찾기 쉽게
 //  - 맨 위 검색칸 (이름·설명·만든 사람)
@@ -70,7 +70,7 @@ export default function AgentSelect({ agents, value, onChange, disabled, user, r
   return <div className="agent-select" ref={root} onKeyDown={onKey}>
     <button type="button" className="agent-picker" disabled={disabled} aria-haspopup="listbox" aria-expanded={open}
       aria-label={'작업 에이전트: ' + current.name} onClick={() => setOpen(value => !value)}>
-      <Bot size={17} /><span className="agent-select-name">{current.name}</span><ChevronDown size={15} className="agent-select-chev" />
+      {current.workflow_id ? <Workflow size={17} /> : <Bot size={17} />}<span className="agent-select-name">{current.name}</span><ChevronDown size={15} className="agent-select-chev" />
     </button>
     {open && <div className="agent-menu">
       <label className="agent-menu-search"><Search size={15} />
@@ -89,7 +89,7 @@ export default function AgentSelect({ agents, value, onChange, disabled, user, r
             return <div key={group.key + (agent.agent_id ?? 'default')} role="option" aria-selected={selected}
               className={'agent-menu-item ' + (at === cursor ? 'active ' : '') + (selected ? 'selected' : '')}
               onMouseEnter={() => setCursor(at)} onClick={() => pick(agent)}>
-              <span className="agent-menu-icon"><Bot size={15} /></span>
+              <span className="agent-menu-icon">{agent.workflow_id ? <Workflow size={15} aria-label="워크플로" /> : <Bot size={15} />}</span>
               <span className="agent-menu-text"><strong>{agent.name}</strong>
                 <small>{other ? `만든 사람 ${agent.owner_user_id} · ` : ''}{agent.description || '설명 없음'}</small></span>
               {selected && <Check size={16} className="agent-menu-check" />}
