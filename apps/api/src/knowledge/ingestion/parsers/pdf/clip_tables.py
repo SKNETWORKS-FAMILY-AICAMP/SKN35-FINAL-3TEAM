@@ -705,21 +705,23 @@ def split_straddling_words(ws, grids, H, chars_of):
     return out
 
 
-def clip_tables_for_pdf(pdf_path, words: dict[int, list] | None = None, unframe: bool = True, join: bool = True) -> list[dict]:
+def clip_tables_for_pdf(pdf_path, words: dict[int, list] | None = None, unframe: bool = True, join: bool = True,
+                        graphics: dict | None = None) -> list[dict]:
     """PDF → [{page, box(왼쪽 위 원점 l,t,r,b), data(TableData), continues(bool)}].
 
     words: {쪽: [(글자, l, t, r, b)]} 왼쪽 위 원점 (pdf_lines.read_pdf_words). 칸 글자를 채운다.
     최상위 격자(틀 안 중첩 아님)만 표로 낸다 — 채점·혼합은 최상위 표만 쓴다. 1×1 격자는 빼고 2칸 이상만.
     unframe: 한컴 PDF면 칸의 보이는 변으로 보이지 않는 틀 표를 푼다(layout_frames) — 표 띠만 표로 남는다.
     join: 쪽 넘김 클립 표 조각을 잇는다(table_parts) — 틀 풀기 전에 잇는다(kordoc 순서). 이은 표는 첫 쪽 자리에 두고 pages 에 쪽 목록.
+    graphics: 이미 읽은 {쪽: PageGraphics} (읽기 층 evidence.DocEvidence.graphics). 없으면 여기서 읽는다.
     """
     from knowledge.ingestion.parsers.pdf.layout_frames import EDGE_NEAR, Anchor, cell_edges, unframe_table
     from knowledge.ingestion.parsers.pdf.pdf_graphics import read_page_graphics
-    from knowledge.ingestion.parsers.pdf.table_backends.fill import word_lines
+    from knowledge.ingestion.parsers.pdf.words import word_lines
 
     from knowledge.ingestion.parsers.pdf.table_parts import PAGE_NUMBER_RE, Part, PCell, merge_parts, row_rules
 
-    pages = read_page_graphics(pdf_path)
+    pages = graphics if graphics is not None else read_page_graphics(pdf_path)
     char_cache: dict = {}
     out = []
     prev = ClipPage()
@@ -807,3 +809,10 @@ def clip_tables_for_pdf(pdf_path, words: dict[int, list] | None = None, unframe:
     if "doc" in char_cache:
         char_cache["doc"].close()
     return out
+
+
+# ------------------------------------------------------------------ 후보 (설계: 파서 구조 정리 2단계)
+def clip_candidates(pdf_path, words: dict[int, list] | None = None, graphics: dict | None = None) -> list:
+    """칸 클립 표 후보 (근거 순위 1). clip_tables_for_pdf 결과를 후보 모양으로 감싼다 — 문서를 고치지 않는다."""
+    from knowledge.ingestion.parsers.pdf.candidates import TableCandidate
+    return [TableCandidate.from_dict(d, source="clip") for d in clip_tables_for_pdf(pdf_path, words, graphics=graphics)]

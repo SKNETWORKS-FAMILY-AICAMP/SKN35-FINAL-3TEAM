@@ -26,8 +26,7 @@
 PDF·이미지 후처리 순서 (2026-11-19 최종본 = 실험 PY15 설정과 같다)
   1) 글자 충실도(낱말): 둥근 따옴표·원문자·글꼴 지문 (text_fidelity) — 표 칸 글자가 낱말에서 오므로 먼저
   2) 스캔 쪽 다시 읽기 (ocr_reread) → 그림 속 글자 꺼내기 (picture_text) → 쪽 안 병합 칸 되살리기 (table_spans)
-  3) 선 격자 표 (line_tables — 한컴 PDF 가 아니면 가상 테두리·늘려 만들기 격자도) → 규칙선 표 (rule_tables)
-  4) 한컴 칸 클립 표 혼합 (clip_tables + kordoc_tables, 칸 클립 우선) → 한컴 PDF 는 남은 표 모델 표에 늘려 만들기 격자 대비책
+  3·4) 표 후보(칸 클립·선 격자·늘려 만들기·가상 테두리·규칙선)를 근거 순위로 고르고 한 번에 반영 (pdf/arbiter.py)
   5) 쪽 넘김 표 합치기 (table_merge)
   6) 글자 충실도(문서): 글 항목·표 칸의 따옴표·원문자
 
@@ -42,7 +41,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-PARSER_VERSION = "parsers 0.3.0 (XLSX 후처리 2026-11-27)"
+PARSER_VERSION = "parsers 0.4.0 (표 층 구조 정리: 읽기·후보·고르기·반영 2026-12-01)"
 SCHEMA = "parse_result/1"
 MODELS_ENV = "PARSER_MODELS_DIR"   # 모델 폴더 (heron 배치, TableFormer, RapidOcr) — 용량이 커서 git 에 넣지 않는다
 
@@ -182,35 +181,28 @@ class DocParser:
     # ---- PDF·이미지 후처리 (최종본 순서) ------------------------------------
     def _postprocess(self, doc, path: Path, raw: bytes, fmt: str, sources: dict) -> dict:
         from knowledge.ingestion.parsers.pdf import ocr_reread
-        from knowledge.ingestion.parsers.pdf.clip_tables import clip_tables_for_pdf, is_hancom_pdf
-        from knowledge.ingestion.parsers.pdf.image_lines import read_lines
-        from knowledge.ingestion.parsers.pdf.kordoc_tables import apply_kordoc_tables
-        from knowledge.ingestion.parsers.pdf.line_tables import apply_line_tables
-        from knowledge.ingestion.parsers.pdf.pdf_lines import read_pdf_words
+        from knowledge.ingestion.parsers.pdf.clip_tables import clip_candidates
+        from knowledge.ingestion.parsers.pdf.evidence import read_evidence
+        from knowledge.ingestion.parsers.pdf.arbiter import arrange_tables
         from knowledge.ingestion.parsers.pdf.picture_text import lift_picture_text
-        from knowledge.ingestion.parsers.pdf.rule_tables import apply_rule_tables
         from knowledge.ingestion.parsers.pdf.table_merge import merge_split_tables
         from knowledge.ingestion.parsers.pdf.table_spans import fix_table_spans
-        from knowledge.ingestion.parsers.pdf.text_fidelity import FidelityLog, fix_doc, fix_words, read_quote_chars
+        from knowledge.ingestion.parsers.pdf.text_fidelity import fix_doc
 
         def tag(obj, **kw):
             """표 객체에 '만든 방법'을 붙인다 (각 단계 log.items = 그 단계가 바꾸거나 넣은 표 객체, log 기록과 같은 순서)."""
             sources[id(obj)] = {**sources.get(id(obj), {}), **kw}
 
         log: dict = {}
-        lines = words = quotes = tflog = None
-        if fmt == "pdf":
-            lines = read_lines(raw)
-            words = read_pdf_words(raw)
-            quotes = read_quote_chars(raw)
-            tflog = FidelityLog()
-            words = fix_words(words, quotes, tflog)
+        # ① 읽기 층: 선·낱말(바로잡은 것)·따옴표 글자·한컴 여부·칸 클립 그래픽 (pdf/evidence.py)
+        ev = read_evidence(path, raw, fmt)
+        lines, words, quotes, tflog = ev.lines, ev.words, ev.quotes, ev.tflog
         # 스캔 쪽(이미지 파일, 글자층 없는 PDF 쪽) 다시 읽기
         imgs = {}
         if fmt == "image":
             imgs = ocr_reread.page_images_from_file(raw, doc)
-        elif words is not None:
-            scan = {p for p in doc.pages if not words.get(p)}
+        else:
+            scan = ev.scan_pages(doc)
             if scan:
                 imgs = ocr_reread.page_images_from_pdf(raw, scan)
         if imgs:
@@ -218,38 +210,9 @@ class DocParser:
         log["picture_text"] = lift_picture_text(doc, words if words is not None else {}).pictures
         log["table_spans"] = fix_table_spans(doc, lines, words).tables
         if fmt == "pdf" and lines and words:
-            relaxed = True
-            try:
-                from pypdf import PdfReader
-                meta = PdfReader(str(path)).metadata or {}
-                relaxed = not is_hancom_pdf(" | ".join(str(meta.get(k) or "") for k in ("/Producer", "/Creator")))
-            except Exception:
-                pass
-            log["hancom_pdf"] = not relaxed
-            llog = apply_line_tables(doc, lines, words, relaxed)
-            for obj, x in zip(llog.items, llog.replaced):
-                tag(obj, source="선 격자" + (" · 가상 테두리" if x.get("virtual_edges") else "") + (" · 늘려 만들기" if x.get("greedy") else ""))
-            rtlog = apply_rule_tables(doc, lines, words)
-            for obj in rtlog.items:
-                tag(obj, source="규칙선")
-            log["line_tables"] = {"replaced": llog.replaced, "skipped": llog.skipped}
-            log["rule_tables"] = {"added": rtlog.added, "skipped": rtlog.skipped}
-            # 칸 클립 혼합 — 가상 테두리·늘려 만들기로 만든 선 표는 보호하지 않는다(칸 클립이 원본 칸 그대로)
-            prot = {x.get("ref") for x in [y for y in llog.replaced if not y.get("virtual_edges") and not y.get("greedy")]
-                    + rtlog.added} - {None}
-            keep = {x.get("ref") for x in rtlog.added} - {None}
-            clog = apply_kordoc_tables(doc, clip_tables_for_pdf(path, words), words, prot, keep, trusted=True)
-            for obj, x in zip(clog.items, clog.replaced):
-                tag(obj, source="칸 클립", extra_pages=x.get("absorbed_pages") or [])
-            log["clip_tables"] = {"replaced": clog.replaced, "kept": clog.kept}
-            if not relaxed:
-                # 한컴 PDF: 칸 클립 혼합 뒤에도 표 모델 그대로 남은 표에만 늘려 만들기 격자 대비책 (line_tables fallback 설명)
-                from docling_core.types.doc import TableItem
-                left = {id(t) for t, _ in doc.iterate_items() if isinstance(t, TableItem) and id(t) not in sources}
-                flog = apply_line_tables(doc, lines, words, relaxed=False, only=left, fallback=True)
-                for obj in flog.items:
-                    tag(obj, source="선 격자 · 늘려 만들기")
-                log["line_tables_fallback"] = {"replaced": flog.replaced, "skipped": flog.skipped}
+            log["hancom_pdf"] = ev.hancom
+            # ②→③→④: 후보(칸 클립·선 격자·규칙선)를 근거 순위로 고르고 한 번에 반영 (pdf/arbiter.py)
+            log.update(arrange_tables(doc, lines, words, clip_candidates(path, words, graphics=ev.graphics()), tag))
         mlog = merge_split_tables(doc, lines)
         log["table_merge"] = {"merged": mlog.merged, "refused": mlog.refused}
         if tflog is not None:

@@ -34,8 +34,11 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field
 
+from knowledge.ingestion.parsers.pdf.thresholds import (DUP_CHARS, KEEP_CHARS, RULE_MIN_ITEMS as MIN_ITEMS,  # 고르기 기준 (5단계)
+                                                       RULE_TABLE_OVERLAP as OVERLAP)
+from knowledge.ingestion.parsers.pdf import apply
 from knowledge.ingestion.parsers.pdf.pdf_lines import PageLines
-from knowledge.ingestion.parsers.pdf.table_backends.fill import word_lines
+from knowledge.ingestion.parsers.pdf.words import word_lines
 from docling_core.types.doc import (BoundingBox, CoordOrigin, DoclingDocument, ProvenanceItem, TableCell, TableData,
                                     TableItem, TextItem)
 
@@ -47,11 +50,7 @@ SNAP = 2.0          # 같은 경계로 볼 거리(pt)
 MIN_CELL = 4.0      # 이보다 좁은 행·열은 이중선 틈으로 보고 합친다(pt)
 V_COVER = 0.6       # 세로선이 띠 높이의 이 비율 이상이면 그 띠에 열 경계 있음
 H_COVER = 0.6       # 칸 아래 가로선이 칸 너비의 이 비율 미만이면 위아래 칸을 합침
-MIN_ITEMS = 12      # 그 자리 안 본문 글자 항목이 이 개수 이상이어야 표 후보 (대상 서식표 37~60개, 보도자료 머리 상자 더미 6개)
 MULTI_COL = 0.5     # 행(띠)의 이 비율 이상이 칸 2개 이상으로 나뉘어야 표 (상자 더미는 띠마다 칸 하나)
-OVERLAP = 0.3       # Docling 표와 이 비율 이상 겹치면 건드리지 않음
-KEEP_CHARS = 0.9    # 그 자리 글자 항목 글자 중 이 비율 이상이 새 표에 있어야 넣음
-DUP_CHARS = 0.8     # 항목 글자의 이 비율 이상이 표에 있으면 그 항목을 지움
 BULLETS = ("●", "◆", "❍", "○", "◦", "‣", "•", "▶", "◇")   # 글머리 기호 (□ ■ 는 체크 칸이라 뺌)
 LABEL_MAX = 12      # 글머리 뒤 쌍점 앞 이름표 최대 글자 수(공백 뺌) — 넘으면 문장 속 쌍점으로 본다
 SPLIT_MIN = 2       # 같은 시작 열에 '글머리 + 이름표 + 쌍점' 항목이 이 개수 이상이어야 열을 나눈다
@@ -291,14 +290,18 @@ def _inter(a, b):
     return _area((max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])))
 
 
-def _top_level(doc: DoclingDocument, it):
-    """본문(body) 바로 아래 조상 — 표를 목록 묶음 안이 아니라 본문 순서에 넣으려고."""
-    while it.parent is not None:
-        par = it.parent.resolve(doc)
-        if par is doc.body:
-            return it
-        it = par
-    return it
+# ------------------------------------------------------------------ 후보 (설계: 파서 구조 정리 2단계)
+def rule_candidates(page_no: int, pl: PageLines, ws: list, page_w: float) -> list:
+    """한 쪽의 규칙선 표 후보 — 표 자리(find_regions)마다 하나. 문서를 고치지 않는다.
+    칸 구조는 처음 쓸 때 만든다(get_data). 열이 하나뿐이면(줄 친 글 상자) None → why."""
+    from knowledge.ingestion.parsers.pdf.candidates import TableCandidate
+
+    def build(box):
+        g = build_partial_grid(pl, box)
+        return None if g is None else _table_data(*g, ws)
+
+    return [TableCandidate("rule", page_no, box, None, why="열이 하나뿐(줄 친 글 상자)", build=lambda box=box: build(box))
+            for box in find_regions(pl, page_w)]
 
 
 def apply_rule_tables(doc: DoclingDocument, lines: dict[int, PageLines], words: dict[int, list]) -> RuleTableLog:
@@ -309,7 +312,8 @@ def apply_rule_tables(doc: DoclingDocument, lines: dict[int, PageLines], words: 
             continue
         W = doc.pages[page_no].size.width
         tables = [_box(doc, p) for t, _ in doc.iterate_items() if isinstance(t, TableItem) for p in t.prov if p.page_no == page_no]
-        for box in find_regions(pl, W):
+        for cand in rule_candidates(page_no, pl, ws, W):
+            box = cand.box
             if any(_inter(box, tb) >= OVERLAP * min(_area(box), _area(tb)) for tb in tables):
                 continue                                   # Docling 표가 있는 자리 → line_tables 몫
             items = [it for it, _ in doc.iterate_items()
@@ -318,25 +322,19 @@ def apply_rule_tables(doc: DoclingDocument, lines: dict[int, PageLines], words: 
             if len(items) < MIN_ITEMS:
                 log.skipped.append({"page": page_no, "why": f"글자 항목 {len(items)}개(표로 보기엔 적음)"})
                 continue
-            g = build_partial_grid(pl, box)
-            if g is None:
-                log.skipped.append({"page": page_no, "why": "열이 하나뿐(줄 친 글 상자)"})
+            data = cand.get_data()
+            if data is None:
+                log.skipped.append({"page": page_no, "why": cand.why})
                 continue
-            data = _table_data(*g, ws)
             pool = _chars(" ".join(c.text for c in data.table_cells))
             before = _chars(" ".join(it.text for it in items))
             share = sum((before & pool).values()) / max(1, sum(before.values()))
             if share < KEEP_CHARS:
                 log.skipped.append({"page": page_no, "why": f"글자 보존 안 됨({share:.2f})"})
                 continue
-            H = doc.pages[page_no].size.height
-            nb = BoundingBox(l=box[0], t=box[1], r=box[2], b=box[3], coord_origin=CoordOrigin.TOPLEFT)
-            ref = items[0].prov[0].bbox.coord_origin
-            prov = ProvenanceItem(page_no=page_no, charspan=(0, 0), bbox=nb if ref == CoordOrigin.TOPLEFT else nb.to_bottom_left_origin(H))
-            new_t = doc.insert_table(sibling=_top_level(doc, items[0]), data=data, prov=prov, after=False)
-            gone = [it for it in items if sum((_chars(it.text) & pool).values()) >= DUP_CHARS * max(1, sum(_chars(it.text).values()))]
-            if gone:
-                doc.delete_items(node_items=gone)
+            # ④ 반영 (pdf/apply.py): 첫 글 항목 앞에 표 넣기 → 글자가 표에 든 항목 지우기
+            new_t = apply.insert_table(doc, page_no, box, data, items[0])
+            gone = apply.drop_absorbed(doc, items, pool, DUP_CHARS)
             tables.append(box)
             log.items.append(new_t)
             log.added.append({"page": page_no, "ref": new_t.self_ref, "size": f"{data.num_rows}x{data.num_cols}", "items": len(items),
