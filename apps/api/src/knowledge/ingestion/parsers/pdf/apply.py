@@ -70,10 +70,10 @@ def set_table(doc: DoclingDocument, t: TableItem, data: TableData, box=None) -> 
         p.bbox = _prov(doc, p.page_no, box, p.bbox.coord_origin).bbox
 
 
-def insert_table(doc: DoclingDocument, page_no: int, box, data: TableData, first_item) -> TableItem:
-    """표를 그 자리 첫 글 항목(first_item) 앞, 본문 순서에 넣는다. 위치 원점은 그 글 항목을 따른다."""
+def insert_table(doc: DoclingDocument, page_no: int, box, data: TableData, first_item, after: bool = False) -> TableItem:
+    """표를 그 자리 첫 글 항목(first_item) 앞(after=True 면 뒤), 본문 순서에 넣는다. 위치 원점은 그 항목을 따른다."""
     prov = _prov(doc, page_no, box, first_item.prov[0].bbox.coord_origin)
-    return doc.insert_table(sibling=top_level(doc, first_item), data=data, prov=prov, after=False)
+    return doc.insert_table(sibling=top_level(doc, first_item), data=data, prov=prov, after=after)
 
 
 def remove_items(doc: DoclingDocument, items: list) -> None:

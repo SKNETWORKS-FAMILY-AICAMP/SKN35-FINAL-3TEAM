@@ -15,7 +15,8 @@
 순서
   1) 자리 = 지금 문서의 모델 표(한 쪽짜리). 자리마다
        선 격자 후보 고르기 (line_choice: 엄격 → 안 되면 늘려 만들기, 가상 테두리 포함)
-       칸 클립 짝 고르기   (clip_choice: 문서 순서대로, 흡수한 이웃 자리는 건너뜀)
+       칸 클립 짝 고르기   (clip_choice: 문서 순서대로, 흡수한 이웃 자리는 건너뜀.
+                            짝은 1:1, N:1 흡수(여러 쪽 후보 하나 ↔ 이웃 쪽 자리 여럿), 1:N 나눔(자리 하나 ↔ 쌓인 후보 여럿))
      → 칸 클립이 통과하면 칸 클립, 아니면 선 격자, 아니면 모델 그대로.
      칸 클립이 이웃 쪽 표를 흡수할 때 '선 격자가 고른 자리'(엄격·가상 테두리 아님)는 흡수하지 않는다 — 원본에서 따로인 표를 잇지 않게.
   2) 반영: 자리별로 바꾸기 → (선 격자면) 자리 안 중복 글 지우기·예전 자리 밖 낱말 되살리기 → 흡수한 표·문단 지우기.
@@ -28,7 +29,7 @@ from dataclasses import dataclass, field
 from docling_core.types.doc import DoclingDocument, TableItem
 
 from knowledge.ingestion.parsers.pdf import apply
-from knowledge.ingestion.parsers.pdf.clip_select import KordocLog, _insert_unpaired, clip_choice
+from knowledge.ingestion.parsers.pdf.clip_select import KordocLog, _insert_unpaired, apply_clip, clip_choice
 from knowledge.ingestion.parsers.pdf.line_tables import GREEDY, OPEN_EDGES, LineCandidates, LineTableLog, line_choice
 from knowledge.ingestion.parsers.pdf.thresholds import DUP_CHARS as LINE_DUP_CHARS, DUP_INSIDE
 from knowledge.ingestion.parsers.pdf.rule_tables import apply_rule_tables
@@ -71,6 +72,7 @@ def arrange_tables(doc: DoclingDocument, lines: dict, words: dict, clip_cands: l
         ch = clip_choice(doc, t, clip_cands, used, tables, words, absorbed, keep_apart, None, trusted=True)
         if ch.get("j") is not None:
             used.add(ch["j"])
+        used |= set(ch.get("split") or [])
         if ch.get("why"):
             clog.kept.append({**ch["info"], "why": ch["why"]})
             continue
@@ -92,17 +94,26 @@ def arrange_tables(doc: DoclingDocument, lines: dict, words: dict, clip_cands: l
         if id(t) in clip_ch:                                    # 순위 1
             ch = clip_ch[id(t)]
             k = clip_cands[ch["j"]]
-            apply.set_table(doc, t, k.data)
+            for new_t in apply_clip(doc, t, clip_cands, ch):     # 나눔(1:N)이면 자리 뒤에 새로 넣은 표들
+                clog.items.append(new_t)
+                tag(new_t, source="칸 클립")
             # 선 격자 후보도 있는 자리면 그 자리 글 정리를 선 격자 상자 기준으로 한다 — 예전 순서(선 격자가 먼저 바꾸고 칸 클립이 덮음)가
             # 하던 일과 같게. 선 격자 후보가 없으면 정리하지 않는다(예전에도 안 했다).
             #  · 자리 안 중복 글 지우기: 안 하면 칸 클립이 이긴 자리에 글이 두 번 남는다(4b 측정: 식약처 의료기기 p14 정밀도 0.998 → 0.967)
             #  · 모델 표 상자 안·선 격자 상자 밖 낱말 되살리기: 안 하면 표 머리 줄이 사라진다 — 칸 클립 표에 머리 행이 빠질 수 있다
             #    (v5 재사용: 금융위 가계대출 p6 17x3 → 16x5, "추진 과제 조치사항 추진 현황" 줄, 재현율 0.998 → 0.995)
+            #  · 나눔(1:N)이면 중복 글 지우기는 나눈 표마다 이미 했다(apply_clip). 되살리기의 '새 표 자리'는 나눈 표들을 감싼 상자 —
+            #    선 격자 상자를 쓰면 나눈 다른 표에 이미 든 낱말을 글로 다시 만든다(v2 금감원 보도자료 머리 상자 '보도 … 배포 …' 줄)
             p = t.prov[0]
             if id(t) in line_ch:
                 lc_ = line_ch[id(t)]
-                apply.drop_duplicates(doc, t, p.page_no, lc_["gbox"], DUP_INSIDE, LINE_DUP_CHARS)
-                apply.restore_outside_words(doc, t, p.page_no, lc_["tbox"], lc_["gbox"], words.get(p.page_no))
+                if ch.get("split"):
+                    bs = [clip_cands[j].box for j in ch["split"]]
+                    hull = (min(b[0] for b in bs), min(b[1] for b in bs), max(b[2] for b in bs), max(b[3] for b in bs))
+                    apply.restore_outside_words(doc, t, p.page_no, lc_["tbox"], hull, words.get(p.page_no))
+                else:
+                    apply.drop_duplicates(doc, t, p.page_no, lc_["gbox"], DUP_INSIDE, LINE_DUP_CHARS)
+                    apply.restore_outside_words(doc, t, p.page_no, lc_["tbox"], lc_["gbox"], words.get(p.page_no))
             gone_text += ch["text_group"]
             clog.replaced.append(ch["rec"])
             clog.items.append(t)

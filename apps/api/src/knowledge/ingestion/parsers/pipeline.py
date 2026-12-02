@@ -211,6 +211,8 @@ class DocParser:
         log["table_spans"] = fix_table_spans(doc, lines, words).tables
         if fmt == "pdf" and lines and words:
             log["hancom_pdf"] = ev.hancom
+            if ev.underlines:                                   # 표 근거에서 뺀 글자 밑줄 수 (읽기 층)
+                log["underlines"] = {pg: len(u) for pg, u in ev.underlines.items()}
             # ②→③→④: 후보(칸 클립·선 격자·규칙선)를 근거 순위로 고르고 한 번에 반영 (pdf/arbiter.py)
             log.update(arrange_tables(doc, lines, words, clip_candidates(path, words, graphics=ev.graphics()), tag))
         mlog = merge_split_tables(doc, lines)

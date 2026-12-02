@@ -7,10 +7,13 @@
   읽기를 여기 한 곳에 모은다. 이 층은 DoclingDocument 를 고치지 않는다.
 
 근거
-  lines    {쪽: PageLines}  글자층 선. 글자층 선이 없는 쪽(스캔)은 그림에서 찾은 선 (image_lines.read_lines)
+  lines    {쪽: PageLines}  글자층 선. 글자층 선이 없는 쪽(스캔)은 그림에서 찾은 선 (image_lines.read_lines).
+           글자 밑줄은 뺀 것 (pdf_lines.split_underlines — 밑줄은 표 근거가 아니다, 2026-12-02)
+  underlines {쪽: [(y, x0, x1)]}  가려 낸 글자 밑줄 (기록용)
   words    {쪽: [(글자, l, t, r, b)]}  글자층 낱말, 왼쪽 위 원점 — 따옴표·원문자·한컴 기호를 바로잡은 것 (text_fidelity)
   quotes   {쪽: [...]}  pdfium 글자 상자의 원본 글자 — 문서 글자 바로잡기(fix_doc)에 다시 쓴다
-  hancom   한컴 PDF 인가 (만든 프로그램 메타데이터) — 칸 클립·선 격자 설정이 갈린다
+  hancom   한컴 PDF 인가 (만든 프로그램 메타데이터) — 기록용. 4b 이후 고르기는 한컴 여부로 갈리지 않는다
+           (칸 클립 만들기의 바깥 테두리 벗기기는 clip_tables 가 그리기 정보의 만든 프로그램으로 따로 판단)
   graphics {쪽: PageGraphics}  칸 클립·획·채움 (pypdf) — 처음 쓸 때 한 번만 읽는다
 이미지 파일은 근거가 없다(모두 None) — 스캔 다시 읽기만 탄다.
 """
@@ -30,6 +33,7 @@ class DocEvidence:
     quotes: dict | None = None
     tflog: object | None = None          # text_fidelity.FidelityLog — 낱말 바로잡기 기록 (문서 바로잡기가 이어 쓴다)
     hancom: bool = False
+    underlines: dict = field(default_factory=dict)
     _graphics: dict | None = field(default=None, repr=False)
 
     def graphics(self) -> dict:
@@ -72,4 +76,12 @@ def read_evidence(path: Path, raw: bytes, fmt: str) -> DocEvidence:
     ev.tflog = FidelityLog()
     ev.words = fix_words(words, ev.quotes, ev.tflog)   # 표 칸 글자가 낱말에서 오므로 낱말부터 바로잡는다
     ev.hancom = _is_hancom(path)
+    # 선의 종류 가리기: 글자 밑줄은 칸을 가르는 선이 아니다 → 모든 표 후보(선 격자·규칙선)가 같은 근거를 받도록 여기서 뺀다
+    from knowledge.ingestion.parsers.pdf.pdf_lines import split_underlines
+    for pg, pl in list((ev.lines or {}).items()):
+        if pl is None:
+            continue
+        ev.lines[pg], under = split_underlines(pl, ev.words.get(pg) or [])
+        if under:
+            ev.underlines[pg] = under
     return ev
