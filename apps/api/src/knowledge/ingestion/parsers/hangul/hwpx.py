@@ -44,6 +44,21 @@ def _para_text(p):
     return "".join(out).strip()
 
 
+def _caption_paras(tbl, outline) -> tuple[list, list]:
+    """표 바로 아래 hp:caption 의 문단 → (표 앞에 둘 문단 블록, 표 뒤에 둘 문단 블록). side 가 TOP·LEFT 면 앞."""
+    before, after = [], []
+    for cap in tbl:
+        if _local(cap.tag) != "caption":
+            continue
+        dest = before if (cap.get("side") or "BOTTOM").upper() in ("TOP", "LEFT") else after
+        for p in cap.iter():
+            if _local(p.tag) == "p":
+                txt = _para_text(p)
+                if txt:
+                    dest.append({"type": "para", "text": txt, "style_level": outline.get(p.get("styleIDRef"))})
+    return before, after
+
+
 def _xml(z, name):
     return etree.fromstring(z.read(name), _PARSER)
 
@@ -97,7 +112,13 @@ def read_hwpx(data: bytes) -> dict:
                 continue  # 머리말·각주 안의 표·문단은 본문으로 내지 않는다
             if t == "tbl":
                 if where == "body":
+                    # 표 캡션(hp:caption)은 칸 밖이라 칸 글자에 없다 → 문단으로 낸다. 위·왼쪽 캡션은 표 앞, 아래·오른쪽은 표 뒤.
+                    #   예: 표 위 단위 표시 "* 억원" (v5 금융위 f88082, 2026-12-02 — 예전에는 통째로 빠졌다)
+                    #   HWP 바이너리 경로(syhwp)도 캡션을 문단으로 낸다
+                    before, after = _caption_paras(ch, outline)
+                    blocks.extend(before)
                     blocks.append(table_block(ch))
+                    blocks.extend(after)
                 continue  # 칸 안의 중첩 표 글자는 칸 글자에 이미 들어 있다
             if t == "p" and where == "body":
                 txt = _para_text(ch)

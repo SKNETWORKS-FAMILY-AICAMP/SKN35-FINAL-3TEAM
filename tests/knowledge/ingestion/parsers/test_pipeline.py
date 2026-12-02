@@ -96,3 +96,15 @@ def test_failed_result_has_no_doc():
     r = ParseResult("failed", "테스트")
     d = r.to_dict(doc_version_id=1)
     assert d["db_status"] == "failed" and "docling_doc" not in d
+
+
+def test_txt_lines_become_paragraphs_with_law_headings(parser, tmp_path):
+    """일반 텍스트: 줄 = 문단, 글자 그대로('* 단위' 같은 줄이 목록 기호로 바뀌지 않음), 조문 모양은 제목으로."""
+    f = tmp_path / "대출규정.txt"
+    f.write_text("제1장 총칙\r\n\r\n제1조(목적) 이 규정은 대출 업무를 정한다.\r\n제2조(정의) 용어의 뜻은 다음과 같다.\r\n"
+                 "제3조(한도) 한도는 별표와 같다.\r\n* 단위: 억원\r\n", encoding="utf-8-sig")
+    r = parser.parse(f)
+    assert r.status == "ok" and r.route["handler"] == "text_extract"
+    texts = [e["text"] for e in r.elements]
+    assert "* 단위: 억원" in texts and not any(t.startswith("\ufeff") for t in texts)
+    assert any(e["text"] == "* 단위: 억원" and "제1장 총칙" in (e.get("heading_path") or []) for e in r.elements)

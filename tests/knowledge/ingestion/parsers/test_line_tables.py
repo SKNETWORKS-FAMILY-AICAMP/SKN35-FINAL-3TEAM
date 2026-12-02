@@ -49,7 +49,7 @@ def test_words_placed_in_cells():
 
 def test_words_on_same_line_keep_left_to_right_order():
     """높이가 조금 다른 낱말이 같은 줄에 있어도 왼→오른 순서 (예전 반올림 방식은 '취급작업은 중량물'로 뒤집었다)."""
-    from knowledge.ingestion.parsers.pdf.table_backends.fill import order_words
+    from knowledge.ingestion.parsers.pdf.words import order_words
     words = [("취급작업은", 160, 100.6, 220, 111.4), ("중량물", 110, 99.0, 150, 112.0), ("양호한가?", 110, 114, 170, 126)]
     assert [w[0] for w in order_words(words)] == ["중량물", "취급작업은", "양호한가?"]
 
@@ -198,36 +198,10 @@ def test_greedy_grid_needs_no_outer_border():
 def test_picture_without_text_inside_new_table_kept():
     """선 격자 표 자리 안에 있어도 글자 없는 그림(사진·그래프)은 중복으로 지우지 않는다."""
     from docling_core.types.doc import BoundingBox, CoordOrigin, DocItemLabel, PictureItem, ProvenanceItem, TableItem
-    from knowledge.ingestion.parsers.pdf.line_tables import _drop_duplicates
+    from knowledge.ingestion.parsers.pdf.apply import drop_duplicates as _drop_duplicates
     d = _doc_with_table(98, 98, 402, 192)
     t = next(it for it, _ in d.iterate_items() if isinstance(it, TableItem))
     d.add_picture(prov=ProvenanceItem(page_no=1, charspan=(0, 0), bbox=BoundingBox(l=110, t=110, r=190, b=180, coord_origin=CoordOrigin.TOPLEFT)))
     dropped = _drop_duplicates(d, t, 1, (98, 98, 402, 192))
     assert dropped == [] and any(isinstance(it, PictureItem) for it, _ in d.iterate_items())
 
-
-# ---- 한컴 PDF 대비책: 칸 클립 혼합 뒤 표 모델 그대로 남은 표에만 늘려 만들기 격자 (2026-11-27)
-def _fallback_case():
-    """바닥 테두리가 반만 그려진 2x2 표 → 엄격 격자는 포기, 늘려 만들기 격자는 만든다."""
-    from docling_core.types.doc import (BoundingBox, CoordOrigin, DoclingDocument, ProvenanceItem, Size, TableCell,
-                                        TableData)
-    from knowledge.ingestion.parsers.pdf.pdf_lines import PageLines
-    d = DoclingDocument(name="t")
-    d.add_page(page_no=1, size=Size(width=600, height=800))
-    cells = [TableCell(start_row_offset_idx=0, end_row_offset_idx=1, start_col_offset_idx=0, end_col_offset_idx=2,
-                       row_span=1, col_span=2, text="가 나 다 라")]
-    d.add_table(data=TableData(num_rows=1, num_cols=2, table_cells=cells),
-                prov=ProvenanceItem(page_no=1, charspan=(0, 0), bbox=BoundingBox(l=50, t=100, r=500, b=200, coord_origin=CoordOrigin.TOPLEFT)))
-    hs = [(100, 50, 500), (150, 50, 500), (200, 50, 300)]
-    vs = [(50, 100, 200), (275, 100, 200), (500, 100, 200)]
-    words = {1: [("가", 60, 110, 80, 130), ("나", 300, 110, 320, 130), ("다", 60, 160, 80, 180), ("라", 300, 160, 320, 180)]}
-    return d, {1: PageLines(height=800, h=hs, v=vs)}, words
-
-
-def test_fallback_greedy_only_for_given_tables():
-    from knowledge.ingestion.parsers.pdf.line_tables import apply_line_tables
-    d, lines, words = _fallback_case()
-    assert not apply_line_tables(d, lines, words, relaxed=False).replaced                  # 한컴 첫 호출: 엄격만 → 포기
-    assert not apply_line_tables(d, lines, words, relaxed=False, only=set(), fallback=True).replaced   # 대상 아님
-    log = apply_line_tables(d, lines, words, relaxed=False, only={id(d.tables[0])}, fallback=True)
-    assert log.replaced and log.replaced[0].get("greedy") and d.tables[0].data.num_rows == 2

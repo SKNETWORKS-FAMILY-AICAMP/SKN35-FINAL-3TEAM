@@ -83,6 +83,22 @@ def read_hwpml(data: bytes) -> dict:
                               int(cell.get("ColSpan", 1)), re.sub(r"\s+", " ", _all_text(cell)).strip()))
         return {"type": "table", "rows": int(tbl.get("RowCount")), "cols": int(tbl.get("ColCount")), "cells": sorted(cells)}
 
+    def caption_paras(tbl):
+        """이 표의 CAPTION 문단 → (표 앞 블록, 표 뒤 블록). 칸(ROW) 안 중첩 표의 캡션은 건너뛴다."""
+        before, after = [], []
+        for cap in tbl.iter("CAPTION"):
+            a = cap.getparent()
+            while a is not None and a is not tbl and a.tag != "ROW":
+                a = a.getparent()
+            if a is not tbl:
+                continue
+            dest = before if (cap.get("Side") or "Bottom").upper() in ("TOP", "LEFT") else after
+            for p in cap.iter("P"):
+                txt = _para_text(p)
+                if txt:
+                    dest.append({"type": "para", "text": txt, "style_level": outline.get(p.get("Style"))})
+        return before, after
+
     def walk_para(p):
         """문단 하나: 먼저 문단 글자, 그다음 그 문단에 든 컨트롤(표·머리말 등)을 순서대로."""
         txt = _para_text(p)
@@ -97,7 +113,11 @@ def read_hwpml(data: bytes) -> dict:
                     if ftxt:
                         blocks.append({"type": "furniture", "kind": FURN[c.tag], "text": ftxt})
                 elif c.tag == "TABLE":
+                    # 표 캡션(CAPTION)은 칸 밖이라 칸 글자에 없다 → 문단으로 낸다 (hwpx.py 와 같은 규칙: 위·왼쪽은 표 앞, 아래·오른쪽은 뒤)
+                    before, after = caption_paras(c)
+                    blocks.extend(before)
                     blocks.append(table_block(c))
+                    blocks.extend(after)
                 elif c.tag != "CHAR":
                     walk_container(c)      # 글상자·그림 등: 안에 든 문단을 본문으로 (hwpx.py 의 walk 와 같은 동작)
 
