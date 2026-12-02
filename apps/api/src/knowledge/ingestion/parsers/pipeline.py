@@ -135,6 +135,8 @@ class DocParser:
         kind = {Handler.HWPX_EXTRACT: "hwpx", Handler.HWP_CONVERT: "hwp", Handler.HWPML_EXTRACT: "hwpml"}.get(r.handler)
         if kind:
             return self._parse_hangul(path, name, info, kind)
+        if r.handler == Handler.TEXT_EXTRACT:
+            return self._parse_text(path, name, info, r.encoding)
         return self._parse_docling(path, name, info, r)
 
     def _parse_hangul(self, path: Path, name: str, info: dict, kind: str) -> ParseResult:
@@ -152,6 +154,15 @@ class DocParser:
         doc = builder.build(headings.assign(r["blocks"]), Path(name).stem)
         src = {"hwpx": "원본(HWPX)", "hwp": "원본(HWP·syhwp)", "hwpml": "원본(HWPML)"}[kind]
         return self._result(doc, name, info, {}, {"reader": src}, default_table_source=src)
+
+    def _parse_text(self, path: Path, name: str, info: dict, encoding: str) -> ParseResult:
+        """일반 텍스트: 줄을 문단으로 → 한글 경로와 같은 제목 판정(headings: 제1장·제1조 등)·문서 만들기(builder)."""
+        from knowledge.ingestion.parsers.hangul import builder, headings
+        from knowledge.ingestion.parsers.text import read_txt
+
+        blocks = read_txt(path.read_bytes(), encoding)
+        doc = builder.build(headings.assign(blocks), Path(name).stem)
+        return self._result(doc, name, info, {}, {"reader": f"원본(TXT·{encoding})"}, default_table_source="원본(TXT)")
 
     def _parse_docling(self, path: Path, name: str, info: dict, r) -> ParseResult:
         from docling.datamodel.base_models import DocumentStream

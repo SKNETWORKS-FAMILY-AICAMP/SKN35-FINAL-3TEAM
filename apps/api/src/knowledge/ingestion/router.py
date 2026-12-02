@@ -45,6 +45,7 @@ class Handler(str, Enum):
     HWPX_EXTRACT = "hwpx_extract"
     HWPML_EXTRACT = "hwpml_extract"
     HWP_CONVERT = "hwp_convert"
+    TEXT_EXTRACT = "text_extract"   # 일반 텍스트(.txt): 줄 = 문단 (parsers/text.py). Docling 에 일반 텍스트 경로가 없다
     REJECT = "reject"
 
 
@@ -273,7 +274,8 @@ def classify_text(head: bytes, suffix: str) -> tuple[str, list[str]]:
     hits = sum(1 for ln in lines if EML_HEADER.match(ln))
     if hits >= 2:                                    # 메일 머리글 줄이 2개 이상이면 EML
         return "eml", [f"rfc822 headers={hits}"]
-    by_ext = {".csv": "csv", ".tsv": "csv", ".md": "md", ".markdown": "md"}
+    # .txt: 예전엔 text_other 로 거부했다. MD 경로로 보내면 '* 단위', '- 항목' 같은 줄이 서식 기호로 해석되므로 따로 읽는다
+    by_ext = {".csv": "csv", ".tsv": "csv", ".md": "md", ".markdown": "md", ".txt": "txt"}
     if suffix in by_ext:
         return by_ext[suffix], ["text", f"ext={suffix}"]
     return "text_other", ["text", f"ext={suffix or '-'}"]
@@ -475,12 +477,12 @@ def route(path: str | Path) -> RouteResult:
 
     # 텍스트 형식은 인코딩을 정한다 (Docling에 넘길 값)
     encoding = ""
-    if kind == "text" and fmt in WRITTEN_DOCLING:
+    if kind == "text" and (fmt in WRITTEN_DOCLING or fmt == "txt"):
         enc = detect_encoding(path)
         ev.append(f"encoding={enc or '?'}")
         if enc:
             encoding = enc
-        elif fmt in NEEDS_ENCODING:
+        elif fmt in NEEDS_ENCODING or fmt == "txt":
             fmt = "text_encoding"
 
     # 형식 → 기준 B 그룹 → 다음 단계
@@ -496,6 +498,8 @@ def route(path: str | Path) -> RouteResult:
     if fmt in WRITTEN_DOCLING:
         return RouteResult(path, fmt, Group.WRITTEN, Handler.DOCLING, ev,
                            docling_ext=DOCLING_EXT[fmt], encoding=encoding)
+    if fmt == "txt":
+        return RouteResult(path, fmt, Group.WRITTEN, Handler.TEXT_EXTRACT, ev, encoding=encoding)
     if fmt == "hwp":
         return RouteResult(path, fmt, Group.CONVERT, Handler.HWP_CONVERT, ev)
     if path.suffix.lower() and fmt != "empty":
