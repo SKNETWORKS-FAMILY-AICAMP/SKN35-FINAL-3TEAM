@@ -120,13 +120,18 @@ class Scheduler:
         names = [name for name in MARKET_TOOLS if await self.svc.tools.get(name) is not None]
         if "market_snapshot" not in names or "save_morning_report" not in names:
             return {"skipped": "시장 도구(market_snapshot·save_morning_report)가 등록되어 있지 않습니다."}
-        tools = self.svc.tools.only(names)
         results = {}
         for user_id in job.options.get("users", []):
             principal = self._principal(user_id)
             if principal is None:
                 results[user_id] = "없는 사용자"
                 continue
+            available = await self.svc.available_tools(principal)
+            allowed_names = [name for name in names if await available.get(name) is not None]
+            if not {"market_snapshot", "save_morning_report"}.issubset(allowed_names):
+                results[user_id] = "필요한 도구를 사용할 수 없음"
+                continue
+            tools = available.only(allowed_names)
             harness = create_harness(llm=self.svc.llm, tools=tools, checker=self.svc.checker, approver=_NoApproval(),
                                      audit=self.svc.audit, max_turns=self.svc.max_turns, tool_timeout=self.svc.tool_timeout,
                                      planner=self.svc.use_planner)

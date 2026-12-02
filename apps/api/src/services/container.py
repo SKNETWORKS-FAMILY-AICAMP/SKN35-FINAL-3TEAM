@@ -10,7 +10,7 @@ from pathlib import Path
 from openai import NotFoundError
 
 from contracts.harness import LLMClient
-from contracts.permission import AuditLogger, Decision, PermissionChecker
+from contracts.permission import AuditLogger, Decision, PermissionChecker, Principal
 from harness.grounding import DEFAULT_RULES, LookupRule
 from harness.llm import OpenAICompatLLM
 from harness.local_math import LocalMathClient
@@ -20,6 +20,7 @@ from permission.audit import JsonlAuditLogger
 from permission.customer_mail import CustomerMailRule
 from permission.policy import load_policy
 from services.agents import InMemoryAgentStore, InMemoryShareRequestStore
+from services.tool_access import DbToolAccess, InMemoryToolAccess, ToolAccess, ToolAccessChecker
 from services.customer_notices import DbNoticeLog, NoticeLog
 from services.documents import DbDocumentStore, DocumentStore, load_forms
 from services.inbox import DbInboxStore, InboxStore
@@ -98,6 +99,20 @@ class AppServices:
     # 플래너 하네스 (harness/plan_runner.py): 계획을 세우고 단계마다 툴 하나씩 붙여 실행. False 면 예전 루프
     use_planner: bool = False
     auth: AuthService | None = None  # AUTH_MODE=session 이면 로그인(쿠키·DB 세션). None 이면 개발용 X-User-Id
+    tool_access: InMemoryToolAccess | DbToolAccess = field(default_factory=InMemoryToolAccess)
+
+    def __post_init__(self) -> None:
+        self.checker = ToolAccessChecker(self.tool_access, self.checker)
+
+    async def available_tools(self, principal: Principal) -> SimpleToolRegistry:
+        policies = await self.tool_access.all()
+        tools = []
+        for spec in await self.tools.specs():
+            if policies.get(spec.name, ToolAccess()).allows(principal):
+                tool = await self.tools.get(spec.name)
+                if tool is not None:
+                    tools.append(tool)
+        return SimpleToolRegistry(tools)
 
 
 def llm_from_env() -> LLMClient:
@@ -245,7 +260,7 @@ def stores_from_env() -> dict:
 
     log.info("저장소: 팀 DB (에이전트·공유 요청·대화)")
     return {"agents": DbAgentStore(session_scope), "share_requests": DbShareRequestStore(session_scope),
-            "sessions": DbSessionStore(session_scope)}
+            "sessions": DbSessionStore(session_scope), "tool_access": DbToolAccess(session_scope)}
 
 
 def output_stores_from_env(forms: dict) -> tuple:

@@ -9,7 +9,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import logging
 import uuid
 from datetime import datetime, timezone
@@ -37,11 +36,12 @@ EXTRACT_SYSTEM = ("대화에서 워크플로 입력 항목 값을 찾아 fill_in
 GONE = "이 에이전트에 연결된 워크플로가 삭제됐거나 게시된 버전이 없어 실행할 수 없습니다. 개발자 모드에서 게시해 주세요."
 
 
-def workflow_runner(svc: AppServices, on_event: OnEvent | None = None) -> WorkflowRunner:
-    runner = WorkflowRunner(llm=svc.llm, tools=svc.tools, executor=None, approver=svc.approvals,
+async def workflow_runner(svc: AppServices, principal: Principal, on_event: OnEvent | None = None) -> WorkflowRunner:
+    tools = await svc.available_tools(principal)
+    runner = WorkflowRunner(llm=svc.llm, tools=tools, executor=None, approver=svc.approvals,
                             audit=svc.audit, max_turns=svc.max_turns, on_event=on_event)
     # 도구 실행은 채팅 하네스의 execute_tool 그대로 (권한·승인·감사). 승인 대기 이벤트만 실행기로 넘겨받는다
-    runner.executor = create_harness(llm=svc.llm, tools=svc.tools, checker=svc.checker, approver=svc.approvals,
+    runner.executor = create_harness(llm=svc.llm, tools=tools, checker=svc.checker, approver=svc.approvals,
                                      audit=svc.audit, max_turns=svc.max_turns, tool_timeout=svc.tool_timeout,
                                      on_event=runner.tool_progress if on_event else None)
     return runner
@@ -159,7 +159,7 @@ async def publish_agent(svc: AppServices, owner: Principal, workflow_id: str, na
     for agent in await svc.agents.visible_to(owner):
         if agent.workflow_id == workflow_id and agent.owner_user_id == owner.user_id:
             if agent.scope == "personal":  # 공유 중인 에이전트는 승인받은 그대로 둔다 (그래프는 실행할 때 최신을 읽는다)
-                agent = await svc.agents.save(dataclasses.replace(agent, name=name, tools=tools))
+                agent = await svc.agents.update(agent, name=name, tools=tools)
             return agent
     return await svc.agents.create(owner, name=name, system_prompt=WORKFLOW_PROMPT, tools=tools,
                                    description="개발자 모드 워크플로", workflow_id=workflow_id)
@@ -185,7 +185,7 @@ async def workflow_turn(svc: AppServices, principal: Principal, session: ChatSes
         else:
             release_no, graph = release
             recorder = RunRecorder(agent.workflow_id, principal, "chat", release_no, run_id)
-            runner = workflow_runner(svc, recorder.wrap(chat_event))
+            runner = await workflow_runner(svc, principal, recorder.wrap(chat_event))
             values, extracted = await extract_inputs(svc, graph, session, content)
             # 빠진 필수 값은 실행하지 않고 되묻는다. 다음 메시지에서 직전 질문까지 함께 다시 뽑는다
             text = missing_text(graph, values)

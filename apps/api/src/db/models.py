@@ -12,7 +12,7 @@ import uuid
 from datetime import date, datetime
 
 from pgvector.sqlalchemy import HALFVEC
-from sqlalchemy import (CHAR, BigInteger, Boolean, Date, DateTime, Float, ForeignKey, Identity, Index, Integer, Numeric, String,
+from sqlalchemy import (CHAR, BigInteger, Boolean, CheckConstraint, Date, DateTime, Float, ForeignKey, Identity, Index, Integer, Numeric, String,
                         Text, text)
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -151,6 +151,7 @@ class AgentTemplateTool(Base):
 
 class Agent(Base):
     __tablename__ = "agent"
+    __table_args__ = (CheckConstraint("min_grade BETWEEN 1 AND 5", name="ck_agent_min_grade"),)
     id: Mapped[int] = _id()
     owner_user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), nullable=False)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
@@ -158,6 +159,7 @@ class Agent(Base):
     system_prompt: Mapped[str] = mapped_column(Text, nullable=False)
     scope: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'personal'"))
     status: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'active'"))
+    min_grade: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
     template_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("agent_template.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = _now()
     updated_at: Mapped[datetime] = _now()
@@ -165,6 +167,14 @@ class Agent(Base):
     # [0020] 개발자 모드 워크플로로 동작하는 에이전트 (채팅에서 고르면 워크플로를 실행한다)
     workflow_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True),
                                                          ForeignKey("private_workflow.id", ondelete="SET NULL"))
+
+
+class ToolAccess(Base):
+    __tablename__ = "tool_access"
+    __table_args__ = (CheckConstraint("min_grade BETWEEN 1 AND 5", name="ck_tool_access_min_grade"),)
+    name: Mapped[str] = mapped_column(String(100), primary_key=True)
+    min_grade: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
 
 
 class AgentTool(Base):

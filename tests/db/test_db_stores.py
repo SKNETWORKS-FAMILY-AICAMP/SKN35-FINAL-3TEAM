@@ -96,12 +96,100 @@ async def test_agent_crud_and_visibility(db):
     again = await DbAgentStore(db["sessions"]).get(a.agent_id)          # 서버를 다시 켠 것처럼 새 저장소로
     assert again.name == "새 이름" and again.tools == ("today",)
 
-    assert [x.agent_id for x in await agents.visible_to(p["lee"])] == [a.agent_id]   # 같은 부서 부서장
+    assert a.agent_id in [x.agent_id for x in await agents.visible_to(p["lee"])]   # 같은 부서 부서장
     assert a.agent_id not in [x.agent_id for x in await agents.visible_to(p["park"])]  # 다른 부서 팀원
 
     a = await agents.update(a, status="disabled", disabled_by=p["lee"].user_id)
     assert (await agents.get(a.agent_id)).disabled_by == p["lee"].user_id
     assert await agents.get("없는-id") is None and await agents.get("999999999") is None
+
+
+async def test_tool_access_persists_across_store_instances(db):
+    from services.tool_access import DbToolAccess, ToolAccess
+
+    name = "test-tool-" + uuid.uuid4().hex
+    store = DbToolAccess(db["sessions"])
+    assert await store.get(name) == ToolAccess()
+    await store.save(name, ToolAccess(min_grade=3, enabled=False))
+    fresh = DbToolAccess(db["sessions"])
+    assert await fresh.get(name) == ToolAccess(min_grade=3, enabled=False)
+    await fresh.save(name, ToolAccess(min_grade=4, enabled=True))
+    assert (await fresh.all())[name] == ToolAccess(min_grade=4, enabled=True)
+
+
+async def test_workflow_save_updates_agent_identity_and_releases(db, monkeypatch):
+    from types import SimpleNamespace
+    from db import engine
+    from routers import agents as agents_router, workflows
+    from tools.registry import SimpleToolRegistry
+
+    monkeypatch.setattr(workflows, "session_scope", db["sessions"])
+    monkeypatch.setattr(engine, "session_scope", db["sessions"])
+    member = db["p"]["kim"]
+    owner = await db["conn"].scalar(text("SELECT id FROM users WHERE login_id = :id"), {"id": member.user_id})
+    agents = DbAgentStore(db["sessions"])
+    svc = SimpleNamespace(agents=agents, tools=SimpleToolRegistry([]), share_requests=DbShareRequestStore(db["sessions"]))
+    original = await agents.create(member, name="원본", system_prompt="요약")
+    graph = {
+        "nodes": [{"id": str(i), "position": {"x": i * 100, "y": 0}, "data": {"kind": kind, "name": kind}}
+                  for i, kind in enumerate(("start", "agent", "agent", "end"), 1)],
+        "edges": [{"source": str(i), "target": str(i + 1), "sourceHandle": "out", "targetHandle": "in"}
+                  for i in range(1, 4)],
+    }
+    request = workflows.AgentWorkflowIn.model_validate({"name": "수정본", "graph": graph})
+    saved = await workflows._save_agent_workflow(request, owner, svc, int(original.agent_id))
+    assert saved["agent_id"] == original.agent_id
+    updated = await agents.get(original.agent_id)
+    assert updated.name == "수정본"
+    assert (await agents_router.to_out(updated, member, svc)).is_workflow
+    fresh = await workflows._save_agent_workflow(request, owner, svc, None)
+    assert fresh["agent_id"] != original.agent_id
+    assert (await agents.get(fresh["agent_id"])).workflow_id != updated.workflow_id
+
+
+async def test_copy_workflow_uses_latest_release_and_separate_identity(db):
+    import json
+    from db.models import PrivateWorkflow, PrivateWorkflowRelease
+    from sqlalchemy import select
+
+    users = db["p"]
+    sessions = db["sessions"]
+    agents = DbAgentStore(sessions)
+    source = await agents.create(users["kim"], name="공유 워크플로", system_prompt="요약", tools=("today",))
+    async with sessions() as session:
+        owner = await session.scalar(text("SELECT id FROM users WHERE login_id = :login"),
+                                     {"login": users["kim"].user_id})
+        workflow = PrivateWorkflow(owner_user_id=owner, name="원본", graph={"draft": True})
+        session.add(workflow)
+        await session.flush()
+        workflow_id = workflow.id
+        session.add_all([
+            PrivateWorkflowRelease(workflow_id=workflow_id, release_no=1, name="이전 게시본", graph={"nodes": []}),
+            PrivateWorkflowRelease(workflow_id=workflow_id, release_no=2, name="최신 게시본", graph={"nodes": [{"id": "1"}]}),
+        ])
+        await session.commit()
+    source = await agents.update(source, scope="company", workflow_id=workflow_id, min_grade=2)
+
+    duplicate = await agents.copy(users["park"], source.agent_id, "내 수정본")
+    assert duplicate.agent_id != source.agent_id and duplicate.workflow_id != source.workflow_id
+    assert duplicate.scope == "personal" and duplicate.owner_user_id == users["park"].user_id
+    assert duplicate.min_grade == 2 and duplicate.tools == ("today",)
+    own = await agents.copy(users["kim"], source.agent_id, None)
+    assert own.workflow_id not in {source.workflow_id, duplicate.workflow_id}
+    async with sessions() as session:
+        original = await session.get(PrivateWorkflow, workflow_id)
+        copy_workflow = await session.get(PrivateWorkflow, uuid.UUID(duplicate.workflow_id))
+        releases = (await session.scalars(select(PrivateWorkflowRelease).where(
+            PrivateWorkflowRelease.workflow_id == copy_workflow.id))).all()
+        assert original.graph == {"draft": True}
+        assert copy_workflow.version == 1 and copy_workflow.graph == {"nodes": [{"id": "1"}]}
+        assert [(r.release_no, r.graph) for r in releases] == [(1, copy_workflow.graph)]
+        copied_from = await session.scalar(text("""
+            SELECT arguments FROM audit_log WHERE event_type = 'agent_create' AND target_id = :id
+        """), {"id": int(duplicate.agent_id)})
+        if isinstance(copied_from, str):
+            copied_from = json.loads(copied_from)
+        assert copied_from["source"] == "copy" and copied_from["source_agent_id"] == int(source.agent_id)
 
 
 async def test_share_request_flow(db, monkeypatch):

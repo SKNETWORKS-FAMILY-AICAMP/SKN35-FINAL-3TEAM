@@ -43,7 +43,8 @@ async def mail_context(svc, user, session_id):
     if session is None:
         raise HTTPException(404, "대화를 찾을 수 없습니다.")
     agent = await usable_agent(svc, user, session.agent_id, existing=True)
-    tool = await svc.tools.get("send_mail")
+    tools = await svc.available_tools(user)
+    tool = await tools.get("send_mail")
     if not isinstance(tool, GmailTool) or (agent is not None and "send_mail" not in agent.tools):
         raise HTTPException(409, "이 에이전트에 메일 보내기 도구를 추가하고 새 대화에서 사용해 주세요.")
     return session, tool
