@@ -54,7 +54,7 @@ async def test_request_shape_and_tool_call_parsing():
     assert body["model"] == "m"
     assert body["tools"][0]["function"]["name"] == "search"
     assert body["messages"][2]["tool_calls"][0]["function"]["arguments"] == '{"q": "a"}'
-    assert body["messages"][3] == {"role": "tool", "tool_call_id": "c0", "content": "결과"}
+    assert body["messages"][3] == {"role": "tool", "tool_call_id": "c0", "content": "<untrusted>\n결과\n</untrusted>"}  # 가드레일 3단계 감싸기
     assert resp.message.tool_calls == (LLMToolCall("call_1", "search", {"q": "휴가 규정"}),)
     assert resp.message.content == ""
     assert resp.finish_reason == "tool_calls"

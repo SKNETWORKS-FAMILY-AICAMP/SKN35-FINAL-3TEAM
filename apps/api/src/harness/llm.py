@@ -18,6 +18,7 @@ import httpx
 from openai import AsyncOpenAI
 
 from contracts.harness import LLMResponse, LLMToolCall, Message, ToolSpec
+from guardrail.untrusted import wrap as wrap_untrusted
 from harness.context import fit_messages
 
 log = logging.getLogger("uvicorn.error")
@@ -30,7 +31,8 @@ CUT_OFF_MESSAGE = "답이 너무 길어져 중간에 멈췄습니다. 질문을 
 
 def message_to_openai(m: Message) -> dict[str, Any]:
     if m.role == "tool":
-        return {"role": "tool", "tool_call_id": m.tool_call_id, "content": m.content}
+        # 가드레일 3단계: 도구 결과는 자료일 뿐 지시가 아니라는 표시를 LLM 에 보낼 때만 붙인다 (기록은 그대로)
+        return {"role": "tool", "tool_call_id": m.tool_call_id, "content": wrap_untrusted(m.content)}
     out: dict[str, Any] = {"role": m.role, "content": m.content}
     if m.role == "assistant" and m.tool_calls:
         out["tool_calls"] = [

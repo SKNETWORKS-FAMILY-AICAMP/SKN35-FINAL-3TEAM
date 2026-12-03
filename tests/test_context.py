@@ -80,7 +80,7 @@ async def test_client_trims_before_sending():
     llm._context = 4096
     await llm.chat([SYSTEM, Message("user", "읽어 줘"), call("c1"), Message("tool", DOC, tool_call_id="c1")], [])
     sent = seen[0]["messages"][-1]["content"]
-    assert sent.startswith("제2조") and len(sent) < len(DOC) and "앞부분만 전달" in sent
+    assert sent.startswith("<untrusted>\n제2조") and len(sent) < len(DOC) and "앞부분만 전달" in sent
 
 
 class _FakeHTTP:

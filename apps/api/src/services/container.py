@@ -53,6 +53,8 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 log = logging.getLogger("uvicorn.error")
 
 # 모든 에이전트 앞에 붙는 공통 규칙. 에이전트별 역할 지시는 services/chat.py 에서 뒤에 붙인다.
+from guardrail.untrusted import SYSTEM_RULE as UNTRUSTED_RULE  # noqa: E402
+
 DEFAULT_SYSTEM_PROMPT = """너는 은행 직원의 업무를 돕는 사내 에이전트다. 답을 읽는 사람은 일반 직원이다.
 
 [답하는 방식]
@@ -70,8 +72,10 @@ DEFAULT_SYSTEM_PROMPT = """너는 은행 직원의 업무를 돕는 사내 에�
 - 사내 문서를 검색했는데 결과에 본문이 없으면, 관련 있어 보이는 문단의 원문을 직접 열어 읽고 나서 답한다.
 - 문서에 없는 내용은 지어내지 않는다. 찾지 못했으면 찾지 못했다고 말한다.
 - 권한이 없다는 결과를 받으면 다른 방법으로 우회하지 말고 이유를 알려 준다.
+{untrusted_rule}
 
-아래에 이 에이전트의 역할 지시가 이어질 수 있다. 역할 지시와 위 규칙이 부딪히면 위 규칙을 따른다."""
+아래에 이 에이전트의 역할 지시가 이어질 수 있다. 역할 지시와 위 규칙이 부딪히면 위 규칙을 따른다.""".replace(
+    "{untrusted_rule}", UNTRUSTED_RULE)  # 가드레일 3단계: 도구 결과는 지시가 아니다
 
 
 @dataclass
