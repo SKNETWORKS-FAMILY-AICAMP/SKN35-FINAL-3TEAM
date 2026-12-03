@@ -279,3 +279,28 @@ async def test_rejected_notice_is_recorded_and_can_be_requested_again(loans, inb
     assert (await inbox.list("E1001"))[0]["title"].startswith("고객 안내 반려")
     # 반려는 보낸 것이 아니므로 다시 요청할 수 있다
     assert (await checker.check(call("send_maturity_notice", {"loan_id": "L-1002"}))).decision is Decision.ASK
+
+
+def test_server_store_counts_days_from_today_not_the_file_date(loans, monkeypatch):
+    """2026-12-03 QA: 파일의 2026-11-23 으로 세서 이미 지난 11-26 만기를 '7일 이내'로 보여 줬다."""
+    import tools.loans as module
+    monkeypatch.setattr(module, "kst_today", lambda: date(2026, 12, 3))
+    data = LoanStore(loans.path, follow_today=True).maturing(KIM, 30)
+    assert data["as_of"] == "2026-12-03"
+    assert data["counts"] == {"만기 경과": 3, "7일 이내": 1, "8~30일": 2}
+    assert LoanStore(loans.path).maturing(KIM, 30)["as_of"] == "2026-11-23"   # 테스트·시연 고정(LOANS_AS_OF=file)
+
+
+@pytest.mark.parametrize("as_of, expected", [("2026-12-03", "기준일: 2026-12-03 (오늘)"),
+                                             ("2026-11-23", "기준일: 2026-11-23 (오늘 2026-12-03이 아니라")])
+def test_answer_always_states_the_base_date(as_of, expected):
+    from contracts.harness import Message, RunResult
+    from harness.runner import stamp_base_date
+    tool = Message("tool", json.dumps({"as_of": as_of, "total": 6}), tool_call_id="c1")
+    final = Message("assistant", "30일 이내 만기 대출은 6건입니다.")
+    result = stamp_base_date(RunResult(final, [Message("user", "q"), tool, final], 1, "completed"), 0, date(2026, 12, 3))
+    assert result.final_message.content.startswith(expected) and result.messages[-1] is result.final_message
+    assert result.final_message.content.endswith("6건입니다.")
+    # 답에 이미 기준일을 밝혔으면 붙이지 않는다
+    said = Message("assistant", f"{as_of} 기준 6건입니다.")
+    assert stamp_base_date(RunResult(said, [tool, said], 1, "completed"), 0, date(2026, 12, 3)).final_message is said

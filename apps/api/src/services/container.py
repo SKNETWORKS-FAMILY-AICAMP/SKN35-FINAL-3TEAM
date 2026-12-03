@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 from openai import NotFoundError
@@ -294,7 +295,11 @@ def build_from_env(*, gmail_account_resolver: GmailAccountResolver | None = None
         Path(env("REVIEW_CASES_PATH", str(FIXTURES / "review_cases.json"))),
         Path(env("REVIEW_REQUEST_DB_PATH", str(REPO_ROOT / "data" / "review_requests.sqlite3"))),
     )
-    loan_store = LoanStore(Path(env("LOANS_PATH", str(FIXTURES / "loans_demo.json"))))
+    # LOANS_AS_OF: 만기 계산 기준일. today(기본) = 한국 시간 오늘, file = 데이터 파일의 as_of, YYYY-MM-DD = 그 날짜로 고정
+    loans_as_of = env("LOANS_AS_OF", "today").strip() or "today"
+    loan_store = LoanStore(Path(env("LOANS_PATH", str(FIXTURES / "loans_demo.json"))),
+                           as_of=None if loans_as_of in ("today", "file") else date.fromisoformat(loans_as_of),
+                           follow_today=loans_as_of == "today")
     inbox, documents, notices = output_stores_from_env(load_forms(Path(env("DOCUMENT_FORMS_DIR", str(DOCUMENT_FORMS)))))
     llm = llm_from_env()
     users, auth = users_from_env()

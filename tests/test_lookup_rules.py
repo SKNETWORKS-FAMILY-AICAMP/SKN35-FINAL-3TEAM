@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -12,6 +13,11 @@ from harness import create_harness
 from harness.answer_check import check_answer, drop_sentences_with, false_completion, unknown_answer_numbers
 from harness.grounding import DEFAULT_RULES, LoanLookup, MarketLookup, RequireSearch
 from tests.fakes import FakeRegistry, FakeTool, FixedApprover, MemoryAudit, ScriptedChecker, ScriptedLLM
+
+
+def body(result):
+    """기준일 줄(조회 결과에 as_of 가 있으면 서버가 답 맨 앞에 붙인다)을 뺀 답."""
+    return re.sub(r"^기준일: [^\n]*\n\n", "", result.final_message.content)
 
 KIM = Principal("E1001")
 LOANS = json.dumps({"as_of": "2026-11-23", "total": 6, "counts": {"만기 경과": 1, "7일 이내": 2, "8~30일": 3},
@@ -70,7 +76,7 @@ async def test_wrong_number_after_lookup_is_rewritten_then_dropped(answer_log):
         {"content": "총 47건입니다. 홍*동 고객을 먼저 보세요."},  # 다시 써도 같은 숫자
     ], [tool("loans_maturing", LOANS)])
     result = await runner.run("만기 대출 정리해줘", KIM, "s")
-    assert result.final_message.content == "홍*동 고객을 먼저 보세요."  # 틀린 숫자가 든 문장만 뺀다
+    assert body(result) == "홍*동 고객을 먼저 보세요."  # 틀린 숫자가 든 문장만 뺀다
     assert "조회 결과에 없는 숫자: 47" in llm.calls[2][0][-1].content
     logged = [json.loads(line) for line in answer_log.read_text(encoding="utf-8").splitlines()]
     assert len(logged) == 2 and logged[0]["problems"] == ["조회 결과에 없는 숫자: 47"]
@@ -86,7 +92,7 @@ async def test_false_send_claim_gets_a_second_chance_to_really_send():
     ], [tool("prepare_maturity_notices", LOANS, log=log), tool("send_maturity_notice", '{"sent": true}', "send", log)])
     result = await runner.run("L-1002 보내줘", KIM, "s")
     assert log == ["prepare_maturity_notices", "send_maturity_notice"]
-    assert result.final_message.content == "L-1002 고객에게 메일을 보냈습니다."
+    assert body(result) == "L-1002 고객에게 메일을 보냈습니다."
     assert "실제로 실행하지 않은 작업" in llm.calls[2][0][-1].content
 
 
@@ -148,7 +154,7 @@ async def test_notice_agent_is_forced_to_prepare_when_it_only_talks():
         {"content": "안내 메일 3건을 준비했습니다. 이대로 보낼까요?"},
     ], [tool("prepare_maturity_notices", LOANS, log=log), tool("send_maturity_notice", effect="send")])
     result = await runner.run("7일 안에 만기되는 고객 안내 메일 준비해줘", KIM, "s")
-    assert log == ["prepare_maturity_notices"] and result.final_message.content.startswith("안내 메일 3건")
+    assert log == ["prepare_maturity_notices"] and body(result).startswith("안내 메일 3건")
     assert [t.name for t in llm.calls[1][1]] == ["prepare_maturity_notices"]
     assert "prepare_maturity_notices 툴만" in llm.calls[1][0][-1].content
 
@@ -167,7 +173,7 @@ async def test_notice_request_is_not_finished_by_a_plain_loan_lookup():
     assert log == ["loans_maturing", "prepare_maturity_notices"]
     forced = [m for m in result.messages if m.tool_calls][-1].tool_calls[0]
     assert forced.call_id.startswith("forced_") and forced.arguments == {"days": 7}
-    assert result.final_message.content.startswith("안내 메일 3건")
+    assert body(result).startswith("안내 메일 3건")
 
 
 def test_notice_rule_only_for_notice_requests():
@@ -191,7 +197,7 @@ async def test_report_request_is_not_finished_by_a_plain_loan_lookup():
     assert log == ["loans_maturing", "fill_document"]
     forced = [m for m in result.messages if m.tool_calls][-1].tool_calls[0]
     assert forced.arguments == {"form_id": "maturity-report", "params": {"days": 30}}
-    assert result.final_message.content.startswith("정리표를 만들었습니다")
+    assert body(result).startswith("정리표를 만들었습니다")
 
 
 def test_draft_drops_rules_the_user_did_not_ask_for():
