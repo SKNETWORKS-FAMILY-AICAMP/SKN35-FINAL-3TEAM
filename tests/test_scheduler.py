@@ -25,8 +25,9 @@ from tools.registry import SimpleToolRegistry
 
 ROOT = Path(__file__).resolve().parents[1]
 SEOUL = ZoneInfo("Asia/Seoul")
-PEOPLE = {"E1001": Principal("E1001", ("member",), {"dept_id": 10, "security_grade": 2}),
-          "E2001": Principal("E2001", ("member",), {"dept_id": 20, "security_grade": 2}),
+OFFICERS = ("E1001", "E1003", "E2001", "E2003")  # data/fixtures/loans_demo.json 의 담당자 (부서마다 2명)
+PEOPLE = {**{o: Principal(o, ("member",), {"dept_id": 10 if o.startswith("E1") else 20, "security_grade": 2})
+             for o in OFFICERS},
           "E0001": Principal("E0001", ("admin",), {"dept_id": 1, "security_grade": 5})}
 
 
@@ -54,11 +55,12 @@ async def test_maturity_alert_goes_to_each_officer_once(tmp_path):
     svc = services(tmp_path)
     scheduler = Scheduler(svc, ROOT / "config/schedules.yaml")
     first = await scheduler.run_job("maturity_alert")
-    assert first["status"] == "ok" and first["result"]["alerts"] == {"E1001": "보냄", "E2001": "보냄"}
-    assert len(await svc.inbox.list("E1001")) == 1 and len(await svc.inbox.list("E2001")) == 1
+    assert first["status"] == "ok" and first["result"]["alerts"] == dict.fromkeys(OFFICERS, "보냄")
+    assert [len(await svc.inbox.list(o)) for o in OFFICERS] == [1] * len(OFFICERS)
     again = await scheduler.run_job("maturity_alert", trigger="schedule")
-    assert again["result"]["alerts"] == {"E1001": "이미 보냄", "E2001": "이미 보냄"}
-    assert (tmp_path / "audit.jsonl").read_text(encoding="utf-8").count('"send_maturity_alert"') == 4  # 권한 검사·감사 기록
+    assert again["result"]["alerts"] == dict.fromkeys(OFFICERS, "이미 보냄")
+    # 권한 검사·감사 기록: 담당자마다 두 번 실행
+    assert (tmp_path / "audit.jsonl").read_text(encoding="utf-8").count('"send_maturity_alert"') == 2 * len(OFFICERS)
 
 
 async def test_jobs_without_their_tools_are_skipped_not_crashed(tmp_path):

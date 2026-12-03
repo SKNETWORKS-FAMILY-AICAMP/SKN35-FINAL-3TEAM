@@ -32,7 +32,7 @@ export function insertSavedAgent(graph, agent, position, catalog) {
   const node = {
     id, type: 'workflow', position, selected: true,
     data: { kind: 'agent', name: agent.name, description: agent.description,
-      systemPrompt: agent.system_prompt, minGrade: agent.min_grade ?? 1 },
+      systemPrompt: agent.system_prompt, minGrade: 1 },  // 에이전트 등급은 없다 (고정 문서에서 계산)
   };
   const allowedTools = new Set(catalog.map(tool => tool.name));
   const updated = updateWorkflowAgent({

@@ -7,6 +7,7 @@ import os
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 from openai import NotFoundError
 
@@ -103,9 +104,18 @@ class AppServices:
     use_planner: bool = False
     auth: AuthService | None = None  # AUTH_MODE=session 이면 로그인(쿠키·DB 세션). None 이면 개발용 X-User-Id
     tool_access: InMemoryToolAccess | DbToolAccess = field(default_factory=InMemoryToolAccess)
+    # 에이전트에 고정할 수 있는 문서·문서 등급 (knowledge/catalog.py). None = 문서 고정을 쓰지 않음 (DOC_STORE=file)
+    doc_catalog: Any = None
 
     def __post_init__(self) -> None:
         self.checker = ToolAccessChecker(self.tool_access, self.checker)
+
+    async def pinned_doc_ids(self, agent_id: str | None) -> list[int] | None:
+        """에이전트 고정 문서 (문서 검색 도구의 범위). 에이전트가 없거나 고정하지 않았으면 None = 볼 수 있는 문서 전체."""
+        agent = await self.agents.get(agent_id) if agent_id else None
+        if agent is None or not agent.doc_ids:
+            return None
+        return [int(d) for d in agent.doc_ids if str(d).isdigit()]
 
     async def available_tools(self) -> SimpleToolRegistry:
         policies = await self.tool_access.all()
@@ -238,6 +248,14 @@ def db_doc_tools_from_env() -> list | None:
     return [DbSearchDocsTool(embedder), DbReadDocTool()]
 
 
+def doc_catalog_from_env():
+    """DOC_STORE=db 이면 에이전트 문서 고정에 쓰는 팀 DB 문서 목록, 아니면 None."""
+    if os.environ.get("DOC_STORE", "file").strip().lower() != "db":
+        return None
+    from knowledge.catalog import DbDocCatalog
+    return DbDocCatalog()
+
+
 def users_from_env() -> tuple[UserDirectory, AuthService | None]:
     """AUTH_MODE=session: DB 사용자 + 로그인(쿠키 세션). dev(기본): config/dev_users.yaml + X-User-Id 헤더."""
     mode = os.environ.get("AUTH_MODE", "dev").strip().lower()
@@ -304,7 +322,8 @@ def build_from_env(*, gmail_account_resolver: GmailAccountResolver | None = None
     llm = llm_from_env()
     users, auth = users_from_env()
     stores = stores_from_env()
-    return AppServices(
+    doc_tools = db_doc_tools_from_env()
+    svc = AppServices(
         **stores,
         llm=llm,
         draft_llm=draft_llm_from_env(llm),
@@ -312,7 +331,7 @@ def build_from_env(*, gmail_account_resolver: GmailAccountResolver | None = None
             doc_path, upload_dir=env("UPLOAD_DIR"),
             parse_timeout=float(env("PARSE_TOOL_TIMEOUT_SECONDS", str(DEFAULT_PARSE_TIMEOUT))),
             holiday_path=holiday_path, review_store=review_store, upload_store=uploads,
-            doc_tools=db_doc_tools_from_env(), loan_store=loan_store, inbox=inbox, documents=documents, notices=notices,
+            doc_tools=doc_tools, loan_store=loan_store, inbox=inbox, documents=documents, notices=notices,
             gmail_account_resolver=gmail_account_resolver,
         )),
         inbox=inbox,
@@ -327,4 +346,8 @@ def build_from_env(*, gmail_account_resolver: GmailAccountResolver | None = None
         max_turns=int(env("HARNESS_MAX_TURNS", "10")),
         tool_timeout=float(env("HARNESS_TOOL_TIMEOUT_SECONDS", "30")),
         use_planner=env("HARNESS_PLANNER", "1").lower() not in ("0", "false", "off", ""),
+        doc_catalog=doc_catalog_from_env(),
     )
+    for tool in doc_tools or ():   # 문서 검색·열람은 에이전트 고정 문서 안에서만 (tools/db_docs.py)
+        tool.pinned_docs = svc.pinned_doc_ids
+    return svc
