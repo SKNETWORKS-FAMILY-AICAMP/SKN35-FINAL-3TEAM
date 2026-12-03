@@ -21,7 +21,7 @@ import {
   addSavedConversations, loadConversation, turnsToMessages, removeConversation,
 } from './chat-history';
 import { AdminKnowledgePage, KnowledgeIcon, KnowledgePage } from './knowledge';
-import { PagePermissions } from './page-permissions';
+import { AdminManagement } from './admin-management';
 import { MembersPage } from './members';
 import { makeWorkflowDraft, WorkflowWorkspace } from './workflow-workspace';
 import { initialWorkflow, restoreWorkflow, workflowFromAgent } from './workflow-graph';
@@ -143,7 +143,7 @@ const adminNavigation = [
   { id: 'admin-members', name: '구성원', detail: '부서·직급·권한 등급', icon: UserRound, color: '#78aaff' },
   { id: 'admin-tools', name: '도구 관리', detail: '도구별 활성 상태', icon: Wrench, color: '#74d5e4' },
   { id: 'admin-knowledge', name: '사내 문서 관리', detail: '문서 조회·등록', icon: KnowledgeIcon, color: '#a8c7fa' },
-  { id: 'admin-permissions', name: '권한 설정', detail: '권한별 페이지 공개 설정', icon: ShieldCheck, color: '#ba97ff' },
+  { id: 'admin-permissions', name: '관리', detail: '구성원 정보와 페이지·기능 권한 설정', icon: ShieldCheck, color: '#ba97ff' },
   { id: 'admin-logs', name: '사용자 로그', detail: '기간·부서·구성원별 활동', icon: ListChecks, color: '#f6b273' },
 ];
 
@@ -1350,11 +1350,9 @@ function App({ session, theme, setTheme }) {
         {page === 'admin-agents' && <AdminAgents key={user} request={adminAgents} changeStatus={adminAgentStatus} />}
         {page === 'admin-shares' && <SharesPage key={user} user={user} notify={notify} admin />}
         {page === 'admin-permissions' &&
-          <section className="panel permission-section" aria-labelledby="page-permissions-title">
-            <h2 id="page-permissions-title">페이지·기능별 권한 설정</h2>
-            <PagePermissions key={user} pages={navigation} request={adminPermissions} />
-          </section>}
-        {page === 'admin-members' && <MembersPage key={user} request={adminMembers} loadDepartments={loadDepartments} pages={navigation} />}
+          <AdminManagement key={user} pages={navigation} membersRequest={adminMembers}
+            permissionsRequest={adminPermissions} loadDepartments={loadDepartments} />}
+        {page === 'admin-members' && <MembersPage key={user} request={adminMembers} loadDepartments={loadDepartments} />}
         {page === 'admin-knowledge' && <AdminKnowledgePage key={user} request={adminKnowledge} />}
         {page === 'documents' && <DocumentsPage user={user} notify={notify} canDownload={permissions['documents.download']} canDelete={permissions['documents.delete']} />}
         {page === 'shares' && <SharesPage user={user} notify={notify} refreshAgents={refreshAgents} permissions={permissions} />}

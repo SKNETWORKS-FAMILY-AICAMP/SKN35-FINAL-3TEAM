@@ -1037,6 +1037,19 @@ code, pre, .tool code, .catalog-tool code { font-family: Consolas, "D2Coding", u
 .admin-home-link strong, .admin-home-link small { display: block; }
 .admin-home-link small { margin-top: 3px; color: var(--muted); }
 .admin-home-arrow { color: var(--muted); }
+.admin-management-section { display: grid; gap: 12px; min-width: 0; }
+.admin-management-tabs {
+  display: flex; gap: 4px; min-width: 0; overflow-x: auto; padding: 4px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--surface);
+}
+.admin-management-tabs button {
+  flex: 1 0 auto; min-height: 38px; padding: 8px 13px; border: 0; border-radius: 7px;
+  background: transparent; color: var(--muted); white-space: nowrap;
+}
+.admin-management-tabs button:hover { background: var(--raised); color: var(--text); }
+.admin-management-tabs button[aria-selected="true"] { background: var(--accent-soft); color: var(--accent-ink); font-weight: 700; }
+.admin-management-tabs button:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: -2px; }
+.admin-management-section > [role="tabpanel"] { min-width: 0; }
 .agent-create-options {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
   gap: 16px; margin-top: clamp(18px, 5vh, 52px);

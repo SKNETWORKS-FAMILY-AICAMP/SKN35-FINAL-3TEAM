@@ -10,7 +10,7 @@ function positionOrder(position) {
   return index < 0 ? memberPositions.length : index;
 }
 
-export function MembersPage({ request, loadDepartments, pages }) {
+export function MembersPage({ request, loadDepartments, pages, mode = 'directory' }) {
   const [members, setMembers] = useState(null);
   const [departments, setDepartments] = useState([]);
   const [feedback, setFeedback] = useState(null);
@@ -19,6 +19,7 @@ export function MembersPage({ request, loadDepartments, pages }) {
   const [departmentFilter, setDepartmentFilter] = useState('');
   const [gradeFilter, setGradeFilter] = useState('');
   const [permissionMember, setPermissionMember] = useState(null);
+  const canEditProfile = mode === 'profile';
 
   useEffect(() => {
     let current = true;
@@ -38,8 +39,7 @@ export function MembersPage({ request, loadDepartments, pages }) {
 
   async function save(member, values) {
     const id = member.user_id;
-    const department = departments.find(item => item.dept_id === values.dept_id);
-    if (!window.confirm(`‘${member.name}’님의 정보를 다음과 같이 저장할까요?\n${department?.dept_name ?? member.dept_name} · ${values.position || '직급 미등록'} · ${values.security_grade}등급`)) return;
+    if (!window.confirm(`‘${member.name}’님의 변경사항을 저장할까요?`)) return;
     setSaving(id);
     setFeedback(null);
     try {
@@ -82,35 +82,37 @@ export function MembersPage({ request, loadDepartments, pages }) {
       </div>
     </div>
     {feedback && <p role="status" className={`notice ${feedback.tone}`}>{feedback.text}</p>}
-    <div className="members-table member-permission-table">
-      <table aria-label="구성원 목록과 권한 설정">
-        <thead><tr><th scope="col">이름</th><th scope="col">부서</th><th scope="col">직급</th><th scope="col">권한 등급</th><th scope="col">관리</th></tr></thead>
+    <div className={`members-table${mode !== 'directory' ? ' member-permission-table' : ''}`}>
+      <table aria-label="구성원 목록">
+        <thead><tr><th scope="col">이름</th><th scope="col">부서</th><th scope="col">직급</th><th scope="col">권한 등급</th>
+          {mode !== 'directory' && <th scope="col">관리</th>}</tr></thead>
         <tbody>{visibleMembers.map(member => {
           const { dept_id, position, security_grade } = { ...member, ...drafts[member.user_id] };
           const normalizedPosition = position?.trim() || null;
-          const changed = dept_id !== member.dept_id || normalizedPosition !== member.position || security_grade !== member.security_grade;
+          const values = { dept_id, position: normalizedPosition, security_grade };
+          const changes = Object.fromEntries(Object.entries(values).filter(([key, value]) => value !== member[key]));
           return <tr key={member.user_id}>
             <th scope="row">{member.name}<small className="knowledge-admin-meta">{member.user_id}</small></th>
-            <td><select aria-label={`${member.name} 부서`} value={dept_id} disabled={saving !== null}
+            <td>{canEditProfile ? <select aria-label={`${member.name} 부서`} value={dept_id} disabled={saving !== null}
               onChange={event => edit(member, { dept_id: Number(event.target.value) })}>
               {departments.map(dept => <option key={dept.dept_id} value={dept.dept_id}>{dept.dept_name}</option>)}
-            </select></td>
-            <td><input aria-label={`${member.name} 직급`} placeholder="직급 미등록" maxLength={50} value={position ?? ''}
-              disabled={saving !== null} onChange={event => edit(member, { position: event.target.value })} /></td>
-            <td><select aria-label={`${member.name} 권한 등급`} value={security_grade} disabled={saving !== null}
+            </select> : member.dept_name}</td>
+            <td>{canEditProfile ? <input aria-label={`${member.name} 직급`} placeholder="직급 미등록" maxLength={50} value={position ?? ''}
+              disabled={saving !== null} onChange={event => edit(member, { position: event.target.value })} /> : member.position || '—'}</td>
+            <td>{canEditProfile ? <select aria-label={`${member.name} 권한 등급`} value={security_grade} disabled={saving !== null}
               onChange={event => edit(member, { security_grade: Number(event.target.value) })}>
                 {grades.map(value => <option key={value} value={value}>{value}등급</option>)}
-            </select></td>
-            <td><div className="member-row-actions">
+            </select> : `${member.security_grade}등급`}</td>
+            {mode !== 'directory' && <td><div className="member-row-actions">
               <button type="button" className="quiet" disabled={saving !== null}
                 aria-label={`${member.name} 개별 권한`} onClick={() => setPermissionMember(member)}>개별 권한</button>
-              <button type="button" className="quiet" disabled={saving !== null || !changed}
-                onClick={() => save(member, { dept_id, position: normalizedPosition, security_grade })}>
+              <button type="button" className="quiet" disabled={saving !== null || !Object.keys(changes).length}
+                onClick={() => save(member, changes)}>
                 {saving === member.user_id ? '저장 중…' : '저장'}</button>
-            </div></td>
+            </div></td>}
           </tr>;
         })}
-        {!visibleMembers.length && <tr><td colSpan={5} className="members-empty">선택한 조건에 맞는 구성원이 없습니다.</td></tr>}
+        {!visibleMembers.length && <tr><td colSpan={mode === 'directory' ? 4 : 5} className="members-empty">선택한 조건에 맞는 구성원이 없습니다.</td></tr>}
         </tbody>
       </table>
     </div>

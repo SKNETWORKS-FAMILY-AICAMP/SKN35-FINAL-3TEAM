@@ -162,16 +162,21 @@ class DbUserDirectory(UserDirectory):
                     ).mappings().all()
         return [dict(row) for row in rows]
 
-    async def update_member(self, login_id: str, dept_id: int, position: str | None, grade: int) -> dict[str, Any] | None:
+    async def update_member(self, login_id: str, dept_id: int | None, position: str | None, grade: int | None,
+                            *, change_position: bool = True) -> dict[str, Any] | None:
         async with self._sessions() as session:
-            dept = await session.scalar(text("SELECT id FROM dept WHERE id = :id FOR KEY SHARE"), {"id": dept_id})
-            if dept is None:
-                raise ValueError("등록된 부서를 선택해 주세요.")
+            if dept_id is not None:
+                dept = await session.scalar(text("SELECT id FROM dept WHERE id = :id FOR KEY SHARE"), {"id": dept_id})
+                if dept is None:
+                    raise ValueError("등록된 부서를 선택해 주세요.")
             row = (await session.execute(text("""
-                UPDATE users u SET dept_id = d.id, position = :position, security_grade = :grade
-                FROM dept d WHERE u.login_id = :login_id AND d.id = :dept_id
+                UPDATE users u SET dept_id = COALESCE(:dept_id, u.dept_id),
+                    position = CASE WHEN :change_position THEN :position ELSE u.position END,
+                    security_grade = COALESCE(:grade, u.security_grade)
+                FROM dept d WHERE u.login_id = :login_id AND d.id = COALESCE(:dept_id, u.dept_id)
                 RETURNING u.login_id AS user_id, u.name, u.position, u.security_grade, d.id AS dept_id, d.name AS dept_name
-            """), {"login_id": login_id, "dept_id": dept_id, "position": position, "grade": grade})).mappings().one_or_none()
+            """), {"login_id": login_id, "dept_id": dept_id, "position": position, "grade": grade,
+                    "change_position": change_position})).mappings().one_or_none()
             if row is None:
                 return None
             member = (await session.execute(text(_USER_SQL + " WHERE u.is_active AND u.login_id = :login_id GROUP BY u.id"),

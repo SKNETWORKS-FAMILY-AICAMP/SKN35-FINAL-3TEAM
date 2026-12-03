@@ -296,6 +296,9 @@ async def test_api_session_mode(env, tmp_path, monkeypatch):
         assert saved.status_code == 200
         assert saved.json() == {**by_id[kim], **changes, "dept_id": dept_id, "dept_name": dept_name}
         assert auth.users.get(kim).attributes["dept_id"] == dept_id
+        partial = await client.patch(member_path, json={"position": "과장"})
+        assert partial.status_code == 200 and partial.json() == {**saved.json(), "position": "과장"}
+        assert (await client.patch(member_path, json={})).status_code == 422
         session_id = await env["conn"].scalar(text("""
             INSERT INTO chat_session (user_id) SELECT id FROM users WHERE login_id = :login_id RETURNING id
         """), {"login_id": kim})
@@ -317,7 +320,7 @@ async def test_api_session_mode(env, tmp_path, monkeypatch):
             updated = (await member_client.get("/api/me")).json()
             assert updated["attributes"]["security_grade"] == 2
             assert updated["attributes"]["dept_id"] == dept_id
-            assert updated["attributes"]["position"] == "대리"
+            assert updated["attributes"]["position"] == "과장"
             assert updated["roles"] == ["member"]
             # Set explicit fixture defaults in the rollback transaction, independent of the local workspace's choices.
             for key, grades in {"shares": [2], "shares.received": [], "shares.approve": [], "chat": [2]}.items():
