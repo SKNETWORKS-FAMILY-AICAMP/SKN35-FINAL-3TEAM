@@ -319,19 +319,18 @@ async def test_admin_share_queue_tracks_decisions_and_agent_activation(tmp_path)
 async def test_admin_tool_settings_filter_catalog_and_deny_execution(tmp_path):
     client, svc = make(tmp_path=tmp_path)
     endpoint = "/api/admin/tools/add"
-    settings = {"min_grade": 3, "enabled": True}
+    settings = {"enabled": True}
     assert (await client.put(endpoint, headers=h(KIM), json=settings)).status_code == 403
-    assert (await client.put(endpoint, headers=h(ADMIN), json=settings)).json()["min_grade"] == 3
+    enabled = (await client.put(endpoint, headers=h(ADMIN), json=settings)).json()
+    assert enabled["enabled"] and "min_grade" not in enabled
     names = {tool["name"] for tool in (await client.get("/api/tools", headers=h(KIM))).json()}
-    assert "add" not in names and "multiply" in names
-    assert (await client.post("/api/agents", headers=h(KIM), json=BODY)).status_code == 403
-    senior = Principal("senior", ("member",), {"security_grade": 3})
-    assert await (await svc.available_tools(senior)).get("add") is not None
-    call = ToolCall("test", "add", {"a": 1, "b": 2}, senior, "test")
+    assert "add" in names and "multiply" in names
+    call = ToolCall("test", "add", {"a": 1, "b": 2}, KIM, "test")
     assert (await svc.checker.check(call)).decision is Decision.ALLOW
     assert (await client.put(endpoint, headers=h(ADMIN), json={**settings, "enabled": False})).status_code == 200
     assert (await svc.checker.check(call)).decision is Decision.DENY
-    assert await (await svc.available_tools(ADMIN)).get("add") is None
+    assert await (await svc.available_tools()).get("add") is None
+    assert (await client.post("/api/agents", headers=h(KIM), json=BODY)).status_code == 403
     admin_items = (await client.get("/api/admin/tools", headers=h(ADMIN))).json()
     assert next(tool for tool in admin_items if tool["name"] == "add")["enabled"] is False
 

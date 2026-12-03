@@ -68,7 +68,7 @@ export function serializeWorkflow(graph) {
   return {
     nodes: graph.nodes.map(({ id, position, data }) => ({
       id, position: { x: position.x, y: position.y },
-      data: Object.fromEntries(['kind', 'name', 'description', 'minGrade', 'variable', 'systemPrompt', 'prompt', 'toolName', 'expression', 'operator', 'compareValue', 'case1', 'case2', 'approvalMessage', 'query', 'inputs',
+      data: Object.fromEntries(['kind', 'name', 'description', 'minGrade', 'variable', 'systemPrompt', 'prompt', 'argumentsTemplate', 'toolName', 'expression', 'operator', 'compareValue', 'case1', 'case2', 'approvalMessage', 'query', 'inputs',
         'retries', 'timeoutSec', 'onError', 'fallback']
         .filter(key => data[key] != null).map(key => [key, data[key]])),
     })),

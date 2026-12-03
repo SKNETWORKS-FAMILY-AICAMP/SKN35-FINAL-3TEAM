@@ -144,18 +144,16 @@ export function ToolCatalog({ tools, effectLabel, Badge, compact = false, canSea
   const [query, setQuery] = useState('');
   const [domainFilter, setDomainFilter] = useState('');
   const [effectFilter, setEffectFilter] = useState('');
-  const [gradeFilter, setGradeFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [closed, setClosed] = useState(() => new Set());
   const q = canSearch ? norm(query.trim()) : '';
-  const filtering = canSearch && Boolean(q || domainFilter || effectFilter || (renderControls && (gradeFilter || statusFilter)));
+  const filtering = canSearch && Boolean(q || domainFilter || effectFilter || (renderControls && statusFilter));
   const domains = [...new Set(tools.map(tool => tool.domain || '기타'))].sort((a, b) => a.localeCompare(b, 'ko'));
   const visible = filtering ? tools.filter(tool =>
     matches(tool, q) &&
     (!domainFilter || (tool.domain || '기타') === domainFilter) &&
     (!effectFilter || tool.effect === effectFilter) &&
-    (!renderControls || ((!gradeFilter || String(tool.min_grade) === gradeFilter) &&
-      (!statusFilter || tool.enabled === (statusFilter === 'enabled'))))
+    (!renderControls || !statusFilter || tool.enabled === (statusFilter === 'enabled'))
   ) : tools;
   const groups = group(visible);
 
@@ -163,7 +161,6 @@ export function ToolCatalog({ tools, effectLabel, Badge, compact = false, canSea
     setQuery('');
     setDomainFilter('');
     setEffectFilter('');
-    setGradeFilter('');
     setStatusFilter('');
   }
 
@@ -180,10 +177,6 @@ export function ToolCatalog({ tools, effectLabel, Badge, compact = false, canSea
           {Object.entries(effectLabel).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
         </select></label>
         {renderControls && <>
-          <label>최소 등급 <select value={gradeFilter} onChange={event => setGradeFilter(event.target.value)}>
-            <option value="">전체 등급</option>
-            {[1, 2, 3, 4, 5].map(grade => <option key={grade} value={grade}>{grade}등급</option>)}
-          </select></label>
           <label>상태 <select value={statusFilter} onChange={event => setStatusFilter(event.target.value)}>
             <option value="">전체 상태</option><option value="enabled">활성</option><option value="disabled">비활성</option>
           </select></label>

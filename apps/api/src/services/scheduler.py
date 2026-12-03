@@ -126,7 +126,7 @@ class Scheduler:
             if principal is None:
                 results[user_id] = "없는 사용자"
                 continue
-            available = await self.svc.available_tools(principal)
+            available = await self.svc.available_tools()
             allowed_names = [name for name in names if await available.get(name) is not None]
             if not {"market_snapshot", "save_morning_report"}.issubset(allowed_names):
                 results[user_id] = "필요한 도구를 사용할 수 없음"
