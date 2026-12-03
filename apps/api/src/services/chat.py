@@ -238,6 +238,7 @@ async def send_message(
         regulation_min_score=float(os.environ.get("DOC_EVIDENCE_MIN_SCORE", "0")),
         mail_recipients=await mail_recipient_lookup(svc, tools),
         on_event=on_event,
+        select_llm=svc.select_llm,
     )
     run_id = str(uuid.uuid4())
     async with session.lock:

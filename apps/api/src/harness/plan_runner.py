@@ -273,7 +273,7 @@ class PlannedRun:
         await progress.step("answer:1", "answer", ANSWER, "running", "인용할 조문 고르기")
         try:
             self.calls += 1
-            reply = (await r.llm.chat([Message("system", SELECT_PROMPT),
+            reply = (await r.select_llm.chat([Message("system", SELECT_PROMPT),
                                        Message("user", json.dumps(request, ensure_ascii=False))], [])).message
             quotes = [] if reply.tool_calls else selected_quotes(reply.content, ctx.evidence, self.question)
         except Exception:

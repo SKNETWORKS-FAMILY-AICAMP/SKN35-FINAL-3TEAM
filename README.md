@@ -153,6 +153,7 @@ http://localhost:5173 에서 로그인합니다. `/api` 요청은 Vite 프록시
 |---|---|---|
 | `LLM_MODEL` | `qwen3:8b` | 채팅 모델. 시연은 `qwen3:8b-24k` |
 | `DRAFT_LLM_MODEL` | (비우면 LLM_MODEL) | 에이전트 초안 만들기 모델. 예시 값은 `qwen3:14b` |
+| `SELECT_LLM_MODEL` | (비우면 LLM_MODEL) | 규정 근거 고르기만 쓰는 모델. 예: `gpt-5` + `SELECT_LLM_BASE_URL`·`SELECT_LLM_API_KEY`. 실패하면 로컬로 대신 |
 | `DATABASE_URL` | | PostgreSQL (`postgresql+asyncpg://…`) |
 | `EMBEDDING_MODEL_PATH` | | KURE-v3 폴더 |
 | `AUTH_MODE` | `dev` | `session` = 로그인 화면(DB 사용자), `dev` = 로그인 없이 개발용 사용자 선택 |

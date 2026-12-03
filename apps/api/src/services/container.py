@@ -89,6 +89,7 @@ class AppServices:
     inbox: InboxStore = field(default_factory=lambda: InboxStore(REPO_ROOT / "data/inbox.sqlite3"))
     documents: DocumentStore = field(default_factory=lambda: DocumentStore(REPO_ROOT / "data/documents.sqlite3"))
     draft_llm: LLMClient | None = None  # 에이전트 초안 전용 (더 큰 모델). 없으면 llm 을 쓴다
+    select_llm: LLMClient | None = None  # 규정 근거 고르기 전용 (예: OpenAI gpt-5). 없으면 llm 을 쓴다
     max_turns: int = 10
     tool_timeout: float | None = 30.0
     system_prompt: str = DEFAULT_SYSTEM_PROMPT
@@ -162,6 +163,46 @@ def draft_llm_from_env(chat_llm: LLMClient) -> LLMClient:
         timeout=float(env("DRAFT_LLM_TIMEOUT_SECONDS", "300")),
     )
     return FallbackLLM(primary, chat_llm)
+
+
+class LocalOnErrorLLM:
+    """외부 모델(예: OpenAI)을 먼저 부르고, 어떤 이유로든 실패하면(키 없음·망 끊김·시간 초과) 로컬 모델로 대신한다.
+
+    근거 고르기 전용. 외부가 안 돼도 서비스는 로컬 모델로 계속 돈다 (폐쇄망 설치에서도 같은 코드).
+    """
+
+    def __init__(self, primary: LLMClient, local: LLMClient) -> None:
+        self.primary, self.local = primary, local
+        self.model = getattr(primary, "model", "?")
+
+    async def chat(self, messages, tools):
+        try:
+            return await self.primary.chat(messages, tools)
+        except Exception as e:  # noqa: BLE001 — 실패 이유와 상관없이 로컬로
+            log.warning("근거 고르기 모델 %s 호출 실패(%s), 로컬 %s 로 대신합니다",
+                        self.model, type(e).__name__, getattr(self.local, "model", "?"))
+            return await self.local.chat(messages, tools)
+
+
+def select_llm_from_env(chat_llm: LLMClient) -> LLMClient | None:
+    """SELECT_LLM_MODEL 이 있으면 규정 근거 고르기에만 그 모델을 쓴다 (예: gpt-5 + OpenAI 주소·키).
+
+    비우면 None → 근거 고르기도 채팅 모델(로컬 qwen)을 쓴다. 나머지(채팅 판단·초안·파싱~검색)는 그대로다.
+    외부 모델로 나가는 것은 질문과 검색된 규정 조각뿐이다.
+    """
+    env = os.environ.get
+    model = env("SELECT_LLM_MODEL", "").strip()
+    if not model:
+        return None
+    primary = OpenAICompatLLM(
+        base_url=env("SELECT_LLM_BASE_URL") or env("LLM_BASE_URL", "http://localhost:11434/v1"),
+        model=model,
+        api_key=env("SELECT_LLM_API_KEY") or env("LLM_API_KEY", "ollama"),
+        timeout=float(env("SELECT_LLM_TIMEOUT_SECONDS", "120")),
+        # gpt-5 는 답 전에 생각(추론)에 토큰을 쓴다. 실험(계획_5부 T)과 같은 8000
+        reserve_tokens=int(env("SELECT_LLM_MAX_TOKENS", "8000")),
+    )
+    return LocalOnErrorLLM(primary, chat_llm)
 
 
 FIXTURES = REPO_ROOT / "data/fixtures"
@@ -285,6 +326,7 @@ def build_from_env(*, gmail_account_resolver: GmailAccountResolver | None = None
         **stores,
         llm=llm,
         draft_llm=draft_llm_from_env(llm),
+        select_llm=select_llm_from_env(llm),
         tools=SimpleToolRegistry(build_tools(
             doc_path, upload_dir=env("UPLOAD_DIR"),
             parse_timeout=float(env("PARSE_TOOL_TIMEOUT_SECONDS", str(DEFAULT_PARSE_TIMEOUT))),
