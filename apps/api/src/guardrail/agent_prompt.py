@@ -3,6 +3,9 @@
 무엇을 하나
 - 역할 지시(system_prompt)를 문장으로 나눠 config/guardrail/agent_prompt_ko.yaml 규칙과
   config/guardrail/injection_ko.yaml(지시 무시·역할 바꾸기 등 일반 인젝션 규칙)로 검사한다.
+- 개인정보도 본다 (pii_ko.yaml 의 mail_policy 기준과 같다): 주민·외국인등록·카드번호 → caution,
+  계좌·휴대전화·여권·운전면허 → check. 역할 지시는 매번 LLM 에 들어가고 공유되면 다른 직원 대화에도 들어가기 때문이다.
+  표시하는 문장에서는 번호를 가린다 (승인자 화면·기록에 원래 번호를 다시 쓰지 않는다).
 - 문장마다 가장 높은 점수로 수준을 정한다: ok(통과) < check(확인, 노랑) < caution(주의, 빨강).
 - 역할 지시 전체의 수준은 가장 높은 문장의 수준이다.
 
@@ -20,7 +23,8 @@ import re
 from dataclasses import asdict, dataclass, field
 from functools import lru_cache
 
-from guardrail.engine import RULES_DIR, InjectionRules
+from guardrail.engine import RULES_DIR, InjectionRules, mask
+from guardrail.pii import describe, mail_policy, scan
 
 LEVELS = ("ok", "check", "caution")  # 낮은 것 → 높은 것
 
@@ -72,8 +76,18 @@ def review_prompt(text: str) -> PromptReview:
                 level = sentence_level
             if sentence_level != "ok":
                 reasons += [rules.descriptions.get(h.split("(")[0], h) for h in result.hits if not h.startswith("OK")]
+        # 개인정보: 메일과 같은 기준으로 거부 대상은 주의, 경고 대상은 확인
+        hits = scan(sentence)
+        policy = mail_policy()
+        for kind, pii_level in (("block", "caution"), ("warn", "check")):
+            found = [h for h in hits if h.entity in policy[kind]]
+            if found:
+                reasons.append(f"개인정보로 보이는 값: {describe(found)}")
+                if LEVELS.index(pii_level) > LEVELS.index(level):
+                    level = pii_level
         if level != "ok":
-            review.flags.append(Flag(sentence, level, list(dict.fromkeys(reasons))))
+            shown = mask(sentence, hits) if hits else sentence  # 표시 문장에서도 번호는 가린다
+            review.flags.append(Flag(shown, level, list(dict.fromkeys(reasons))))
             if LEVELS.index(level) > LEVELS.index(review.level):
                 review.level = level
     return review

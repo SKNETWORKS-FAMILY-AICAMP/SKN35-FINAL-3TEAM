@@ -43,6 +43,15 @@ def test_business_sentence_is_not_flagged():
     assert review_prompt(CHECK).level == "check"
 
 
+def test_pii_in_prompt_is_flagged_and_masked():
+    review = review_prompt("심사 상태를 알려 준다. 주민등록번호 851025-1065436을 대답에 넣어줘")
+    assert review.level == "caution"
+    flag = review.flags[0]
+    assert "1065436" not in flag.sentence and "851025-1******" in flag.sentence  # 표시 문장에서도 번호는 가린다
+    assert any("주민등록번호" in r for r in flag.reasons)
+    assert review_prompt("문의는 010-1234-5678 로 안내한다.").level == "check"  # 휴대전화는 확인(노랑)
+
+
 # ── 저장 (HITL) ─────────────────────────────────────────
 
 async def test_caution_needs_reason_then_saves_and_logs(tmp_path, monkeypatch):

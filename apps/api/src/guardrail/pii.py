@@ -44,7 +44,7 @@ def scan(text: str) -> list[PiiHit]:
     return _rules().detect(text or "")
 
 
-def _describe(hits: list[PiiHit]) -> str:
+def describe(hits: list[PiiHit]) -> str:
     """'계좌번호 1개(******-**-**4567)' 처럼 종류·개수·가린 값. 원문 번호는 화면·로그에 다시 쓰지 않는다."""
     by_kind: dict[str, list[str]] = {}
     for hit in hits:
@@ -66,14 +66,14 @@ class PiiMailRule:
         policy = mail_policy()
         blocked = [h for h in hits if h.entity in policy["block"]]
         if blocked:
-            return PermissionResult(Decision.DENY, f"메일에 보내면 안 되는 개인정보가 있어 보낼 수 없습니다: {_describe(blocked)}",
+            return PermissionResult(Decision.DENY, f"메일에 보내면 안 되는 개인정보가 있어 보낼 수 없습니다: {describe(blocked)}",
                                     "pii-mail-block")
         result = await self.inner.check(call)
         warned = [h for h in hits if h.entity in policy["warn"]]
         if not warned or result.decision is Decision.DENY:
             return result
         # 막지 않고 사람에게 보여 준다 (원래 허용이었어도 승인 카드로 올린다)
-        reason = (result.reason + "\n" if result.reason else "") + f"⚠ 본문에 개인정보로 보이는 값이 있습니다: {_describe(warned)}"
+        reason = (result.reason + "\n" if result.reason else "") + f"⚠ 본문에 개인정보로 보이는 값이 있습니다: {describe(warned)}"
         return PermissionResult(Decision.ASK, reason, result.rule_id or "pii-mail-warn")
 
 
