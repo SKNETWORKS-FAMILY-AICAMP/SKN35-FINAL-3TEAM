@@ -7,7 +7,7 @@ import json
 import httpx
 import pytest
 
-from contracts.permission import Decision, PolicyRule, Principal
+from contracts.permission import Decision, PolicyRule, Principal, ToolCall
 from main import create_app
 from permission import create_checker
 from permission.approval import FutureApprovalHandler
@@ -173,6 +173,64 @@ async def test_chat_rejects_hidden_or_disabled_agent(tmp_path):
     assert r.status_code == 409
 
 
+async def test_admin_agent_grade_controls_list_detail_and_chat(tmp_path):
+    client, svc = make([{"content": "ok"}], tmp_path)
+    created = (await client.post("/api/agents", json=BODY, headers=h(KIM))).json()
+    aid = created["agent_id"]
+    endpoint = f"/api/admin/agents/{aid}/grade"
+    assert created["min_grade"] == 1
+    assert (await client.get("/api/admin/agents", headers=h(PARK))).status_code == 403
+    assert (await client.get("/api/admin/agents", headers=h(ADMIN))).json()[0]["scope"] == "personal"
+    assert (await client.get("/api/agents", headers=h(PARK))).json() == []
+
+    await svc.agents.update(await svc.agents.get(aid), scope="company")
+    assert (await client.get("/api/agents", headers=h(PARK))).json()[0]["agent_id"] == aid
+    assert (await client.patch(endpoint, json={"min_grade": 3}, headers=h(KIM))).status_code == 403
+    assert (await client.patch(endpoint, json={"min_grade": 6}, headers=h(ADMIN))).status_code == 422
+    result = await client.patch(endpoint, json={"min_grade": 3}, headers=h(ADMIN))
+    assert result.json()["min_grade"] == 3
+    assert result.json()["scope"] == "company"
+    assert (await client.get("/api/agents", headers=h(PARK))).json() == []
+    assert (await client.get(f"/api/agents/{aid}", headers=h(PARK))).status_code == 404
+    message = {"content": "계산해 줘", "agent_id": aid}
+    assert (await client.post("/api/chat/messages", json=message, headers=h(PARK))).status_code == 404
+    assert (await client.patch(endpoint, json={"min_grade": 1}, headers=h(ADMIN))).status_code == 200
+    assert (await client.post("/api/chat/messages", json=message, headers=h(PARK))).status_code == 200
+
+
+async def test_copy_own_and_shared_agents_creates_independent_private_versions(tmp_path):
+    client, svc = make(tmp_path=tmp_path)
+    original = (await client.post("/api/agents", json=BODY, headers=h(KIM))).json()
+    aid = original["agent_id"]
+    endpoint = f"/api/agents/{aid}/copy"
+    own = await client.post(endpoint, json={"name": "새 수정본"}, headers=h(KIM))
+    assert own.status_code == 201
+    assert own.json()["agent_id"] != aid and own.json()["name"] == "새 수정본"
+    assert (await client.post(endpoint, json={}, headers=h(PARK))).status_code == 404
+    assert (await client.post(endpoint, json={}, headers=h(LEE))).status_code == 404
+
+    await svc.agents.update(await svc.agents.get(aid), scope="company")
+    shared = await client.post(endpoint, json={}, headers=h(PARK))
+    assert shared.status_code == 201
+    duplicate = shared.json()
+    assert duplicate["name"] == original["name"] + " (복사본)"
+    assert duplicate["agent_id"] not in (aid, own.json()["agent_id"])
+    assert duplicate["owner_user_id"] == PARK.user_id and duplicate["scope"] == "personal"
+    assert duplicate["system_prompt"] == original["system_prompt"] and duplicate["tools"] == original["tools"]
+    assert duplicate["can_edit"] and duplicate["can_request_share"]
+    copy_url = f"/api/agents/{duplicate['agent_id']}"
+    assert (await client.get(copy_url, headers=h(CHOI))).status_code == 404
+    assert (await client.patch(copy_url, json={"system_prompt": "사본 역할"}, headers=h(PARK))).status_code == 200
+    assert (await svc.agents.get(aid)).system_prompt == original["system_prompt"]
+    assert (await client.delete(copy_url, headers=h(PARK))).status_code == 204
+    assert await svc.agents.get(aid) is not None
+    await svc.agents.set_min_grade(aid, 3)
+    assert (await client.post(endpoint, json={}, headers=h(PARK))).status_code == 404
+    await svc.agents.set_min_grade(aid, 1)
+    assert (await client.post(f"/api/agents/{aid}/disable", headers=h(ADMIN))).status_code == 200
+    assert (await client.post(endpoint, json={}, headers=h(KIM))).status_code == 404
+
+
 # ── 공유 요청 ───────────────────────────────────────────────
 
 def test_superior_is_dept_head_then_admin():
@@ -236,6 +294,45 @@ async def test_reject_keeps_personal_and_admin_can_decide(tmp_path):
     r = await client.post(f"/api/share-requests/{rid}/reject", json={"comment": "전사는 과함"}, headers=h(ADMIN))
     assert r.json()["status"] == "rejected" and r.json()["decision_comment"] == "전사는 과함"
     assert (await client.get(f"/api/agents/{aid}", headers=h(KIM))).json()["scope"] == "personal"
+
+
+async def test_admin_share_queue_tracks_decisions_and_agent_activation(tmp_path):
+    client, _ = make(tmp_path=tmp_path)
+    aid = await _new_agent(client)
+    endpoint = "/api/admin/share-requests"
+    request = await client.post(f"/api/agents/{aid}/share-requests", json={"scope": "company"}, headers=h(KIM))
+    rid = request.json()["request_id"]
+    assert (await client.get(endpoint, headers=h(LEE))).status_code == 403
+    pending = (await client.get(endpoint, headers=h(ADMIN))).json()
+    assert pending[0]["request_id"] == rid and pending[0]["can_decide"]
+    approve = f"/api/share-requests/{rid}/approve"
+    assert (await client.post(f"/api/agents/{aid}/disable", headers=h(ADMIN))).status_code == 200
+    assert (await client.post(approve, headers=h(ADMIN))).status_code == 409
+    assert (await client.post(f"/api/agents/{aid}/enable", headers=h(ADMIN))).status_code == 200
+    assert (await client.post(approve, headers=h(ADMIN), json={"comment": "공유 승인"})).status_code == 200
+    history = (await client.get(endpoint, headers=h(ADMIN))).json()
+    assert history[0]["status"] == "approved" and history[0]["decided_by"] == ADMIN.user_id
+    assert history[0]["decision_comment"] == "공유 승인" and history[0]["decided_at"]
+    assert not history[0]["can_decide"]
+
+
+async def test_admin_tool_settings_filter_catalog_and_deny_execution(tmp_path):
+    client, svc = make(tmp_path=tmp_path)
+    endpoint = "/api/admin/tools/add"
+    settings = {"enabled": True}
+    assert (await client.put(endpoint, headers=h(KIM), json=settings)).status_code == 403
+    enabled = (await client.put(endpoint, headers=h(ADMIN), json=settings)).json()
+    assert enabled["enabled"] and "min_grade" not in enabled
+    names = {tool["name"] for tool in (await client.get("/api/tools", headers=h(KIM))).json()}
+    assert "add" in names and "multiply" in names
+    call = ToolCall("test", "add", {"a": 1, "b": 2}, KIM, "test")
+    assert (await svc.checker.check(call)).decision is Decision.ALLOW
+    assert (await client.put(endpoint, headers=h(ADMIN), json={**settings, "enabled": False})).status_code == 200
+    assert (await svc.checker.check(call)).decision is Decision.DENY
+    assert await (await svc.available_tools()).get("add") is None
+    assert (await client.post("/api/agents", headers=h(KIM), json=BODY)).status_code == 403
+    admin_items = (await client.get("/api/admin/tools", headers=h(ADMIN))).json()
+    assert next(tool for tool in admin_items if tool["name"] == "add")["enabled"] is False
 
 
 async def test_dept_head_request_goes_to_admin_and_admin_applies_directly(tmp_path):

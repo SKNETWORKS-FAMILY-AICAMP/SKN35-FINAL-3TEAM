@@ -1,0 +1,13 @@
+.git
+.venv
+**/node_modules
+**/__pycache__
+.pytest_cache
+.env*
+**/.env*
+logs
+data/pgdata
+data/storage
+data/uploads
+data/market_inbox
+**/*.sqlite3*

@@ -34,7 +34,8 @@ from contracts.permission import (
 )
 from harness.denial import DoneTool, template_reply
 from harness.progress import APPROVAL, DONE, OnEvent, Progress, tool_kind
-from harness.answer_check import WRITE_EFFECTS, check_answer, drop_sentences_with, log_blocked
+from harness.answer_check import (WRITE_EFFECTS, check_answer, drop_foreign_sentences, drop_sentences_with,
+                                  log_blocked)
 from harness.grounding import LookupRule, RequireSearch
 from harness.review_grounding import LOOKUP_TOOL, SUBMISSION_TOOL, ReviewLookupGuard
 from harness.attachment_grounding import compact_system, evidence_problem, extractive_reply, parse_record, read_call
@@ -42,6 +43,7 @@ from harness.market_grounding import CLARIFY_DATE, market_plan
 from harness.regulation import (UNAVAILABLE, MIN_SCORE, SELECT_PROMPT, Evidence, candidates,
                                 read_evidence, selected_quotes, render_quotes, selection_request, still_present)
 from harness.steps import market_summary
+from services.tool_access import ToolAccessChecker
 
 log = logging.getLogger(__name__)
 
@@ -275,7 +277,8 @@ class AgentRunner:
                     return RunResult(final, messages, turn, "completed")
                 if self.check_answers:
                     verdict = check_answer(reply.content, sources=evidence_sources,
-                                           grounded=bool(succeeded & rule_tools), wrote=wrote)
+                                           grounded=bool(succeeded & rule_tools), wrote=wrote,
+                                           question=user_input)
                     if not verdict.ok:
                         await log_blocked({"run_id": run_id, "session_id": session_id, "user_id": principal.user_id,
                                            "problems": verdict.problems(), "answer": reply.content[:1000],
@@ -610,7 +613,10 @@ class AgentRunner:
             return "요청한 작업을 실제로 실행하지 못했습니다. 아직 보내거나 저장한 것이 없으니 다시 요청해 주세요."
         if verdict.citations:
             return doc_rule.unavailable if doc_rule else "조회 결과에서 근거를 확인하지 못해 답할 수 없습니다."
-        kept = drop_sentences_with(answer, verdict.numbers)
+        kept = drop_foreign_sentences(answer, verdict.foreign) if verdict.foreign else answer
+        if not verdict.numbers:
+            return kept or "답을 한국어로 만들지 못했습니다. 다시 요청해 주세요."
+        kept = drop_sentences_with(kept, verdict.numbers)
         return kept or "조회 결과와 맞지 않는 숫자가 있어 답을 드릴 수 없습니다. 다시 요청해 주세요."
 
     async def _stop_denied(
@@ -649,6 +655,10 @@ class AgentRunner:
                                      {"approved": "승인됨", "rejected": "반려됨", "timeout": "시간 초과"}.get(approval))
             if allowed:  # 승인 뒤 실제 실행으로 돌아간다
                 await self.progress.step(step_id, kind, spec.label, "running")
+                if isinstance(self.checker, ToolAccessChecker):
+                    current_denial = await self.checker.denial(call)
+                    if current_denial is not None:
+                        result, allowed = current_denial, False
         else:
             allowed = result.decision is Decision.ALLOW
 
@@ -657,7 +667,7 @@ class AgentRunner:
                                      "권한 정책으로 막힘" if result.decision is Decision.DENY else "실행하지 않음")
             await self.audit.log(AuditRecord(call, result, approval=approval, executed=False))
             hook = getattr(tool, "on_not_approved", None)
-            if approval is not None and hook is not None:  # 승인 카드에서 반려·시간 초과 (예: 고객 안내 반려 기록)
+            if approval in ("rejected", "timeout") and hook is not None:  # 승인 카드에서 반려·시간 초과
                 try:
                     await hook(call, approval)
                 except Exception:

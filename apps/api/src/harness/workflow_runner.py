@@ -8,6 +8,7 @@
   {{input}}   시작 노드의 입력 변수 (시작 노드에서 이름을 바꿨으면 그 이름)
   {{input.customer_id}}  시작 노드에 정의한 입력 항목 값 (input_fields 참고). {{customer_id}} 로도 쓸 수 있다
   {{last}}    바로 앞 단계의 결과
+  {{last.total}} / {{3.items[0].id}}  출력 JSON에서 필드 또는 배열 항목 선택
   {{3}}       노드 id 3 의 결과,  {{노드 이름}}  이름이 하나뿐인 노드의 결과
   비워 두면 앞 단계 결과({{last}})를 쓴다.
 
@@ -28,12 +29,16 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
+import math
 import re
 import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
+
+from jsonschema import Draft202012Validator
 
 from contracts.harness import LLMClient, Message, RequiredToolLLMClient, ToolRegistry, ToolSpec
 from contracts.permission import (
@@ -57,6 +62,8 @@ LLM_SYSTEM = ("너는 은행 직원의 업무를 돕는다. 주어진 내용만�
               "내부 값(JSON, 문서 ID)은 그대로 옮기지 말고 사람이 읽을 문장으로 정리한다.")
 ARGS_SYSTEM = ("아래 입력을 보고 도구 '{label}' 을 한 번 호출한다. 인자는 입력에 있는 값만 쓰고 지어내지 않는다.")
 _VAR = re.compile(r"\{\{\s*([^{}]+?)\s*\}\}")
+_FIELD_REF = re.compile(r"(last|[1-9][0-9]*)([.\[].*)")
+_FIELD_PART = re.compile(r"\.([A-Za-z_][A-Za-z0-9_-]*)|\[([0-9]+)\]")
 _FLOW_HANDLES = {"out", "true", "false", "case_1", "case_2", "default", "approved", "rejected", "error"}
 RECOVERABLE = {"llm", "rag_search", "tool", "agent"}  # 실패 처리(재시도·제한 시간·대체값)를 둘 수 있는 노드
 MAX_RETRIES = 3
@@ -366,12 +373,33 @@ class WorkflowRunner:
         if kind == "rag_search":
             return await self._tool(SEARCH_TOOL, self._render(data.get("query"), last)), None
         if kind == "tool":
+            template = data.get("argumentsTemplate")
+            if template and template.strip():
+                return await self._tool(data.get("toolName") or "", "", self._mapped_arguments(template, last)), None
             return await self._tool(data.get("toolName") or "", self._render(data.get("prompt"), last)), None
         if kind == "agent":
             return await self._agent(node, last, resources), None
         if kind == "condition":
-            value = self._render(data.get("expression"), last)
-            return value, "true" if _compare(value, data.get("operator") or "==", data.get("compareValue") or "") else "false"
+            expression = data.get("expression") or ""
+            operator = data.get("operator") or "=="
+            expected = data.get("compareValue") or ""
+            reference = _VAR.fullmatch(expression.strip())
+            field = _FIELD_REF.fullmatch(reference[1].strip()) if reference else None
+            if field and operator in (">", "<", ">=", "<="):
+                number = self._field_value(field, last)
+                if type(number) not in (int, float) or (isinstance(number, float) and not math.isfinite(number)):
+                    raise WorkflowError("비교할 출력 필드에 JSON 숫자가 필요합니다.")
+                try:
+                    threshold = float(expected.strip().replace(",", ""))
+                except ValueError:
+                    raise WorkflowError("비교 기준값에 숫자가 필요합니다.") from None
+                if not math.isfinite(threshold):
+                    raise WorkflowError("비교 기준값에 유한한 숫자가 필요합니다.")
+                matched = {">": number > threshold, "<": number < threshold,
+                           ">=": number >= threshold, "<=": number <= threshold}[operator]
+                return str(number), "true" if matched else "false"
+            value = self._render(expression, last)
+            return value, "true" if _compare(value, operator, expected) else "false"
         if kind == "router":
             value = self._render(data.get("expression"), last)
             for handle, field_name in (("case_1", "case1"), ("case_2", "case2")):
@@ -385,6 +413,59 @@ class WorkflowRunner:
 
     # ── 노드별 ──────────────────────────────────────────────
 
+    def _field_value(self, reference: re.Match, last: str) -> Any:
+        source, path = reference.groups()
+        raw = last if source == "last" else self._run.outputs.get(source)
+        if raw is None:
+            raise WorkflowError(f"노드 {source}의 출력이 없습니다.")
+        try:
+            value = json.loads(raw)
+        except ValueError:
+            raise WorkflowError(f"{source} 출력을 JSON으로 읽을 수 없습니다.") from None
+        offset = 0
+        while offset < len(path):
+            part = _FIELD_PART.match(path, offset)
+            if not part:
+                raise WorkflowError(f"출력 필드 경로가 올바르지 않습니다: {source}{path}")
+            field, index = part.groups()
+            if field is not None and isinstance(value, dict) and field in value:
+                value = value[field]
+            elif index is not None and isinstance(value, list) and len(index) <= 9 and int(index) < len(value):
+                value = value[int(index)]
+            else:
+                raise WorkflowError(f"출력에 해당 필드 또는 배열 항목이 없습니다: {source}{path}")
+            offset = part.end()
+        return value
+
+    def _mapped_arguments(self, template: str, last: str) -> dict:
+        try:
+            arguments = json.loads(template)
+        except ValueError:
+            raise WorkflowError("도구 인자 매핑을 JSON으로 읽을 수 없습니다.") from None
+        if not isinstance(arguments, dict):
+            raise WorkflowError("도구 인자 매핑은 JSON 객체여야 합니다.")
+
+        def resolve(value: Any) -> Any:
+            if isinstance(value, dict):
+                return {key: resolve(item) for key, item in value.items()}
+            if isinstance(value, list):
+                return [resolve(item) for item in value]
+            if isinstance(value, str):
+                if not _VAR.search(value):
+                    return value
+                reference = _VAR.fullmatch(value.strip())
+                if reference:
+                    field = _FIELD_REF.fullmatch(reference[1].strip())
+                    if field:
+                        return self._field_value(field, last)
+                rendered = self._render(value, last)
+                if reference and rendered == value:
+                    raise WorkflowError(f"도구 인자에 사용할 값을 찾을 수 없습니다: {value}")
+                return rendered
+            return value
+
+        return resolve(arguments)
+
     def _render(self, template: str | None, last: str) -> str:
         if not (template or "").strip():
             return last
@@ -395,6 +476,10 @@ class WorkflowRunner:
 
         def value(match: re.Match) -> str:
             key = match.group(1).strip()
+            field = _FIELD_REF.fullmatch(key)
+            if field:
+                resolved = self._field_value(field, last)
+                return resolved if isinstance(resolved, str) else json.dumps(resolved, ensure_ascii=False)
             if key == "last":
                 return last
             if key.startswith("input.") and key in self._run.values:
@@ -438,11 +523,17 @@ class WorkflowRunner:
             raise _Stop("error", content.removeprefix("error: ")[:300])
         return content
 
-    async def _tool(self, name: str, text: str) -> str:
+    async def _tool(self, name: str, text: str, arguments: dict | None = None) -> str:
         tool = await self.tools.get(name)
         if tool is None:
             raise _Stop("error", f"등록되지 않은 도구입니다: {name or '(비어 있음)'}")
         spec = tool.spec
+        if arguments is not None:
+            error = next(Draft202012Validator(spec.parameters).iter_errors(arguments), None)
+            if error:
+                path = ".".join(map(str, error.absolute_path))
+                raise WorkflowError(f"도구 인자가 입력 명세와 일치하지 않습니다{': ' + path if path else '.'}")
+            return await self._execute(self._call(name, arguments))
         props = spec.parameters.get("properties", {}) if isinstance(spec.parameters, dict) else {}
         required = spec.parameters.get("required", []) if isinstance(spec.parameters, dict) else []
         if not props:
@@ -459,6 +550,9 @@ class WorkflowRunner:
 
     async def _agent(self, node: dict, last: str, resources: list[dict]) -> str:
         data = node["data"]
+        principal = self._run.principal
+        if "admin" not in principal.roles and (principal.attributes.get("security_grade") or 1) < (data.get("minGrade") or 1):
+            raise _Stop("denied", "구성 에이전트의 최소 권한 등급을 충족하지 않습니다.")
         names = [self._nodes[e["source"]]["data"].get("toolName") for e in resources
                  if e["target"] == node["id"] and e.get("targetHandle") == "tool" and e["source"] in self._nodes]
         specs = []

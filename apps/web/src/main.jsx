@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  ArrowUp, Bell, Bot, FolderOpen, Braces, Check, ChevronRight, CircleAlert, FileText, Inbox, LayoutDashboard, LayoutTemplate, ListChecks,
+  ArrowUp, Bell, Bot, FolderOpen, Braces, Check, ChevronRight, CircleAlert, Copy, FileText, Inbox, LayoutDashboard, LayoutTemplate, ListChecks,
   LoaderCircle, Lock, Pencil, MessageSquare, Paperclip, Plus, Power, PowerOff, Search, Share2, ShieldCheck,
   LogOut, Moon, PanelLeftClose, PanelLeftOpen, Sparkles, Sun, Trash2, Undo2, UserRound, Workflow, Wrench, X,
 } from 'lucide-react';
@@ -23,8 +23,13 @@ import {
 import { AdminKnowledgePage, KnowledgeIcon, KnowledgePage } from './knowledge';
 import { PagePermissions } from './page-permissions';
 import { MembersPage } from './members';
-import { WorkflowWorkspace } from './workflow-workspace';
+import { makeWorkflowDraft, WorkflowWorkspace } from './workflow-workspace';
+import { initialWorkflow, restoreWorkflow, workflowFromAgent } from './workflow-graph';
 import { ActivityLogs } from './activity-logs';
+import { AdminDashboard } from './admin-dashboard';
+import { AdminAgents } from './admin-agents';
+import { AgentWorkflowMembers } from './agent-workflow-members';
+import { AdminTools } from './admin-tools';
 import AgentFlow, { summarize as summarizeFlow } from './agent-flow';
 
 // ── 백엔드 API ──────────────────────────────────────────────
@@ -133,26 +138,33 @@ const navigation = [
 
 const adminNavigation = [
   { id: 'admin-home', name: '홈', detail: '관리 메뉴 바로가기', icon: LayoutDashboard, color: '#78aaff' },
-  { id: 'admin-agents', name: '에이전트 관리', detail: '부서·용도·권한별 분류', icon: Bot, color: '#65ddb0' },
+  { id: 'admin-agents', name: '에이전트 관리', detail: '부서·공유 범위·권한 등급', icon: Bot, color: '#65ddb0' },
+  { id: 'admin-shares', name: '공유 요청 승인', detail: '대기 요청·승인 및 반려 이력', icon: Inbox, color: '#f17fa8' },
   { id: 'admin-members', name: '구성원', detail: '부서·직급·권한 등급', icon: UserRound, color: '#78aaff' },
-  { id: 'admin-tools', name: '도구 관리', detail: '도구별 등급·활성 상태', icon: Wrench, color: '#74d5e4' },
+  { id: 'admin-tools', name: '도구 관리', detail: '도구별 활성 상태', icon: Wrench, color: '#74d5e4' },
   { id: 'admin-knowledge', name: '사내 문서 관리', detail: '문서 조회·등록', icon: KnowledgeIcon, color: '#a8c7fa' },
   { id: 'admin-permissions', name: '권한 설정', detail: '권한별 페이지 공개 설정', icon: ShieldCheck, color: '#ba97ff' },
   { id: 'admin-logs', name: '사용자 로그', detail: '기간·부서·구성원별 활동', icon: ListChecks, color: '#f6b273' },
 ];
 
-const developerPage = { id: 'developer', name: '내 워크플로', detail: '개발자 모드', icon: Workflow, color: '#ba97ff' };
+const developerPage = { id: 'developer', name: 'Workflow', icon: Workflow, color: '#ba97ff' };
 
-function AdminHome() {
-  return <nav className="admin-home-grid" aria-label="관리 메뉴 바로가기">
-    {adminNavigation.slice(1).map(({ id, name, detail, icon: Icon, color }) => (
-      <a key={id} className="panel admin-home-link" href={`#${id}`} style={{ '--item-accent': color }}>
-        <span className="admin-home-icon"><Icon size={21} aria-hidden="true" /></span>
-        <span><strong>{name}</strong><small>{detail}</small></span>
-        <ChevronRight className="admin-home-arrow" size={16} aria-hidden="true" />
-      </a>
-    ))}
-  </nav>;
+function AdminHome({ loadSummary }) {
+  return <div className="admin-home">
+    <AdminDashboard loadSummary={loadSummary} />
+    <nav className="admin-home-shortcuts" aria-labelledby="admin-shortcuts-title">
+      <h2 id="admin-shortcuts-title">관리 메뉴 바로가기</h2>
+      <div className="admin-home-grid">
+        {adminNavigation.slice(1).map(({ id, name, detail, icon: Icon, color }) => (
+          <a key={id} className="panel admin-home-link" href={`#${id}`} style={{ '--item-accent': color }}>
+            <span className="admin-home-icon"><Icon size={21} aria-hidden="true" /></span>
+            <span><strong>{name}</strong><small>{detail}</small></span>
+            <ChevronRight className="admin-home-arrow" size={16} aria-hidden="true" />
+          </a>
+        ))}
+      </div>
+    </nav>
+  </div>;
 }
 
 // 채팅 첫 화면의 빠른 예시 (시나리오 템플릿은 서버의 /api/templates)
@@ -294,20 +306,24 @@ function Badge({ children, tone = '' }) {
 
 // ── 에이전트 편집 폼 ────────────────────────────────────────
 
-function AgentEditor({ draft, tools, onSave, submitLabel, disabled = false, busy = false, suggested = [], withExample = false, onCancel }) {
+function AgentEditor({ draft, tools, onSave, submitLabel, disabled = false, busy = false, suggested = [], withExample = false,
+  withWorkflowInput = false, onCancel }) {
   const [form, setForm] = useState(draft);
   const set = (key, value) => setForm(previous => ({ ...previous, [key]: value }));
-  const ready = form.name.trim() && form.system_prompt.trim();
+  const ready = form.name.trim() && (withWorkflowInput || form.system_prompt.trim());
   return <form className="panel editor" onSubmit={event => {
     event.preventDefault();
-    if (ready && !disabled) onSave({ ...form, name: form.name.trim(), description: form.description.trim(), system_prompt: form.system_prompt.trim() });
+    if (ready && !disabled && !busy) onSave({ ...form, name: form.name.trim(), description: form.description.trim(),
+      system_prompt: withWorkflowInput ? form.system_prompt : form.system_prompt.trim() });
   }}>
-    <fieldset disabled={disabled} className="editor-fields">
+    <fieldset disabled={disabled || busy} className="editor-fields">
       <div className="form-grid">
         <label>이름<input required maxLength={100} value={form.name} onChange={event => set('name', event.target.value)} /></label>
         <label>설명<input maxLength={1000} value={form.description} onChange={event => set('description', event.target.value)} /></label>
       </div>
-      <label>시스템 프롬프트<textarea required maxLength={4000} rows={6} value={form.system_prompt} onChange={event => set('system_prompt', event.target.value)} /></label>
+      <label>시스템 프롬프트<textarea required={!withWorkflowInput} maxLength={4000} rows={6} value={form.system_prompt} onChange={event => set('system_prompt', event.target.value)} /></label>
+      {withWorkflowInput && <label>에이전트에게 줄 입력<textarea maxLength={4000} rows={3} value={form.prompt ?? ''}
+        placeholder="{{last}}" onChange={event => set('prompt', event.target.value)} /></label>}
       {withExample && <label>요청 예시 <small className="muted">· 이 템플릿으로 만든 에이전트에게 보낼 만한 요청</small><input maxLength={500} value={form.example ?? ''} onChange={event => set('example', event.target.value)} /></label>}
       <fieldset>
         <legend>도구 <small className="muted">· 관리자가 등록한 도구 중에서 고릅니다. 실제 실행 여부는 실행할 때 권한 정책이 판정합니다.</small></legend>
@@ -317,7 +333,7 @@ function AgentEditor({ draft, tools, onSave, submitLabel, disabled = false, busy
         <ToolPicker tools={tools} selected={form.tools} suggested={suggested} onChange={value => set('tools', value)} effectLabel={EFFECT} Badge={Badge} />
       </fieldset>
     </fieldset>
-    {!disabled && <div className="actions">{onCancel && <button type="button" className="quiet" onClick={onCancel}>취소</button>}<button className="primary" disabled={!ready || busy}>
+    {!disabled && <div className="actions">{onCancel && <button type="button" className="quiet" disabled={busy} onClick={onCancel}>취소</button>}<button className="primary" disabled={!ready || busy}>
       {busy ? <LoaderCircle size={16} className="spin" /> : <Check size={16} />}{submitLabel}
     </button></div>}
   </form>;
@@ -712,7 +728,7 @@ function CreatePage({ user, tools, draft, setDraft, onCreated, notify, permissio
 
 // ── 에이전트 관리 ───────────────────────────────────────────
 
-function ShareForm({ agent, onRequest }) {
+function ShareForm({ agent, onRequest, onWorkflow }) {
   const [scope, setScope] = useState(agent.scope === 'dept' ? 'company' : 'dept');
   const [comment, setComment] = useState('');
   return <form className="share-form" onSubmit={event => { event.preventDefault(); onRequest(scope, comment.trim()); }}>
@@ -722,17 +738,22 @@ function ShareForm({ agent, onRequest }) {
     </select>
     <input value={comment} maxLength={1000} onChange={event => setComment(event.target.value)} placeholder="요청 사유 (선택)" />
     <button className="quiet"><Share2 size={16} />공유 요청</button>
+    <button type="button" className="quiet" onClick={onWorkflow}><Workflow size={16} />Workflow</button>
   </form>;
 }
 
-function AgentsPage({ user, agents, tools, editingId, setEditingId, refresh, openChat, notify, permissions }) {
+function AgentsPage({ user, agents, tools, editingId, setEditingId, refresh, openChat, openWorkflow, requestWorkflows, onCopied, notify, permissions }) {
   const [query, setQuery] = useState('');
   const [mineOnly, setMineOnly] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [copyDraft, setCopyDraft] = useState(null);
+  const [copying, setCopying] = useState(false);
   const filtered = agents
     .filter(agent => !mineOnly || agent.owner_user_id === user)
     .filter(({ name, description }) => (name + ' ' + description).toLowerCase().includes(query.trim().toLowerCase()));
   const editing = agents.find(agent => agent.agent_id === editingId);
+  const canShare = editing && permissions['agents.share'] && editing.can_request_share;
+  const canCopy = editing?.can_copy && permissions['create.save'];
 
   async function run(path, options, message) {
     try {
@@ -750,13 +771,33 @@ function AgentsPage({ user, agents, tools, editingId, setEditingId, refresh, ope
     setSaving(false);
   }
 
+  async function copy(event) {
+    event.preventDefault();
+    const name = copyDraft?.name.trim();
+    if (!canCopy || !name || copying || copyDraft.source !== editing.agent_id) return;
+    setCopying(true);
+    try {
+      const duplicate = await api(user, `/api/agents/${encodeURIComponent(editing.agent_id)}/copy`, {
+        method: 'POST', body: { name },
+      });
+      setCopyDraft(null);
+      setQuery('');
+      onCopied(duplicate);
+    } catch (error) {
+      notify(error.message);
+    } finally {
+      setCopying(false);
+    }
+  }
+
   return <>
     <div className="section-heading">
       <label className="search"><Search size={18} /><input aria-label="에이전트 검색" placeholder="에이전트 검색" value={query} onChange={event => setQuery(event.target.value)} /></label>
       <label className="check"><input type="checkbox" checked={mineOnly} onChange={event => setMineOnly(event.target.checked)} />내가 만든 것만</label>
     </div>
-    <div className="agent-list">{filtered.map(agent => <button className={'panel agent-card ' + (agent.agent_id === editingId ? 'selected' : '')} key={agent.agent_id} onClick={() => setEditingId(agent.agent_id)}>
-      <Bot size={20} /><span><strong>{agent.name}</strong><small>{agent.description || '설명 없음'}</small>
+    <div className="agent-list">{filtered.map(agent => <button className={'panel agent-card ' + (agent.agent_id === editingId ? 'selected' : '')}
+      key={agent.agent_id} disabled={copying} onClick={() => { setCopyDraft(null); setEditingId(agent.agent_id); }}>
+      {agent.is_workflow ? <Workflow size={20} aria-label="워크플로" /> : <Bot size={20} />}<span><strong>{agent.name}</strong><small>{agent.description || '설명 없음'}</small>
         <span className="badges"><Badge tone={agent.scope}>{SCOPE[agent.scope]}</Badge>{agent.status !== 'active' && <Badge tone="off">{STATUS[agent.status]}</Badge>}
           {agent.pending_share_scope && <Badge tone="wait">{SCOPE[agent.pending_share_scope]} 승인 대기</Badge>}
           {agent.owner_user_id !== user && <Badge>만든 사람 {agent.owner_user_id}</Badge>}</span></span><ChevronRight size={16} />
@@ -765,6 +806,11 @@ function AgentsPage({ user, agents, tools, editingId, setEditingId, refresh, ope
     {editing && <>
       <div className="section-heading"><h2>{editing.name}</h2>
         <div className="actions wrap">
+          {!canShare && <button type="button" className="quiet" onClick={() => openWorkflow(editing)}><Workflow size={16} />Workflow</button>}
+          {canCopy && <button type="button" className="quiet" disabled={copying} onClick={() => {
+            const suffix = ' (복사본)';
+            setCopyDraft({ source: editing.agent_id, name: editing.name.slice(0, 100 - suffix.length).trimEnd() + suffix });
+          }}><Copy size={16} />내 에이전트로 복사</button>}
           {permissions['agents.run'] && permissions.chat && editing.status === 'active' && <button className="quiet" onClick={() => openChat(editing.agent_id)}><MessageSquare size={16} />이 에이전트로 작업</button>}
           {permissions['agents.unshare'] && editing.can_unshare && <button className="quiet" onClick={() => run(`/api/agents/${editing.agent_id}/unshare`, { method: 'POST' }, '공유를 해제했습니다. 이제 수정할 수 있습니다.')}><Undo2 size={16} />공유 해제</button>}
           {permissions['agents.disable'] && editing.can_disable && <button className="quiet" onClick={() => run(`/api/agents/${editing.agent_id}/disable`, { method: 'POST' }, '비활성화했습니다.')}><PowerOff size={16} />비활성화</button>}
@@ -774,11 +820,21 @@ function AgentsPage({ user, agents, tools, editingId, setEditingId, refresh, ope
           }}><Trash2 size={16} />삭제</button>}
         </div>
       </div>
-      {permissions['agents.share'] && editing.can_request_share && <ShareForm key={editing.agent_id + editing.scope} agent={editing} onRequest={(scope, comment) =>
+      {canCopy && copyDraft?.source === editing.agent_id && <form className="panel workflow-save-bar" onSubmit={copy}>
+        <label>새 개인 에이전트 이름
+          <input required maxLength={100} value={copyDraft.name} disabled={copying}
+            onChange={event => setCopyDraft({ ...copyDraft, name: event.target.value })} />
+        </label>
+        <button type="submit" className="primary" disabled={copying || !copyDraft.name.trim()}>{copying ? '복사 중…' : '복사해서 만들기'}</button>
+        <button type="button" className="quiet" disabled={copying} onClick={() => setCopyDraft(null)}>취소</button>
+      </form>}
+      {canShare && <ShareForm key={editing.agent_id + editing.scope} agent={editing} onWorkflow={() => openWorkflow(editing)} onRequest={(scope, comment) =>
         run(`/api/agents/${editing.agent_id}/share-requests`, { method: 'POST', body: { scope, comment } }, '공유 요청을 보냈습니다. 바로 위 관리자가 승인하면 공유됩니다.')} />}
-      {editing.workflow_id
-        ? <p className="notice"><Workflow size={15} />개발자 모드 워크플로로 동작하는 에이전트입니다. 실행 순서·프롬프트는 개발자 모드에서 고친 뒤 게시하면 다음 대화부터 반영됩니다.</p>
-        : <>
+      {editing.workflow_id &&
+        <AgentWorkflowMembers key={editing.agent_id} agent={editing} tools={tools} request={requestWorkflows}
+          canEdit={editing.owner_user_id === user && editing.can_edit && permissions['agents.edit']} Editor={AgentEditor}
+          refresh={refresh} />}
+      {!editing.workflow_id && <>
           {!editing.can_edit && <p className="notice lock"><Lock size={15} />{lockReason(editing, user)}</p>}
           <AgentEditor key={editing.agent_id + JSON.stringify(editing)} draft={editing} tools={tools} onSave={save}
             submitLabel="변경사항 저장" disabled={!editing.can_edit || !permissions['agents.edit']} busy={saving} />
@@ -794,7 +850,7 @@ function AgentsPage({ user, agents, tools, editingId, setEditingId, refresh, ope
 
 const emptyTemplate = { ...blank, example: '' };
 
-function TemplatesPage({ user, me, tools, setDraft, notify, canUse }) {
+function TemplatesPage({ user, me, tools, setDraft, notify, canUse, onUse }) {
   const [items, setItems] = useState([]);
   const [editing, setEditing] = useState(null); // null | 'new' | 템플릿
   const [busy, setBusy] = useState(false);
@@ -808,7 +864,7 @@ function TemplatesPage({ user, me, tools, setDraft, notify, canUse }) {
 
   function use(template) {
     setDraft({ value: { name: template.name, description: template.description, system_prompt: template.system_prompt, tools: template.tools }, version: Date.now() });
-    location.hash = 'create';
+    onUse();
   }
 
   async function save(value) {
@@ -839,7 +895,7 @@ function TemplatesPage({ user, me, tools, setDraft, notify, canUse }) {
     <div className="template-grid">{items.map(template => <article className={'panel template' + (template.available ? '' : ' unavailable')} key={template.template_id}>
       <div className="template-head">
         <div className="hero-icon small"><LayoutTemplate size={21} /></div>
-        {!template.available && <Badge tone="wait">준비 중</Badge>}
+        {!template.available && <Badge tone="wait">{template.restricted_tool_count ? '비활성 도구 포함' : '준비 중'}</Badge>}
       </div>
       <h2>{template.name}</h2><p>{template.description}</p>
       {template.example && <p className="template-example">예: {template.example}</p>}
@@ -850,45 +906,71 @@ function TemplatesPage({ user, me, tools, setDraft, notify, canUse }) {
           <button className="quiet" title="수정" onClick={() => setEditing(template)}><Pencil size={15} />수정</button>
           <button className="quiet danger" title="삭제" onClick={() => remove(template)}><Trash2 size={15} />삭제</button>
         </>}
-        {canUse && <button className="primary" disabled={!template.available} onClick={() => use(template)}><Plus size={16} />{template.available ? '템플릿 사용' : '도구 준비 중'}</button>}
+        {canUse && <button className="primary" disabled={!template.available} onClick={() => use(template)}><Plus size={16} />
+          {template.available ? '템플릿 사용' : template.restricted_tool_count ? '비활성 도구 포함' : '도구 준비 중'}
+        </button>}
       </div>
     </article>)}</div>
     {!items.length && <p className="muted">등록된 템플릿이 없습니다.</p>}
   </>;
 }
 
-function SharesPage({ user, notify, refreshAgents, permissions, surface = 'shares' }) {
+function SharesPage({ user, notify, refreshAgents, permissions, surface = 'shares', admin = false }) {
   const [items, setItems] = useState([]);
   const [comments, setComments] = useState({});
+  const [processing, setProcessing] = useState(null);
+  const [historyFilter, setHistoryFilter] = useState('');
   const load = useCallback(async () => {
-    try { setItems(await api(user, '/api/share-requests?surface=' + surface)); } catch (error) { notify(error.message); }
-  }, [user, notify, surface, permissions]);
+    try { setItems(await api(user, admin ? '/api/admin/share-requests' : '/api/share-requests?surface=' + surface)); }
+    catch (error) { notify(error.message); }
+  }, [user, notify, surface, permissions, admin]);
   useEffect(() => { load(); }, [load]);
 
   async function decide(id, approve) {
+    setProcessing(id);
     try {
       await api(user, `/api/share-requests/${id}/${approve ? 'approve' : 'reject'}?surface=${surface}`, { method: 'POST', body: { comment: comments[id] ?? '' } });
       notify(approve ? '승인했습니다.' : '반려했습니다.', 'ok');
     } catch (error) { notify(error.message); }
-    await load(); await refreshAgents();
+    await load();
+    if (!admin) await refreshAgents();
+    setProcessing(null);
   }
 
-  const canApprove = permissions[surface + '.approve'];
-  const canReject = permissions[surface + '.reject'];
+  const canApprove = admin || permissions[surface + '.approve'];
+  const canReject = admin || permissions[surface + '.reject'];
   function renderRequests(title, entries, received) {
     return <section className="permission-requests">
     <h2>{title}</h2>
     {entries.length ? <ul className="request-log">{entries.map(item => <li key={item.request_id} className="panel">
       <strong>{item.agent_name}</strong> <Badge tone={item.status === 'approved' ? 'ok' : item.status === 'rejected' ? 'off' : 'wait'}>{SCOPE[item.requested_scope]} · {REQUEST_STATUS[item.status]}</Badge>
       <p className="muted">요청 {item.requester_id} → 승인자 {item.approver_id}{item.decided_by ? ` · 처리 ${item.decided_by}` : ''}{item.decision_comment ? ` · "${item.decision_comment}"` : ''}</p>
+      {admin && <p className="muted">{item.decided_at ? '처리' : '요청'} {new Date(item.decided_at ?? item.requested_at)
+        .toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })}</p>}
       {item.comment && <p>{item.comment}</p>}
       {received && item.can_decide && (canApprove || canReject) && <div className="request-actions">
-        <input aria-label="처리 의견" placeholder="의견 (선택)" value={comments[item.request_id] ?? ''} onChange={event => setComments(previous => ({ ...previous, [item.request_id]: event.target.value }))} />
-        {canReject && <button className="quiet" onClick={() => decide(item.request_id, false)}><X size={16} />반려</button>}
-        {canApprove && <button className="primary" onClick={() => decide(item.request_id, true)}><Check size={16} />승인</button>}
+        <input aria-label="처리 의견" placeholder="의견 (선택)" maxLength={1000} value={comments[item.request_id] ?? ''} onChange={event => setComments(previous => ({ ...previous, [item.request_id]: event.target.value }))} />
+        {canReject && <button className="quiet" disabled={processing !== null} onClick={() => decide(item.request_id, false)}><X size={16} />반려</button>}
+        {canApprove && <button className="primary" disabled={processing !== null} onClick={() => decide(item.request_id, true)}><Check size={16} />승인</button>}
       </div>}
     </li>)}</ul> : <p className="muted">내역이 없습니다.</p>}
     </section>;
+  }
+  if (admin) {
+    const pending = items.filter(item => item.status === 'pending');
+    const history = items.filter(item => item.status !== 'pending' && (!historyFilter || item.status === historyFilter))
+      .sort((a, b) => Date.parse(b.decided_at ?? b.requested_at) - Date.parse(a.decided_at ?? a.requested_at));
+    return <>
+      {renderRequests(`승인 대기 (${pending.length})`, pending, true)}
+      <div className="admin-share-history">
+        <div className="members-filters">
+          <label>처리 결과 <select value={historyFilter} onChange={event => setHistoryFilter(event.target.value)}>
+            <option value="">승인·반려 전체</option><option value="approved">승인만</option><option value="rejected">반려만</option>
+          </select></label>
+        </div>
+        {renderRequests('처리 이력', history, false)}
+      </div>
+    </>;
   }
   return <>
     {permissions[surface + '.received'] && renderRequests('받은 요청', items.filter(item => item.approver_id === user), true)}
@@ -906,7 +988,7 @@ function App({ session, theme, setTheme }) {
   const [me, setMe] = useState(null);
   const [tools, setTools] = useState([]);
   const [workflow, setWorkflow] = useState(null);
-  const [workflowEditorOpen, setWorkflowEditorOpen] = useState(false);
+  const [createMode, setCreateMode] = useState('');
   const [workflowPaletteHost, setWorkflowPaletteHost] = useState(null);
   const [agents, setAgents] = useState([]);
   const [activeId, setActiveId] = useState(null);
@@ -931,9 +1013,8 @@ function App({ session, theme, setTheme }) {
   const isAdmin = profileReady && me.roles.includes('admin');
   const permissions = grants?.user === user ? grants.rules : null;
   const developerReturnPage = useRef('chat');
-  const canDevelop = profileReady && !isAdmin;
-  const developerMode = canDevelop && requestedPage === developerPage.id;
-  const editingWorkflow = developerMode && workflowEditorOpen && workflow !== null;
+  const developerMode = profileReady && !isAdmin && workflow !== null && requestedPage === developerPage.id;
+  const editingWorkflow = developerMode;
   const accessibleRoutes = profileReady ? (isAdmin ? adminNavigation : navigation.filter(item => permissions?.[item.id])) : [];
   const route = developerMode ? developerPage : accessibleRoutes.find(({ id }) => id === requestedPage) ?? accessibleRoutes[0];
   const returnPage = accessibleRoutes.some(item => item.id === developerReturnPage.current)
@@ -942,16 +1023,53 @@ function App({ session, theme, setTheme }) {
 
   const notify = useCallback((text, tone = 'error') => setNotice(text ? { text, tone } : null), []);
 
-  const refreshAgents = useCallback(async () => {
-    try { setAgents(await api(user, '/api/agents')); } catch (error) { notify(error.message); }
+  const refreshAgents = useCallback(async signal => {
+    try {
+      const items = await api(user, '/api/agents', { signal });
+      if (!signal?.aborted) setAgents(items);
+    } catch (error) {
+      if (!signal?.aborted) notify(error.message);
+    }
   }, [user, notify]);
   const loadKnowledge = useCallback(() => api(user, '/api/knowledge/docs'), [user]);
   const adminKnowledge = useCallback((path = '', options) => api(user, '/api/admin/knowledge/docs' + path, options), [user]);
   const adminPermissions = useCallback((path = '', options) => api(user, '/api/admin/page-permissions' + path, options), [user]);
   const adminMembers = useCallback((path = '', options) => api(user, '/api/admin/members' + path, options), [user]);
+  const adminAgents = useCallback((path = '', options) => api(user, '/api/admin/agents' + path, options), [user]);
+  const adminTools = useCallback((path = '', options) => api(user, '/api/admin/tools' + path, options), [user]);
+  const adminAgentStatus = useCallback((id, enabled) =>
+    api(user, `/api/agents/${encodeURIComponent(id)}/${enabled ? 'enable' : 'disable'}`, { method: 'POST' }), [user]);
   const loadDepartments = useCallback(() => api(user, '/api/admin/departments'), [user]);
   const requestWorkflows = useCallback((path = '', options) => api(user, '/api/workflows' + path, options), [user]);
+  const workflowOpening = useRef(0);
+
+  async function openWorkflow(agent) {
+    const opening = ++workflowOpening.current;
+    try {
+      const record = agent?.workflow_id ? await requestWorkflows('/for-agent/' + encodeURIComponent(agent.agent_id)) : null;
+      if (opening !== workflowOpening.current) return;
+      const graph = record ? restoreWorkflow(record.graph) : agent ? workflowFromAgent(agent, tools) : initialWorkflow();
+      developerReturnPage.current = agent ? 'agents' : 'create';
+      setWorkflow(makeWorkflowDraft(graph, {
+        id: agent?.workflow_id ?? null, name: record?.name ?? agent?.name ?? '',
+        version: record?.version ?? null, published: record?.published_release_no ?? null,
+        targetAgent: agent?.agent_id ?? null,
+        readOnly: agent ? !(agent.can_edit && agent.owner_user_id === user && permissions?.['agents.edit']) : !permissions?.['create.save'],
+      }));
+      location.hash = developerPage.id;
+    } catch (error) {
+      if (opening === workflowOpening.current) notify(error.message);
+    }
+  }
+
+  function openAgentCopy(agent) {
+    setAgents(previous => [...previous.filter(item => item.agent_id !== agent.agent_id), agent]);
+    setEditingId(agent.agent_id);
+    notify(`'${agent.name}'을(를) 개인 에이전트로 만들었습니다.`, 'ok');
+    if (agent.workflow_id && permissions?.['agents.edit']) openWorkflow(agent);
+  }
   const loadActivity = useCallback(query => api(user, '/api/admin/activity-logs?' + query), [user]);
+  const loadDashboard = useCallback(signal => api(user, '/api/admin/activity-logs/summary', { signal }), [user]);
 
   useEffect(() => {
     if (!profileReady || isAdmin) return;
@@ -976,19 +1094,44 @@ function App({ session, theme, setTheme }) {
     setMe(null);
     setGrants(null);
     setWorkflow(null);
-    setWorkflowEditorOpen(false);
-    setTools([]);
+    setCreateMode('');
+    workflowOpening.current += 1;
+    setTools([]); setAgents([]);
     setChatHistory(emptyChatHistory()); setActiveId(null); setEditingId(null); setNotice(null); setViewingId(null);
     api(user, '/api/me').then(profile => { if (current) setMe(profile); })
       .catch(error => { if (current) notify(error.message); });
-    api(user, '/api/tools').then(items => { if (current) setTools(items); }).catch(() => {});
-    refreshAgents();
     // 서버에 저장된 내 대화 목록 (STORE=db 면 나갔다 와도, 서버를 다시 켜도 남아 있다)
     api(user, '/api/chat/sessions')
       .then(list => { if (current) setChatHistory(previous => addSavedConversations(previous, list)); })
       .catch(() => { /* 목록을 못 받아도 새 대화는 할 수 있다 */ });
     return () => { current = false; };
   }, [user]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!page || isAdmin) return;
+    const controller = new AbortController();
+    const reload = () => api(user, '/api/tools', { signal: controller.signal }).then(items => {
+      if (!controller.signal.aborted) setTools(items);
+    }).catch(() => {});
+    reload();
+    window.addEventListener('focus', reload);
+    return () => {
+      controller.abort();
+      window.removeEventListener('focus', reload);
+    };
+  }, [user, page, isAdmin]);
+
+  useEffect(() => {
+    if (page !== 'agents' && page !== 'chat' && !developerMode) return;
+    const controller = new AbortController();
+    const reload = () => refreshAgents(controller.signal);
+    reload();
+    window.addEventListener('focus', reload);
+    return () => {
+      controller.abort();
+      window.removeEventListener('focus', reload);
+    };
+  }, [page, refreshAgents, developerMode]);
 
   // 안 읽은 알림 수: 화면을 옮길 때와 30초마다 다시 센다 (채팅에서 알림을 보낸 뒤에도 바로 보이게)
   useEffect(() => {
@@ -1008,7 +1151,11 @@ function App({ session, theme, setTheme }) {
       setRequestedPage(next);
       setNotice(null);
       if (next !== 'chat') setViewingId(null);
-      if (next !== developerPage.id) setWorkflowEditorOpen(false);
+      if (next !== 'create') setCreateMode('');
+      if (next !== developerPage.id) {
+        setWorkflow(null);
+        workflowOpening.current += 1;
+      }
     };
     addEventListener('hashchange', updatePage);
     return () => removeEventListener('hashchange', updatePage);
@@ -1083,8 +1230,7 @@ function App({ session, theme, setTheme }) {
   const viewingAgent = viewing && agents.find(item => item.agent_id === viewing.agentId);
   const currentThreadId = viewing ? viewing.id : currentConversation(chatHistory, activeId).id;
 
-  const layout = developerMode ? (editingWorkflow ? ' workflow-edit-shell' : ' workflow-list-shell')
-    : navCollapsed ? ' nav-collapsed' : '';
+  const layout = developerMode ? ' workflow-edit-shell' : navCollapsed ? ' nav-collapsed' : '';
   return <div className={'shell' + layout} style={{ '--accent': route?.color }}>
     {editingWorkflow && <aside className="workflow-sidebar" ref={setWorkflowPaletteHost} />}
     {!developerMode && <aside className="sidebar">
@@ -1136,11 +1282,6 @@ function App({ session, theme, setTheme }) {
     <main className={'workspace ' + (page === 'chat' ? 'chat-workspace' : '')}>
       <header className="topbar"><span className="breadcrumb">{route && <><route.icon size={16} />{route.name}</>}</span>
         <span className="topbar-right">
-          {developerMode && <a className="quiet developer-switch" href={'#' + returnPage}><Undo2 size={15} />사용자 화면으로 돌아가기</a>}
-          {canDevelop && !developerMode && <button type="button" className="quiet developer-switch" disabled={chatBusy}
-            onClick={() => { developerReturnPage.current = page ?? 'chat'; location.hash = developerPage.id; }}>
-            <Workflow size={15} />개발자 모드
-          </button>}
           {me && <span className="whoami"><span className="status-dot" />{me.attributes?.name ?? me.user_id} · {me.roles.map(role => ROLE[role] ?? role).join(', ')}</span>}
           <button type="button" className="theme-toggle" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
             aria-label={theme === 'dark' ? '라이트 모드로' : '다크 모드로'} title={theme === 'dark' ? '라이트 모드로' : '다크 모드로'}>
@@ -1157,35 +1298,57 @@ function App({ session, theme, setTheme }) {
       : <div className={'page' + (editingWorkflow ? ' developer-page' : '')}>
         {!editingWorkflow && <div className="page-heading"><div className="hero-icon small"><route.icon size={25} /></div><h1>{route.name}</h1>
           <p>{{
-            create: '필요한 역할을 설명하면 LLM이 이름, 프롬프트, 도구를 골라 초안을 만듭니다.',
+            create: createMode ? '필요한 역할을 설명하면 LLM이 이름, 프롬프트, 도구를 골라 초안을 만듭니다.' : '에이전트를 만들 방식을 선택하세요.',
             agents: '내가 만든 에이전트와 공유받은 에이전트를 관리하세요. 부서장은 부서원의 에이전트를 비활성화할 수 있습니다.',
             inbox: '에이전트가 보낸 알림입니다. 본인 알림만 보입니다.',
             documents: '에이전트가 양식으로 만든 문서입니다. 본인 문서만 보이고, PDF·DOCX 중 골라 받습니다.',
             shares: '부서·전사 공유는 바로 위 관리자가 승인해야 적용됩니다.',
             templates: '관리자가 미리 만든 업무 에이전트로 시작하세요. 고른 뒤 내용을 고쳐 내 에이전트로 저장합니다.',
             tools: '관리자가 등록한 도구입니다. 에이전트를 만들 때 이 중에서 고릅니다.',
-            'admin-tools': '등록된 도구와 도구별 사용 권한을 확인할 수 있습니다.',
+            'admin-tools': '도구별 활성 상태를 관리합니다.',
             knowledge: '에이전트가 검색해서 답할 수 있는 사내 문서입니다. 지금은 전사 공개 문서만 보여 줍니다.',
           }[page]}</p>
         </div>}
         {notice && <p role="status" className={'notice ' + notice.tone}>{notice.text}</p>}
-        {page === 'admin-home' && <AdminHome />}
-        {developerMode && <WorkflowWorkspace key={user} user={user} agents={agents} refreshAgents={refreshAgents} openChat={openChat}
-          canPublish={!!permissions?.['create.save'] && !!permissions?.chat} draft={workflow} setDraft={setWorkflow} request={requestWorkflows}
-          tools={tools} theme={theme} paletteHost={workflowPaletteHost}
-          editing={editingWorkflow} setEditing={setWorkflowEditorOpen} />}
+        {page === 'admin-home' && <AdminHome key={user} loadSummary={loadDashboard} />}
+        {developerMode && <WorkflowWorkspace key={user} user={user} draft={workflow} setDraft={setWorkflow} request={requestWorkflows}
+          tools={tools} agents={agents.filter(agent => agent.can_copy && !agent.workflow_id)}
+          theme={theme} paletteHost={workflowPaletteHost} onBack={() => { location.hash = returnPage; }}
+          onSaved={async id => {
+            await refreshAgents();
+            if (permissions?.agents) setEditingId(id);
+            location.hash = permissions?.agents ? 'agents' : returnPage;
+            setTimeout(() => notify('에이전트 워크플로를 저장했습니다.', 'ok'));
+          }} />}
         {page === 'admin-logs' && <ActivityLogs key={user} request={loadActivity} loadMembers={adminMembers} loadDepartments={loadDepartments} />}
-        {page === 'create' && <CreatePage user={user} tools={tools} draft={draft} setDraft={setDraft} notify={notify} permissions={permissions}
-          onCreated={agent => { refreshAgents(); setEditingId(agent.agent_id); location.hash = 'agents'; setTimeout(() => notify(`'${agent.name}' 에이전트를 만들었습니다.`, 'ok')); }} />}
+        {page === 'create' && !createMode && <section className="agent-create-options" aria-label="에이전트 만들기 방식">
+          <button type="button" className="panel agent-create-option" onClick={() => { setDraft(null); setCreateMode('natural'); }}>
+            <span className="agent-create-icon"><Sparkles size={26} aria-hidden="true" /></span>
+            <span><strong>자연어</strong><small>설명으로 에이전트 초안 만들기</small></span>
+          </button>
+          {permissions?.templates && <a className="panel agent-create-option" href="#templates">
+            <span className="agent-create-icon"><LayoutTemplate size={26} aria-hidden="true" /></span>
+            <span><strong>템플릿</strong><small>시나리오 템플릿으로 시작하기</small></span>
+          </a>}
+          {permissions?.['create.save'] && <button type="button" className="panel agent-create-option" onClick={() => openWorkflow()}>
+            <span className="agent-create-icon"><Workflow size={26} aria-hidden="true" /></span>
+            <span><strong>D&D</strong><small>노드를 배치하고 연결하기</small></span>
+          </button>}
+        </section>}
+        {page === 'create' && createMode && <><div className="actions start"><button type="button" className="quiet"
+          onClick={() => setCreateMode('')}>만들기 방식 선택</button></div>
+          <CreatePage user={user} tools={tools} draft={draft} setDraft={setDraft} notify={notify} permissions={permissions}
+          onCreated={agent => { setCreateMode(''); refreshAgents(); setEditingId(agent.agent_id); location.hash = 'agents'; setTimeout(() => notify(`'${agent.name}' 에이전트를 만들었습니다.`, 'ok')); }} /></>}
         {page === 'agents' && <AgentsPage user={user} agents={agents} tools={tools} editingId={editingId} setEditingId={setEditingId}
-          refresh={refreshAgents} openChat={openChat} notify={notify} permissions={permissions} />}
+          refresh={refreshAgents} openChat={openChat} openWorkflow={openWorkflow} requestWorkflows={requestWorkflows}
+          onCopied={openAgentCopy} notify={notify} permissions={permissions} />}
         {page === 'inbox' && <>
           {(permissions['inbox.sent'] || permissions['inbox.received']) &&
             <SharesPage user={user} notify={notify} refreshAgents={refreshAgents} permissions={permissions} surface="inbox" />}
           {permissions['inbox.alerts'] && <InboxPage user={user} notify={notify} onChange={setUnread} canDelete={permissions['inbox.delete']} />}
         </>}
-        {page === 'admin-agents' &&
-          <p className="muted">{route.detail} 기능을 준비 중입니다.</p>}
+        {page === 'admin-agents' && <AdminAgents key={user} request={adminAgents} changeStatus={adminAgentStatus} />}
+        {page === 'admin-shares' && <SharesPage key={user} user={user} notify={notify} admin />}
         {page === 'admin-permissions' &&
           <section className="panel permission-section" aria-labelledby="page-permissions-title">
             <h2 id="page-permissions-title">페이지·기능별 권한 설정</h2>
@@ -1195,10 +1358,12 @@ function App({ session, theme, setTheme }) {
         {page === 'admin-knowledge' && <AdminKnowledgePage key={user} request={adminKnowledge} />}
         {page === 'documents' && <DocumentsPage user={user} notify={notify} canDownload={permissions['documents.download']} canDelete={permissions['documents.delete']} />}
         {page === 'shares' && <SharesPage user={user} notify={notify} refreshAgents={refreshAgents} permissions={permissions} />}
-        {(page === 'tools' || page === 'admin-tools') && <ToolCatalog tools={tools} effectLabel={EFFECT} Badge={Badge} compact
-          canSearch={isAdmin || permissions?.['tools.search']} canExpand={isAdmin || permissions?.['tools.detail']} />}
+        {page === 'admin-tools' && <AdminTools key={user} request={adminTools} effectLabel={EFFECT} Badge={Badge} notify={notify} />}
+        {page === 'tools' && <ToolCatalog tools={tools} effectLabel={EFFECT} Badge={Badge} compact
+          canSearch={permissions?.['tools.search']} canExpand={permissions?.['tools.detail']} />}
         {page === 'templates' && <TemplatesPage user={user} me={me} tools={tools} setDraft={setDraft} notify={notify}
-          canUse={permissions['templates.use'] && permissions['create.save']} />}
+          canUse={permissions['templates.use'] && permissions['create.save']}
+          onUse={() => { setCreateMode('natural'); location.hash = 'create'; }} />}
         {page === 'knowledge' && <KnowledgePage key={user} load={loadKnowledge} notify={notify} />}
       </div>}
     </main>

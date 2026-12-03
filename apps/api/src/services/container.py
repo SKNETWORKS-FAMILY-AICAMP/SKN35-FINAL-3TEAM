@@ -20,6 +20,7 @@ from permission.audit import JsonlAuditLogger
 from permission.customer_mail import CustomerMailRule
 from permission.policy import load_policy
 from services.agents import InMemoryAgentStore, InMemoryShareRequestStore
+from services.tool_access import DbToolAccess, InMemoryToolAccess, ToolAccess, ToolAccessChecker
 from services.customer_notices import DbNoticeLog, NoticeLog
 from services.documents import DbDocumentStore, DocumentStore, load_forms
 from services.inbox import DbInboxStore, InboxStore
@@ -41,6 +42,7 @@ from tools.search_doc import SearchDocsTool
 from tools.submit_review_request import SubmitReviewRequestTool
 from tools.today import TodayTool
 from tools.gmail import build_gmail_tools
+from tools.drive import build_drive_tools
 from tools.fill_document import FillDocumentTool
 from tools.loans import LoanStore, LoansMaturingTool
 from tools.market import build_market_tools, report_service
@@ -55,6 +57,7 @@ DEFAULT_SYSTEM_PROMPT = """너는 은행 직원의 업무를 돕는 사내 에�
 
 [답하는 방식]
 - 한국어 존댓말로, 결론부터 한두 문장으로 말한다. 그다음 지켜야 할 내용을 짧은 목록으로 정리한다.
+- 일본어·중국어 단어나 어미를 섞지 않는다. 사용자가 번역을 요청했거나 원문을 그대로 옮길 때만 예외다.
 - "근거:" 줄은 이번에 사내 문서를 검색하거나 열어서 실제로 확인한 경우에만 마지막 줄에 쓴다.
   확인한 문서의 이름과 조항을 결과에 나온 그대로 쓴다. 예) 근거: 영업점 서류 처리 공통 지침 제2절 1항
 - 심사 건 조회, 날짜 계산처럼 문서가 아닌 결과로 답했으면 "근거:" 줄을 쓰지 않는다.
@@ -99,6 +102,20 @@ class AppServices:
     # 플래너 하네스 (harness/plan_runner.py): 계획을 세우고 단계마다 툴 하나씩 붙여 실행. False 면 예전 루프
     use_planner: bool = False
     auth: AuthService | None = None  # AUTH_MODE=session 이면 로그인(쿠키·DB 세션). None 이면 개발용 X-User-Id
+    tool_access: InMemoryToolAccess | DbToolAccess = field(default_factory=InMemoryToolAccess)
+
+    def __post_init__(self) -> None:
+        self.checker = ToolAccessChecker(self.tool_access, self.checker)
+
+    async def available_tools(self) -> SimpleToolRegistry:
+        policies = await self.tool_access.all()
+        tools = []
+        for spec in await self.tools.specs():
+            if policies.get(spec.name, ToolAccess()).enabled:
+                tool = await self.tools.get(spec.name)
+                if tool is not None:
+                    tools.append(tool)
+        return SimpleToolRegistry(tools)
 
 
 def llm_from_env() -> LLMClient:
@@ -243,6 +260,7 @@ def build_tools(doc_path: str | Path = FIXTURES / "doc_chunks.json", upload_dir:
         SendMaturityNoticeTool(loan_store, mailer, notices, inbox),
         FillDocumentTool(documents, providers),
         *gmail,
+        *build_drive_tools(),
         *build_market_tools(report_service(documents, Path(os.environ.get("REPORT_TEMPLATES_DIR", str(REPORT_TEMPLATES))))),
     ]
 
@@ -286,7 +304,7 @@ def stores_from_env() -> dict:
 
     log.info("저장소: 팀 DB (에이전트·공유 요청·대화)")
     return {"agents": DbAgentStore(session_scope), "share_requests": DbShareRequestStore(session_scope),
-            "sessions": DbSessionStore(session_scope)}
+            "sessions": DbSessionStore(session_scope), "tool_access": DbToolAccess(session_scope)}
 
 
 def output_stores_from_env(forms: dict) -> tuple:

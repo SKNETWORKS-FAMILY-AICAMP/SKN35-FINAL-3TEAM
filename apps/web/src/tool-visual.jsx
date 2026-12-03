@@ -140,19 +140,57 @@ export function ToolPicker({ tools, selected, suggested = [], onChange, effectLa
 }
 
 // 도구 목록 화면: 검색 + 분류별 접기
-export function ToolCatalog({ tools, effectLabel, Badge, compact = false, canSearch = true, canExpand = true }) {
+export function ToolCatalog({ tools, effectLabel, Badge, compact = false, canSearch = true, canExpand = true, renderControls }) {
   const [query, setQuery] = useState('');
+  const [domainFilter, setDomainFilter] = useState('');
+  const [effectFilter, setEffectFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
   const [closed, setClosed] = useState(() => new Set());
   const q = canSearch ? norm(query.trim()) : '';
-  const groups = group(tools.filter(tool => matches(tool, q)));
+  const filtering = canSearch && Boolean(q || domainFilter || effectFilter || (renderControls && statusFilter));
+  const domains = [...new Set(tools.map(tool => tool.domain || '기타'))].sort((a, b) => a.localeCompare(b, 'ko'));
+  const visible = filtering ? tools.filter(tool =>
+    matches(tool, q) &&
+    (!domainFilter || (tool.domain || '기타') === domainFilter) &&
+    (!effectFilter || tool.effect === effectFilter) &&
+    (!renderControls || !statusFilter || tool.enabled === (statusFilter === 'enabled'))
+  ) : tools;
+  const groups = group(visible);
+
+  function resetFilters() {
+    setQuery('');
+    setDomainFilter('');
+    setEffectFilter('');
+    setStatusFilter('');
+  }
+
   return <>
-    {canSearch && <div className="picker-bar">
+    {canSearch && <div className="picker-bar tool-catalog-filters">
       <label className="search"><Search size={16} /><input aria-label="도구 검색" placeholder={`도구 ${tools.length}개 중 검색`} value={query} onChange={event => setQuery(event.target.value)} /></label>
+      <div className="members-filters">
+        <label>업무 분류 <select value={domainFilter} onChange={event => setDomainFilter(event.target.value)}>
+          <option value="">전체 분류</option>
+          {domains.map(domain => <option key={domain}>{domain}</option>)}
+        </select></label>
+        <label>동작 <select value={effectFilter} onChange={event => setEffectFilter(event.target.value)}>
+          <option value="">전체 동작</option>
+          {Object.entries(effectLabel).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+        </select></label>
+        {renderControls && <>
+          <label>상태 <select value={statusFilter} onChange={event => setStatusFilter(event.target.value)}>
+            <option value="">전체 상태</option><option value="enabled">활성</option><option value="disabled">비활성</option>
+          </select></label>
+        </>}
+      </div>
+      {filtering && <>
+        <span className="muted" role="status">{visible.length}개 표시</span>
+        <button type="button" className="quiet" onClick={resetFilters}>초기화</button>
+      </>}
     </div>}
     {groups.map(([domain, items]) => {
-      const isOpen = Boolean(q) || !closed.has(domain);
+      const isOpen = filtering || !closed.has(domain);
       return <section key={domain} className={'tool-group catalog' + (compact ? ' catalog-compact' : '') + (isOpen ? ' open' : '')} style={{ '--hue': toolHue(domain) }}>
-        <button type="button" className="group-head" aria-expanded={isOpen} onClick={() => !q && setClosed(prev => {
+        <button type="button" className="group-head" aria-expanded={isOpen} onClick={() => !filtering && setClosed(prev => {
           const next = new Set(prev); next.has(domain) ? next.delete(domain) : next.add(domain); return next;
         })}><ChevronRight size={15} className="chev" /><span className="group-dot" /><strong>{domain}</strong><span className="muted">{items.length}개</span></button>
         {isOpen && <ul className="tool-catalog">{items.map(tool => <li className="panel catalog-tool" key={tool.name}>
@@ -161,11 +199,12 @@ export function ToolCatalog({ tools, effectLabel, Badge, compact = false, canSea
             <h2 title={tool.display_name}>{tool.display_name}</h2>
             <p className="catalog-sub"><code title={tool.name}>{tool.name}</code><Badge tone={'effect-' + tool.effect}>{effectLabel[tool.effect] ?? tool.effect}</Badge></p>
             <Desc text={tool.description} canExpand={canExpand} />
+            {renderControls?.(tool)}
           </div>
         </li>)}</ul>}
       </section>;
     })}
-    {q && !groups.length && <p className="muted">"{query}"에 맞는 도구가 없습니다.</p>}
+    {tools.length > 0 && !groups.length && <p className="muted">검색어와 필터에 맞는 도구가 없습니다.</p>}
     {!tools.length && <p className="muted">등록된 도구가 없습니다.</p>}
   </>;
 }

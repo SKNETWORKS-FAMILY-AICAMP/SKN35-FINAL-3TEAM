@@ -32,6 +32,89 @@ class ActivityPage(BaseModel):
     has_next: bool
 
 
+class DashboardLeader(BaseModel):
+    name: str
+    runs: int
+
+
+class DashboardAgent(DashboardLeader):
+    creator_name: str | None
+
+
+class DashboardDay(BaseModel):
+    day: date
+    runs: int
+
+
+class DashboardSummary(BaseModel):
+    member_count: int
+    active_members: int
+    chat_runs: int
+    approved_shares: int
+    top_agent: DashboardAgent | None
+    top_member: DashboardLeader | None
+    daily: list[DashboardDay]
+
+
+SUMMARY_SQL = """
+    WITH recent AS (
+        SELECT c.user_id, c.agent_id, c.agent_removed,
+               CAST(r.started_at AT TIME ZONE 'Asia/Seoul' AS date) AS day
+        FROM agent_run r
+        JOIN chat_session c ON c.id = r.session_id
+        WHERE r.started_at >= :start AND r.started_at < :end
+    ),
+    agent_rank AS (
+        SELECT agent_id, count(*) AS runs
+        FROM recent
+        WHERE NOT agent_removed
+        GROUP BY agent_id
+        ORDER BY runs DESC, agent_id NULLS LAST
+        LIMIT 1
+    ),
+    member_rank AS (
+        SELECT user_id, count(*) AS runs
+        FROM recent
+        GROUP BY user_id
+        ORDER BY runs DESC, user_id
+        LIMIT 1
+    ),
+    daily AS (
+        SELECT day, count(*) AS runs FROM recent GROUP BY day
+    )
+    SELECT (SELECT count(*) FROM users) AS member_count,
+           (SELECT count(DISTINCT user_id) FROM recent) AS active_members,
+           (SELECT count(*) FROM recent) AS chat_runs,
+           (SELECT count(*) FROM agent_share_request
+            WHERE status = 'approved' AND decided_at >= :start AND decided_at < :end) AS approved_shares,
+           (SELECT jsonb_build_object('name', COALESCE(g.name, '기본 에이전트'), 'runs', a.runs,
+                                      'creator_name', creator.name)
+            FROM agent_rank a
+            LEFT JOIN agent g ON g.id = a.agent_id
+            LEFT JOIN users creator ON creator.id = g.owner_user_id) AS top_agent,
+           (SELECT jsonb_build_object('name', u.name, 'runs', m.runs)
+            FROM member_rank m JOIN users u ON u.id = m.user_id) AS top_member,
+           (SELECT jsonb_agg(jsonb_build_object('day', days.day, 'runs', COALESCE(daily.runs, 0))
+                             ORDER BY days.day)
+            FROM (SELECT CAST(:first_day AS date) + i AS day FROM generate_series(0, 29) AS series(i)) days
+            LEFT JOIN daily ON daily.day = days.day) AS daily
+"""
+
+
+@router.get("/summary", response_model=DashboardSummary)
+async def activity_summary() -> DashboardSummary:
+    today = datetime.now(KST).date()
+    first_day = today - timedelta(days=29)
+    params = {
+        "first_day": first_day,
+        "start": datetime.combine(first_day, time.min, KST),
+        "end": datetime.combine(today + timedelta(days=1), time.min, KST),
+    }
+    async with session_scope() as session:
+        row = (await session.execute(text(SUMMARY_SQL), params)).mappings().one()
+    return DashboardSummary.model_validate(dict(row))
+
+
 LOGS_SQL = """
     WITH events AS (
         SELECT 'audit:' || a.id AS log_id, a.ts AS occurred_at, a.user_id,

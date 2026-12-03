@@ -1,9 +1,9 @@
 import React, { useCallback, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { addEdge, applyEdgeChanges, applyNodeChanges, Background, Controls, Handle, Position, ReactFlow, ReactFlowProvider, useReactFlow } from '@xyflow/react';
-import { Bot, Braces, Flag, GitBranch, Play, Plus, Search, ShieldCheck, Split, Trash2, Wrench, X } from 'lucide-react';
+import { addEdge, applyEdgeChanges, applyNodeChanges, Background, ControlButton, Controls, Handle, Position, ReactFlow, ReactFlowProvider, useReactFlow } from '@xyflow/react';
+import { Bot, Braces, Flag, GitBranch, Network, Play, Plus, Search, ShieldCheck, Split, Trash2, Wrench, X } from 'lucide-react';
 import '@xyflow/react/dist/style.css';
-import { branchOutputs, canConnectWorkflow, ERROR_LABEL, INPUT_NAME, inputTypes, recoverableKinds, workflowEdge } from './workflow-graph';
+import { autoLayoutWorkflow, branchOutputs, canConnectWorkflow, ERROR_LABEL, INPUT_NAME, inputTypes, insertSavedAgent, recoverableKinds, workflowEdge } from './workflow-graph';
 
 const kinds = {
   llm: { label: 'LLM', icon: Braces },
@@ -29,6 +29,7 @@ function WorkflowNode({ id, data, selected }) {
       className="workflow-resource-handle" aria-label={kind === 'llm' ? '모델 연결' : '도구 연결'} />}
     <small><Icon size={14} aria-hidden="true" />{label}<span className="workflow-node-id">#{id}</span></small>
     <strong>{name || label}</strong>
+    {data.description && <span className="workflow-item-description" title={data.description}>{data.description}</span>}
     {branchOutputs[kind] && <div className="workflow-branch-ports">
       {branchOutputs[kind].map(([id, title]) => <div key={id}>
         <span>{title}</span><Handle type="source" id={id} position={Position.Right} aria-label={title + ' 출력'} />
@@ -120,12 +121,15 @@ function InputFields({ fields, onChange }) {
   </fieldset>;
 }
 
-function WorkflowCanvas({ graph, setGraph, tools, theme, paletteHost, busy, statuses = {} }) {
-  const { screenToFlowPosition } = useReactFlow();
+function WorkflowCanvas({ graph, setGraph, tools, agents = [], theme, paletteHost, busy, readOnly = false, statuses = {} }) {
+  const { fitView, screenToFlowPosition } = useReactFlow();
   const [toolName, setToolName] = useState('');
+  const [agentId, setAgentId] = useState('');
   const selected = graph.nodes.find(node => node.selected);
   const tool = tools.find(item => item.name === toolName) ?? tools[0];
   const selectedTool = selected?.data.kind === 'tool' ? tools.find(item => item.name === selected.data.toolName) : null;
+  const savedAgent = agents.find(item => item.agent_id === agentId) ?? agents[0];
+  const canSearchDocs = tools.some(item => item.name === 'search_doc');
 
   const onNodesChange = useCallback(changes => {
     setGraph(previous => {
@@ -149,7 +153,8 @@ function WorkflowCanvas({ graph, setGraph, tools, theme, paletteHost, busy, stat
   }, [setGraph]);
 
   function addNode(kind, position, catalogTool = tool) {
-    if (!Object.hasOwn(kinds, kind) || (kind === 'tool' && !catalogTool)) return;
+    if (busy || readOnly) return;
+    if (!Object.hasOwn(kinds, kind) || (kind === 'tool' && !catalogTool) || (kind === 'rag_search' && !canSearchDocs)) return;
     setGraph(previous => {
       const data = { kind, name: kind === 'tool' ? catalogTool.display_name : kinds[kind].label };
       if (kind === 'tool') data.toolName = catalogTool.name;
@@ -165,13 +170,25 @@ function WorkflowCanvas({ graph, setGraph, tools, theme, paletteHost, busy, stat
     });
   }
 
+  function addSavedAgent(agent, position) {
+    if (busy || readOnly || !agent) return;
+    setGraph(previous => insertSavedAgent(previous, agent, position ??
+      { x: 235 + (previous.nextId % 3) * 24, y: 120 + (previous.nextId - 3) * 42 }, tools));
+  }
+
   function onDrop(event) {
     event.preventDefault();
     const kind = event.dataTransfer.getData(MIME);
     if (!kind) return;
-    const registeredTool = tools.find(item => item.name === event.dataTransfer.getData('text/plain'));
+    const identifier = event.dataTransfer.getData('text/plain');
+    const position = screenToFlowPosition({ x: event.clientX, y: event.clientY });
+    if (kind === 'saved-agent') {
+      addSavedAgent(agents.find(item => item.agent_id === identifier), position);
+      return;
+    }
+    const registeredTool = tools.find(item => item.name === identifier);
     if (kind === 'tool' && !registeredTool) return;
-    addNode(kind, screenToFlowPosition({ x: event.clientX, y: event.clientY }), registeredTool);
+    addNode(kind, position, registeredTool);
   }
 
   function edit(field, value) {
@@ -186,7 +203,13 @@ function WorkflowCanvas({ graph, setGraph, tools, theme, paletteHost, busy, stat
   }
 
   // 실행 패널의 노드 상태를 그릴 때만 덧씌운다 (저장하는 그래프에는 넣지 않는다)
-  const statusNodes = graph.nodes.map(node => statuses[node.id] ? { ...node, className: 'run-' + statuses[node.id] } : node);
+  const statusNodes = graph.nodes.map(node => {
+    const status = statuses[node.id];
+    if (node.data.kind !== 'tool') return status ? { ...node, className: 'run-' + status } : node;
+    const available = tools.find(item => item.name === node.data.toolName);
+    return { ...node, className: status ? 'run-' + status : node.className,
+      data: { ...node.data, name: available ? node.data.name : '사용할 수 없는 도구', description: available?.description } };
+  });
 
   const resources = selected?.data.kind === 'agent'
     ? graph.edges.filter(edge => edge.target === selected.id && edge.sourceHandle === 'resource')
@@ -198,14 +221,12 @@ function WorkflowCanvas({ graph, setGraph, tools, theme, paletteHost, busy, stat
     : selected?.data.kind === 'agent' ? resources.some(node => node.data.kind === 'tool' && writes(node.data.toolName)) : false;
   function paletteButton(kind) {
     const Icon = kinds[kind].icon;
-    return <button key={kind} type="button" className="quiet workflow-add" draggable={kind !== 'tool' || !!tool}
-      disabled={kind === 'tool' && !tool}
+    return <button key={kind} type="button" className="quiet workflow-add" draggable
       onDragStart={event => {
         event.dataTransfer.setData(MIME, kind);
-        if (kind === 'tool') event.dataTransfer.setData('text/plain', tool.name);
         event.dataTransfer.effectAllowed = 'copy';
       }} onClick={() => addNode(kind)}>
-      <Icon size={16} />{kind === 'tool' ? '도구 배치' : kinds[kind].label}<Plus className="workflow-add-icon" size={14} />
+      <Icon size={16} />{kinds[kind].label}<Plus className="workflow-add-icon" size={14} />
     </button>;
   }
 
@@ -215,14 +236,39 @@ function WorkflowCanvas({ graph, setGraph, tools, theme, paletteHost, busy, stat
         <h2>구성 요소</h2>
         {paletteButton('llm')}
         {paletteButton('agent')}
-        <label>등록된 도구
+        <label>저장된 단일 에이전트
+          <select value={savedAgent?.agent_id ?? ''} disabled={!agents.length} onChange={event => setAgentId(event.target.value)}>
+            {!agents.length && <option value="">가져올 에이전트 없음</option>}
+            {agents.map(item => <option key={item.agent_id} value={item.agent_id}>{item.name}</option>)}
+          </select>
+        </label>
+        {savedAgent && <button type="button" className="quiet workflow-add" draggable onClick={() => addSavedAgent(savedAgent)}
+          aria-label={savedAgent.name + ' 배치'} onDragStart={event => {
+            event.dataTransfer.setData(MIME, 'saved-agent');
+            event.dataTransfer.setData('text/plain', savedAgent.agent_id);
+            event.dataTransfer.effectAllowed = 'copy';
+          }}>
+          <Bot size={16} /><span className="workflow-palette-item"><strong>{savedAgent.name}</strong>
+            {savedAgent.description && <small className="workflow-item-description" title={savedAgent.description}>{savedAgent.description}</small>}
+          </span><Plus className="workflow-add-icon" size={14} />
+        </button>}
+        <label>사용 가능한 도구
           <select value={tool?.name ?? ''} disabled={!tools.length} onChange={event => setToolName(event.target.value)}>
             {!tools.length && <option value="">도구 없음</option>}
             {tools.map(item => <option key={item.name} value={item.name}>{item.display_name}</option>)}
           </select>
         </label>
-        {paletteButton('tool')}
-        {paletteButton('rag_search')}
+        {tool && <button type="button" className="quiet workflow-add" draggable onClick={() => addNode('tool')}
+          aria-label={tool.display_name + ' 배치'} onDragStart={event => {
+            event.dataTransfer.setData(MIME, 'tool');
+            event.dataTransfer.setData('text/plain', tool.name);
+            event.dataTransfer.effectAllowed = 'copy';
+          }}>
+          <Wrench size={16} /><span className="workflow-palette-item"><strong>{tool.display_name}</strong>
+            {tool.description && <small className="workflow-item-description" title={tool.description}>{tool.description}</small>}
+          </span><Plus className="workflow-add-icon" size={14} />
+        </button>}
+        {canSearchDocs && paletteButton('rag_search')}
         {paletteButton('condition')}
         {paletteButton('router')}
         {paletteButton('human_approval')}
@@ -236,26 +282,37 @@ function WorkflowCanvas({ graph, setGraph, tools, theme, paletteHost, busy, stat
         event.dataTransfer.dropEffect = 'copy';
       }}>
         <ReactFlow nodes={statusNodes} edges={graph.edges} nodeTypes={nodeTypes}
-          deleteKeyCode={['Backspace', 'Delete']}
+          nodesDraggable={!readOnly} nodesConnectable={!readOnly}
+          deleteKeyCode={readOnly ? null : ['Backspace', 'Delete']}
           onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onConnect={onConnect}
           isValidConnection={connection => canConnectWorkflow(graph, connection)}
           fitView fitViewOptions={fitOptions} colorMode={theme}>
           <Background />
-          <Controls showInteractive={false} />
+          <Controls showInteractive={false}>
+            <ControlButton title="자동 정렬" aria-label="자동 정렬" disabled={readOnly || busy || !graph.nodes.length}
+              onClick={() => {
+                setGraph(autoLayoutWorkflow);
+                requestAnimationFrame(() => fitView({ ...fitOptions, duration: 220 }));
+              }}><Network size={14} /></ControlButton>
+          </Controls>
         </ReactFlow>
       </section>
       <aside className="workflow-inspector" aria-label="구성 요소 설정">
         <h2>구성 요소 설정</h2>
-        {selected ? <>
+        {selected ? <fieldset className="workflow-inspector-fields" disabled={readOnly}>
           <label>이름<input value={selected.data.name} maxLength={100} onChange={event => edit('name', event.target.value)} /></label>
           {selected.data.kind === 'agent' && <>
+            <label>설명<textarea rows={2} maxLength={1000} value={selected.data.description ?? ''}
+              onChange={event => edit('description', event.target.value)} /></label>
             <label>시스템 프롬프트<textarea rows={6} maxLength={4000} value={selected.data.systemPrompt ?? ''}
               onChange={event => edit('systemPrompt', event.target.value)} /></label>
             <label>에이전트에게 줄 입력<textarea rows={3} maxLength={4000} value={selected.data.prompt ?? ''} placeholder="{{last}}"
               onChange={event => edit('prompt', event.target.value)} /></label>
             <dl className="workflow-resources">
               <dt>연결 모델</dt><dd>{resources.find(node => node.data.kind === 'llm')?.data.name || '연결 없음'}</dd>
-              <dt>연결 도구</dt><dd>{resources.filter(node => node.data.kind === 'tool').map(node => node.data.name).join(', ') || '연결 없음'}</dd>
+              <dt>연결 도구</dt><dd>{resources.filter(node => node.data.kind === 'tool')
+                .map(node => tools.find(item => item.name === node.data.toolName)?.display_name ?? '사용할 수 없는 도구')
+                .join(', ') || '연결 없음'}</dd>
             </dl>
           </>}
           {selected.data.kind === 'llm' && <>
@@ -264,14 +321,18 @@ function WorkflowCanvas({ graph, setGraph, tools, theme, paletteHost, busy, stat
               onChange={event => edit('prompt', event.target.value)} /></label>
           </>}
           {selected.data.kind === 'tool' && <>
-            <p>도구 · {selectedTool?.display_name ?? selected.data.toolName}</p>
+            <p>도구 · {selectedTool?.display_name ?? '사용할 수 없는 도구'}</p>
             <p className="muted">{selectedTool?.description}</p>
+            <label>도구 인자 매핑<textarea rows={4} maxLength={4000} value={selected.data.argumentsTemplate ?? ''}
+              placeholder={'{"thread_id":"{{last.threads[0].thread_id}}"}'}
+              onChange={event => edit('argumentsTemplate', event.target.value)} /></label>
+            <p className="muted">인자를 JSON으로 지정하면 입력 문장 대신 이 값을 사용합니다. 매핑에는 LLM을 호출하지 않습니다.</p>
             <label>도구에 넘길 입력<textarea rows={3} maxLength={4000} value={selected.data.prompt ?? ''} placeholder="{{last}}"
               onChange={event => edit('prompt', event.target.value)} /></label>
           </>}
           {(selected.data.kind === 'condition' || selected.data.kind === 'router') && <label>
             {selected.data.kind === 'condition' ? '비교할 값 또는 변수' : '분기 기준'}
-            <textarea rows={3} maxLength={4000} value={selected.data.expression ?? ''}
+            <textarea rows={3} maxLength={4000} value={selected.data.expression ?? ''} placeholder="{{last.total}}"
               onChange={event => edit('expression', event.target.value)} />
           </label>}
           {selected.data.kind === 'condition' && <>
@@ -307,7 +368,7 @@ function WorkflowCanvas({ graph, setGraph, tools, theme, paletteHost, busy, stat
           <button type="button" className="quiet danger" onClick={() => onNodesChange([{ id: selected.id, type: 'remove' }])}>
             <Trash2 size={15} />삭제
           </button>
-        </> : <p className="muted">캔버스에서 요소를 선택하세요.</p>}
+        </fieldset> : <p className="muted">캔버스에서 요소를 선택하세요.</p>}
       </aside>
     </div>
     <p className="muted workflow-legend">실선은 실행 순서, 점선은 에이전트에 연결된 모델·도구입니다.</p>

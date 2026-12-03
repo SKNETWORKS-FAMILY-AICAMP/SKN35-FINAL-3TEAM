@@ -80,6 +80,37 @@ async def test_condition_takes_one_branch_and_skips_the_other():
     assert next(e for e in events if e["node_id"] == "3" and e["status"] == "done")["branch"] == "false"
 
 
+@pytest.mark.parametrize("payload, status, branch", [
+    ('{"total":7}', "completed", "true"),
+    ('{"total":3}', "completed", "false"),
+    ('{"total":"7"}', "error", None),
+    ('{"items":[]}', "error", None),
+    ('{"total":7', "error", None),
+])
+async def test_output_field_numeric_mapping(payload, status, branch):
+    graph = {"nodes": [node("1", "start"), node("3", "condition", expression="{{last.total}}",
+                            operator=">=", compareValue="5"), node("2", "end")],
+             "edges": [edge("1", "3"), edge("3", "2", "true"), edge("3", "2", "false")]}
+    runner, events, llm, _ = build([], [])
+    result = await runner.run(graph, payload, KIM)
+    assert result.status == status and not llm.calls
+    assert next(event for event in events if event["node_id"] == "3" and event["status"] != "running").get("branch") == branch
+
+
+async def test_tool_argument_mapping_uses_typed_fields_without_a_model_call():
+    graph = {"nodes": [node("1", "start"), node("3", "tool", toolName="search_doc",
+                            argumentsTemplate='{"query":"{{1.items[0].title}}","limit":"{{last.total}}"}'), node("2", "end")],
+             "edges": [edge("1", "3"), edge("3", "2")]}
+    tool = search_tool()
+    tool.spec.parameters["properties"]["limit"] = {"type": "integer"}
+    runner, _, llm, audit = build([], [tool])
+    result = await runner.run(graph, '{"items":[{"title":"연차 규정"}],"total":3}', KIM)
+    assert result.status == "completed" and not llm.calls
+    assert audit.records[0].call.arguments == {"query": "연차 규정", "limit": 3}
+    result = await runner.run(graph, '{"items":[{"title":"연차 규정"}],"total":"3"}', KIM)
+    assert result.status == "error" and len(audit.records) == 1 and not llm.calls
+
+
 async def test_router_matches_case_text():
     graph = {"nodes": [node("1", "start"), node("3", "router", case1="금리", case2="환율"),
                        node("4", "end", name="금리 끝"), node("5", "end", name="환율 끝"), node("6", "end", name="기본 끝")],

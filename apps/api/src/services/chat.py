@@ -202,9 +202,10 @@ def system_prompt(svc: AppServices, agent: Agent | None) -> str:
 
 async def agent_tools(svc: AppServices, agent: Agent | None):
     """에이전트에 넣은 툴만 LLM 에게 보인다. 그사이 등록이 빠진 툴은 건너뛴다."""
+    tools = await svc.available_tools()
     if agent is None:
-        return svc.tools
-    return svc.tools.only([n for n in agent.tools if await svc.tools.get(n) is not None])
+        return tools
+    return tools.only([n for n in agent.tools if await tools.get(n) is not None])
 
 
 async def mail_recipient_lookup(svc: AppServices, tools):

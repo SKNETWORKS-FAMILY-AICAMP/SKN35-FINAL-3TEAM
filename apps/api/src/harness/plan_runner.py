@@ -246,7 +246,8 @@ class PlannedRun:
                 check_id = progress.new_id("check")
                 await progress.step(check_id, "check", CHECK, "running", "숫자·근거·완료 주장 대조")
                 verdict = check_answer(reply.content, sources=self.evidence_sources,
-                                       grounded=bool(self.succeeded & rule_tools), wrote=self.wrote)
+                                       grounded=bool(self.succeeded & rule_tools), wrote=self.wrote,
+                                       question=self.question)
                 if not verdict.ok:
                     await log_blocked({"run_id": self.run_id, "session_id": self.session_id,
                                        "user_id": self.principal.user_id, "problems": verdict.problems(),

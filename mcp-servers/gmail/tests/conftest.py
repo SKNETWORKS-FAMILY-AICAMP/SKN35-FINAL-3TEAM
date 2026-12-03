@@ -30,7 +30,7 @@ async def open_pg_store(url: str):
     from gmail_mcp.store_pg import PostgresMailStore, to_asyncpg_dsn
 
     admin = await asyncpg.connect(to_asyncpg_dsn(url))
-    dept = await admin.fetchval("INSERT INTO department (name) VALUES ($1) RETURNING id",
+    dept = await admin.fetchval("INSERT INTO dept (name) VALUES ($1) RETURNING id",
                                 f"mail-test-{uuid.uuid4().hex[:8]}")
     for login in PG_LOGINS:
         await admin.execute("DELETE FROM users WHERE login_id = $1", login)  # 이전 실행 찌꺼기
@@ -44,7 +44,7 @@ async def open_pg_store(url: str):
         await store.close()
         await admin.execute("DELETE FROM users WHERE login_id = ANY($1::text[])", list(PG_LOGINS))  # 메일은 보관함으로
         await admin.execute("DELETE FROM mail_archive WHERE former_login_id = ANY($1::text[])", list(PG_LOGINS))
-        await admin.execute("DELETE FROM department WHERE id = $1", dept)
+        await admin.execute("DELETE FROM dept WHERE id = $1", dept)
         await admin.close()
 
 

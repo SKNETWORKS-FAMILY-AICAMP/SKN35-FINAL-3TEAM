@@ -13,6 +13,7 @@ dependencies = [
     "tzdata>=2026.6",
     "uvicorn>=0.54.0",
     "mcp>=2.3,<3",
+    "jsonschema>=4.26",
     "httpx2>=2.16,<3",
     # knowledge/ingestion: 문서 판별(router)·파싱. Docling 내부 함수(text_quality, docling-parse 백엔드)를 쓰므로 버전 고정.
     # docling-parse·olefile·pypdfium2·lxml 은 docling 과 함께 설치된다. rapidocr(+onnxruntime)는 한국어 OCR.
@@ -45,12 +46,12 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = [".", "apps/api/src", "mcp-servers/market/src"]
+pythonpath = [".", "apps/api/src", "mcp-servers/market/src", "mcp-servers/drive/src"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 
 [tool.uv.workspace]
-members = ["mcp-servers/gmail", "mcp-servers/market"]
+members = ["mcp-servers/gmail", "mcp-servers/market", "mcp-servers/drive"]
 
 [tool.uv.sources]
 market-mcp = { workspace = true }
