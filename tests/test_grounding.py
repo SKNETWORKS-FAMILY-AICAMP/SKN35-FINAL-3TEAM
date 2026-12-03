@@ -68,9 +68,10 @@ async def test_no_force_for_non_doc_answers_or_when_already_searched():
 
 async def test_no_force_without_search_tool_or_when_disabled():
     for kwargs in ({"tools": ("today",)}, {"require": False}):
-        harness, llm, log, _ = build([{"content": "근거: 공통 지침 제2절"}], **kwargs)
+        harness, llm, log, _ = build([{"content": "근거: 공통 지침 제2절"}] * 2, **kwargs)
         result = await harness.run("반려 규정 알려줘", KIM, "s")
-        assert result.final_message.content == "근거: 공통 지침 제2절" and log == [], kwargs
+        # 조회를 강제하지는 않지만, 조회 없이 쓴 근거 줄은 답 검사가 다시 쓰게 하고 끝내 빼낸다 (2026-12-03 QA E1)
+        assert log == [] and "공통 지침" not in result.final_message.content, kwargs
 
 
 async def test_missing_lookup_is_blocked_even_when_no_turns_remain():
