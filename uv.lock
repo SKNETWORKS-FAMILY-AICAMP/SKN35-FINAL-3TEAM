@@ -12,6 +12,7 @@ resolution-markers = [
 
 [manifest]
 members = [
+    "drive-mcp",
     "gmail-mcp",
     "market-mcp",
     "skn35-final-3team",
@@ -748,6 +749,27 @@ standard = [
     { name = "torchvision" },
     { name = "typer" },
     { name = "websockets" },
+]
+
+[[package]]
+name = "drive-mcp"
+version = "0.1.0"
+source = { editable = "mcp-servers/drive" }
+dependencies = [
+    { name = "google-api-python-client" },
+    { name = "google-auth" },
+    { name = "google-auth-oauthlib" },
+    { name = "mcp" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "google-api-python-client", specifier = ">=2.100.0" },
+    { name = "google-auth", specifier = ">=2.23.0" },
+    { name = "google-auth-oauthlib", specifier = ">=1.1.0" },
+    { name = "mcp", specifier = ">=2.3,<3" },
+    { name = "pydantic", specifier = ">=2.7" },
 ]
 
 [[package]]
@@ -3331,6 +3353,7 @@ dependencies = [
     { name = "fastapi" },
     { name = "fpdf2" },
     { name = "httpx2" },
+    { name = "jsonschema" },
     { name = "market-mcp" },
     { name = "mcp" },
     { name = "openai" },
@@ -3366,6 +3389,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.165.0" },
     { name = "fpdf2", specifier = ">=2.9.0" },
     { name = "httpx2", specifier = ">=2.16,<3" },
+    { name = "jsonschema", specifier = ">=4.26" },
     { name = "market-mcp", editable = "mcp-servers/market" },
     { name = "mcp", specifier = ">=2.3,<3" },
     { name = "openai", specifier = ">=1.50" },

@@ -64,6 +64,7 @@ class NodeData(BaseModel):
     variable: str | None = Field(default=None, max_length=100)
     systemPrompt: Text | None = None
     prompt: Text | None = None
+    argumentsTemplate: Text | None = None
     toolName: str | None = Field(default=None, max_length=200)
     expression: Text | None = None
     operator: Literal["==", "!=", "contains", "not_contains", ">", "<", ">=", "<="] | None = None
@@ -83,6 +84,15 @@ class NodeData(BaseModel):
     def tool_has_reference(self):
         if self.kind == "tool" and not (self.toolName or "").strip():
             raise ValueError("도구 요소에는 등록된 도구 식별자가 필요합니다.")
+        if self.argumentsTemplate and self.argumentsTemplate.strip():
+            if self.kind != "tool":
+                raise ValueError("도구 인자 매핑은 도구 요소에서만 사용할 수 있습니다.")
+            try:
+                arguments = json.loads(self.argumentsTemplate)
+            except ValueError:
+                raise ValueError("도구 인자 매핑을 JSON으로 읽을 수 없습니다.") from None
+            if not isinstance(arguments, dict):
+                raise ValueError("도구 인자 매핑은 JSON 객체여야 합니다.")
         if self.inputs:
             if self.kind != "start":
                 raise ValueError("입력 항목은 시작 요소에만 둘 수 있습니다.")
@@ -174,6 +184,7 @@ class WorkflowUpdate(WorkflowIn):
 
 class AgentWorkflowIn(WorkflowIn):
     version: int | None = Field(default=None, ge=1, le=2**31 - 2)
+    description: str | None = Field(default=None, max_length=1000)
 
 
 @router.get("/for-agent/{agent_id}", dependencies=[Depends(require_features("agents"))])
@@ -229,9 +240,9 @@ async def _save_agent_workflow(body: AgentWorkflowIn, owner: int, svc: AppServic
             existing_tools = set((await session.scalars(select(AgentTool.tool_name)
                                                         .where(AgentTool.agent_id == agent_id))).all())
         if user is not None:
-            from routers.agents import check_tool_access
+            from routers.agents import check_tools_enabled
 
-            await check_tool_access(svc, user, set(tools) - existing_tools)
+            await check_tools_enabled(svc, set(tools) - existing_tools)
         if agent.workflow_id:
             workflow = await session.scalar(select(PrivateWorkflow).where(
                 PrivateWorkflow.id == agent.workflow_id, PrivateWorkflow.owner_user_id == owner).with_for_update())
@@ -251,6 +262,8 @@ async def _save_agent_workflow(body: AgentWorkflowIn, owner: int, svc: AppServic
         session.add(PrivateWorkflowRelease(workflow_id=workflow.id, release_no=release_no,
                                           name=body.name, graph=graph, published_by=owner))
         agent.name, agent.workflow_id, agent.updated_at = body.name, workflow.id, func.now()
+        if body.description is not None:
+            agent.description = body.description
         await session.flush()
         await DbAgentStore._set_tools(session, agent.id, tools)
         if agent_id is None:
@@ -417,7 +430,7 @@ def _stream(svc: AppServices, user: Principal, graph: dict, text: str, workflow_
         failure = None
         try:
             await recorder.start(text, inputs)
-            runner = await workflow_runner(svc, user, recorder.wrap(on_event))
+            runner = await workflow_runner(svc, recorder.wrap(on_event))
             result = await runner.run(graph, text, user, inputs=inputs, workflow_id=workflow_id, run_id=run_id)
             await recorder.finish(result.status, output=result.output, detail=result.detail, llm_calls=result.llm_calls)
             queue.put_nowait({"type": "result", "run_id": result.run_id, "status": result.status,

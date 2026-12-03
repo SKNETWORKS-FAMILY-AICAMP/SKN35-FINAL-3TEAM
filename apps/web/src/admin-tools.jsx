@@ -2,25 +2,20 @@ import React, { useEffect, useState } from 'react';
 import { ToolCatalog } from './tool-visual';
 
 function ToolControls({ tool, save }) {
-  const [grade, setGrade] = useState(tool.min_grade);
   const [enabled, setEnabled] = useState(tool.enabled);
   const [saving, setSaving] = useState(false);
-  const dirty = grade !== tool.min_grade || enabled !== tool.enabled;
+  const dirty = enabled !== tool.enabled;
 
   async function apply() {
     setSaving(true);
     try {
-      await save(tool.name, { min_grade: grade, enabled });
+      await save(tool.name, { enabled });
     } finally {
       setSaving(false);
     }
   }
 
   return <div className="members-filters admin-tool-controls">
-    <label>최소 등급 <select aria-label={`${tool.display_name} 최소 등급`} value={grade} disabled={saving}
-      onChange={event => setGrade(Number(event.target.value))}>
-      {[1, 2, 3, 4, 5].map(value => <option key={value} value={value}>{value}등급</option>)}
-    </select></label>
     <label>상태 <select aria-label={`${tool.display_name} 상태`} value={enabled ? 'enabled' : 'disabled'} disabled={saving}
       onChange={event => setEnabled(event.target.value === 'enabled')}>
       <option value="enabled">활성</option><option value="disabled">비활성</option>

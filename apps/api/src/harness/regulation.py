@@ -27,7 +27,8 @@ SELECT_PROMPT = """사내 규정 원문 조각(units)에서 질문에 직접 답
 질문의 대상·조건·횟수·기간을 확인할 수 없으면 {"status":"insufficient_evidence","evidence":[]}.
 관련 단어만 있거나, 다른 제도/대상에 관한 조각으로는 답하지 않는다. 없는 규정의 적용 가능성을 추측하지 않는다.
 제한이 없다는 주장도 원문에 명시돼 있어야 한다. 상식·학습 지식·이전 대화·질문의 전제를 근거로 쓰지 않는다.
-id 는 최대 5개. 문장을 새로 쓰거나 고쳐 쓰지 않고 id 만 적는다."""
+id 는 최대 8개. 목록의 호(1. 2. / 가. 나.)는 하나만 골라도 그 목록의 머리말과 다른 호가 함께 나가므로 모두 적지 않는다.
+문장을 새로 쓰거나 고쳐 쓰지 않고 id 만 적는다."""
 
 
 def regulation_request(question: str, *, names: set[str], role: str = "", custom: bool = False) -> bool:
@@ -56,7 +57,7 @@ def compact(text: str) -> str:
 
 # 보조 규칙(있으면 좋음): 목록의 한 항목 (호·목·글머리표). 맞지 않는 문서에서는 목록을 넓히지 않을 뿐이다
 _ITEM = re.compile(r"^\s*(?:\(?\d{1,2}[.)]\s|[가-하][.)]\s|[-•·○◦]\s?)")
-MAX_UNITS = 8
+MAX_UNITS = 8  # 고른 조각 상한 (SELECT_PROMPT 의 "최대 8개"와 같게). 넘게 고르면 앞에서부터 이만큼만 쓴다
 MAX_QUOTE = 2500  # 목록을 넓혀 보여 줄 때의 상한 (넘으면 고른 조각 + 머리말만)
 
 
@@ -127,6 +128,48 @@ def widen(units: list[str], picked: set[int]) -> list[int]:
     return sorted(wide)
 
 
+# 질문 핵심어 비교용: 한글 낱말의 두 글자 묶음. 질문 말투에서 흔한 묶음은 뺀다
+_HANGUL_WORD = re.compile(r"[가-힣]{2,}")
+_FILLER = frozenset({"어떻", "떻게", "하면", "해야", "알려", "려줘", "려주", "무엇", "언제", "는지", "있나", "에서", "으로",
+                     "하는", "있는", "니다", "습니", "합니", "인가", "나요", "되나", "되는"})
+MIN_GAIN = 2  # 보완할 항이 새로 담아야 하는 질문 핵심어 묶음 수
+
+
+def _bigrams(text: str) -> set[str]:
+    return {word[i:i + 2] for word in _HANGUL_WORD.findall(text) for i in range(len(word) - 1)}
+
+
+def _article_span(units: list[str], index: int) -> range:
+    """index 가 속한 조의 범위 (앞뒤 조 제목 사이). 조 제목이 없는 문단은 문단 전체."""
+    start = index
+    while start > 0 and not _ARTICLE_TITLE.match(units[start]):
+        start -= 1
+    end = index + 1
+    while end < len(units) and not _ARTICLE_TITLE.match(units[end]):
+        end += 1
+    return range(start, end)
+
+
+def complement(question: str, record: "Evidence", units: list[str], picked: set[int]) -> set[int]:
+    """모델이 고른 조각과 같은 조 안에서, 보여 줄 원문에 없는 질문 핵심어를 MIN_GAIN 개 이상 담은 항 하나를 더한다.
+    문서 제목·위치에 있는 낱말(예: '거치식예금')은 모든 항에 공통이라 핵심어로 치지 않는다.
+    2026-12-03 QA: '거치식예금을 만기 전에 해지하면 이자는?' 에 제18조 ①(만기이자)만 고르고 ②(중도해지이자)를 빠뜨렸다."""
+    wanted = _bigrams(question) - _bigrams(f"{record.title} {record.location}") - _FILLER
+    shown = widen(units, picked)
+    missing = wanted - set().union(*(_bigrams(units[i]) for i in shown))
+    if len(missing) < MIN_GAIN:
+        return set(picked)
+    span = set().union(*(_article_span(units, i) for i in picked)) - set(shown)
+    best, gain = None, MIN_GAIN - 1
+    for k in sorted(span):
+        if _ARTICLE_TITLE.match(units[k]):
+            continue
+        found = len(_bigrams(units[k]) & missing)
+        if found > gain:
+            best, gain = k, found
+    return set(picked) | ({best} if best is not None else set())
+
+
 def still_present(record: "Evidence | None", quote: str) -> bool:
     """출력 직전 다시 읽은 원문에 고른 조각이 그대로 있는지 (공백 차이만 무시)."""
     return record is not None and all(compact(part) in compact(record.text) for part in quote.split("\n") if part.strip())
@@ -188,24 +231,31 @@ def selected_quotes(response: str, records: list[Evidence], question: str) -> li
     if not isinstance(data, dict) or data.get("status") != "supported":
         return []
     items = data.get("evidence")
-    if not isinstance(items, list) or not 1 <= len(items) <= MAX_UNITS:
+    if not isinstance(items, list) or not items:
         return []
     units = {r.chunk_id: split_units(r.text) for r in records}
-    picked: dict[str, set[int]] = {}
-    for item in items:
+    ids: list[tuple[str, int]] = []
+    for item in items:   # 없는 번호·직접 쓴 문장이 하나라도 있으면 전부 받지 않는다
         if not isinstance(item, str) or not re.fullmatch(r"[^#\s]+#\d{1,4}", item):
             return []
         chunk, number = item.rsplit("#", 1)
         index = int(number) - 1
         if chunk not in units or not 0 <= index < len(units[chunk]):
             return []
+        if (chunk, index) not in ids:
+            ids.append((chunk, index))
+    # 상한을 넘게 골랐으면 앞에서부터 MAX_UNITS 개만 쓴다 (2026-12-03 QA: 당좌예금 개설 서류 질문에서 상한을 넘게 골라
+    # 전부 버려졌고 "근거를 찾지 못했습니다"로 끝났다). 잘린 목록의 나머지 호는 widen 이 다시 채운다
+    picked: dict[str, set[int]] = {}
+    for chunk, index in ids[:MAX_UNITS]:
         picked.setdefault(chunk, set()).add(index)
     result = []
     for record in records:   # 문서 순서대로, 문서 안에서는 원문 순서대로
         if record.chunk_id not in picked:
             continue
         parts = units[record.chunk_id]
-        quote = "\n".join(parts[i] for i in widen(parts, picked[record.chunk_id]))
+        chosen = complement(question, record, parts, picked[record.chunk_id])
+        quote = "\n".join(parts[i] for i in widen(parts, chosen))
         result.append((record, quote))
     return result
 

@@ -5,12 +5,13 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 from openai import NotFoundError
 
 from contracts.harness import LLMClient
-from contracts.permission import AuditLogger, Decision, PermissionChecker, Principal
+from contracts.permission import AuditLogger, Decision, PermissionChecker
 from harness.grounding import DEFAULT_RULES, LookupRule
 from harness.llm import OpenAICompatLLM
 from harness.local_math import LocalMathClient
@@ -43,6 +44,7 @@ from tools.search_doc import SearchDocsTool
 from tools.submit_review_request import SubmitReviewRequestTool
 from tools.today import TodayTool
 from tools.gmail import build_gmail_tools
+from tools.drive import build_drive_tools
 from tools.fill_document import FillDocumentTool
 from tools.loans import LoanStore, LoansMaturingTool
 from tools.market import build_market_tools, report_service
@@ -59,6 +61,7 @@ DEFAULT_SYSTEM_PROMPT = """너는 은행 직원의 업무를 돕는 사내 에�
 
 [답하는 방식]
 - 한국어 존댓말로, 결론부터 한두 문장으로 말한다. 그다음 지켜야 할 내용을 짧은 목록으로 정리한다.
+- 일본어·중국어 단어나 어미를 섞지 않는다. 사용자가 번역을 요청했거나 원문을 그대로 옮길 때만 예외다.
 - "근거:" 줄은 이번에 사내 문서를 검색하거나 열어서 실제로 확인한 경우에만 마지막 줄에 쓴다.
   확인한 문서의 이름과 조항을 결과에 나온 그대로 쓴다. 예) 근거: 영업점 서류 처리 공통 지침 제2절 1항
 - 심사 건 조회, 날짜 계산처럼 문서가 아닌 결과로 답했으면 "근거:" 줄을 쓰지 않는다.
@@ -109,11 +112,11 @@ class AppServices:
     def __post_init__(self) -> None:
         self.checker = ToolAccessChecker(self.tool_access, self.checker)
 
-    async def available_tools(self, principal: Principal) -> SimpleToolRegistry:
+    async def available_tools(self) -> SimpleToolRegistry:
         policies = await self.tool_access.all()
         tools = []
         for spec in await self.tools.specs():
-            if policies.get(spec.name, ToolAccess()).allows(principal):
+            if policies.get(spec.name, ToolAccess()).enabled:
                 tool = await self.tools.get(spec.name)
                 if tool is not None:
                     tools.append(tool)
@@ -222,6 +225,7 @@ def build_tools(doc_path: str | Path = FIXTURES / "doc_chunks.json", upload_dir:
         SendMaturityNoticeTool(loan_store, mailer, notices, inbox),
         FillDocumentTool(documents, providers),
         *gmail,
+        *build_drive_tools(),
         *build_market_tools(report_service(documents, Path(os.environ.get("REPORT_TEMPLATES_DIR", str(REPORT_TEMPLATES))))),
     ]
 
@@ -296,7 +300,11 @@ def build_from_env(*, gmail_account_resolver: GmailAccountResolver | None = None
         Path(env("REVIEW_CASES_PATH", str(FIXTURES / "review_cases.json"))),
         Path(env("REVIEW_REQUEST_DB_PATH", str(REPO_ROOT / "data" / "review_requests.sqlite3"))),
     )
-    loan_store = LoanStore(Path(env("LOANS_PATH", str(FIXTURES / "loans_demo.json"))))
+    # LOANS_AS_OF: 만기 계산 기준일. today(기본) = 한국 시간 오늘, file = 데이터 파일의 as_of, YYYY-MM-DD = 그 날짜로 고정
+    loans_as_of = env("LOANS_AS_OF", "today").strip() or "today"
+    loan_store = LoanStore(Path(env("LOANS_PATH", str(FIXTURES / "loans_demo.json"))),
+                           as_of=None if loans_as_of in ("today", "file") else date.fromisoformat(loans_as_of),
+                           follow_today=loans_as_of == "today")
     inbox, documents, notices = output_stores_from_env(load_forms(Path(env("DOCUMENT_FORMS_DIR", str(DOCUMENT_FORMS)))))
     llm = llm_from_env()
     users, auth = users_from_env()

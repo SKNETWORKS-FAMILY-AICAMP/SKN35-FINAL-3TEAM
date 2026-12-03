@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from contracts.harness import ToolResult, ToolSpec
 from contracts.permission import Principal, ToolCall
 from guardrail.pii import mask_emails
+from tools.today import kst_today
 
 OVERDUE, WITHIN_7, WITHIN_30 = "만기 경과", "7일 이내", "8~30일"
 BUCKETS = (OVERDUE, WITHIN_7, WITHIN_30)
@@ -81,11 +82,17 @@ def loan_item(loan: LoanRecord, as_of: date) -> dict:
 
 
 class LoanStore:
-    """가상 여신 시스템 어댑터. 지금은 JSON 파일을 읽고, DB가 붙으면 이 클래스만 바꾼다."""
+    """가상 여신 시스템 어댑터. 지금은 JSON 파일을 읽고, DB가 붙으면 이 클래스만 바꾼다.
 
-    def __init__(self, path: Path, as_of: date | None = None) -> None:
+    만기까지 남은 날은 기준일(as_of)로 센다. 기준일은 as_of 인자 → (follow_today 면) 한국 시간 오늘 → 파일의 as_of
+    → 오늘 순으로 정한다. 서버는 follow_today 로 띄운다 (2026-12-03 QA: 파일의 2026-11-23 으로 계산해, 이미 지난
+    11-26 만기를 '7일 이내'로 보여 줬다). 시연에서 날짜를 고정하려면 LOANS_AS_OF (services/container.py).
+    """
+
+    def __init__(self, path: Path, as_of: date | None = None, *, follow_today: bool = False) -> None:
         self.path = path
-        self._as_of = as_of  # 없으면 파일의 as_of, 그것도 없으면 오늘
+        self._as_of = as_of
+        self.follow_today = follow_today
 
     def _load(self) -> tuple[date, list[LoanRecord]]:
         with self.path.open(encoding="utf-8") as file:
@@ -96,7 +103,12 @@ class LoanStore:
         ids = [loan.loan_id for loan in loans]
         if len(ids) != len(set(ids)):
             raise ValueError("중복된 대출 번호가 있습니다.")
-        as_of = self._as_of or (date.fromisoformat(payload["as_of"]) if payload.get("as_of") else date.today())
+        if self._as_of is not None:
+            as_of = self._as_of
+        elif self.follow_today or not payload.get("as_of"):
+            as_of = kst_today()
+        else:
+            as_of = date.fromisoformat(payload["as_of"])
         return as_of, loans
 
     def customer_emails(self) -> dict[str, str]:

@@ -36,8 +36,8 @@ EXTRACT_SYSTEM = ("대화에서 워크플로 입력 항목 값을 찾아 fill_in
 GONE = "이 에이전트에 연결된 워크플로가 삭제됐거나 게시된 버전이 없어 실행할 수 없습니다. 개발자 모드에서 게시해 주세요."
 
 
-async def workflow_runner(svc: AppServices, principal: Principal, on_event: OnEvent | None = None) -> WorkflowRunner:
-    tools = await svc.available_tools(principal)
+async def workflow_runner(svc: AppServices, on_event: OnEvent | None = None) -> WorkflowRunner:
+    tools = await svc.available_tools()
     runner = WorkflowRunner(llm=svc.llm, tools=tools, executor=None, approver=svc.approvals,
                             audit=svc.audit, max_turns=svc.max_turns, on_event=on_event)
     # 도구 실행은 채팅 하네스의 execute_tool 그대로 (권한·승인·감사). 승인 대기 이벤트만 실행기로 넘겨받는다
@@ -185,7 +185,7 @@ async def workflow_turn(svc: AppServices, principal: Principal, session: ChatSes
         else:
             release_no, graph = release
             recorder = RunRecorder(agent.workflow_id, principal, "chat", release_no, run_id)
-            runner = await workflow_runner(svc, principal, recorder.wrap(chat_event))
+            runner = await workflow_runner(svc, recorder.wrap(chat_event))
             values, extracted = await extract_inputs(svc, graph, session, content)
             # 빠진 필수 값은 실행하지 않고 되묻는다. 다음 메시지에서 직전 질문까지 함께 다시 뽑는다
             text = missing_text(graph, values)

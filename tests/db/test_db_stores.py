@@ -110,11 +110,11 @@ async def test_tool_access_persists_across_store_instances(db):
     name = "test-tool-" + uuid.uuid4().hex
     store = DbToolAccess(db["sessions"])
     assert await store.get(name) == ToolAccess()
-    await store.save(name, ToolAccess(min_grade=3, enabled=False))
+    await store.save(name, ToolAccess(enabled=False))
     fresh = DbToolAccess(db["sessions"])
-    assert await fresh.get(name) == ToolAccess(min_grade=3, enabled=False)
-    await fresh.save(name, ToolAccess(min_grade=4, enabled=True))
-    assert (await fresh.all())[name] == ToolAccess(min_grade=4, enabled=True)
+    assert await fresh.get(name) == ToolAccess(enabled=False)
+    await fresh.save(name, ToolAccess(enabled=True))
+    assert (await fresh.all())[name] == ToolAccess(enabled=True)
 
 
 async def test_workflow_save_updates_agent_identity_and_releases(db, monkeypatch):
@@ -136,11 +136,12 @@ async def test_workflow_save_updates_agent_identity_and_releases(db, monkeypatch
         "edges": [{"source": str(i), "target": str(i + 1), "sourceHandle": "out", "targetHandle": "in"}
                   for i in range(1, 4)],
     }
-    request = workflows.AgentWorkflowIn.model_validate({"name": "수정본", "graph": graph})
+    request = workflows.AgentWorkflowIn.model_validate({"name": "수정본", "description": "수정한 설명", "graph": graph})
     saved = await workflows._save_agent_workflow(request, owner, svc, int(original.agent_id))
     assert saved["agent_id"] == original.agent_id
     updated = await agents.get(original.agent_id)
     assert updated.name == "수정본"
+    assert updated.description == "수정한 설명"
     assert (await agents_router.to_out(updated, member, svc)).is_workflow
     fresh = await workflows._save_agent_workflow(request, owner, svc, None)
     assert fresh["agent_id"] != original.agent_id

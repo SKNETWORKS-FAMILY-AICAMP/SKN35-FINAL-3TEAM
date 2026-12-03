@@ -35,6 +35,17 @@ rules:
     tool: read_mail
     decision: allow
 
+  # Drive 읽기 전용 3개. 어떤 파일이 보이는지는 요청자 본인 Google 계정의 공유 권한이 정한다.
+  - id: drive-search
+    tool: search_drive
+    decision: allow
+  - id: drive-list
+    tool: list_drive_files
+    decision: allow
+  - id: drive-read
+    tool: read_drive_file
+    decision: allow
+
   # 등록은 관리자도 기존 승인 흐름을 거친다.
   - id: review-submit-confirm
     tool: submit_review_request

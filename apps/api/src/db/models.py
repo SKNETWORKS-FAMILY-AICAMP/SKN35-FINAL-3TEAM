@@ -173,6 +173,7 @@ class ToolAccess(Base):
     __tablename__ = "tool_access"
     __table_args__ = (CheckConstraint("min_grade BETWEEN 1 AND 5", name="ck_tool_access_min_grade"),)
     name: Mapped[str] = mapped_column(String(100), primary_key=True)
+    # 0023과 구버전 서버의 호환을 위해 보존하며 현재 도구 실행·목록에서는 읽지 않는다.
     min_grade: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
 
