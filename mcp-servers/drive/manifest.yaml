@@ -1,0 +1,30 @@
+# 커넥터 매니페스트 — mcp-servers/gmail/manifest.yaml 과 같은 형식. 지금은 서버 실행에 쓰이지 않는다.
+#
+# 직원마다 자기 Google 계정을 연결한다. 어떤 파일이 보이는지는 Google Drive 의 공유 권한이 정한다.
+# 읽기 전용이며 파일 내용은 저장하지 않는다.
+schema_version: "1.0"
+name: drive
+version: 0.1.0
+description: 직원 개인 Google 계정의 Drive 연동 (검색 · 폴더 목록 · 본문 읽기, 읽기 전용)
+owner: connector
+endpoint: http://mcp-drive:8003/mcp
+auth_token_env: GDRIVE_MCP_TOKEN
+
+tools:
+  - name: search_drive
+    side_effect: read
+    risk: medium
+    inject:
+      requester_id: user_id   # LLM 이 아니라 로그인 사용자 사번으로 채움
+
+  - name: list_drive_files
+    side_effect: read
+    risk: medium
+    inject:
+      requester_id: user_id
+
+  - name: read_drive_file
+    side_effect: read
+    risk: medium
+    inject:
+      requester_id: user_id

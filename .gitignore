@@ -54,6 +54,7 @@ logs/
 # 미업로드 파일
 presentations/
 runbooks/
+eval/
 
 # 로컬 PostgreSQL 데이터 폴더
 data/pgdata/

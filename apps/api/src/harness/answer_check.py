@@ -6,10 +6,12 @@
 2. 근거: "근거:" 줄의 조항(제N조)·문서 이름이 이번 요청의 조회 결과에 있어야 한다.
 3. 완료 주장: "보냈습니다·저장했습니다·등록했습니다…" 라고 썼는데 이번 요청에서 쓰기(write·send) 툴이
    하나도 성공하지 않았으면 거짓이다 (qwen3 가 툴을 부르지 않고 "보냈다"고만 하는 문제).
+4. 외국어 섞임: 일본어 가나나 두 글자 이상 이어진 한자가 답에 있으면 다시 쓰게 한다 (qwen3 가 문장 중간에
+   섞는 문제). 질문·도구 결과에 있던 글자는 그대로 옮긴 것이므로 두고, 번역·일본어·중국어·한자를 묻는 질문은 보지 않는다.
 
 걸리면 (runner.py)
 - 한 번만 다시 쓰게 한다. 툴도 같이 주므로 모델이 이번에는 실제로 툴을 부를 수 있다.
-- 그래도 걸리면: 숫자만 틀린 경우 그 문장을 빼고, 나머지는 고정 문구로 답한다.
+- 그래도 걸리면: 숫자·외국어만 문제면 그 문장을 빼고, 나머지는 고정 문구로 답한다.
 - 걸린 답은 관리자만 보는 기록(ANSWER_CHECK_LOG_PATH, 기본 logs/answer_checks.jsonl)에 남긴다.
 """
 
@@ -44,6 +46,27 @@ _CLAIM = re.compile(
     # 2026-11-25 실측: 발송 툴을 부르지 않고 "성공: 메일 발송 준비 완료 (시스템에서 자동 발송)"이라고 답함
     r"|자동\s*(?:으로\s*)?(?:발송|전송)|(?:발송|전송)\s*(?:준비\s*)?(?:완료|성공)"
 )
+
+# 일본어 가나(가운뎃점 U+30FB 는 한국어 문서에도 써서 제외) · 두 글자 이상 한자 (甲·美 같은 한 글자 표기는 둔다)
+_FOREIGN = re.compile(r"[ぁ-ゟァ-ヺー-ヿ]+|[一-鿿]{2,}")
+_FOREIGN_ASKED = re.compile(r"번역|일본|일어|중국|중어|한자|translat", re.IGNORECASE)
+
+
+def foreign_text(answer: str, *, question: str, sources: list[str]) -> set[str]:
+    if _FOREIGN_ASKED.search(question):
+        return set()
+    allowed = question + "\n" + "\n".join(sources)
+    return {run for run in _FOREIGN.findall(answer) if run not in allowed}
+
+
+def drop_foreign_sentences(answer: str, runs: set[str]) -> str:
+    """외국어가 섞인 문장만 뺀다. 줄 단위로 처리해 목록의 줄바꿈은 남긴다."""
+    lines = []
+    for line in answer.split("\n"):
+        kept = "".join(p for p in _SENTENCE.findall(line) if not any(run in p for run in runs)).rstrip()
+        if kept or not line.strip():
+            lines.append(kept)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
 def _date_numbers(text: str) -> set[str]:
@@ -95,10 +118,11 @@ class Verdict:
     numbers: set[str] = field(default_factory=set)
     citations: list[str] = field(default_factory=list)
     completion: bool = False
+    foreign: set[str] = field(default_factory=set)
 
     @property
     def ok(self) -> bool:
-        return not (self.numbers or self.citations or self.completion)
+        return not (self.numbers or self.citations or self.completion or self.foreign)
 
     def problems(self) -> list[str]:
         out = []
@@ -107,17 +131,23 @@ class Verdict:
         if self.numbers:
             out.append("조회 결과에 없는 숫자: " + ", ".join(sorted(self.numbers)))
         out += self.citations
+        if self.foreign:
+            out.append("한국어가 아닌 글자를 섞어 썼다: " + ", ".join(sorted(self.foreign)))
         return out
 
     def nudge(self) -> str:
-        return ("[답 검사] 방금 답은 쓸 수 없다: " + "; ".join(self.problems()) + ". "
-                "작업을 해야 하면 지금 툴을 호출하라. 아니면 조회 결과에 있는 사실·숫자·조항만으로 다시 답하고, "
-                "실행하지 않은 일은 하지 않았다고 말하라.")
+        head = "[답 검사] 방금 답은 쓸 수 없다: " + "; ".join(self.problems()) + ". "
+        korean = "답 전체를 한국어로만 써라." if self.foreign else ""
+        if not (self.numbers or self.citations or self.completion):
+            return head + "같은 내용을 일본어·중국어 없이 다시 써라. " + korean
+        return (head + "작업을 해야 하면 지금 툴을 호출하라. 아니면 조회 결과에 있는 사실·숫자·조항만으로 다시 답하고, "
+                "실행하지 않은 일은 하지 않았다고 말하라. " + korean).rstrip()
 
 
-def check_answer(answer: str, *, sources: list[str], grounded: bool, wrote: bool) -> Verdict:
+def check_answer(answer: str, *, sources: list[str], grounded: bool, wrote: bool, question: str = "") -> Verdict:
     """grounded: 이번 요청에서 조회 규칙의 툴이 성공했는가 (아니면 숫자·근거는 보지 않는다)."""
-    verdict = Verdict(completion=false_completion(answer, wrote))
+    verdict = Verdict(completion=false_completion(answer, wrote),
+                      foreign=foreign_text(answer, question=question, sources=sources))
     if grounded:
         verdict.numbers = unknown_answer_numbers(answer, sources)
         verdict.citations = citation_problems(answer, sources)
