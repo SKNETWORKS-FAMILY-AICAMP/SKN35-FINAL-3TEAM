@@ -141,7 +141,7 @@ const adminNavigation = [
   { id: 'admin-agents', name: '에이전트 관리', detail: '부서·공유 범위·권한 등급', icon: Bot, color: '#65ddb0' },
   { id: 'admin-shares', name: '공유 요청 승인', detail: '대기 요청·승인 및 반려 이력', icon: Inbox, color: '#f17fa8' },
   { id: 'admin-members', name: '구성원', detail: '부서·직급·권한 등급', icon: UserRound, color: '#78aaff' },
-  { id: 'admin-tools', name: '도구 관리', detail: '도구별 등급·활성 상태', icon: Wrench, color: '#74d5e4' },
+  { id: 'admin-tools', name: '도구 관리', detail: '도구별 활성 상태', icon: Wrench, color: '#74d5e4' },
   { id: 'admin-knowledge', name: '사내 문서 관리', detail: '문서 조회·등록', icon: KnowledgeIcon, color: '#a8c7fa' },
   { id: 'admin-permissions', name: '권한 설정', detail: '권한별 페이지 공개 설정', icon: ShieldCheck, color: '#ba97ff' },
   { id: 'admin-logs', name: '사용자 로그', detail: '기간·부서·구성원별 활동', icon: ListChecks, color: '#f6b273' },
@@ -830,11 +830,11 @@ function AgentsPage({ user, agents, tools, editingId, setEditingId, refresh, ope
       </form>}
       {canShare && <ShareForm key={editing.agent_id + editing.scope} agent={editing} onWorkflow={() => openWorkflow(editing)} onRequest={(scope, comment) =>
         run(`/api/agents/${editing.agent_id}/share-requests`, { method: 'POST', body: { scope, comment } }, '공유 요청을 보냈습니다. 바로 위 관리자가 승인하면 공유됩니다.')} />}
-      {editing.workflow_id
-        ? <AgentWorkflowMembers key={editing.agent_id} agent={editing} tools={tools} request={requestWorkflows}
+      {editing.workflow_id &&
+        <AgentWorkflowMembers key={editing.agent_id} agent={editing} tools={tools} request={requestWorkflows}
           canEdit={editing.owner_user_id === user && editing.can_edit && permissions['agents.edit']} Editor={AgentEditor}
-          refresh={refresh} />
-        : <>
+          refresh={refresh} />}
+      {!editing.workflow_id && <>
           {!editing.can_edit && <p className="notice lock"><Lock size={15} />{lockReason(editing, user)}</p>}
           <AgentEditor key={editing.agent_id + JSON.stringify(editing)} draft={editing} tools={tools} onSave={save}
             submitLabel="변경사항 저장" disabled={!editing.can_edit || !permissions['agents.edit']} busy={saving} />
@@ -895,7 +895,7 @@ function TemplatesPage({ user, me, tools, setDraft, notify, canUse, onUse }) {
     <div className="template-grid">{items.map(template => <article className={'panel template' + (template.available ? '' : ' unavailable')} key={template.template_id}>
       <div className="template-head">
         <div className="hero-icon small"><LayoutTemplate size={21} /></div>
-        {!template.available && <Badge tone="wait">{template.restricted_tool_count ? '도구 권한 필요' : '준비 중'}</Badge>}
+        {!template.available && <Badge tone="wait">{template.restricted_tool_count ? '비활성 도구 포함' : '준비 중'}</Badge>}
       </div>
       <h2>{template.name}</h2><p>{template.description}</p>
       {template.example && <p className="template-example">예: {template.example}</p>}
@@ -907,7 +907,7 @@ function TemplatesPage({ user, me, tools, setDraft, notify, canUse, onUse }) {
           <button className="quiet danger" title="삭제" onClick={() => remove(template)}><Trash2 size={15} />삭제</button>
         </>}
         {canUse && <button className="primary" disabled={!template.available} onClick={() => use(template)}><Plus size={16} />
-          {template.available ? '템플릿 사용' : template.restricted_tool_count ? '도구 권한 필요' : '도구 준비 중'}
+          {template.available ? '템플릿 사용' : template.restricted_tool_count ? '비활성 도구 포함' : '도구 준비 중'}
         </button>}
       </div>
     </article>)}</div>
@@ -1305,7 +1305,7 @@ function App({ session, theme, setTheme }) {
             shares: '부서·전사 공유는 바로 위 관리자가 승인해야 적용됩니다.',
             templates: '관리자가 미리 만든 업무 에이전트로 시작하세요. 고른 뒤 내용을 고쳐 내 에이전트로 저장합니다.',
             tools: '관리자가 등록한 도구입니다. 에이전트를 만들 때 이 중에서 고릅니다.',
-            'admin-tools': '도구별 최소 권한 등급과 활성 상태를 관리합니다.',
+            'admin-tools': '도구별 활성 상태를 관리합니다.',
             knowledge: '에이전트가 검색해서 답할 수 있는 사내 문서입니다. 지금은 전사 공개 문서만 보여 줍니다.',
           }[page]}</p>
         </div>}

@@ -81,9 +81,9 @@ def load(svc: AppServices, template_id: str) -> AgentTemplate:
 
 @router.get("/api/templates", response_model=list[TemplateOut], dependencies=[Depends(require_features("templates"))])
 async def list_templates(
-    user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
+    _: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
 ) -> list[TemplateOut]:
-    restricted = {name for name, access in (await svc.tool_access.all()).items() if not access.allows(user)}
+    restricted = {name for name, access in (await svc.tool_access.all()).items() if not access.enabled}
     return [await to_out(t, svc, restricted) for t in svc.templates.list()]
 
 

@@ -37,7 +37,6 @@ class ToolOut(BaseModel):
 
 
 class ToolAccessIn(BaseModel):
-    min_grade: int = Field(strict=True, ge=1, le=5)
     enabled: bool = Field(strict=True)
 
 
@@ -158,10 +157,10 @@ async def load(svc: AppServices, agent_id: str, user: Principal, allowed: Callab
 
 @router.get("/api/tools", response_model=list[ToolOut])
 async def list_tools(
-    user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
+    _: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
 ) -> list[ToolOut]:
     """에이전트를 만들 때 고를 수 있는 툴. 실제 실행 가능 여부는 실행 때 권한 정책이 다시 판정한다."""
-    tools = await svc.available_tools(user)
+    tools = await svc.available_tools()
     return [tool_out(spec) for spec in await tools.specs()]
 
 
@@ -186,11 +185,11 @@ class DraftOut(BaseModel):
 
 @router.post("/api/agents/draft", response_model=DraftOut, dependencies=[Depends(require_features("create.draft"))])
 async def make_draft(
-    body: DraftIn, user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
+    body: DraftIn, _: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
 ) -> DraftOut:
     """자연어 설명으로 에이전트 초안을 만든다. 저장하지 않는다 (확인 후 POST /api/agents)."""
     try:
-        tools = await svc.available_tools(user)
+        tools = await svc.available_tools()
         d = await draft_agent(svc.draft_llm or svc.llm, body.description, await tools.specs())
     except (APITimeoutError, APIConnectionError, APIError) as e:
         raise HTTPException(502, "LLM 서버 응답이 없습니다. 잠시 후 다시 시도해 주세요.") from e
@@ -202,7 +201,7 @@ async def create_agent(
     body: AgentIn, user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
 ) -> AgentOut:
     tools = await check_tools(svc, body.tools)
-    await check_tool_access(svc, user, tools)
+    await check_tools_enabled(svc, tools)
     a = await svc.agents.create(
         user, name=body.name, system_prompt=body.system_prompt, tools=tools, description=body.description,
     )
@@ -243,10 +242,10 @@ def agent_admin(user: Principal = Depends(current_user)) -> Principal:
     return user
 
 
-async def check_tool_access(svc: AppServices, user: Principal, names) -> None:
+async def check_tools_enabled(svc: AppServices, names) -> None:
     policies = await svc.tool_access.all()
-    if any(not policies.get(name, ToolAccess()).allows(user) for name in names):
-        raise HTTPException(403, "사용할 수 없는 도구가 포함되어 있습니다.")
+    if any(not policies.get(name, ToolAccess()).enabled for name in names):
+        raise HTTPException(403, "비활성화된 도구가 포함되어 있습니다.")
 
 
 @router.get("/api/admin/tools", response_model=list[AdminToolOut], dependencies=[Depends(agent_admin)])
@@ -255,7 +254,7 @@ async def list_managed_tools(svc: AppServices = Depends(get_services)) -> list[A
     results = []
     for spec in await svc.tools.specs():
         access = policies.get(spec.name, ToolAccess())
-        results.append(AdminToolOut(**tool_out(spec).model_dump(), min_grade=access.min_grade, enabled=access.enabled))
+        results.append(AdminToolOut(**tool_out(spec).model_dump(), enabled=access.enabled))
     return results
 
 
@@ -264,7 +263,7 @@ async def update_tool_access(name: str, body: ToolAccessIn, svc: AppServices = D
     tool = await svc.tools.get(name)
     if tool is None:
         raise HTTPException(404, "등록된 도구를 찾을 수 없습니다.")
-    await svc.tool_access.save(name, ToolAccess(body.min_grade, body.enabled))
+    await svc.tool_access.save(name, ToolAccess(body.enabled))
     return AdminToolOut(**tool_out(tool.spec).model_dump(), **body.model_dump())
 
 
@@ -324,7 +323,7 @@ async def update_agent(
     changes = body.model_dump(exclude_unset=True, exclude_none=True)
     if "tools" in changes:
         changes["tools"] = await check_tools(svc, changes["tools"])
-        await check_tool_access(svc, user, set(changes["tools"]) - set(a.tools))
+        await check_tools_enabled(svc, set(changes["tools"]) - set(a.tools))
     return await to_out(await svc.agents.update(a, **changes), user, svc)
 
 

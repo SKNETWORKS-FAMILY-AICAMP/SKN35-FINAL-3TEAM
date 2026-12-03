@@ -200,9 +200,9 @@ def system_prompt(svc: AppServices, agent: Agent | None) -> str:
     )
 
 
-async def agent_tools(svc: AppServices, agent: Agent | None, principal: Principal):
+async def agent_tools(svc: AppServices, agent: Agent | None):
     """에이전트에 넣은 툴만 LLM 에게 보인다. 그사이 등록이 빠진 툴은 건너뛴다."""
-    tools = await svc.available_tools(principal)
+    tools = await svc.available_tools()
     if agent is None:
         return tools
     return tools.only([n for n in agent.tools if await tools.get(n) is not None])
@@ -227,7 +227,7 @@ async def send_message(
     if agent is not None and agent.workflow_id:  # 개발자 모드 워크플로 에이전트 (services/workflow_runs.py)
         from services.workflow_runs import workflow_turn
         return await workflow_turn(svc, principal, session, content, agent, on_event)
-    tools = await agent_tools(svc, agent, principal)
+    tools = await agent_tools(svc, agent)
     specs = await tools.specs()
     harness = create_harness(
         llm=svc.llm, tools=tools, checker=svc.checker, approver=svc.approvals,

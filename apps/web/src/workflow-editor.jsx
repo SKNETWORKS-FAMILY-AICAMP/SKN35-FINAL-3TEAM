@@ -323,12 +323,16 @@ function WorkflowCanvas({ graph, setGraph, tools, agents = [], theme, paletteHos
           {selected.data.kind === 'tool' && <>
             <p>도구 · {selectedTool?.display_name ?? '사용할 수 없는 도구'}</p>
             <p className="muted">{selectedTool?.description}</p>
+            <label>도구 인자 매핑<textarea rows={4} maxLength={4000} value={selected.data.argumentsTemplate ?? ''}
+              placeholder={'{"thread_id":"{{last.threads[0].thread_id}}"}'}
+              onChange={event => edit('argumentsTemplate', event.target.value)} /></label>
+            <p className="muted">인자를 JSON으로 지정하면 입력 문장 대신 이 값을 사용합니다. 매핑에는 LLM을 호출하지 않습니다.</p>
             <label>도구에 넘길 입력<textarea rows={3} maxLength={4000} value={selected.data.prompt ?? ''} placeholder="{{last}}"
               onChange={event => edit('prompt', event.target.value)} /></label>
           </>}
           {(selected.data.kind === 'condition' || selected.data.kind === 'router') && <label>
             {selected.data.kind === 'condition' ? '비교할 값 또는 변수' : '분기 기준'}
-            <textarea rows={3} maxLength={4000} value={selected.data.expression ?? ''}
+            <textarea rows={3} maxLength={4000} value={selected.data.expression ?? ''} placeholder="{{last.total}}"
               onChange={event => edit('expression', event.target.value)} />
           </label>}
           {selected.data.kind === 'condition' && <>

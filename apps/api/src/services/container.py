@@ -10,7 +10,7 @@ from pathlib import Path
 from openai import NotFoundError
 
 from contracts.harness import LLMClient
-from contracts.permission import AuditLogger, Decision, PermissionChecker, Principal
+from contracts.permission import AuditLogger, Decision, PermissionChecker
 from harness.grounding import DEFAULT_RULES, LookupRule
 from harness.llm import OpenAICompatLLM
 from harness.local_math import LocalMathClient
@@ -104,11 +104,11 @@ class AppServices:
     def __post_init__(self) -> None:
         self.checker = ToolAccessChecker(self.tool_access, self.checker)
 
-    async def available_tools(self, principal: Principal) -> SimpleToolRegistry:
+    async def available_tools(self) -> SimpleToolRegistry:
         policies = await self.tool_access.all()
         tools = []
         for spec in await self.tools.specs():
-            if policies.get(spec.name, ToolAccess()).allows(principal):
+            if policies.get(spec.name, ToolAccess()).enabled:
                 tool = await self.tools.get(spec.name)
                 if tool is not None:
                     tools.append(tool)

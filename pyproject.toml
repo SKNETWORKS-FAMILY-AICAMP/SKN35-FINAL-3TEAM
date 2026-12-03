@@ -13,6 +13,7 @@ dependencies = [
     "tzdata>=2026.6",
     "uvicorn>=0.54.0",
     "mcp>=2.3,<3",
+    "jsonschema>=4.26",
     "httpx2>=2.16,<3",
     # knowledge/ingestion: 문서 판별(router)·파싱. Docling 내부 함수(text_quality, docling-parse 백엔드)를 쓰므로 버전 고정.
     # docling-parse·olefile·pypdfium2·lxml 은 docling 과 함께 설치된다. rapidocr(+onnxruntime)는 한국어 OCR.
