@@ -459,6 +459,9 @@ class WorkflowRunner:
 
     async def _agent(self, node: dict, last: str, resources: list[dict]) -> str:
         data = node["data"]
+        principal = self._run.principal
+        if "admin" not in principal.roles and (principal.attributes.get("security_grade") or 1) < (data.get("minGrade") or 1):
+            raise _Stop("denied", "구성 에이전트의 최소 권한 등급을 충족하지 않습니다.")
         names = [self._nodes[e["source"]]["data"].get("toolName") for e in resources
                  if e["target"] == node["id"] and e.get("targetHandle") == "tool" and e["source"] in self._nodes]
         specs = []

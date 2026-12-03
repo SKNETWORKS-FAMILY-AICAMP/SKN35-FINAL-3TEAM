@@ -52,14 +52,18 @@ class TemplateOut(BaseModel):
     updated_at: datetime | None
     missing_tools: list[str]  # 아직 등록되지 않은 툴. 있으면 '준비 중'
     available: bool  # 지금 이 템플릿으로 에이전트를 만들 수 있는지
+    restricted_tool_count: int = 0
 
 
-async def to_out(t: AgentTemplate, svc: AppServices) -> TemplateOut:
+async def to_out(t: AgentTemplate, svc: AppServices, restricted: set[str] | None = None) -> TemplateOut:
     missing = [n for n in t.tools if await svc.tools.get(n) is None]
+    restricted = restricted or set()
+    tools = [name for name in t.tools if name not in restricted]
     return TemplateOut(
         template_id=t.template_id, name=t.name, description=t.description, system_prompt=t.system_prompt,
-        tools=list(t.tools), example=t.example, created_by=t.created_by, updated_at=t.updated_at,
-        missing_tools=missing, available=not missing,
+        tools=tools, example=t.example, created_by=t.created_by, updated_at=t.updated_at,
+        missing_tools=[name for name in missing if name not in restricted],
+        available=not missing and len(tools) == len(t.tools), restricted_tool_count=len(t.tools) - len(tools),
     )
 
 
@@ -77,9 +81,10 @@ def load(svc: AppServices, template_id: str) -> AgentTemplate:
 
 @router.get("/api/templates", response_model=list[TemplateOut], dependencies=[Depends(require_features("templates"))])
 async def list_templates(
-    _: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
+    user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
 ) -> list[TemplateOut]:
-    return [await to_out(t, svc) for t in svc.templates.list()]
+    restricted = {name for name, access in (await svc.tool_access.all()).items() if not access.allows(user)}
+    return [await to_out(t, svc, restricted) for t in svc.templates.list()]
 
 
 @router.post("/api/templates", response_model=TemplateOut, status_code=201)

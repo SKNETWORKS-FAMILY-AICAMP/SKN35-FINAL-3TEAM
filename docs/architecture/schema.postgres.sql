@@ -95,6 +95,7 @@ CREATE TABLE agent (
     system_prompt  TEXT NOT NULL,
     scope          VARCHAR(20) NOT NULL DEFAULT 'personal' CHECK (scope IN ('personal', 'dept', 'company')),
     status         VARCHAR(20) NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
+    min_grade      INT NOT NULL DEFAULT 1 CONSTRAINT ck_agent_min_grade CHECK (min_grade BETWEEN 1 AND 5),
     template_id    BIGINT REFERENCES agent_template (id) ON DELETE SET NULL,  -- 만들 때 고른 템플릿
     created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -144,6 +145,12 @@ CREATE TABLE workflow_run (
     finished_at  TIMESTAMPTZ
 );
 CREATE INDEX idx_workflow_run_list ON workflow_run (workflow_id, user_id, started_at);
+
+CREATE TABLE tool_access (
+    name           VARCHAR(100) PRIMARY KEY,
+    min_grade      INT NOT NULL DEFAULT 1 CONSTRAINT ck_tool_access_min_grade CHECK (min_grade BETWEEN 1 AND 5),
+    enabled        BOOLEAN NOT NULL DEFAULT TRUE
+);
 
 CREATE TABLE agent_tool (
     tool_name  VARCHAR(100) NOT NULL,

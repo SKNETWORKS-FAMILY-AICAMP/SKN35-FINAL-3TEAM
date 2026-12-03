@@ -15,12 +15,14 @@ from sqlalchemy import func, select, update
 
 from contracts.permission import Principal
 from db.engine import session_scope
-from db.models import PrivateWorkflow, PrivateWorkflowRelease, WorkflowRun
+from db.models import Agent as AgentRow, AgentShareRequest, AgentTool, PrivateWorkflow, PrivateWorkflowRelease, WorkflowRun
 from harness.workflow_runner import RECOVERABLE, WorkflowError
 from routers.deps import current_user, get_services
 from routers.page_permissions import require_features
 from services.container import AppServices
-from services.workflow_runs import RunRecorder, create_release, publish_agent, workflow_runner
+from services import agents as agent_rules
+from services.db_stores import DbAgentStore, _audit_agent
+from services.workflow_runs import WORKFLOW_PROMPT, RunRecorder, create_release, graph_tools, load_release, publish_agent, workflow_runner
 
 log = logging.getLogger(__name__)
 
@@ -57,6 +59,8 @@ class InputField(BaseModel):
 class NodeData(BaseModel):
     kind: Literal["start", "end", "llm", "agent", "tool", "condition", "router", "human_approval", "rag_search"]
     name: str = Field(max_length=100)
+    description: str | None = Field(default=None, max_length=1000)
+    minGrade: int | None = Field(default=None, ge=1, le=5)
     variable: str | None = Field(default=None, max_length=100)
     systemPrompt: Text | None = None
     prompt: Text | None = None
@@ -168,6 +172,96 @@ class WorkflowUpdate(WorkflowIn):
     version: int = Field(ge=1, le=2**31 - 2)
 
 
+class AgentWorkflowIn(WorkflowIn):
+    version: int | None = Field(default=None, ge=1, le=2**31 - 2)
+
+
+@router.get("/for-agent/{agent_id}", dependencies=[Depends(require_features("agents"))])
+async def agent_workflow(agent_id: str, user: Principal = Depends(current_user), svc: AppServices = Depends(get_services)):
+    from routers.agents import edit_lock, load
+
+    agent = await load(svc, agent_id, user, agent_rules.can_view)
+    if not agent.workflow_id:
+        return None
+    if agent.owner_user_id == user.user_id and await edit_lock(agent, svc) is None:
+        async with session_scope() as session:
+            return await _workflow_out(session, UUID(agent.workflow_id), workflow_owner(user))
+    release = await load_release(agent.workflow_id)
+    if release is None:
+        raise HTTPException(404, "이 에이전트의 워크플로를 찾을 수 없습니다.")
+    return {"name": agent.name, "graph": release[1], "published_release_no": release[0]}
+
+
+async def _save_agent_workflow(body: AgentWorkflowIn, owner: int, svc: AppServices, agent_id: int | None,
+                               user: Principal | None = None):
+    if not isinstance(svc.agents, DbAgentStore):
+        raise HTTPException(503, "에이전트 워크플로를 저장하려면 DB 저장소가 필요합니다.")
+    graph = body.graph.model_dump(exclude_none=True)
+    if sum(node.data.kind == "start" for node in body.graph.nodes) != 1:
+        raise HTTPException(422, "시작 요소는 하나만 있어야 합니다.")
+    flow = [edge for edge in body.graph.edges if edge.targetHandle == "in"]
+    reachable = {node.id for node in body.graph.nodes if node.data.kind == "start"}
+    for _ in body.graph.nodes:
+        expanded = reachable | {edge.target for edge in flow if edge.source in reachable}
+        if expanded == reachable:
+            break
+        reachable = expanded
+    if not any(node.data.kind == "end" and node.id in reachable for node in body.graph.nodes):
+        raise HTTPException(422, "시작에서 종료까지 실행 경로를 연결해 주세요.")
+    tools = graph_tools(graph)
+    for name in tools:
+        if await svc.tools.get(name) is None:
+            raise HTTPException(422, f"등록되지 않은 도구입니다: {name}")
+    async with session_scope() as session:
+        existing_tools = set()
+        if agent_id is None:
+            agent = AgentRow(owner_user_id=owner, name=body.name, system_prompt=WORKFLOW_PROMPT, description="워크플로 에이전트")
+            session.add(agent)
+        else:
+            agent = await session.scalar(select(AgentRow).where(AgentRow.id == agent_id, AgentRow.owner_user_id == owner)
+                                         .with_for_update())
+            if agent is None:
+                raise HTTPException(404, "수정할 에이전트를 찾을 수 없습니다.")
+            pending = await session.scalar(select(AgentShareRequest.id).where(
+                AgentShareRequest.agent_id == agent_id, AgentShareRequest.status == "pending").limit(1))
+            if agent.scope != "personal" or pending is not None:
+                raise HTTPException(409, "공유 중이거나 승인 대기 중인 에이전트는 변경할 수 없습니다.")
+            existing_tools = set((await session.scalars(select(AgentTool.tool_name)
+                                                        .where(AgentTool.agent_id == agent_id))).all())
+        if user is not None:
+            from routers.agents import check_tool_access
+
+            await check_tool_access(svc, user, set(tools) - existing_tools)
+        if agent.workflow_id:
+            workflow = await session.scalar(select(PrivateWorkflow).where(
+                PrivateWorkflow.id == agent.workflow_id, PrivateWorkflow.owner_user_id == owner).with_for_update())
+            if workflow is None or workflow.version != body.version:
+                raise HTTPException(409, "다른 화면에서 먼저 저장했습니다. 다시 열어 주세요.")
+            workflow.name, workflow.graph, workflow.version = body.name, graph, workflow.version + 1
+            workflow.updated_at = func.now()
+        else:
+            if body.version is not None:
+                raise HTTPException(409, "워크플로가 변경됐습니다. 다시 열어 주세요.")
+            workflow = PrivateWorkflow(owner_user_id=owner, name=body.name, graph=graph)
+            session.add(workflow)
+        await session.flush()
+        last = await session.scalar(select(func.max(PrivateWorkflowRelease.release_no)).where(
+            PrivateWorkflowRelease.workflow_id == workflow.id))
+        release_no = (last or 0) + 1
+        session.add(PrivateWorkflowRelease(workflow_id=workflow.id, release_no=release_no,
+                                          name=body.name, graph=graph, published_by=owner))
+        agent.name, agent.workflow_id, agent.updated_at = body.name, workflow.id, func.now()
+        await session.flush()
+        await DbAgentStore._set_tools(session, agent.id, tools)
+        if agent_id is None:
+            await _audit_agent(session, "agent_create", owner, agent.id, agent.name, outcome="success")
+        result = {"agent_id": str(agent.id)}
+        await session.commit()
+        return result
+
+
+
+
 class WorkflowSummary(BaseModel, from_attributes=True):
     id: UUID
     name: str
@@ -215,6 +309,19 @@ def workflow_owner(user: Principal = Depends(current_user)) -> int:
 
 
 Owner = Annotated[int, Depends(workflow_owner)]
+
+
+@router.post("/for-agent", status_code=201, dependencies=[Depends(require_features("create.save"))])
+async def create_workflow_agent(body: AgentWorkflowIn, owner: Owner, svc: AppServices = Depends(get_services),
+                                user: Principal = Depends(current_user)):
+    return await _save_agent_workflow(body, owner, svc, None, user)
+
+
+@router.put("/for-agent/{agent_id}", dependencies=[Depends(require_features("agents.edit"))])
+async def update_workflow_agent(agent_id: Annotated[int, Path(ge=1, le=2**63 - 1)], body: AgentWorkflowIn,
+                                owner: Owner, svc: AppServices = Depends(get_services),
+                                user: Principal = Depends(current_user)):
+    return await _save_agent_workflow(body, owner, svc, agent_id, user)
 
 
 @router.get("", response_model=list[WorkflowSummary])
@@ -304,13 +411,13 @@ def _stream(svc: AppServices, user: Principal, graph: dict, text: str, workflow_
         queue.put_nowait(event)
 
     recorder = recorder or RunRecorder(None, user, "test")
-    runner = workflow_runner(svc, recorder.wrap(on_event))
     run_id = str(recorder.run_id)
 
     async def work() -> None:
         failure = None
         try:
             await recorder.start(text, inputs)
+            runner = await workflow_runner(svc, user, recorder.wrap(on_event))
             result = await runner.run(graph, text, user, inputs=inputs, workflow_id=workflow_id, run_id=run_id)
             await recorder.finish(result.status, output=result.output, detail=result.detail, llm_calls=result.llm_calls)
             queue.put_nowait({"type": "result", "run_id": result.run_id, "status": result.status,

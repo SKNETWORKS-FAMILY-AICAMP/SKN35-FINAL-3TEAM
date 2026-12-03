@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { canConnectWorkflow, initialWorkflow, restoreWorkflow, serializeWorkflow, workflowEdge } from '../src/workflow-graph.js';
+import { agentToolNames, autoLayoutWorkflow, canConnectWorkflow, initialWorkflow, insertSavedAgent, restoreWorkflow, serializeWorkflow,
+  updateWorkflowAgent, workflowEdge, workflowFromAgent } from '../src/workflow-graph.js';
 
 const graph = () => {
   const draft = initialWorkflow();
@@ -10,6 +11,49 @@ const graph = () => {
 };
 const connect = (source, target, sourceHandle = 'out', targetHandle = 'in') =>
   ({ source, target, sourceHandle, targetHandle });
+
+test('automatic layout separates parallel paths and places shared tools below their agents', () => {
+  const draft = graph();
+  draft.edges = [connect('1', '3'), connect('1', '4'), connect('3', '2'), connect('4', '2'),
+    connect('5', '3', 'resource', 'tool')];
+  const arranged = autoLayoutWorkflow(draft);
+  const position = id => arranged.nodes.find(node => node.id === id).position;
+  assert.ok(position('1').x < position('3').x && position('3').x < position('2').x);
+  assert.equal(position('3').x, position('4').x);
+  assert.notEqual(position('3').y, position('4').y);
+  assert.equal(position('3').x, position('5').x);
+  assert.ok(position('5').y > position('4').y);
+  assert.equal(arranged.edges, draft.edges);
+  assert.deepEqual(autoLayoutWorkflow(arranged), arranged);
+});
+
+test('placing a saved agent copies its settings and connects only available tools', () => {
+  const source = { name: '요약', description: '문서를 요약합니다', system_prompt: '요약하세요',
+    min_grade: 3, tools: ['today', 'disabled_tool'] };
+  const graph = insertSavedAgent(initialWorkflow(), source, { x: 200, y: 150 }, [{ name: 'today' }]);
+  const imported = serializeWorkflow(graph).nodes.find(node => node.id === '3');
+  assert.equal(imported.data.description, source.description);
+  assert.equal(imported.data.systemPrompt, source.system_prompt);
+  assert.equal(imported.data.minGrade, 3);
+  assert.deepEqual(agentToolNames(graph, '3'), ['today']);
+  assert.equal(graph.edges.some(edge => edge.targetHandle === 'in'), false);
+  assert.deepEqual(source.tools, ['today', 'disabled_tool']);
+});
+
+test('editing a member updates its description and tool connections only', () => {
+  const catalog = [{ name: 'today' }, { name: 'remove_me' }, { name: 'search_doc', display_name: '문서 검색' }];
+  const draft = workflowFromAgent({ name: '정리', description: '기존 설명', system_prompt: '요약', tools: ['today', 'remove_me'] });
+  draft.nodes.push({ id: '8', position: { x: 400, y: 100 }, data: { kind: 'agent', name: '다른 에이전트' } });
+  draft.edges.push(connect('4', '8', 'resource', 'tool'));
+  const original = serializeWorkflow(draft);
+  const updated = updateWorkflowAgent(original, '3', { description: '변경한 설명' }, ['search_doc'], catalog);
+  assert.deepEqual(agentToolNames(original, '3'), ['today', 'remove_me']);
+  assert.deepEqual(agentToolNames(updated, '3'), ['search_doc']);
+  assert.deepEqual(agentToolNames(updated, '8'), ['today']);
+  assert.equal(updated.nodes.some(node => node.data.toolName === 'remove_me'), false);
+  assert.equal(serializeWorkflow(restoreWorkflow(updated)).nodes.find(node => node.id === '3').data.description, '변경한 설명');
+  assert.deepEqual(updated.edges.filter(edge => edge.targetHandle === 'in'), original.edges.filter(edge => edge.targetHandle === 'in'));
+});
 
 test('workflow rejects cycles and connections into start or out of end', () => {
   const draft = graph();

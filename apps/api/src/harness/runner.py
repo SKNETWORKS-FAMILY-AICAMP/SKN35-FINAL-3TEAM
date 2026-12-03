@@ -42,6 +42,7 @@ from harness.market_grounding import CLARIFY_DATE, market_plan
 from harness.regulation import (UNAVAILABLE, MIN_SCORE, SELECT_PROMPT, Evidence, candidates,
                                 read_evidence, selected_quotes, render_quotes, selection_request, still_present)
 from harness.steps import market_summary
+from services.tool_access import ToolAccessChecker
 
 log = logging.getLogger(__name__)
 
@@ -646,6 +647,10 @@ class AgentRunner:
                                      {"approved": "승인됨", "rejected": "반려됨", "timeout": "시간 초과"}.get(approval))
             if allowed:  # 승인 뒤 실제 실행으로 돌아간다
                 await self.progress.step(step_id, kind, spec.label, "running")
+                if isinstance(self.checker, ToolAccessChecker):
+                    current_denial = await self.checker.denial(call)
+                    if current_denial is not None:
+                        result, allowed = current_denial, False
         else:
             allowed = result.decision is Decision.ALLOW
 
@@ -654,7 +659,7 @@ class AgentRunner:
                                      "권한 정책으로 막힘" if result.decision is Decision.DENY else "실행하지 않음")
             await self.audit.log(AuditRecord(call, result, approval=approval, executed=False))
             hook = getattr(tool, "on_not_approved", None)
-            if approval is not None and hook is not None:  # 승인 카드에서 반려·시간 초과 (예: 고객 안내 반려 기록)
+            if approval in ("rejected", "timeout") and hook is not None:  # 승인 카드에서 반려·시간 초과
                 try:
                     await hook(call, approval)
                 except Exception:
