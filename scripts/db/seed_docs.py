@@ -3,7 +3,8 @@
     uv run python scripts/db/seed_docs.py            # 전부
     uv run python scripts/db/seed_docs.py --no-test  # 권한 시연용 부서 문서는 빼고
 
-- 목록과 제목·공개 범위는 data/seed_docs/manifest.yaml. 원본 파일도 같은 폴더에 있다 (git 으로 같이 받음).
+- 목록과 제목·공개 범위·직무(domain)는 data/seed_docs/manifest.yaml. 원본 파일도 같은 폴더에 있다 (git 으로 같이 받음).
+- 직무는 이미 들어간 문서에도 맞춘다 (파일이 같아 건너뛴 문서 포함).
 - 여러 번 돌려도 된다: 같은 제목·같은 파일이 이미 있으면 건너뛰고, 파일이 바뀌었으면 새 버전으로 올린다.
 - 처음에는 문서마다 파싱·임베딩을 해서 CPU 로 10분 넘게 걸린다.
 - 필요한 것: .env 의 DATABASE_URL · EMBEDDING_MODEL_PATH, 마이그레이션(alembic upgrade head), 직원(seed_users.py).
@@ -23,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / "apps/api/src")]
 
 import yaml  # noqa: E402
-from sqlalchemy import func, select  # noqa: E402
+from sqlalchemy import func, select, update  # noqa: E402
 
 from scripts.db._env import load_dotenv  # noqa: E402
 
@@ -86,7 +87,8 @@ async def main_async(include_test: bool) -> None:
         embedder, parser, storage = KureEmbedder(), DocParser(), LocalStorage.from_env()
         for i, (d, doc_id) in enumerate(todo, 1):
             args = SimpleNamespace(owner=d["owner"], title=d["title"], category=d["category"], scope=d["scope"],
-                                   grade=int(d["grade"]), dept=None, doc_id=doc_id, many=False)
+                                   grade=int(d["grade"]), dept=None, doc_id=doc_id, many=False,
+                                   domain=d.get("domain"))
             start = time.monotonic()
             try:
                 msg = await register(SEED_DIR / d["file"], args, parser=parser, embedder=embedder, storage=storage,
@@ -94,6 +96,11 @@ async def main_async(include_test: bool) -> None:
             except Exception as e:  # 하나가 실패해도 나머지는 넣는다
                 msg = f"오류 {type(e).__name__}: {e}"
             print(f"  [{i}/{len(todo)}] {d['title']}: {msg} ({time.monotonic() - start:.0f}초)")
+    async with session_scope() as s:  # 직무(업무 분류)는 매번 manifest 대로 맞춘다
+        for d in docs:
+            await s.execute(update(Doc).where(Doc.title == d["title"], Doc.status == "active")
+                            .values(domain=d.get("domain")))
+        await s.commit()
     async with session_scope() as s:
         n = await s.scalar(select(func.count(Doc.id)).where(Doc.status == "active", Doc.scope == "company"))
     print(f"끝. DB 의 전사 공개 문서 {n}개 (화면 왼쪽 '사내 문서' 에서 확인)")

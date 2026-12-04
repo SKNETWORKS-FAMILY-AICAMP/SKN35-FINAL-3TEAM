@@ -530,6 +530,7 @@ button, a, input, textarea, select, .panel, .quick, .agent-card, .template { tra
 .tool-picker { display: grid; gap: 10px; }
 .picker-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .picker-bar .search { flex: 1; width: auto; min-width: 220px; max-width: 460px; }
+.editor .picker-bar label.search { display: inline-flex; gap: 7px; }  /* .editor label 의 grid 를 이긴다 */
 .tool-catalog-filters { gap: 8px 12px; }
 .tool-catalog-filters .search { min-width: min(100%, 220px); }
 .tool-catalog-filters .members-filters { gap: 8px 12px; }
@@ -558,6 +559,9 @@ button, a, input, textarea, select, .panel, .quick, .agent-card, .template { tra
 .group-suggest { color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); }
 .group-picked + .group-suggest { margin-left: 0; }
 .tool-group .tool-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px; padding: 0 12px 12px; }
+.doc-picker .doc-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 8px; max-height: 320px; overflow: auto; }
+.doc-picker .doc-row .tool { align-items: center; gap: 10px; padding: 9px 11px; }
+.doc-picker .tool-title { white-space: normal; }
 .tool-group .tool { align-items: center; gap: 10px; padding: 9px 11px; background: var(--surface); }
 .tool-group .tool > input { margin: 0; }
 .tool-text { min-width: 0; }
@@ -933,7 +937,7 @@ code, pre, .tool code, .catalog-tool code { font-family: Consolas, "D2Coding", u
 }
 .admin-agent-table table { min-width: 700px; }
 .admin-agent-table thead th:nth-child(2), .admin-agent-table thead th:nth-child(3) { width: auto; }
-.admin-agent-table th small { display: block; margin-top: 4px; color: var(--muted); font-weight: 400; }
+.admin-agent-table th small, .admin-agent-table td small { display: block; margin-top: 4px; color: var(--muted); font-weight: 400; }
 .admin-agent-grade { flex-wrap: nowrap; justify-content: flex-end; gap: 6px; }
 .admin-agent-grade button { padding: 6px 9px; }
 .admin-agent-status { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; white-space: nowrap; }

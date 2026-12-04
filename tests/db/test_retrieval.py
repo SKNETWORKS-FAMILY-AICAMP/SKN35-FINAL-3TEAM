@@ -34,6 +34,20 @@ def test_query_has_permission_and_status_filters():
         assert part in s, part
 
 
+def test_job_and_pinned_docs_in_query():
+    s = _sql(dept_id=7, security_grade=3, k=5, job="여신", doc_ids=[11, 12])
+    assert "doc.domain =" in s and "doc.id IN" in s
+    assert "doc.domain" not in _sql(dept_id=7, security_grade=3, k=5)  # 직무 없으면 직무 한정 문서 조건도 없다
+
+
+def test_principal_access_ignores_unknown_job():
+    from knowledge.retrieval import principal_access
+    p = SimpleNamespace(attributes={"dept_id": 1, "security_grade": 2, "job": "여신"})
+    assert principal_access(p).job == "여신"
+    p.attributes["job"] = "모르는 직무"
+    assert principal_access(p).job is None
+
+
 def test_no_dept_means_company_only():
     s = _sql(dept_id=None, security_grade=3, k=5)
     assert "chunk.owner_dept_id" not in s and "chunk.scope =" in s
