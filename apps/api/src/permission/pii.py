@@ -2,13 +2,14 @@
 
 모델(원격 LLM)·대화 기록·화면·감사 로그 어디에도 원래 번호가 남지 않게, 들어오는 길목에서 가린다.
   - 직원이 입력한 질문 (services/chat.py)
-  - 툴 결과: 첨부 문서 읽기·메일 읽기 등 모든 툴 (harness/runner.py _handle_tool_call)
+  - 툴 결과: 첨부 문서 읽기·메일 읽기 등 모든 툴 (harness/runner.py _handle_tool_call, mask_tool_output)
   - 화면에 나가는 답 (services/chat.py) · 감사 로그의 툴 인자 (permission/audit.py)
 틀릴 때는 가리는 쪽으로 틀린다: 날짜처럼 생긴 13자리, 하이픈으로 묶인 10~14자리 숫자는 실제 번호가 아니어도 가린다.
 전화번호(0으로 시작하는 2~3묶음)와 사업자등록번호(3-2-5)는 업무에 필요해서 가리지 않는다.
 """
 from __future__ import annotations
 
+import json
 import re
 
 # 숫자 묶음의 경계: 앞뒤가 영문·숫자·하이픈이 아니면 된다 (한글 조사가 바로 붙어도 잡는다: "…-234로 입금")
@@ -68,3 +69,32 @@ def mask_pii(text: str) -> str:
     text = _CARD_PLAIN.sub(_card_plain, text)
     text = _ACCOUNT_LABELED.sub(lambda m: m.group(1) + _keep_ends(m.group(2), 3, 3), text)
     return _ACCOUNT.sub(_account, text)
+
+
+def mask_tool_output(text: str) -> str:
+    """툴 결과용. JSON 이면 문자열 값만 가리고 소수·구조는 그대로 둔다. JSON 이 아니면 mask_pii 와 같다.
+
+    글 전체에 mask_pii 를 씌우면 검색 점수 0.3406370161516381 의 소수점 뒤 16자리가 카드번호(룬 검사 통과)로
+    가려져 JSON 이 깨진다 (2026-12-04 평가: 규정 질문의 약 19%에서 검색 결과를 못 읽어 '근거 없음'이 됨).
+    정수 값은 예전처럼 번호 모양이면 가린 문자열로 바꾼다 (계좌·카드번호를 숫자로 돌려주는 툴 대비).
+    """
+    if not text or not any(ch.isdigit() for ch in text) or text.lstrip()[:1] not in ("{", "["):
+        return mask_pii(text)
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return mask_pii(text)
+    return json.dumps(_mask_values(data), ensure_ascii=False)
+
+
+def _mask_values(value):
+    if isinstance(value, str):
+        return mask_pii(value)
+    if isinstance(value, list):
+        return [_mask_values(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _mask_values(v) for k, v in value.items()}
+    if isinstance(value, int) and not isinstance(value, bool):
+        masked = mask_pii(str(value))
+        return value if masked == str(value) else masked
+    return value   # 소수·참거짓·null 은 번호가 아니다

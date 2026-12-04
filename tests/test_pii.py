@@ -9,7 +9,7 @@ import pytest
 from contracts.permission import AuditRecord, Decision, PermissionResult, Principal, ToolCall
 from harness import create_harness
 from permission.audit import to_dict
-from permission.pii import mask_pii
+from permission.pii import mask_pii, mask_tool_output
 from tests.fakes import FakeRegistry, FakeTool, FixedApprover, MemoryAudit, ScriptedChecker, ScriptedLLM
 
 USER = Principal("E1001", ("member",), {"dept_id": 10, "security_grade": 2})
@@ -62,3 +62,46 @@ def test_audit_log_masks_identifiers_in_arguments():
     record = AuditRecord(call, PermissionResult(Decision.ALLOW, "ok"), executed=True,
                          timestamp=datetime.now(timezone.utc))
     assert to_dict(record)["arguments"]["body"] == "주민번호 900101-1****** 확인 바랍니다"
+
+
+# 2026-12-04 평가: 검색 점수의 소수점 뒤 16자리가 카드번호(룬 검사 통과)로 가려져 검색 결과 JSON 이 깨졌다
+SCORE = 0.3406370161516381
+
+
+def test_long_decimal_looks_like_a_card_number_to_the_plain_text_rule():
+    raw = json.dumps({"score": SCORE})
+    assert mask_pii(raw) != raw   # 이 때문에 툴 결과는 mask_tool_output 으로 가린다
+
+
+def test_tool_output_json_keeps_numbers_and_masks_strings():
+    raw = json.dumps({"matches": [{"chunk_id": "736", "preview": "주민등록번호 900101-1234567 확인", "score": SCORE}]},
+                     ensure_ascii=False)
+    out = json.loads(mask_tool_output(raw))
+    assert out["matches"][0]["score"] == SCORE
+    assert out["matches"][0]["chunk_id"] == "736"
+    assert out["matches"][0]["preview"] == "주민등록번호 900101-1****** 확인"
+
+
+def test_tool_output_masks_identifiers_given_as_integers():
+    out = json.loads(mask_tool_output(json.dumps({"card": 4111111111111111, "count": 12, "ok": True})))
+    assert out == {"card": "4111********1111", "count": 12, "ok": True}
+
+
+@pytest.mark.parametrize("text", ["주민번호 900101-1234567 입니다", "{주민번호 900101-1234567", "[] 900101-1234567"])
+def test_tool_output_that_is_not_json_is_masked_as_text(text):
+    assert mask_tool_output(text) == mask_pii(text)
+
+
+async def test_search_result_scores_survive_masking_in_the_harness():
+    payload = json.dumps({"query": "q", "matches": [{"chunk_id": "1", "title": "규정", "preview": "본문",
+                                                      "score": SCORE}]}, ensure_ascii=False)
+    llm = ScriptedLLM([
+        {"tool_calls": [{"id": "c1", "name": "search_doc", "arguments": {"query": "q"}}]},
+        {"content": "답"},
+    ])
+    harness = create_harness(llm=llm, tools=FakeRegistry([FakeTool("search_doc", output=payload)]),
+                             checker=ScriptedChecker({}), approver=FixedApprover(True), audit=MemoryAudit(),
+                             max_turns=4, check_answers=False)
+    result = await harness.run("규정 찾아 줘", USER, "s")
+    tool_msg = next(m for m in result.messages if m.role == "tool")
+    assert json.loads(tool_msg.content)["matches"][0]["score"] == SCORE

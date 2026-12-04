@@ -45,7 +45,7 @@ from harness.regulation import (UNAVAILABLE, MIN_SCORE, SELECT_PROMPT, Evidence,
                                 read_evidence, selected_quotes, render_quotes, selection_request, still_present)
 from harness.steps import market_summary
 from services.tool_access import ToolAccessChecker
-from permission.pii import mask_pii
+from permission.pii import mask_pii, mask_tool_output
 from tools.today import kst_today
 
 log = logging.getLogger(__name__)
@@ -692,8 +692,9 @@ class AgentRunner:
             async with limit:
                 out = await tool.run(call)
             ok = out.ok
-            # 주민·카드·계좌번호는 모델·대화 기록·화면에 넘기기 전에 가린다 (첨부 문서·메일 등 모든 툴 결과)
-            content = mask_pii(out.content if out.ok else f"error: {out.content}")
+            # 주민·카드·계좌번호는 모델·대화 기록·화면에 넘기기 전에 가린다 (첨부 문서·메일 등 모든 툴 결과).
+            # JSON 결과는 문자열 값만 가린다: 검색 점수 같은 긴 소수가 카드번호로 가려져 JSON 이 깨지지 않게
+            content = mask_tool_output(out.content) if out.ok else mask_pii(f"error: {out.content}")
         except TimeoutError as e:
             if limit.expired():  # 하네스 제한에 걸림. 툴이 스스로 던진 TimeoutError 와 구분한다
                 content = f"error: tool '{call.tool_name}' timed out after {seconds:g}s"
