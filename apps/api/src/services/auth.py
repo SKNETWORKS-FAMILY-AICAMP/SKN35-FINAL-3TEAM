@@ -97,7 +97,7 @@ BAD_CREDENTIALS = "사번 또는 비밀번호가 올바르지 않습니다."
 # ── DB 사용자 목록 (부서장·관리자 찾기용) ─────────────────
 
 _USER_SQL = """
-    SELECT u.id, u.login_id, u.name, u.dept_id, u.position, u.security_grade, u.is_active,
+    SELECT u.id, u.login_id, u.name, u.dept_id, u.position, u.security_grade, u.job, u.is_active,
            u.password_hash, u.failed_login_count, u.locked_until,
            COALESCE(array_agg(r.role ORDER BY r.role) FILTER (WHERE r.role IS NOT NULL), '{}') AS roles
     FROM users u LEFT JOIN user_role r ON r.user_id = u.id
@@ -105,7 +105,7 @@ _USER_SQL = """
 
 # 유효한 세션(로그아웃·만료 아님, 계정 사용 중)의 사용자 한 명
 _SESSION_SQL = """
-    SELECT ls.last_seen_at, u.id, u.login_id, u.name, u.dept_id, u.position, u.security_grade,
+    SELECT ls.last_seen_at, u.id, u.login_id, u.name, u.dept_id, u.position, u.security_grade, u.job,
            COALESCE(array_agg(r.role ORDER BY r.role) FILTER (WHERE r.role IS NOT NULL), '{}') AS roles
     FROM login_session ls
     JOIN users u ON u.id = ls.user_id
@@ -124,6 +124,7 @@ def principal_from_row(row: Any) -> Principal:
             "dept_id": row.dept_id,
             "position": row.position,
             "security_grade": row.security_grade,
+            "job": getattr(row, "job", None),  # 직무 (여신·수신·외환·준법·감사·경영지원). 직무 한정 문서를 볼지 정한다
             "name": row.name,
             "user_pk": row.id,   # users.id (감사 로그·DB 외래키용)
         },
@@ -149,7 +150,7 @@ class DbUserDirectory(UserDirectory):
     async def list_members(self) -> list[dict[str, Any]]:
         async with self._sessions() as s:
             rows = (await s.execute(text("""
-                SELECT u.login_id AS user_id, u.name, u.position, u.security_grade,
+                SELECT u.login_id AS user_id, u.name, u.position, u.security_grade, u.job,
                        d.id AS dept_id, d.name AS dept_name
                 FROM users u JOIN dept d ON d.id = u.dept_id
                 ORDER BY u.name, u.login_id
@@ -309,7 +310,7 @@ class AuthService:
     @staticmethod
     async def _audit(s: AsyncSession, event: str, row: Any, reason: str | None) -> None:
         snapshot = {"user_id": row.login_id, "roles": list(row.roles or ()), "dept_id": row.dept_id,
-                    "security_grade": row.security_grade}
+                    "security_grade": row.security_grade, "job": getattr(row, "job", None)}
         await s.execute(text("""
             INSERT INTO audit_log (event_type, user_id, principal_snapshot, reason, executed)
             VALUES (:e, :u, CAST(:p AS JSONB), :r, :x)"""),

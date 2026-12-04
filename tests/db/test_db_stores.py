@@ -169,12 +169,12 @@ async def test_copy_workflow_uses_latest_release_and_separate_identity(db):
             PrivateWorkflowRelease(workflow_id=workflow_id, release_no=2, name="최신 게시본", graph={"nodes": [{"id": "1"}]}),
         ])
         await session.commit()
-    source = await agents.update(source, scope="company", workflow_id=workflow_id, min_grade=2)
+    source = await agents.update(source, scope="company", workflow_id=workflow_id)
 
     duplicate = await agents.copy(users["park"], source.agent_id, "내 수정본")
     assert duplicate.agent_id != source.agent_id and duplicate.workflow_id != source.workflow_id
     assert duplicate.scope == "personal" and duplicate.owner_user_id == users["park"].user_id
-    assert duplicate.min_grade == 2 and duplicate.tools == ("today",)
+    assert duplicate.tools == ("today",)
     own = await agents.copy(users["kim"], source.agent_id, None)
     assert own.workflow_id not in {source.workflow_id, duplicate.workflow_id}
     async with sessions() as session:
@@ -191,6 +191,49 @@ async def test_copy_workflow_uses_latest_release_and_separate_identity(db):
         if isinstance(copied_from, str):
             copied_from = json.loads(copied_from)
         assert copied_from["source"] == "copy" and copied_from["source_agent_id"] == int(source.agent_id)
+
+
+async def _ready_doc(c, owner_login: str, *, scope="company", grade=1, domain=None) -> int:
+    """현재 버전이 ready 인 가상 문서 하나 (doc + doc_version)."""
+    uid, dept = (await c.execute(text("SELECT id, dept_id FROM users WHERE login_id = :l"), {"l": owner_login})).one()
+    doc_id = await c.scalar(text(
+        "INSERT INTO doc (owner_user_id, owner_dept_id, title, category, scope, security_grade, domain) "
+        "VALUES (:u, :d, :t, '내규', :s, :g, :m) RETURNING id"),
+        {"u": uid, "d": dept, "t": f"가상 문서 {uuid.uuid4().hex[:6]}", "s": scope, "g": grade, "m": domain})
+    await c.execute(text(
+        "INSERT INTO doc_version (doc_id, version, is_current, status, file_name, mime_type, storage_path, sha256) "
+        "VALUES (:d, 1, true, 'ready', '가상.hwpx', 'application/hwp+zip', 'docs/가상.hwpx', :h)"),
+        {"d": doc_id, "h": "0" * 64})
+    return doc_id
+
+
+async def test_agent_doc_pins_and_catalog(db):
+    """문서 고정(agent_knowledge) 저장·복사, 고정할 수 있는 문서 목록 (마이그레이션 0024)."""
+    from knowledge.catalog import DbDocCatalog
+
+    c, p = db["conn"], db["p"]
+    if not await c.scalar(text("SELECT EXISTS (SELECT 1 FROM information_schema.columns "
+                               "WHERE table_name = 'doc' AND column_name = 'domain')")):
+        pytest.skip("마이그레이션 0024 전 DB")
+    public = await _ready_doc(c, p["kim"].user_id)
+    loan_only = await _ready_doc(c, p["kim"].user_id, scope="job", grade=2, domain="여신")
+    secret = await _ready_doc(c, p["kim"].user_id, grade=4)
+    agents = DbAgentStore(db["sessions"])
+    a = await agents.create(p["kim"], name="여신 도우미", system_prompt="x", doc_ids=(str(loan_only), str(public)))
+    assert (await DbAgentStore(db["sessions"]).get(a.agent_id)).doc_ids == tuple(sorted((str(public), str(loan_only)), key=int))
+    a = await agents.update(a, doc_ids=(str(public),), scope="company")
+    assert (await agents.get(a.agent_id)).doc_ids == (str(public),)
+    copied = await agents.copy(p["park"], a.agent_id, None)
+    assert copied.doc_ids == (str(public),)
+    assert (await agents.update(a, doc_ids=())).doc_ids == ()
+
+    catalog = DbDocCatalog(db["sessions"])
+    ids = [str(public), str(loan_only), str(secret)]
+    loan = Principal("x", ("member",), {"dept_id": None, "security_grade": 2, "job": "여신"})
+    deposit = Principal("y", ("member",), {"dept_id": None, "security_grade": 2, "job": "수신"})
+    assert {d["doc_id"] for d in await catalog.readable(loan, ids)} == {str(public), str(loan_only)}
+    assert {d["doc_id"] for d in await catalog.readable(deposit, ids)} == {str(public)}  # 직무 한정 문서는 안 보임
+    assert await catalog.grades(ids) == {str(public): 1, str(loan_only): 2, str(secret): 4}
 
 
 async def test_share_request_flow(db, monkeypatch):

@@ -30,6 +30,7 @@ import { AdminDashboard } from './admin-dashboard';
 import { AdminAgents } from './admin-agents';
 import { AgentWorkflowMembers } from './agent-workflow-members';
 import { AdminTools } from './admin-tools';
+import { DocPicker, HiddenDocsNotice, pinnedIds } from './doc-picker';
 import AgentFlow, { summarize as summarizeFlow } from './agent-flow';
 
 // ── 백엔드 API ──────────────────────────────────────────────
@@ -306,9 +307,9 @@ function Badge({ children, tone = '' }) {
 
 // ── 에이전트 편집 폼 ────────────────────────────────────────
 
-function AgentEditor({ draft, tools, onSave, submitLabel, disabled = false, busy = false, suggested = [], withExample = false,
+function AgentEditor({ draft, tools, docs, onSave, submitLabel, disabled = false, busy = false, suggested = [], withExample = false,
   withWorkflowInput = false, onCancel }) {
-  const [form, setForm] = useState(draft);
+  const [form, setForm] = useState(() => docs ? { ...draft, doc_ids: pinnedIds(draft) } : draft);
   const set = (key, value) => setForm(previous => ({ ...previous, [key]: value }));
   const ready = form.name.trim() && (withWorkflowInput || form.system_prompt.trim());
   return <form className="panel editor" onSubmit={event => {
@@ -332,6 +333,11 @@ function AgentEditor({ draft, tools, onSave, submitLabel, disabled = false, busy
         </p>}
         <ToolPicker tools={tools} selected={form.tools} suggested={suggested} onChange={value => set('tools', value)} effectLabel={EFFECT} Badge={Badge} />
       </fieldset>
+      {docs && <fieldset>
+        <legend>참고 문서 고정 <small className="muted">· 내가 볼 수 있는 문서 중에서 고릅니다. 고정하면 이 에이전트는 그 문서 안에서만 찾고, 필요 등급은 고정 문서 중 가장 높은 등급입니다.</small></legend>
+        <DocPicker docs={docs} pinned={draft.docs ?? []} selected={form.doc_ids ?? []} onChange={value => set('doc_ids', value)}
+          hiddenCount={draft.hidden_doc_count ?? 0} serverGrade={draft.required_grade ?? 1} Badge={Badge} />
+      </fieldset>}
     </fieldset>
     {!disabled && <div className="actions">{onCancel && <button type="button" className="quiet" disabled={busy} onClick={onCancel}>취소</button>}<button className="primary" disabled={!ready || busy}>
       {busy ? <LoaderCircle size={16} className="spin" /> : <Check size={16} />}{submitLabel}
@@ -592,6 +598,7 @@ function ChatPage({ user, tools, agents, activeId, setActiveId, chatHistory, cha
         onChange={id => { setActiveId(id); setInput(''); setAttachments([]); }} />
       <button className="quiet" disabled={busy} onClick={() => { newConversation(active.agent_id); setInput(''); setAttachments([]); }}><Plus size={17} />새 대화</button>
     </div>
+    <HiddenDocsNotice count={active.hidden_doc_count} />
     <div className="chat-body">
       {conversation.messages.length ? <div className="thread" aria-live="polite">
         {conversation.messages.map((message, index) => <article className={'message ' + message.role} key={index}>
@@ -668,7 +675,7 @@ function ChatPage({ user, tools, agents, activeId, setActiveId, chatHistory, cha
 
 // ── 에이전트 만들기 ─────────────────────────────────────────
 
-function CreatePage({ user, tools, draft, setDraft, onCreated, notify, permissions }) {
+function CreatePage({ user, tools, docs, draft, setDraft, onCreated, notify, permissions }) {
   const [brief, setBrief] = useState('');
   const [drafting, setDrafting] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -722,7 +729,7 @@ function CreatePage({ user, tools, draft, setDraft, onCreated, notify, permissio
       <p className="muted">이 일은 에이전트가 할 수 없다고 안내합니다. 필요하면 관리자에게 도구 등록을 요청하세요.</p>
     </div>}
     {draft && permissions['create.save'] && <><h2>에이전트 설정</h2><p className="muted">저장하면 개인용으로 만들어집니다. 부서·전사 공유는 저장 후 상사 승인을 받아야 합니다.</p>
-      <AgentEditor key={draft.version} draft={draft.value} suggested={draft.suggested || []} tools={tools} onSave={save} submitLabel="에이전트 저장" busy={saving} /></>}
+      <AgentEditor key={draft.version} draft={draft.value} suggested={draft.suggested || []} tools={tools} docs={docs} onSave={save} submitLabel="에이전트 저장" busy={saving} /></>}
   </>;
 }
 
@@ -742,7 +749,7 @@ function ShareForm({ agent, onRequest, onWorkflow }) {
   </form>;
 }
 
-function AgentsPage({ user, agents, tools, editingId, setEditingId, refresh, openChat, openWorkflow, requestWorkflows, onCopied, notify, permissions }) {
+function AgentsPage({ user, agents, tools, docs, editingId, setEditingId, refresh, openChat, openWorkflow, requestWorkflows, onCopied, notify, permissions }) {
   const [query, setQuery] = useState('');
   const [mineOnly, setMineOnly] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -767,7 +774,10 @@ function AgentsPage({ user, agents, tools, editingId, setEditingId, refresh, ope
 
   async function save(value) {
     setSaving(true);
-    await run('/api/agents/' + editing.agent_id, { method: 'PATCH', body: value }, '변경사항을 저장했습니다. 변경된 설정은 새 대화에서 테스트해 주세요');
+    const body = { ...value };
+    // 고정 문서를 건드리지 않았으면 보내지 않는다 (내가 못 보게 된 고정 문서가 저장하면서 빠지지 않게)
+    if ((value.doc_ids ?? []).join() === pinnedIds(editing).join()) delete body.doc_ids;
+    await run('/api/agents/' + editing.agent_id, { method: 'PATCH', body }, '변경사항을 저장했습니다. 변경된 설정은 새 대화에서 테스트해 주세요');
     setSaving(false);
   }
 
@@ -800,6 +810,7 @@ function AgentsPage({ user, agents, tools, editingId, setEditingId, refresh, ope
       {agent.is_workflow ? <Workflow size={20} aria-label="워크플로" /> : <Bot size={20} />}<span><strong>{agent.name}</strong><small>{agent.description || '설명 없음'}</small>
         <span className="badges"><Badge tone={agent.scope}>{SCOPE[agent.scope]}</Badge>{agent.status !== 'active' && <Badge tone="off">{STATUS[agent.status]}</Badge>}
           {agent.pending_share_scope && <Badge tone="wait">{SCOPE[agent.pending_share_scope]} 승인 대기</Badge>}
+          {(agent.docs?.length > 0 || agent.hidden_doc_count > 0) && <Badge>문서 {(agent.docs?.length ?? 0) + (agent.hidden_doc_count ?? 0)}개 · 필요 {agent.required_grade}등급</Badge>}
           {agent.owner_user_id !== user && <Badge>만든 사람 {agent.owner_user_id}</Badge>}</span></span><ChevronRight size={16} />
     </button>)}{!filtered.length && <p className="muted">볼 수 있는 에이전트가 없습니다. 에이전트 만들기에서 시작하세요.</p>}</div>
 
@@ -836,7 +847,8 @@ function AgentsPage({ user, agents, tools, editingId, setEditingId, refresh, ope
           refresh={refresh} />}
       {!editing.workflow_id && <>
           {!editing.can_edit && <p className="notice lock"><Lock size={15} />{lockReason(editing, user)}</p>}
-          <AgentEditor key={editing.agent_id + JSON.stringify(editing)} draft={editing} tools={tools} onSave={save}
+          <HiddenDocsNotice count={editing.hidden_doc_count} />
+          <AgentEditor key={editing.agent_id + JSON.stringify(editing)} draft={editing} tools={tools} docs={docs} onSave={save}
             submitLabel="변경사항 저장" disabled={!editing.can_edit || !permissions['agents.edit']} busy={saving} />
         </>}
     </>}
@@ -987,6 +999,7 @@ function App({ session, theme, setTheme }) {
   const [users, setUsers] = useState([]);
   const [me, setMe] = useState(null);
   const [tools, setTools] = useState([]);
+  const [agentDocs, setAgentDocs] = useState([]);  // 에이전트에 고정할 수 있는 문서 (내가 볼 수 있는 문서)
   const [workflow, setWorkflow] = useState(null);
   const [createMode, setCreateMode] = useState('');
   const [workflowPaletteHost, setWorkflowPaletteHost] = useState(null);
@@ -1096,7 +1109,7 @@ function App({ session, theme, setTheme }) {
     setWorkflow(null);
     setCreateMode('');
     workflowOpening.current += 1;
-    setTools([]); setAgents([]);
+    setTools([]); setAgentDocs([]); setAgents([]);
     setChatHistory(emptyChatHistory()); setActiveId(null); setEditingId(null); setNotice(null); setViewingId(null);
     api(user, '/api/me').then(profile => { if (current) setMe(profile); })
       .catch(error => { if (current) notify(error.message); });
@@ -1110,9 +1123,14 @@ function App({ session, theme, setTheme }) {
   useEffect(() => {
     if (!page || isAdmin) return;
     const controller = new AbortController();
-    const reload = () => api(user, '/api/tools', { signal: controller.signal }).then(items => {
-      if (!controller.signal.aborted) setTools(items);
-    }).catch(() => {});
+    const reload = () => {
+      api(user, '/api/tools', { signal: controller.signal }).then(items => {
+        if (!controller.signal.aborted) setTools(items);
+      }).catch(() => {});
+      api(user, '/api/agent-docs', { signal: controller.signal }).then(items => {
+        if (!controller.signal.aborted) setAgentDocs(items);
+      }).catch(() => {});
+    };
     reload();
     window.addEventListener('focus', reload);
     return () => {
@@ -1337,9 +1355,9 @@ function App({ session, theme, setTheme }) {
         </section>}
         {page === 'create' && createMode && <><div className="actions start"><button type="button" className="quiet"
           onClick={() => setCreateMode('')}>만들기 방식 선택</button></div>
-          <CreatePage user={user} tools={tools} draft={draft} setDraft={setDraft} notify={notify} permissions={permissions}
+          <CreatePage user={user} tools={tools} docs={agentDocs} draft={draft} setDraft={setDraft} notify={notify} permissions={permissions}
           onCreated={agent => { setCreateMode(''); refreshAgents(); setEditingId(agent.agent_id); location.hash = 'agents'; setTimeout(() => notify(`'${agent.name}' 에이전트를 만들었습니다.`, 'ok')); }} /></>}
-        {page === 'agents' && <AgentsPage user={user} agents={agents} tools={tools} editingId={editingId} setEditingId={setEditingId}
+        {page === 'agents' && <AgentsPage user={user} agents={agents} tools={tools} docs={agentDocs} editingId={editingId} setEditingId={setEditingId}
           refresh={refreshAgents} openChat={openChat} openWorkflow={openWorkflow} requestWorkflows={requestWorkflows}
           onCopied={openAgentCopy} notify={notify} permissions={permissions} />}
         {page === 'inbox' && <>
