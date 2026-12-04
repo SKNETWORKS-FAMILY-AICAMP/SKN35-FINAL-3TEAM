@@ -6,6 +6,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { applyNodeChanges, Background, Handle, Position, ReactFlow, useReactFlow, useStore } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
+import { t } from './i18n';
 
 // 단계 종류 → 화면 표시. 위치는 사람이 보기 좋게 고정 (x 는 노드 왼쪽 위, 일반 노드 폭 170 · 끝점 80)
 const NODE_INFO = {
@@ -64,8 +65,8 @@ function StepNode({ data }) {
       <Handle type="target" id={id + '-in'} position={position} isConnectable={false} />
       <Handle type="source" id={id + '-out'} position={position} isConnectable={false} />
     </React.Fragment>)}
-    <div className="flow-node-label">{data.label}</div>
-    {data.sub && <div className="flow-node-sub">{data.sub}</div>}
+    <div className="flow-node-label">{t(data.label)}</div>
+    {data.sub && <div className="flow-node-sub">{t(data.sub)}</div>}
     {data.detail && <div className="flow-node-detail">{data.detail}</div>}
     {data.visits > 1 && <span className="flow-node-count">×{data.visits}</span>}
   </div>;
@@ -101,7 +102,7 @@ export function walk(steps) {
 
 export function summarize(steps) {
   const { path } = walk(steps);
-  return path.filter(id => id !== 'start').map(id => NODE_INFO[id].label).join(' → ');
+  return path.filter(id => id !== 'start').map(id => t(NODE_INFO[id].label)).join(' → ');
 }
 
 export default function AgentFlow({ steps, finished = false }) {
@@ -146,7 +147,7 @@ export default function AgentFlow({ steps, finished = false }) {
 
   const [rfNodes, onNodesChange] = useDerivedNodes(nodes);
 
-  return <div className="flow-wrap" role="img" aria-label={'진행 과정: ' + (summarize(steps) || '시작')}>
+  return <div className="flow-wrap" role="img" aria-label={t('진행 과정') + ': ' + (summarize(steps) || t('시작'))}>
     <ReactFlow nodes={rfNodes} onNodesChange={onNodesChange} edges={edges} nodeTypes={nodeTypes}
       fitView fitViewOptions={FIT} nodesConnectable={false} elementsSelectable={false}
       zoomOnScroll={false} panOnScroll={false} preventScrolling={false}>
@@ -154,11 +155,11 @@ export default function AgentFlow({ steps, finished = false }) {
       <FitOnResize />
     </ReactFlow>
     <div className="flow-legend">
-      <span><i className="dot active" /> 지금</span>
-      <span><i className="dot waiting" /> 승인 대기</span>
-      <span><i className="dot visited" /> 지나감</span>
-      <span><i className="dot problem" /> 막힘·실패</span>
-      <span><i className="line dashed" /> 조건부</span>
+      <span><i className="dot active" /> {t('지금')}</span>
+      <span><i className="dot waiting" /> {t('승인 대기')}</span>
+      <span><i className="dot visited" /> {t('지나감')}</span>
+      <span><i className="dot problem" /> {t('막힘·실패')}</span>
+      <span><i className="line dashed" /> {t('조건부')}</span>
     </div>
   </div>;
 }
