@@ -237,15 +237,17 @@ def build_tools(doc_path: str | Path = FIXTURES / "doc_chunks.json", upload_dir:
 
 def db_doc_tools_from_env() -> list | None:
     """DOC_STORE=db 이면 팀 DB(pgvector) 문서 도구, 아니면 None (파일 예시를 읽는 기존 도구).
-    필요한 값: DATABASE_URL, EMBEDDING_MODEL_PATH(KURE-v3 폴더). 모델은 서버가 뜰 때 미리 올린다."""
+    필요한 값: DATABASE_URL, EMBEDDING_MODEL_PATH(KURE-v3 폴더). 모델은 서버가 뜰 때 미리 올린다.
+    DOC_SEARCH_MODE: hybrid(기본, 벡터 + 낱말) 또는 vector(벡터만)."""
     if os.environ.get("DOC_STORE", "file").strip().lower() != "db":
         return None
     from knowledge.ingestion.embedders import KureEmbedder
     from tools.db_docs import BackgroundEmbedder, DbReadDocTool, DbSearchDocsTool
 
+    mode = os.environ.get("DOC_SEARCH_MODE", "hybrid").strip().lower() or "hybrid"
     embedder = BackgroundEmbedder(lambda: KureEmbedder())
-    log.info("문서 도구: 팀 DB(pgvector) 사용 — KURE-v3 를 미리 불러오는 중")
-    return [DbSearchDocsTool(embedder), DbReadDocTool()]
+    log.info("문서 도구: 팀 DB(pgvector) 사용, 검색 방식 %s — KURE-v3 를 미리 불러오는 중", mode)
+    return [DbSearchDocsTool(embedder, mode=mode), DbReadDocTool()]
 
 
 def doc_catalog_from_env():
