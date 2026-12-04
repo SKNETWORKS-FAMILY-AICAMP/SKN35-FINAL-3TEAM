@@ -64,6 +64,12 @@ class User(Base):
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class UserAdditionalDept(Base):
+    __tablename__ = "user_additional_dept"
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    dept_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("dept.id", ondelete="CASCADE"), primary_key=True)
+
+
 class UserRole(Base):
     __tablename__ = "user_role"
     role: Mapped[str] = mapped_column(String(50), primary_key=True)  # admin | dept_head | member

@@ -284,7 +284,8 @@ async def test_api_session_mode(env, tmp_path, monkeypatch):
         assert by_id[kim]["security_grade"] == 3
         assert by_id[kim]["dept_id"] == env["dept"]
         assert by_id[kim]["dept_name"].startswith("테스트부서-")
-        assert set(by_id[kim]) == {"user_id", "name", "position", "dept_id", "dept_name", "security_grade"}
+        assert by_id[kim]["dept_ids"] == [env["dept"]]
+        assert by_id[kim]["dept_names"] == [by_id[kim]["dept_name"]]
 
         dept_name = f"이동부서-{uuid.uuid4().hex[:8]}"
         dept_id = await env["conn"].scalar(text("INSERT INTO dept (name) VALUES (:name) RETURNING id"), {"name": dept_name})
@@ -294,10 +295,17 @@ async def test_api_session_mode(env, tmp_path, monkeypatch):
         assert (await client.patch(member_path, json={**changes, "dept_id": 2**63 - 1})).status_code == 422
         saved = await client.patch(member_path, json={**changes, "dept_id": dept_id, "position": " 대리 "})
         assert saved.status_code == 200
-        assert saved.json() == {**by_id[kim], **changes, "dept_id": dept_id, "dept_name": dept_name}
+        assert saved.json() == {**by_id[kim], **changes, "dept_id": dept_id, "dept_name": dept_name,
+                                "dept_ids": [dept_id], "dept_names": [dept_name]}
         assert auth.users.get(kim).attributes["dept_id"] == dept_id
+        multi = await client.patch(member_path, json={"dept_ids": [env["dept"], dept_id]})
+        assert multi.status_code == 200
+        assert multi.json()["dept_ids"] == [dept_id, env["dept"]]
+        assert multi.json()["dept_names"] == [dept_name, by_id[kim]["dept_name"]]
+        assert (await client.patch(member_path, json={"dept_ids": []})).status_code == 422
+        assert (await client.patch(member_path, json={"dept_ids": [dept_id, 2**63 - 1]})).status_code == 422
         partial = await client.patch(member_path, json={"position": "과장"})
-        assert partial.status_code == 200 and partial.json() == {**saved.json(), "position": "과장"}
+        assert partial.status_code == 200 and partial.json() == {**multi.json(), "position": "과장"}
         assert (await client.patch(member_path, json={})).status_code == 422
         session_id = await env["conn"].scalar(text("""
             INSERT INTO chat_session (user_id) SELECT id FROM users WHERE login_id = :login_id RETURNING id
