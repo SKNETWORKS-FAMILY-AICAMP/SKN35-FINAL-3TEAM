@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  ArrowUp, Bell, Bot, FolderOpen, Braces, Check, ChevronRight, CircleAlert, Copy, FileText, Inbox, LayoutDashboard, LayoutTemplate, ListChecks,
+  ArrowUp, Bell, Bot, FolderOpen, Braces, Check, ChevronRight, CircleAlert, Copy, ExternalLink, FileText, Inbox, LayoutDashboard, LayoutTemplate, ListChecks,
   LoaderCircle, Lock, Pencil, MessageSquare, Paperclip, Plus, Power, PowerOff, Search, Share2, ShieldCheck,
   LogOut, Moon, PanelLeftClose, PanelLeftOpen, Sparkles, Sun, Trash2, Undo2, UserRound, Workflow, Wrench, X,
 } from 'lucide-react';
@@ -209,8 +209,19 @@ function lockReason(agent, user) {
 // \( \* 처럼 역슬래시로 막은 기호는 기호 그대로 보여 준다 (서버가 규정 원문을 인용할 때 기호를 이렇게 막는다).
 // 가린 이름(홍*동)처럼 별표가 든 글자도 **홍*동** 이면 굵게 보인다.
 const ESCAPED = /\\([\\`*_{}[\]()<>#|])/g;
+// [이름](https://...) 과 맨 주소는 Google 주소(Drive 결과 링크)일 때만 누를 수 있게 한다. 다른 주소는 글자로 둔다.
+const LINK = /^\[([^\]\n]+)\]\((https:\/\/[^)\s]+)\)$/;
+function googleUrl(url) {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' && (parsed.hostname === 'google.com' || parsed.hostname.endsWith('.google.com')) ? parsed.href : null;
+  } catch { return null; }
+}
 function RichText({ text }) {
-  return text.split(/(\\[\\`*_{}[\]()<>#|]|\*\*(?:\\.|[^\n])+?\*\*|`[^`]+`)/g).map((part, index) => {
+  return text.split(/(\[[^\]\n]+\]\(https:\/\/[^)\s]+\)|https:\/\/[^\s)<>]+|\\[\\`*_{}[\]()<>#|]|\*\*(?:\\.|[^\n])+?\*\*|`[^`]+`)/g).map((part, index) => {
+    const link = part.match(LINK);
+    if (link) { const href = googleUrl(link[2]); return href ? <a key={index} href={href} target="_blank" rel="noopener noreferrer">{link[1]}</a> : part; }
+    if (part.startsWith('https://')) { const href = googleUrl(part); return href ? <a key={index} href={href} target="_blank" rel="noopener noreferrer">{part}</a> : part; }
     if (part.length === 2 && part[0] === '\\') return part[1];
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) return <strong key={index}>{part.slice(2, -2).replace(ESCAPED, '$1')}</strong>;
     if (part.startsWith('`') && part.endsWith('`') && part.length > 2) return <code key={index}>{part.slice(1, -1)}</code>;
@@ -390,6 +401,58 @@ function ToolEvents({ events, denial }) {
       <pre>{JSON.stringify(event.arguments, null, 2)}{'\n→ '}{event.result}</pre>
     </div>)}</div>
   </details>;
+}
+
+// Drive 도구 결과(목록·검색·읽기)에 있는 파일을 "열기" 버튼 목록으로 보여 준다. 모델이 답에 링크를 쓰지 않아도 나온다.
+// 링크는 Google 주소만 쓴다 (googleUrl). 열면 Google 이 그 브라우저의 로그인 계정으로 권한을 다시 확인한다.
+const DRIVE_TOOLS = new Set(['list_drive_files', 'search_drive', 'read_drive_file']);
+const DRIVE_SHOWN = 8;
+function driveKind(file) {
+  if (file.type === 'folder') return '폴더';
+  const mime = file.mime_type || '';
+  if (mime.includes('google-apps.spreadsheet')) return 'Google 시트';
+  if (mime.includes('google-apps.document')) return 'Google 문서';
+  if (mime.includes('google-apps.presentation')) return 'Google 슬라이드';
+  const ext = (file.name || '').trim().match(/\.([A-Za-z0-9]{1,5})$/);
+  return ext ? ext[1].toUpperCase() : '파일';
+}
+function driveFilesFromEvents(events = []) {
+  const files = new Map();
+  for (const event of events) {
+    if (!event.ok || !DRIVE_TOOLS.has(event.tool_name)) continue;
+    let data;
+    try { data = JSON.parse(event.result); } catch { continue; }
+    const read = event.tool_name === 'read_drive_file';
+    for (const file of read ? [data] : data?.files ?? []) {
+      const href = file?.link && googleUrl(file.link);
+      if (!href || !file.file_id) continue;
+      const known = files.get(file.file_id);
+      files.set(file.file_id, { ...known, ...file, href, read: read || known?.read });
+    }
+  }
+  return [...files.values()].sort((a, b) => Number(!!b.read) - Number(!!a.read));
+}
+function DriveFiles({ events }) {
+  const [all, setAll] = useState(false);
+  const files = driveFilesFromEvents(events);
+  if (!files.length) return null;
+  // 파일을 읽어서 답했으면 읽은 파일만 보여 주고, 찾는 과정에서 나온 검색 결과는 접어 둔다.
+  // 목록·검색만 한 답(파일 목록을 물은 경우)은 목록이 답이므로 앞의 8개를 보여 준다.
+  const used = files.filter(file => file.read);
+  const main = used.length ? used : files.slice(0, DRIVE_SHOWN);
+  const rest = used.length ? files.filter(file => !file.read) : files.slice(DRIVE_SHOWN);
+  const shown = all ? [...main, ...rest] : main;
+  return <div className="drive-files">
+    <span className="sources-title"><FolderOpen size={14} />{used.length ? 'Google Drive · 이 답에 사용한 파일' : 'Google Drive'}</span>
+    <ul>{shown.map(file => <li key={file.file_id}>
+      {file.type === 'folder' ? <FolderOpen size={16} className="drive-icon" /> : <FileText size={16} className="drive-icon" />}
+      <span className="drive-name">{(file.name || '').trim()}
+        <small>{driveKind(file)}{file.modified ? ' · ' + file.modified.slice(0, 10) : ''}{file.read && all ? ' · 이 답에 사용' : ''}</small></span>
+      <a className="drive-open" href={file.href} target="_blank" rel="noopener noreferrer">열기<ExternalLink size={13} /></a>
+    </li>)}</ul>
+    {rest.length > 0 && <button type="button" className="drive-more" onClick={() => setAll(!all)}>
+      {all ? '접기' : used.length ? `찾는 중에 나온 다른 파일 ${rest.length}개 보기` : `${rest.length}개 더 보기`}</button>}
+  </div>;
 }
 
 // 문서를 검색했거나 답에 "근거:"를 달았는데 원문을 하나도 열지 않았으면,
@@ -601,6 +664,7 @@ function ChatPage({ user, tools, agents, activeId, setActiveId, chatHistory, cha
               <ReportContent document={report.document} markdown={report.markdown} />
             </section>)
             : message.role === 'agent' ? <Formatted text={message.content} /> : <div>{message.content}</div>}
+          {message.role === 'agent' && <DriveFiles events={message.events} />}
           {message.role === 'agent' && permissions['documents.download'] && <DocumentDownloads user={user} documents={documentsFromEvents(message.events)} notify={notify} />}
           {message.role === 'agent' && canMail && conversation.sessionId && message.content && !message.events?.some(event => event.tool_name === 'send_mail') &&
             <MailComposer key={conversation.sessionId + ':' + index} user={user} sessionId={conversation.sessionId} text={message.content} api={api} busy={busy}

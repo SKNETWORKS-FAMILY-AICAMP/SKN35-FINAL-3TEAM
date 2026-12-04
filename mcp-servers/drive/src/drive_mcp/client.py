@@ -14,7 +14,7 @@ EXPORTS = {
     "application/vnd.google-apps.spreadsheet": "text/csv",
     "application/vnd.google-apps.presentation": "text/plain",
 }
-FIELDS = "id,name,mimeType,modifiedTime,size"
+FIELDS = "id,name,mimeType,modifiedTime,size,webViewLink"  # webViewLink: 브라우저에서 여는 주소
 
 
 class FileNotAvailable(RuntimeError):
@@ -28,6 +28,7 @@ class Item:
     mime_type: str
     modified: str = ""
     size: int = 0
+    link: str = ""  # Google Drive 에서 여는 주소 (권한은 Google 이 다시 확인)
 
     @property
     def is_folder(self) -> bool:
@@ -36,7 +37,7 @@ class Item:
 
 def _item(raw: dict) -> Item:
     return Item(raw["id"], raw.get("name", ""), raw.get("mimeType", ""), raw.get("modifiedTime", ""),
-                int(raw.get("size", 0) or 0))
+                int(raw.get("size", 0) or 0), raw.get("webViewLink", ""))
 
 
 def quote(text: str) -> str:

@@ -262,16 +262,17 @@ def build_tools(doc_path: str | Path = FIXTURES / "doc_chunks.json", upload_dir:
     providers = {"loans_maturing": lambda principal, params: loan_store.maturing(principal, params["days"])}
     gmail = build_gmail_tools(account_resolver=gmail_account_resolver)
     mailer = next((tool for tool in gmail if tool.spec.name == "send_mail"), None)
+    parse_tool = ParseDocTool(uploads, timeout=parse_timeout, uploads=upload_store)
     return [
         *arithmetic_tools(), *(doc_tools or [SearchDocsTool(doc), ReadDocTool(doc)]),
         TodayTool(Path(holiday_path) if holiday_path is not None else None),
-        ParseDocTool(uploads, timeout=parse_timeout, uploads=upload_store),
+        parse_tool,
         GetReviewCaseTool(review_store), SubmitReviewRequestTool(review_store),
         LoansMaturingTool(loan_store), SendMaturityAlertTool(loan_store, inbox), PrepareMaturityNoticesTool(loan_store, notices),
         SendMaturityNoticeTool(loan_store, mailer, notices, inbox),
         FillDocumentTool(documents, providers),
         *gmail,
-        *build_drive_tools(),
+        *build_drive_tools(parse=parse_tool.parse_bytes),  # Drive 의 PDF·DOCX 등도 첨부와 같은 파서로 읽는다
         *build_market_tools(report_service(documents, Path(os.environ.get("REPORT_TEMPLATES_DIR", str(REPORT_TEMPLATES))))),
     ]
 

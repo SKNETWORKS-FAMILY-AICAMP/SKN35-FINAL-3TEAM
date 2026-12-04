@@ -192,3 +192,100 @@ async def test_policy_allows_the_three_read_tools():
     for name in ("search_drive", "list_drive_files", "read_drive_file"):
         decision = await checker.check(ToolCall("c", name, {}, principal, "session"))
         assert decision.decision == Decision.ALLOW
+
+
+# ---------------------------------------------------------------- 올린 파일(PDF·DOCX 등)을 사내 파서로 읽기
+PDF = "application/pdf"
+
+
+class OriginalClient:
+    """올린 파일 하나만 있는 Drive. read_bytes 는 원본 바이트를 준다."""
+
+    def __init__(self, item, data=b"%PDF-fake"):
+        self.item, self.data = item, data
+
+    def get(self, file_id):
+        if file_id != self.item.id:
+            raise FileNotAvailable("파일을 찾을 수 없거나 접근 권한이 없습니다.")
+        return self.item
+
+    def read_bytes(self, item):
+        return self.data
+
+
+class FakeParsed:
+    def __init__(self, status="ok", reason=""):
+        self.status, self.reason = status, reason
+
+    def to_dict(self, include_docling=False):
+        rows = "\n".join(f"| {i} | 업무 {i:02d} |" for i in range(1, 81))
+        table = "| 번호 | 할 일 |\n| --- | --- |\n" + rows
+        return {"status": "ok", "pages": 3, "markdown": table,
+                "elements": [{"type": "table", "page": 1, "table": {"markdown": table}}]}
+
+
+def original_tool(item, parse, data=b"%PDF-fake", settings=FAKE):
+    service = DriveService(lambda _: OriginalClient(item, data), settings)
+    connection = DriveMCPConnection("http://127.0.0.1:8003/mcp", client_factory=lambda: Client(build_server(service)))
+    return DriveTool("read_drive_file", connection, parse)
+
+
+async def read_original(tool, arguments):
+    principal = Principal("E1001", ("member",), {"dept_id": 10, "security_grade": 2})
+    return await tool.run(ToolCall("c1", "read_drive_file", arguments, principal, "session"))
+
+
+async def test_uploaded_file_is_read_with_the_company_parser():
+    seen = []
+
+    def parse(data, name):
+        seen.append((data, name))
+        return FakeParsed()
+
+    item = Item("pdf1", "회의록.pdf", PDF, size=9, link="https://drive.google.com/file/d/pdf1/view")
+    result = await read_original(original_tool(item, parse), {"file_id": "pdf1"})
+    assert result.ok, result.content
+    assert seen == [(b"%PDF-fake", "회의록.pdf")]  # 원본 바이트를 파일 이름과 함께 파서에 넘긴다
+    data = json.loads(result.content)
+    assert "| 번호 | 할 일 |" in data["text"]  # 표는 마크다운 표로
+    assert data["title"] == "회의록.pdf" and data["location"] == "Google Drive" and data["read_by"] == "사내 파서"
+    assert data["link"].startswith("https://drive.google.com/")
+    assert "content_base64" not in result.content  # 원본 바이트는 LLM 에게 가지 않는다
+    found = sources([Message("tool", result.content)])
+    assert [(s.title, s.location, s.opened) for s in found] == [("회의록.pdf", "Google Drive", True)]
+
+
+async def test_uploaded_file_can_be_read_in_parts_by_query():
+    item = Item("pdf1", "회의록.pdf", PDF, size=9)
+    tool = original_tool(item, lambda data, name: FakeParsed())
+    result = await read_original(tool, {"file_id": "pdf1", "query": "업무 63"})
+    assert result.ok and "업무 63" in json.loads(result.content)["text"]
+    assert "query" in tool.spec.parameters["properties"] and "offset" in tool.spec.parameters["properties"]
+
+
+async def test_without_parser_or_on_parse_failure_the_reason_is_returned():
+    item = Item("pdf1", "회의록.pdf", PDF, size=9)
+    no_parser = await read_original(original_tool(item, None), {"file_id": "pdf1"})
+    assert not no_parser.ok and "읽을 수 없는 형식" in no_parser.content
+    failed = await read_original(original_tool(item, lambda d, n: FakeParsed("rejected", "암호 문서")), {"file_id": "pdf1"})
+    assert not failed.ok and "암호 문서" in failed.content
+
+
+async def test_download_limits():
+    big = Item("pdf1", "큰파일.pdf", PDF, size=FAKE.max_download_bytes + 1)
+    result = await read_original(original_tool(big, lambda d, n: FakeParsed()), {"file_id": "pdf1"})
+    assert not result.ok and "너무 커서" in result.content
+    google_doc = Item("g1", "문서", "application/vnd.google-apps.document")
+    service = DriveService(lambda _: OriginalClient(google_doc), FAKE)
+    with pytest.raises(Exception, match="read_drive_file"):
+        await service.download("E1001", "g1")
+    folder = Item("f1", "폴더", "application/vnd.google-apps.folder")
+    with pytest.raises(Exception, match="폴더"):
+        await DriveService(lambda _: OriginalClient(folder), FAKE).download("E1001", "f1")
+
+
+def test_download_tool_is_not_given_to_the_model():
+    assert {tool.spec.name for tool in [make_tool(n) for n in ("search_drive", "list_drive_files", "read_drive_file")]} \
+        == {"search_drive", "list_drive_files", "read_drive_file"}
+    from tools.drive import DRIVE_TOOLS
+    assert "download_drive_file" not in DRIVE_TOOLS

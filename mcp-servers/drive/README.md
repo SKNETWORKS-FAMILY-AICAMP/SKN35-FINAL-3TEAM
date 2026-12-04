@@ -8,8 +8,11 @@
 | `search_drive` | 파일 이름·본문 검색 (검색어를 비우면 최근 파일) |
 | `list_drive_files` | 폴더 ID 를 비우면 "나에게 공유된 항목", 넣으면 폴더 안 목록 |
 | `read_drive_file` | Google 문서·시트·슬라이드, 텍스트 파일 본문 (최대 20,000자) |
+| `download_drive_file` | 올린 파일(PDF·docx·xlsx·HWP 등) 원본. **플랫폼 전용**, LLM 도구 목록에는 없다 |
 
-제한: PDF·docx·pptx·xlsx·HWP 는 읽지 못한다. 스프레드시트는 첫 번째 시트만 나온다. 만들기·수정·삭제·공유 변경은 없다.
+올린 파일은 플랫폼의 `read_drive_file` 이 `download_drive_file` 로 원본을 받아 첨부 문서(`parse_doc`)와 같은 사내 파서로 읽는다.
+원본·파싱 결과는 저장하지 않는다 (이어 읽기도 매번 다시 받고 다시 파싱). PDF 는 플랫폼 `.env` 의 `PARSER_MODELS_DIR` 이 있어야 한다.
+Google 형식 시트는 Google 이 CSV 로 내보내서 첫 번째 시트만 나온다. 만들기·수정·삭제·공유 변경은 없다.
 
 ## 1. 가상 모드 (Google 설정 없이)
 
@@ -80,6 +83,7 @@ uv run --no-sync --env-file .env --package drive-mcp drive-mcp-auth --user E1001
 | `GDRIVE_CREDENTIALS_FILE` | `.secrets/credentials.json` | OAuth 클라이언트 |
 | `GDRIVE_TOKENS_DIR` | `.secrets/tokens` | 직원별 토큰 |
 | `GDRIVE_MCP_HOST` / `GDRIVE_MCP_PORT` | `127.0.0.1` / `8003` | 서버 주소 |
+| `GDRIVE_MAX_DOWNLOAD_BYTES` | `20971520` (20MB) | `download_drive_file` 원본 크기 상한 |
 | `GDRIVE_MCP_TOKEN` | — | 플랫폼 → 서버 접속 토큰 (실제 모드 필수) |
 | `GDRIVE_MCP_URL` | 빈 값 | 플랫폼 쪽. 비우면 도구 미등록 |
 | `GDRIVE_MCP_USER_MAP` | `{}` | 플랫폼 user_id ↔ 연결 사번 |

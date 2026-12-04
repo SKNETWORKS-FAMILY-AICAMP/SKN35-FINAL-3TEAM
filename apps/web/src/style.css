@@ -324,6 +324,17 @@ details[open] .more { display: none; }
 .sources-title { display: inline-flex; align-items: center; gap: 6px; color: var(--accent-ink); font-weight: 700; font-size: .78rem; }
 .sources ul { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 3px; }
 .sources .loc { color: var(--muted); }
+
+.drive-files { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); font-size: .85rem; }
+.drive-files ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.drive-files li { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); }
+.drive-icon { flex: none; color: var(--muted); }
+.drive-name { flex: 1; min-width: 0; display: grid; overflow-wrap: anywhere; }
+.drive-name small { color: var(--muted); font-size: .76rem; }
+.drive-open { flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 5px 10px; border-radius: 99px; border: 1px solid var(--line);
+  color: var(--accent-ink); font-weight: 700; font-size: .78rem; text-decoration: none; }
+.drive-open:hover { border-color: var(--accent-ink); }
+.drive-more { margin-top: 6px; padding: 4px 0; border: 0; background: transparent; color: var(--muted); font-size: .8rem; cursor: pointer; }
 .unread-warning { display: flex; align-items: flex-start; gap: 6px; margin-bottom: 8px; color: var(--warn); font-size: .82rem; }
 .unread-warning svg { flex: none; margin-top: 2px; }
 

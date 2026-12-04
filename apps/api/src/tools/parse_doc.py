@@ -170,6 +170,11 @@ class ParseDocTool:
                     pass  # 저장 실패는 캐시만 못 쓰는 것이다. 이번 결과는 그대로 돌려준다
             return result
 
+    def parse_bytes(self, data: bytes, file_name: str) -> ParseResult:
+        """(스레드에서 실행) 바이트를 파싱만 한다. 저장하지 않는다 — Drive 원본 읽기용 (tools/drive.py)."""
+        with self._lock:
+            return self.parser.parse(data, file_name=file_name)
+
     async def run(self, call: ToolCall) -> ToolResult:
         attachment = None
         if self.uploads is not None:
