@@ -22,8 +22,6 @@ from harness.context import fit_messages
 
 log = logging.getLogger("uvicorn.error")
 OLLAMA_DEFAULT_CONTEXT = 4096  # 모델에 num_ctx 를 정하지 않았을 때 Ollama 가 잡는 값 (16GB 맥에서 확인)
-# OpenAI 공식 서버는 /api/show 가 없어 한도를 물어볼 수 없다. gpt-5 계열 한도(400k)보다 넉넉히 낮춘 값
-OPENAI_DEFAULT_CONTEXT = 128000
 
 _THINK = re.compile(r"<think>.*?</think>\s*", re.DOTALL)
 _OPEN_THINK = re.compile(r"<think>.*\Z", re.DOTALL)  # 길이 한도로 끊겨 닫히지 않은 추론 블록
@@ -86,8 +84,6 @@ class OpenAICompatLLM:
         self._base_url = base_url
         self._context = context_tokens
         self._reserve = reserve_tokens
-        # OpenAI 공식 서버: gpt-5 계열은 max_tokens 를 받지 않고 max_completion_tokens 만 받는다
-        self._openai = "api.openai.com" in base_url
         self._client = client or AsyncOpenAI(base_url=base_url, api_key=api_key, timeout=timeout, max_retries=0)
 
     @classmethod
@@ -103,8 +99,6 @@ class OpenAICompatLLM:
 
     async def context_limit(self) -> int:
         """모델의 컨텍스트 한도. Ollama /api/show 의 num_ctx (Modelfile 설정) 를 읽고, 없으면 Ollama 기본값."""
-        if self._context is None and self._openai:
-            self._context = OPENAI_DEFAULT_CONTEXT
         if self._context is None:
             self._context = OLLAMA_DEFAULT_CONTEXT
             root = re.sub(r"/v1/?$", "", self._base_url.rstrip("/"))
@@ -144,7 +138,7 @@ class OpenAICompatLLM:
             "messages": [message_to_openai(m) for m in messages],
             # 답(생각 포함)은 남겨 둔 몫까지만 쓰게 한다. 없으면 qwen3 가 생각을 멈추지 않을 때
             # 컨텍스트가 찰 때까지(24k 모델이면 5분 넘게) 계속 생성한다 (2026-11-23 확인)
-            ("max_completion_tokens" if self._openai else "max_tokens"): reserve,
+            "max_tokens": reserve,
             **self._extra,
         }
         if tools:

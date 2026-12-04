@@ -87,11 +87,8 @@ class AgentRunner:
         regulation_min_score: float = MIN_SCORE,
         mail_recipients=None,
         on_event: OnEvent | None = None,
-        select_llm: LLMClient | None = None,
     ) -> None:
         self.llm = llm
-        # 규정 근거 고르기 전용 LLM (services/container.py select_llm_from_env). 없으면 채팅 LLM
-        self.select_llm = select_llm or llm
         self.tools = tools
         self.checker = checker
         self.approver = approver
@@ -427,7 +424,7 @@ class AgentRunner:
         request = selection_request(question, records)   # 원문을 번호 붙은 조각으로
         try:
             llm_calls = 1
-            reply = (await self.select_llm.chat([Message("system", SELECT_PROMPT),
+            reply = (await self.llm.chat([Message("system", SELECT_PROMPT),
                                           Message("user", json.dumps(request, ensure_ascii=False))], [])).message
             quotes = [] if reply.tool_calls else selected_quotes(reply.content, records, question)
         except Exception:
@@ -764,7 +761,6 @@ def create_harness(
     regulation_min_score: float = MIN_SCORE,
     mail_recipients=None,
     on_event: OnEvent | None = None,
-    select_llm: LLMClient | None = None,
 ) -> AgentRunner:
     return AgentRunner(
         llm=llm, tools=tools, checker=checker,
@@ -772,7 +768,7 @@ def create_harness(
         tool_timeout=tool_timeout, require_search=require_search, require_review_lookup=require_review_lookup,
         lookup_rules=lookup_rules, check_answers=check_answers, planner=planner,
         regulation_mode=regulation_mode, regulation_min_score=regulation_min_score,
-        mail_recipients=mail_recipients, on_event=on_event, select_llm=select_llm,
+        mail_recipients=mail_recipients, on_event=on_event,
     )
 
 
