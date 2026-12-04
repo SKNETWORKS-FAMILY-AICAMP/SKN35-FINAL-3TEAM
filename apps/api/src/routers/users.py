@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -27,6 +27,8 @@ class MemberOut(BaseModel):
     position: str | None
     dept_id: int
     dept_name: str
+    dept_ids: list[int]
+    dept_names: list[str]
     security_grade: int
 
 
@@ -36,9 +38,10 @@ class DepartmentOut(BaseModel):
 
 
 class MemberUpdate(BaseModel):
-    dept_id: int = Field(strict=True, ge=1, le=2**63 - 1)
-    position: str | None = Field(max_length=50)
-    security_grade: int = Field(strict=True, ge=1, le=5)
+    dept_id: int | None = Field(default=None, strict=True, ge=1, le=2**63 - 1)
+    dept_ids: list[Annotated[int, Field(strict=True, ge=1, le=2**63 - 1)]] | None = Field(default=None, min_length=1)
+    position: str | None = Field(default=None, max_length=50)
+    security_grade: int | None = Field(default=None, strict=True, ge=1, le=5)
 
 
 @router.get("/api/admin/members", response_model=list[MemberOut])
@@ -59,9 +62,14 @@ async def list_departments(svc: AppServices = Depends(get_services)):
 async def update_member(user_id: str, body: MemberUpdate, svc: AppServices = Depends(get_services)):
     if svc.auth is None:
         raise HTTPException(503, "구성원 정보를 변경하려면 로그인 모드로 실행해야 합니다.")
+    changes = body.model_dump(exclude_unset=True)
+    if (not changes or any(key in changes and changes[key] is None for key in ("dept_id", "dept_ids", "security_grade"))
+            or ("dept_id" in changes and "dept_ids" in changes)):
+        raise HTTPException(422, "변경할 구성원 정보를 올바르게 입력해 주세요.")
     try:
         member = await svc.auth.users.update_member(
-            user_id, body.dept_id, (body.position or "").strip() or None, body.security_grade)
+            user_id, body.dept_id, (body.position or "").strip() or None, body.security_grade,
+            change_position="position" in changes, dept_ids=body.dept_ids)
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     if member is None:

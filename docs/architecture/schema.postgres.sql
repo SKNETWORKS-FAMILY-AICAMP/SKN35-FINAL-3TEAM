@@ -46,6 +46,12 @@ CREATE TABLE users (
 ALTER TABLE dept
     ADD CONSTRAINT fk_dept_head FOREIGN KEY (head_user_id) REFERENCES users (id);
 
+CREATE TABLE user_additional_dept (
+    user_id BIGINT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    dept_id BIGINT NOT NULL REFERENCES dept (id) ON DELETE CASCADE,
+    PRIMARY KEY (user_id, dept_id)
+);
+
 CREATE TABLE user_role (
     role     VARCHAR(50) NOT NULL CHECK (role IN ('admin', 'dept_head', 'member')),
     user_id  BIGINT NOT NULL REFERENCES users (id) ON DELETE CASCADE,

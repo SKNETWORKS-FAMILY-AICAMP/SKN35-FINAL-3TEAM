@@ -67,7 +67,7 @@ export function DocumentsPage({ user, notify, canDownload, canDelete }) {
   useEffect(() => { load(); }, [load]);
   // 지우기: 내 문서함에서만 빠진다 (서버는 지운 시각만 남기고, 내려받은 기록은 그대로)
   async function remove(item) {
-    if (!confirm(`"${item.title}" 문서를 내 문서함에서 지울까요?`)) return;
+    if (!confirm(`"${item.title}" 문서를 작업 결과에서 지울까요?`)) return;
     setDeleting(item.document_id);
     try {
       await request(user, '/documents/' + encodeURIComponent(item.document_id), { method: 'DELETE' });

@@ -21,7 +21,7 @@ import {
   addSavedConversations, loadConversation, turnsToMessages, removeConversation,
 } from './chat-history';
 import { AdminKnowledgePage, KnowledgeIcon, KnowledgePage } from './knowledge';
-import { PagePermissions } from './page-permissions';
+import { AdminManagement } from './admin-management';
 import { MembersPage } from './members';
 import { makeWorkflowDraft, WorkflowWorkspace } from './workflow-workspace';
 import { initialWorkflow, restoreWorkflow, workflowFromAgent } from './workflow-graph';
@@ -130,7 +130,7 @@ const navigation = [
   { id: 'create', name: '에이전트 만들기', detail: '자연어로 초안 생성', icon: Sparkles, color: '#ba97ff' },
   { id: 'agents', name: '에이전트 목록', detail: '내 것·공유받은 것', icon: Bot, color: '#65ddb0' },
   { id: 'inbox', name: '알림함', detail: '만기 알림·고객 안내 결과', icon: Bell, color: '#ffd166' },
-  { id: 'documents', name: '내 문서', detail: '만든 문서 PDF·DOCX 받기', icon: FolderOpen, color: '#9be38c' },
+  { id: 'documents', name: '작업 결과', detail: '에이전트가 만든 결과 확인·다운로드', icon: FolderOpen, color: '#9be38c' },
   { id: 'shares', name: '공유 요청', detail: '승인·요청 내역', icon: Inbox, color: '#f17fa8' },
   { id: 'templates', name: '시나리오 템플릿', detail: '사전 구성으로 시작', icon: LayoutTemplate, color: '#f6b273' },
   { id: 'tools', name: '도구 목록', detail: '등록된 도구 보기', icon: Wrench, color: '#74d5e4' },
@@ -138,13 +138,13 @@ const navigation = [
 ];
 
 const adminNavigation = [
-  { id: 'admin-home', name: '홈', detail: '관리 메뉴 바로가기', icon: LayoutDashboard, color: '#78aaff' },
+  { id: 'admin-home', name: '홈', detail: '운영 현황', icon: LayoutDashboard, color: '#78aaff' },
   { id: 'admin-agents', name: '에이전트 관리', detail: '부서·공유 범위·권한 등급', icon: Bot, color: '#65ddb0' },
   { id: 'admin-shares', name: '공유 요청 승인', detail: '대기 요청·승인 및 반려 이력', icon: Inbox, color: '#f17fa8' },
   { id: 'admin-members', name: '구성원', detail: '부서·직급·권한 등급', icon: UserRound, color: '#78aaff' },
   { id: 'admin-tools', name: '도구 관리', detail: '도구별 활성 상태', icon: Wrench, color: '#74d5e4' },
   { id: 'admin-knowledge', name: '사내 문서 관리', detail: '문서 조회·등록', icon: KnowledgeIcon, color: '#a8c7fa' },
-  { id: 'admin-permissions', name: '권한 설정', detail: '권한별 페이지 공개 설정', icon: ShieldCheck, color: '#ba97ff' },
+  { id: 'admin-permissions', name: '관리', detail: '구성원 정보와 페이지·기능 권한 설정', icon: ShieldCheck, color: '#ba97ff' },
   { id: 'admin-logs', name: '사용자 로그', detail: '기간·부서·구성원별 활동', icon: ListChecks, color: '#f6b273' },
 ];
 
@@ -153,18 +153,6 @@ const developerPage = { id: 'developer', name: 'Workflow', icon: Workflow, color
 function AdminHome({ loadSummary }) {
   return <div className="admin-home">
     <AdminDashboard loadSummary={loadSummary} />
-    <nav className="admin-home-shortcuts" aria-labelledby="admin-shortcuts-title">
-      <h2 id="admin-shortcuts-title">관리 메뉴 바로가기</h2>
-      <div className="admin-home-grid">
-        {adminNavigation.slice(1).map(({ id, name, detail, icon: Icon, color }) => (
-          <a key={id} className="panel admin-home-link" href={`#${id}`} style={{ '--item-accent': color }}>
-            <span className="admin-home-icon"><Icon size={21} aria-hidden="true" /></span>
-            <span><strong>{name}</strong><small>{detail}</small></span>
-            <ChevronRight className="admin-home-arrow" size={16} aria-hidden="true" />
-          </a>
-        ))}
-      </div>
-    </nav>
   </div>;
 }
 
@@ -178,7 +166,6 @@ const quickExamples = [
 const SCOPE = { personal: '개인', dept: '부서 공유', company: '전사 공유' };
 const STATUS = { active: '사용 중', disabled: '비활성' };
 const REQUEST_STATUS = { pending: '대기', approved: '승인', rejected: '반려' };
-const ROLE = { admin: '관리자', dept_head: '부서장', member: '팀원' };
 const blank = { name: '', description: '', system_prompt: '', tools: [] };
 const EFFECT = { read: '조회', write: '등록·변경', send: '발송' };
 
@@ -1024,6 +1011,7 @@ function App({ session, theme, setTheme }) {
   const [grants, setGrants] = useState(null);
   const profileReady = me?.user_id === user;
   const isAdmin = profileReady && me.roles.includes('admin');
+  const profilePosition = me?.attributes?.position?.trim() || '직급 미등록';
   const permissions = grants?.user === user ? grants.rules : null;
   const developerReturnPage = useRef('chat');
   const developerMode = profileReady && !isAdmin && workflow !== null && requestedPage === developerPage.id;
@@ -1111,13 +1099,15 @@ function App({ session, theme, setTheme }) {
     workflowOpening.current += 1;
     setTools([]); setAgentDocs([]); setAgents([]);
     setChatHistory(emptyChatHistory()); setActiveId(null); setEditingId(null); setNotice(null); setViewingId(null);
-    api(user, '/api/me').then(profile => { if (current) setMe(profile); })
+    const refreshProfile = () => api(user, '/api/me').then(profile => { if (current) setMe(profile); })
       .catch(error => { if (current) notify(error.message); });
+    refreshProfile();
+    window.addEventListener('focus', refreshProfile);
     // 서버에 저장된 내 대화 목록 (STORE=db 면 나갔다 와도, 서버를 다시 켜도 남아 있다)
     api(user, '/api/chat/sessions')
       .then(list => { if (current) setChatHistory(previous => addSavedConversations(previous, list)); })
       .catch(() => { /* 목록을 못 받아도 새 대화는 할 수 있다 */ });
-    return () => { current = false; };
+    return () => { current = false; window.removeEventListener('focus', refreshProfile); };
   }, [user]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -1285,14 +1275,14 @@ function App({ session, theme, setTheme }) {
       {session && <div className="sidebar-bottom user-card">
         <span className="avatar" aria-hidden="true">{(me?.attributes?.name ?? session.userId).charAt(0)}</span>
         <span className="user-meta"><strong>{me?.attributes?.name ?? session.userId}</strong>
-          <small>{me ? [session.userId, me.roles.map(role => ROLE[role] ?? role).join(', '), me.attributes?.dept_id !== undefined && `부서 ${me.attributes.dept_id}`].filter(Boolean).join(' · ') : session.userId}</small></span>
+          <small>{me ? [session.userId, profilePosition, me.attributes?.dept_id !== undefined && `부서 ${me.attributes.dept_id}`].filter(Boolean).join(' · ') : session.userId}</small></span>
         <button type="button" className="logout-button" disabled={chatBusy} onClick={session.logout} title="로그아웃" aria-label="로그아웃"><LogOut size={16} /></button>
       </div>}
       {!session && <div className="sidebar-bottom user-switch">
         <span className="avatar" aria-hidden="true"><UserRound size={16} /></span>
         <select aria-label="개발용 사용자" disabled={chatBusy} value={user} onChange={event => setUser(event.target.value)}>
           {(users.length ? users : [{ user_id: user, roles: [] }]).map(u => <option key={u.user_id} value={u.user_id}>
-            {u.user_id} · {u.roles.map(role => ROLE[role] ?? role).join(', ')}{u.attributes?.dept_id !== undefined ? ` · 부서 ${u.attributes.dept_id}` : ''}
+            {u.user_id} · {u.attributes?.position?.trim() || '직급 미등록'}{u.attributes?.dept_id !== undefined ? ` · 부서 ${u.attributes.dept_id}` : ''}
           </option>)}
         </select>
       </div>}
@@ -1300,7 +1290,7 @@ function App({ session, theme, setTheme }) {
     <main className={'workspace ' + (page === 'chat' ? 'chat-workspace' : '')}>
       <header className="topbar"><span className="breadcrumb">{route && <><route.icon size={16} />{route.name}</>}</span>
         <span className="topbar-right">
-          {me && <span className="whoami"><span className="status-dot" />{me.attributes?.name ?? me.user_id} · {me.roles.map(role => ROLE[role] ?? role).join(', ')}</span>}
+          {me && <span className="whoami"><span className="status-dot" />{me.attributes?.name ?? me.user_id} · {profilePosition}</span>}
           <button type="button" className="theme-toggle" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
             aria-label={theme === 'dark' ? '라이트 모드로' : '다크 모드로'} title={theme === 'dark' ? '라이트 모드로' : '다크 모드로'}>
             {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}</button>
@@ -1319,7 +1309,7 @@ function App({ session, theme, setTheme }) {
             create: createMode ? '필요한 역할을 설명하면 LLM이 이름, 프롬프트, 도구를 골라 초안을 만듭니다.' : '에이전트를 만들 방식을 선택하세요.',
             agents: '내가 만든 에이전트와 공유받은 에이전트를 관리하세요. 부서장은 부서원의 에이전트를 비활성화할 수 있습니다.',
             inbox: '에이전트가 보낸 알림입니다. 본인 알림만 보입니다.',
-            documents: '에이전트가 양식으로 만든 문서입니다. 본인 문서만 보이고, PDF·DOCX 중 골라 받습니다.',
+            documents: '에이전트가 내 작업에서 만든 보고서와 문서를 확인하고 PDF 또는 DOCX로 내려받을 수 있어요.',
             shares: '부서·전사 공유는 바로 위 관리자가 승인해야 적용됩니다.',
             templates: '관리자가 미리 만든 업무 에이전트로 시작하세요. 고른 뒤 내용을 고쳐 내 에이전트로 저장합니다.',
             tools: '관리자가 등록한 도구입니다. 에이전트를 만들 때 이 중에서 고릅니다.',
@@ -1368,11 +1358,9 @@ function App({ session, theme, setTheme }) {
         {page === 'admin-agents' && <AdminAgents key={user} request={adminAgents} changeStatus={adminAgentStatus} />}
         {page === 'admin-shares' && <SharesPage key={user} user={user} notify={notify} admin />}
         {page === 'admin-permissions' &&
-          <section className="panel permission-section" aria-labelledby="page-permissions-title">
-            <h2 id="page-permissions-title">페이지·기능별 권한 설정</h2>
-            <PagePermissions key={user} pages={navigation} request={adminPermissions} />
-          </section>}
-        {page === 'admin-members' && <MembersPage key={user} request={adminMembers} loadDepartments={loadDepartments} pages={navigation} />}
+          <AdminManagement key={user} pages={navigation} membersRequest={adminMembers}
+            permissionsRequest={adminPermissions} loadDepartments={loadDepartments} />}
+        {page === 'admin-members' && <MembersPage key={user} request={adminMembers} loadDepartments={loadDepartments} />}
         {page === 'admin-knowledge' && <AdminKnowledgePage key={user} request={adminKnowledge} />}
         {page === 'documents' && <DocumentsPage user={user} notify={notify} canDownload={permissions['documents.download']} canDelete={permissions['documents.delete']} />}
         {page === 'shares' && <SharesPage user={user} notify={notify} refreshAgents={refreshAgents} permissions={permissions} />}
