@@ -2,6 +2,10 @@
 
 볼 수 없는 에이전트는 404 (있는지도 알려주지 않는다), 볼 수는 있지만 권한이 없으면 403.
 권한 규칙은 services/agents.py 참고.
+
+문서 고정 (2026-12-03): 만든 사람은 자기가 볼 수 있는 문서만 고정한다 (check_docs).
+에이전트 필요 등급은 고정 문서 등급 중 가장 높은 값으로 계산만 한다 (관리자가 따로 정하지 않는다).
+보는 사람이 못 보는 고정 문서는 제목·id 를 숨기고 개수(hidden_doc_count)만 알려 준다.
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ from services.tool_access import ToolAccess
 router = APIRouter(tags=["agents"])
 
 MAX_TOOLS = 20
+MAX_DOCS = 50
 
 
 class ToolOut(BaseModel):
@@ -61,6 +66,7 @@ class AgentIn(BaseModel):
     description: str = Field(default="", max_length=1000)
     system_prompt: str = Field(min_length=1, max_length=4000)
     tools: list[str] = Field(default_factory=list, max_length=MAX_TOOLS)
+    doc_ids: list[str] = Field(default_factory=list, max_length=MAX_DOCS)  # 고정 문서. 비우면 볼 수 있는 문서 전체
 
 
 class AgentPatch(BaseModel):
@@ -70,6 +76,16 @@ class AgentPatch(BaseModel):
     description: str | None = Field(default=None, max_length=1000)
     system_prompt: str | None = Field(default=None, min_length=1, max_length=4000)
     tools: list[str] | None = Field(default=None, max_length=MAX_TOOLS)
+    doc_ids: list[str] | None = Field(default=None, max_length=MAX_DOCS)  # [] 를 보내면 고정을 모두 푼다
+
+
+class DocOut(BaseModel):
+    doc_id: str
+    title: str
+    category: str | None = None
+    domain: str | None = None  # 직무 (업무 분류). 비어 있으면 공통
+    scope: str
+    security_grade: int
 
 
 class AgentOut(BaseModel):
@@ -81,7 +97,9 @@ class AgentOut(BaseModel):
     tools: list[str]
     scope: str
     status: str
-    min_grade: int = 1
+    required_grade: int = 1  # 고정 문서 등급 중 가장 높은 값 (고정 문서가 없으면 1)
+    docs: list[DocOut] = []  # 고정 문서 중 보는 사람이 볼 수 있는 것
+    hidden_doc_count: int = 0  # 고정 문서 중 보는 사람이 볼 수 없는 것 (검색에서 빠진다)
     # 화면에서 버튼을 보여줄지 정하는 값 (실제 검사는 서버가 다시 한다)
     can_edit: bool  # 이름·설명·프롬프트·툴 수정 (공유 중·승인 대기 중이면 false)
     can_copy: bool
@@ -104,6 +122,31 @@ async def edit_lock(a: Agent, svc: AppServices) -> str | None:
     return None
 
 
+async def pinned_docs(a: Agent, p: Principal, svc: AppServices) -> tuple[int, list[DocOut], int]:
+    """(필요 등급, 보는 사람이 볼 수 있는 고정 문서, 못 보는 고정 문서 수)."""
+    if not a.doc_ids or svc.doc_catalog is None:
+        return 1, [], 0
+    grades = await svc.doc_catalog.grades(list(a.doc_ids))
+    docs = [DocOut(**d) for d in await svc.doc_catalog.readable(p, list(a.doc_ids))]
+    existing = [d for d in a.doc_ids if d in grades]  # 지워진 문서는 세지 않는다
+    return max(grades.values(), default=1), docs, len(existing) - len(docs)
+
+
+async def check_docs(svc: AppServices, user: Principal, doc_ids: list[str]) -> tuple[str, ...]:
+    """고정할 문서는 고정하는 사람이 볼 수 있는 문서여야 한다 (없는 문서와 못 보는 문서를 같은 문구로)."""
+    doc_ids = [str(d).strip() for d in doc_ids]
+    if not doc_ids:
+        return ()
+    if len(set(doc_ids)) != len(doc_ids):
+        raise HTTPException(422, "같은 문서를 두 번 고정할 수 없습니다")
+    if svc.doc_catalog is None:
+        raise HTTPException(422, "문서 고정은 문서 DB(DOC_STORE=db)를 쓸 때만 할 수 있습니다")
+    readable = {d["doc_id"] for d in await svc.doc_catalog.readable(user, doc_ids)}
+    if missing := [d for d in doc_ids if d not in readable]:
+        raise HTTPException(422, f"고정할 수 없는 문서입니다 (없거나 볼 권한이 없음): {', '.join(missing)}")
+    return tuple(doc_ids)
+
+
 async def to_out(a: Agent, p: Principal, svc: AppServices) -> AgentOut:
     from services.workflow_runs import load_release
 
@@ -118,10 +161,11 @@ async def to_out(a: Agent, p: Principal, svc: AppServices) -> AgentOut:
         not release or kinds.count("agent") != 1
         or any(kind not in {"start", "end", "agent"} for kind in kinds)
     )
+    required_grade, docs, hidden = await pinned_docs(a, p, svc)
     return AgentOut(
         agent_id=a.agent_id, owner_user_id=a.owner_user_id, name=a.name, description=a.description,
         system_prompt=a.system_prompt, tools=list(a.tools), scope=a.scope, status=a.status,
-        min_grade=a.min_grade,
+        required_grade=required_grade, docs=docs, hidden_doc_count=hidden,
         can_edit=rules.can_edit(p, a) and await edit_lock(a, svc) is None,
         can_copy=rules.can_copy(p, a),
         can_delete=rules.can_edit(p, a),
@@ -153,6 +197,16 @@ async def load(svc: AppServices, agent_id: str, user: Principal, allowed: Callab
     if not allowed(user, a):
         raise HTTPException(403, "이 에이전트에 대한 권한이 없습니다")
     return a
+
+
+@router.get("/api/agent-docs", response_model=list[DocOut])
+async def list_pinnable_docs(
+    user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
+) -> list[DocOut]:
+    """에이전트에 고정할 수 있는 문서 = 내가 볼 수 있는 문서. 문서 DB 를 쓰지 않으면 빈 목록."""
+    if svc.doc_catalog is None:
+        return []
+    return [DocOut(**d) for d in await svc.doc_catalog.readable(user)]
 
 
 @router.get("/api/tools", response_model=list[ToolOut])
@@ -202,8 +256,10 @@ async def create_agent(
 ) -> AgentOut:
     tools = await check_tools(svc, body.tools)
     await check_tools_enabled(svc, tools)
+    doc_ids = await check_docs(svc, user, body.doc_ids)
     a = await svc.agents.create(
         user, name=body.name, system_prompt=body.system_prompt, tools=tools, description=body.description,
+        doc_ids=doc_ids,
     )
     return await to_out(a, user, svc)
 
@@ -229,11 +285,8 @@ class AdminAgentOut(BaseModel):
     owner_dept_name: str | None
     scope: str
     status: str
-    min_grade: int
-
-
-class AgentGradeUpdate(BaseModel):
-    min_grade: int = Field(strict=True, ge=1, le=5)
+    required_grade: int  # 고정 문서에서 계산 (관리자가 정하지 않는다)
+    doc_count: int  # 고정 문서 수
 
 
 def agent_admin(user: Principal = Depends(current_user)) -> Principal:
@@ -271,18 +324,14 @@ async def update_tool_access(name: str, body: ToolAccessIn, svc: AppServices = D
 async def list_managed_agents(
     user: Principal = Depends(agent_admin), svc: AppServices = Depends(get_services),
 ) -> list[AdminAgentOut]:
-    return [AdminAgentOut.model_validate(a, from_attributes=True) for a in await svc.agents.visible_to(user)]
-
-
-@router.patch("/api/admin/agents/{agent_id}/grade", response_model=AdminAgentOut,
-              dependencies=[Depends(agent_admin)])
-async def update_agent_grade(
-    agent_id: str, body: AgentGradeUpdate, svc: AppServices = Depends(get_services),
-) -> AdminAgentOut:
-    agent = await svc.agents.set_min_grade(agent_id, body.min_grade)
-    if agent is None:
-        raise HTTPException(404, "에이전트를 찾을 수 없습니다")
-    return AdminAgentOut.model_validate(agent, from_attributes=True)
+    results = []
+    for a in await svc.agents.visible_to(user):
+        required_grade, _, _ = await pinned_docs(a, user, svc)
+        results.append(AdminAgentOut(
+            **{k: getattr(a, k) for k in AdminAgentOut.model_fields if k not in ("required_grade", "doc_count")},
+            required_grade=required_grade, doc_count=len(a.doc_ids),
+        ))
+    return results
 
 
 @router.get("/api/agents/{agent_id}", response_model=AgentOut)
@@ -309,6 +358,12 @@ async def copy_agent(
         raise HTTPException(409, str(error)) from error
     if duplicate is None:
         raise HTTPException(404, "복사할 수 있는 에이전트를 찾을 수 없습니다.")
+    if duplicate.doc_ids:  # 복사하는 사람이 볼 수 없는 고정 문서는 복사본에 넣지 않는다
+        readable = ({d["doc_id"] for d in await svc.doc_catalog.readable(user, list(duplicate.doc_ids))}
+                    if svc.doc_catalog is not None else set())
+        keep = tuple(d for d in duplicate.doc_ids if d in readable)
+        if keep != duplicate.doc_ids:
+            duplicate = await svc.agents.update(duplicate, doc_ids=keep)
     return await to_out(duplicate, user, svc)
 
 
@@ -324,6 +379,8 @@ async def update_agent(
     if "tools" in changes:
         changes["tools"] = await check_tools(svc, changes["tools"])
         await check_tools_enabled(svc, set(changes["tools"]) - set(a.tools))
+    if "doc_ids" in changes:
+        changes["doc_ids"] = await check_docs(svc, user, changes["doc_ids"])
     return await to_out(await svc.agents.update(a, **changes), user, svc)
 
 

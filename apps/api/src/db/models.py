@@ -52,6 +52,7 @@ class User(Base):
     dept_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("dept.id"), nullable=False)
     position: Mapped[str | None] = mapped_column(String(50))
     security_grade: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))  # 1~5
+    job: Mapped[str | None] = mapped_column(String(20))  # [0024] 직무 (여신·수신·외환·준법·감사·경영지원)
     # [DB 추가] 사내 통합 로그인(SSO) 연결용. 로그인 방식이 정해지기 전까지 비어 있다.
     auth_provider: Mapped[str | None] = mapped_column(String(30))   # 예: ldap, saml, oidc
     external_id: Mapped[str | None] = mapped_column(String(255))    # SSO 쪽 계정 ID
@@ -159,7 +160,7 @@ class Agent(Base):
     system_prompt: Mapped[str] = mapped_column(Text, nullable=False)
     scope: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'personal'"))
     status: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'active'"))
-    min_grade: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
+    min_grade: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))  # [0024] 쓰지 않음
     template_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("agent_template.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = _now()
     updated_at: Mapped[datetime] = _now()
@@ -315,8 +316,9 @@ class Doc(Base):
     owner_dept_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("dept.id"), nullable=False)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     category: Mapped[str] = mapped_column(String(30), nullable=False)  # 내규 | 매뉴얼 | 상품 | 법령 | 공문
-    scope: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'company'"))
+    scope: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'company'"))  # dept | company | job
     security_grade: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
+    domain: Mapped[str | None] = mapped_column(String(20))  # [0024] 업무 분류 (직무). 비어 있으면 공통
     status: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'active'"))
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 

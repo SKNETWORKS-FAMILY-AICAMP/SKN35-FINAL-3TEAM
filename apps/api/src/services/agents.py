@@ -15,6 +15,12 @@
 - 공유 중이거나 승인 대기 중인 에이전트는 아무도(admin 포함) 수정할 수 없다. 승인받은 내용 그대로 쓰게 하려는 것.
   고치려면 공유를 해제하고 고친 뒤 다시 요청한다. 비활성화·삭제·공유 해제는 그대로 된다.
 
+문서 중심 권한 (2026-12-03 결정):
+- 에이전트에는 자기 등급이 없다. 만든 사람이 자기가 볼 수 있는 문서를 고정(doc_ids = agent_knowledge)하고,
+  에이전트의 문서 검색은 고정 문서 ∩ 쓰는 사람이 볼 수 있는 문서 안에서만 한다 (tools/db_docs.py).
+- 필요 등급은 고정 문서 등급 중 가장 높은 값으로 계산해 보여 주기만 한다 (routers/agents.py). 쓰는 사람이 못 보는
+  고정 문서가 있어도 에이전트는 쓸 수 있고, 그 문서만 검색에서 빠진다 ("이 에이전트의 문서 일부는 볼 수 없습니다").
+
 저장소: 메모리(InMemory*, 기본·테스트) 또는 DB(services/db_stores.py, STORE=db). 둘 다 같은 async 메서드.
 """
 
@@ -50,7 +56,7 @@ class Agent:
     status: Status = "active"
     disabled_by: str | None = None  # 누가 비활성화했는지 (주인이 직접 끈 것만 주인이 다시 켤 수 있다)
     workflow_id: str | None = None  # 개발자 모드 워크플로로 동작하는 에이전트면 그 워크플로 id (채팅이 워크플로를 실행)
-    min_grade: int = 1
+    doc_ids: tuple[str, ...] = ()  # 고정 문서 (agent_knowledge). 비어 있으면 볼 수 있는 문서 전체를 검색
     owner_name: str | None = None
     owner_dept_name: str | None = None
 
@@ -84,8 +90,6 @@ def _shared_with(p: Principal, a: Agent) -> bool:
 def can_view(p: Principal, a: Agent) -> bool:
     if _is_admin(p):
         return True
-    if (p.attributes.get("security_grade") or 1) < a.min_grade:
-        return False
     return _is_owner(p, a) or _heads_owner_dept(p, a) or _shared_with(p, a)
 
 
@@ -128,7 +132,7 @@ class InMemoryAgentStore:
     async def create(
         self, owner: Principal, *, name: str, system_prompt: str,
         tools: tuple[str, ...] = (), description: str = "", workflow_id: str | None = None,
-        min_grade: int = 1,
+        doc_ids: tuple[str, ...] = (),
     ) -> Agent:
         a = Agent(
             agent_id=str(uuid.uuid4()),
@@ -139,7 +143,7 @@ class InMemoryAgentStore:
             tools=tools,
             description=description,
             workflow_id=workflow_id,
-            min_grade=min_grade,
+            doc_ids=tuple(doc_ids),
             owner_name=owner.attributes.get("name"),
             owner_dept_name=owner.attributes.get("department"),
         )
@@ -156,7 +160,7 @@ class InMemoryAgentStore:
         if source.workflow_id:
             raise ValueError("워크플로를 복사하려면 DB 저장소가 필요합니다.")
         return await self.create(owner, name=copy_name(source, name), system_prompt=source.system_prompt,
-                                 tools=source.tools, description=source.description, min_grade=source.min_grade)
+                                 tools=source.tools, description=source.description, doc_ids=source.doc_ids)
 
     async def visible_to(self, p: Principal) -> list[Agent]:
         return [a for a in self._agents.values() if can_view(p, a)]
@@ -168,10 +172,6 @@ class InMemoryAgentStore:
     async def update(self, agent: Agent, **changes: object) -> Agent:
         current = await self.get(agent.agent_id)
         return await self.save(replace(current, **changes)) if current is not None else agent
-
-    async def set_min_grade(self, agent_id: str, min_grade: int) -> Agent | None:
-        agent = await self.get(agent_id)
-        return await self.update(agent, min_grade=min_grade) if agent else None
 
     async def delete(self, agent_id: str, *, actor: Principal | None = None) -> None:
         self._agents.pop(agent_id, None)
