@@ -57,6 +57,7 @@ def compact(text: str) -> str:
 
 # 보조 규칙(있으면 좋음): 목록의 한 항목 (호·목·글머리표). 맞지 않는 문서에서는 목록을 넓히지 않을 뿐이다
 _ITEM = re.compile(r"^\s*(?:\(?\d{1,2}[.)]\s|[가-하][.)]\s|[-•·○◦]\s?)")
+MAX_CANDIDATES = 3  # 원문을 읽을 검색 후보 수 (검색 결과 상위 몇 개를 열어 볼지)
 MAX_UNITS = 8  # 고른 조각 상한 (SELECT_PROMPT 의 "최대 8개"와 같게). 넘게 고르면 앞에서부터 이만큼만 쓴다
 MAX_QUOTE = 2500  # 목록을 넓혀 보여 줄 때의 상한 (넘으면 고른 조각 + 머리말만)
 
@@ -197,7 +198,7 @@ def still_present(record: "Evidence | None", quote: str) -> bool:
 
 
 def candidates(payload: str, question: str, minimum: float) -> list[dict]:
-    """검색 결과에서 원문을 읽을 후보(최대 3개). 질문 낱말 검사는 하지 않는다 (11/24 측정: 바꿔 말한 질문의 정답을
+    """검색 결과에서 원문을 읽을 후보(최대 MAX_CANDIDATES 개). 질문 낱말 검사는 하지 않는다 (11/24 측정: 바꿔 말한 질문의 정답을
     50개 중 20개 버렸다). 질문에 맞는지는 LLM 이 조각 번호를 고를 때 판단하고, 맞는 게 없으면 고정 문구로 끝난다."""
     try:
         matches = json.loads(payload).get("matches", [])
@@ -218,7 +219,7 @@ def candidates(payload: str, question: str, minimum: float) -> list[dict]:
                 continue
         selected.append(item)
         seen.add(item["chunk_id"])
-    return selected[:3]
+    return selected[:MAX_CANDIDATES]
 
 
 @dataclass(frozen=True)

@@ -2,6 +2,7 @@
 
     uv run python scripts/evaluation/suite_eval.py retrieval                       # 검색: 새 100문항·말투 변형·두 조항 질문
     LLM_BASE_URL=… LLM_MODEL=… uv run python scripts/evaluation/suite_eval.py answers [--sets base,more] [--reps 3]
+        [--candidates 5] [--temperature 0]     # 원문을 읽을 후보 수 · LLM temperature 를 바꿔 실험
 
 질문: data/eval_sets/regulation_questions.json(기본 34+답 없는 4) + regulation_suite.json(확장).
 답 검사 (사람 없이 자동으로):
@@ -17,6 +18,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import statistics
 from datetime import datetime
 
@@ -144,11 +146,18 @@ def judge(result: dict, item: dict, chunks: Chunks) -> dict:
     return out
 
 
-async def answers(sets: list[str], reps: int, user: str) -> None:
+async def answers(sets: list[str], reps: int, user: str, candidates: int | None = None,
+                  temperature: float | None = None) -> None:
     setup_env()
+    from harness import regulation
+    if candidates is not None:
+        regulation.MAX_CANDIDATES = candidates
+    setting = (f"[설정] 검색 {os.environ.get('DOC_SEARCH_MODE', 'hybrid')} · 후보 {regulation.MAX_CANDIDATES}개 · "
+               f"temperature {'서버 기본값' if temperature is None else temperature} · 모델 {os.environ.get('LLM_MODEL')}")
+    print(setting, flush=True)
     data = load()
     rec = Recorder()
-    svc = build(rec)
+    svc = build(rec, temperature)
     p = principal(svc, user)
     agent = regulation_agent(p)
     chunks = Chunks()
@@ -172,7 +181,7 @@ async def answers(sets: list[str], reps: int, user: str) -> None:
                 r.pop("_session", None)
                 rows.append({"rep": rep, "set": name, "id": item["id"], **r, "judge": judge(r, item, chunks)})
                 show(rows[-1])
-    lines = summarize(rows)
+    lines = [setting, *summarize(rows)]
     print("\n".join(lines))
     save("answers", rows, lines)
 
@@ -287,13 +296,16 @@ def main() -> None:
     parser.add_argument("--sets", default=",".join(SETS))
     parser.add_argument("--reps", type=int, default=1)
     parser.add_argument("--user", default="E1001", help="질문하는 직원 (config/dev_users.yaml)")
+    parser.add_argument("--candidates", type=int, help="원문을 읽을 검색 후보 수 (기본: harness/regulation.MAX_CANDIDATES)")
+    parser.add_argument("--temperature", type=float, help="모든 LLM 호출의 temperature (기본: 주지 않음)")
     args = parser.parse_args()
     if args.what == "retrieval":
         from scripts.db._env import load_dotenv
         load_dotenv()
         asyncio.run(retrieval())
     else:
-        asyncio.run(answers([s for s in args.sets.split(",") if s], args.reps, args.user))
+        asyncio.run(answers([s for s in args.sets.split(",") if s], args.reps, args.user, args.candidates,
+                            args.temperature))
 
 
 if __name__ == "__main__":
