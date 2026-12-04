@@ -8,6 +8,7 @@ import re
 import os
 import uuid
 from dataclasses import dataclass
+from datetime import date, timedelta
 from typing import Any
 
 from contracts.harness import Denial, Message, RunResult, ToolSpec
@@ -16,6 +17,8 @@ from harness import create_harness
 from harness.grounding import strip_empty_citation
 from harness.regulation import UNAVAILABLE, regulation_request
 from harness.attachment_grounding import attachment_request
+from permission.pii import mask_pii
+from tools.today import kst_today
 from services.agents import Agent
 from services.container import AppServices
 from services.sessions import ChatSession
@@ -183,9 +186,17 @@ def tool_capability_prompt(specs: list[ToolSpec]) -> str:
     return prompt
 
 
+def date_context(today: date | None = None) -> str:
+    """오늘 날짜 (한국 시간). 2026-12-03 QA: 날짜를 모르는 모델이 '내일 10시 회의' 메일에 '내일(10월 25일)'이라고 썼다."""
+    today = today or kst_today()
+    label = lambda d: f"{d.isoformat()}({'월화수목금토일'[d.weekday()]})"
+    return (f"\n\n[오늘 날짜 — 서버 확인, 한국 시간]\n오늘 {label(today)}, 내일 {label(today + timedelta(days=1))}, "
+            f"모레 {label(today + timedelta(days=2))}. 날짜·요일은 이 날짜를 기준으로 계산하고, 모르면 지어내지 않는다.")
+
+
 def system_prompt(svc: AppServices, agent: Agent | None) -> str:
-    """기본 규칙 + 에이전트 역할. 권한은 코드(ABAC)가 막으므로 프롬프트로 풀 수 없다."""
-    prompt = svc.system_prompt
+    """기본 규칙 + 에이전트 역할 + 오늘 날짜. 권한은 코드(ABAC)가 막으므로 프롬프트로 풀 수 없다."""
+    prompt = svc.system_prompt + date_context()
     if agent is not None:
         prompt += f"\n\n[이 에이전트의 역할: {agent.name}]\n{agent.system_prompt}"
     return prompt + (
@@ -224,6 +235,7 @@ async def send_message(
     *, attachments: list[dict] | None = None, on_event=None,
 ) -> ChatTurn:
     """on_event: 진행 이벤트를 받을 async 콜백 (harness/progress.py). 스트리밍 엔드포인트만 넘긴다."""
+    content = mask_pii(content)  # 직원이 입력한 주민·카드·계좌번호는 모델과 대화 기록에 넘기지 않는다
     if agent is not None and agent.workflow_id:  # 개발자 모드 워크플로 에이전트 (services/workflow_runs.py)
         from services.workflow_runs import workflow_turn
         return await workflow_turn(svc, principal, session, content, agent, on_event)
@@ -282,7 +294,7 @@ async def send_message(
     labels = {s.name: s.label for s in specs}
     references = sources(new, answer=result.final_message.content if result.final_message else None)
     if result.final_message is not None:
-        text = tool_names_to_labels(strip_empty_citation(result.final_message.content), labels)
+        text = mask_pii(tool_names_to_labels(strip_empty_citation(result.final_message.content), labels))
     else:
         text = "요청을 처리하는 데 단계가 너무 많아 중단했습니다. 요청을 나눠서 다시 시도해 주세요."
     return ChatTurn(

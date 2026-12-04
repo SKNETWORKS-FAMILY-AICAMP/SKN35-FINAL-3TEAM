@@ -49,6 +49,11 @@ TODAY_SPEC = ToolSpec(
     },
 )
 
+def kst_today() -> date:
+    """한국 시간 기준 오늘 날짜."""
+    return datetime.now(ZoneInfo("Asia/Seoul")).date()
+
+
 def get_today() -> dict:
     timezone = ZoneInfo("Asia/Seoul")
     now = datetime.now(timezone)

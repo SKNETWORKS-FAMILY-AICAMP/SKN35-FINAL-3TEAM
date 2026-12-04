@@ -74,8 +74,10 @@ async def _audit_agent(s: AsyncSession, event: str, actor_id: int, agent_id: int
 
 _AGENT_SQL = """
     SELECT a.id, o.login_id AS owner, o.dept_id AS owner_dept, a.name, a.description, a.system_prompt,
-           a.scope, a.status, d.login_id AS disabled_by, a.workflow_id, a.min_grade,
+           a.scope, a.status, d.login_id AS disabled_by, a.workflow_id,
            o.name AS owner_name, dept.name AS owner_dept_name,
+           ARRAY(SELECT k.doc_id::text FROM agent_knowledge k
+                 WHERE k.agent_id = a.id AND k.doc_id IS NOT NULL ORDER BY k.doc_id) AS doc_ids,
            COALESCE(array_agg(t.tool_name ORDER BY t.tool_name) FILTER (WHERE t.tool_name IS NOT NULL), '{}') AS tools
     FROM agent a
     JOIN users o ON o.id = a.owner_user_id
@@ -91,8 +93,8 @@ def _agent(row: Any) -> Agent:
         agent_id=str(row.id), owner_user_id=row.owner, owner_dept_id=row.owner_dept, name=row.name,
         system_prompt=row.system_prompt, tools=tuple(row.tools or ()), description=row.description or "",
         scope=row.scope, status=row.status, disabled_by=row.disabled_by,
-        workflow_id=str(row.workflow_id) if row.workflow_id else None,
-        min_grade=row.min_grade, owner_name=row.owner_name, owner_dept_name=row.owner_dept_name,
+        workflow_id=str(row.workflow_id) if row.workflow_id else None, doc_ids=tuple(row.doc_ids or ()),
+        owner_name=row.owner_name, owner_dept_name=row.owner_dept_name,
     )
 
 
@@ -101,7 +103,8 @@ class DbAgentStore:
         self._sessions = sessions
 
     async def create(self, owner: Principal, *, name: str, system_prompt: str,
-                     tools: tuple[str, ...] = (), description: str = "", workflow_id: str | None = None) -> Agent:
+                     tools: tuple[str, ...] = (), description: str = "", workflow_id: str | None = None,
+                     doc_ids: tuple[str, ...] = ()) -> Agent:
         async with self._sessions() as s:
             actor_id = await _user_pk(s, owner.user_id)
             pk = await s.scalar(text("""
@@ -109,6 +112,7 @@ class DbAgentStore:
                 VALUES (:o, :n, :d, :p, CAST(:w AS uuid)) RETURNING id"""),
                 {"o": actor_id, "n": name, "d": description, "p": system_prompt, "w": workflow_id})
             await self._set_tools(s, pk, tools)
+            await self._set_docs(s, pk, doc_ids)
             await _audit_agent(s, "agent_create", actor_id, pk, name, outcome="success")
             await s.commit()
         return await self.get(str(pk))
@@ -149,11 +153,12 @@ class DbAgentStore:
                 s.add(PrivateWorkflowRelease(workflow_id=workflow_id, release_no=1, name=title,
                                              graph=graph, published_by=owner_id))
             duplicate = AgentRow(owner_user_id=owner_id, name=title, description=source.description,
-                                 system_prompt=source.system_prompt, min_grade=source.min_grade,
+                                 system_prompt=source.system_prompt,
                                  workflow_id=workflow_id)
             s.add(duplicate)
             await s.flush()
             await self._set_tools(s, duplicate.id, source.tools)
+            await self._set_docs(s, duplicate.id, source.doc_ids)
             await _audit_agent(s, "agent_create", owner_id, duplicate.id, title, outcome="success",
                                source="copy", source_agent_id=pk)
             result = (await s.execute(text(_AGENT_SQL + " WHERE a.id = :i" + _AGENT_GROUP),
@@ -177,6 +182,7 @@ class DbAgentStore:
                 {"n": agent.name, "d": agent.description, "p": agent.system_prompt, "sc": agent.scope,
                  "st": agent.status, "db": disabled_by, "i": pk})
             await self._set_tools(s, pk, agent.tools)
+            await self._set_docs(s, pk, agent.doc_ids)
             await s.commit()
         return await self.get(agent.agent_id) or agent
 
@@ -185,6 +191,7 @@ class DbAgentStore:
             return agent
         pk = _num(agent.agent_id)
         tools = changes.pop("tools", None)
+        doc_ids = changes.pop("doc_ids", None)
         async with self._sessions() as s:
             if "disabled_by" in changes and changes["disabled_by"] is not None:
                 changes["disabled_by"] = await _user_pk(s, changes["disabled_by"])
@@ -192,19 +199,10 @@ class DbAgentStore:
                                      .values(**changes, updated_at=func.now()).returning(AgentRow.id))
             if updated is not None and tools is not None:
                 await self._set_tools(s, pk, tools)
+            if updated is not None and doc_ids is not None:
+                await self._set_docs(s, pk, doc_ids)
             await s.commit()
         return await self.get(agent.agent_id) or agent
-
-    async def set_min_grade(self, agent_id: str, min_grade: int) -> Agent | None:
-        pk = _num(agent_id)
-        if pk is None:
-            return None
-        async with self._sessions() as s:
-            updated = await s.scalar(text("""
-                UPDATE agent SET min_grade = :grade, updated_at = now() WHERE id = :id RETURNING id
-            """), {"grade": min_grade, "id": pk})
-            await s.commit()
-        return await self.get(agent_id) if updated is not None else None
 
     async def delete(self, agent_id: str, *, actor: Principal | None = None) -> None:
         pk = _num(agent_id)
@@ -223,6 +221,14 @@ class DbAgentStore:
         await s.execute(text("DELETE FROM agent_tool WHERE agent_id = :i"), {"i": pk})
         for name in dict.fromkeys(tools):
             await s.execute(text("INSERT INTO agent_tool (agent_id, tool_name) VALUES (:i, :t)"), {"i": pk, "t": name})
+
+    @staticmethod
+    async def _set_docs(s: AsyncSession, pk: int, doc_ids: tuple[str, ...]) -> None:
+        """고정 문서 (agent_knowledge 의 doc_id 줄만. 분류(category) 줄은 건드리지 않는다)."""
+        await s.execute(text("DELETE FROM agent_knowledge WHERE agent_id = :i AND doc_id IS NOT NULL"), {"i": pk})
+        for doc_id in dict.fromkeys(doc_ids):
+            await s.execute(text("INSERT INTO agent_knowledge (agent_id, doc_id) VALUES (:i, :d)"),
+                            {"i": pk, "d": int(doc_id)})
 
 
 # ── 공유 요청 ──────────────────────────────────────────

@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 
+// 필요 등급은 관리자가 정하지 않는다: 에이전트에 고정된 문서 등급 중 가장 높은 값 (2026-12-03 문서 중심 권한).
+
 const grades = [1, 2, 3, 4, 5];
 const scopes = { personal: '개인', dept: '부서 공유', company: '전사 공유' };
 
@@ -9,7 +11,6 @@ export function AdminAgents({ request, changeStatus }) {
   const [department, setDepartment] = useState('');
   const [grade, setGrade] = useState('');
   const [scope, setScope] = useState('');
-  const [drafts, setDrafts] = useState({});
   const [saving, setSaving] = useState(null);
   const [feedback, setFeedback] = useState(null);
 
@@ -22,28 +23,6 @@ export function AdminAgents({ request, changeStatus }) {
     });
     return () => controller.abort();
   }, [request]);
-
-  async function save(agent, minGrade) {
-    const id = agent.agent_id;
-    setSaving(id);
-    setFeedback(null);
-    try {
-      const updated = await request(`/${encodeURIComponent(id)}/grade`, {
-        method: 'PATCH', body: { min_grade: minGrade },
-      });
-      setAgents(previous => previous.map(item => item.agent_id === id ? updated : item));
-      setDrafts(previous => {
-        const next = { ...previous };
-        delete next[id];
-        return next;
-      });
-      setFeedback({ text: `${updated.name}의 최소 등급을 ${updated.min_grade}등급으로 저장했습니다.`, tone: 'ok' });
-    } catch (error) {
-      setFeedback({ text: error.message, tone: 'error' });
-    } finally {
-      setSaving(null);
-    }
-  }
 
   async function toggle(agent) {
     const id = agent.agent_id;
@@ -70,7 +49,7 @@ export function AdminAgents({ request, changeStatus }) {
   const keyword = search.trim().toLocaleLowerCase();
   const visible = agents.filter(agent =>
     (!department || deptKey(agent) === department) &&
-    (!grade || String(agent.min_grade) === grade) &&
+    (!grade || String(agent.required_grade) === grade) &&
     (!scope || agent.scope === scope) &&
     (!keyword || [agent.name, agent.description, agent.owner_name, agent.owner_user_id]
       .some(value => value?.toLocaleLowerCase().includes(keyword)))
@@ -87,7 +66,7 @@ export function AdminAgents({ request, changeStatus }) {
           <option value="">전체 부서</option>
           {departments.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
         </select></label>
-        <label>최소 등급 <select value={grade} onChange={event => setGrade(event.target.value)}>
+        <label>필요 등급 <select value={grade} onChange={event => setGrade(event.target.value)}>
           <option value="">전체 등급</option>
           {grades.map(value => <option key={value} value={value}>{value}등급</option>)}
         </select></label>
@@ -100,12 +79,11 @@ export function AdminAgents({ request, changeStatus }) {
     {feedback && <p role={feedback.tone === 'error' ? 'alert' : 'status'} className={`notice ${feedback.tone}`}>{feedback.text}</p>}
     <div className="members-table admin-agent-table">
       <table>
-        <thead><tr><th>에이전트</th><th>만든 사람</th><th>부서</th><th>공유 범위</th><th>상태</th><th>최소 등급</th></tr></thead>
+        <thead><tr><th>에이전트</th><th>만든 사람</th><th>부서</th><th>공유 범위</th><th>상태</th><th>필요 등급</th></tr></thead>
         <tbody>
           {!visible.length && <tr><td colSpan={6} className="members-empty">표시할 에이전트가 없습니다.</td></tr>}
           {visible.map(agent => {
             const id = agent.agent_id;
-            const minGrade = drafts[id] ?? agent.min_grade;
             return <tr key={id}>
               <th scope="row">{agent.name}{agent.description && <small>{agent.description}</small>}</th>
               <td>{agent.owner_name ?? agent.owner_user_id}</td>
@@ -117,14 +95,8 @@ export function AdminAgents({ request, changeStatus }) {
                   {agent.status === 'active' ? '비활성화' : '활성화'}
                 </button>
               </div></td>
-              <td><div className="members-filters admin-agent-grade">
-                <select aria-label={`${agent.name} 최소 등급`} value={minGrade} disabled={saving === id}
-                  onChange={event => setDrafts(previous => ({ ...previous, [id]: Number(event.target.value) }))}>
-                  {grades.map(value => <option key={value} value={value}>{value}등급</option>)}
-                </select>
-                <button type="button" className="quiet" disabled={saving !== null || minGrade === agent.min_grade}
-                  onClick={() => save(agent, minGrade)}>{saving === id ? '저장 중' : '저장'}</button>
-              </div></td>
+              <td>{agent.required_grade}등급
+                <small>{agent.doc_count ? `고정 문서 ${agent.doc_count}개 기준` : '고정 문서 없음'}</small></td>
             </tr>;
           })}
         </tbody>

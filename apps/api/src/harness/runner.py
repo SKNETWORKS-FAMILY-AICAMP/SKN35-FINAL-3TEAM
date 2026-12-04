@@ -10,7 +10,8 @@ import logging
 import json
 import uuid
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import date
 
 from contracts.harness import (
     Denial,
@@ -34,8 +35,8 @@ from contracts.permission import (
 )
 from harness.denial import DoneTool, template_reply
 from harness.progress import APPROVAL, DONE, OnEvent, Progress, tool_kind
-from harness.answer_check import (WRITE_EFFECTS, check_answer, drop_foreign_sentences, drop_sentences_with,
-                                  log_blocked)
+from harness.answer_check import (WRITE_EFFECTS, check_answer, drop_citation_lines, drop_foreign_sentences,
+                                  drop_sentences_with, log_blocked)
 from harness.grounding import LookupRule, RequireSearch
 from harness.review_grounding import LOOKUP_TOOL, SUBMISSION_TOOL, ReviewLookupGuard
 from harness.attachment_grounding import compact_system, evidence_problem, extractive_reply, parse_record, read_call
@@ -44,6 +45,8 @@ from harness.regulation import (UNAVAILABLE, MIN_SCORE, SELECT_PROMPT, Evidence,
                                 read_evidence, selected_quotes, render_quotes, selection_request, still_present)
 from harness.steps import market_summary
 from services.tool_access import ToolAccessChecker
+from permission.pii import mask_pii
+from tools.today import kst_today
 
 log = logging.getLogger(__name__)
 
@@ -132,6 +135,7 @@ class AgentRunner:
         except Exception:
             await self.progress.step("done", "done", DONE, "error")
             raise
+        result = stamp_base_date(result, len(history or []), kst_today())
         status = {"completed": "done", "denied": "denied"}.get(result.stop_reason, "error")
         await self.progress.step("done", "done", DONE, status)
         return result
@@ -613,9 +617,13 @@ class AgentRunner:
             return "요청한 작업을 실제로 실행하지 못했습니다. 아직 보내거나 저장한 것이 없으니 다시 요청해 주세요."
         if verdict.citations:
             return doc_rule.unavailable if doc_rule else "조회 결과에서 근거를 확인하지 못해 답할 수 없습니다."
-        kept = drop_foreign_sentences(answer, verdict.foreign) if verdict.foreign else answer
+        kept = drop_citation_lines(answer) if verdict.stray else answer   # 조회 없이 쓴 근거 줄만 뺀다
+        kept = drop_foreign_sentences(kept, verdict.foreign) if verdict.foreign else kept
+        kept = drop_foreign_sentences(kept, set(verdict.dates)) if verdict.dates else kept   # 틀린 날짜가 든 문장만 뺀다
         if not verdict.numbers:
-            return kept or "답을 한국어로 만들지 못했습니다. 다시 요청해 주세요."
+            if verdict.foreign:
+                return kept or "답을 한국어로 만들지 못했습니다. 다시 요청해 주세요."
+            return kept or "조회 결과와 맞지 않는 내용이 있어 답을 드릴 수 없습니다. 다시 요청해 주세요."
         kept = drop_sentences_with(kept, verdict.numbers)
         return kept or "조회 결과와 맞지 않는 숫자가 있어 답을 드릴 수 없습니다. 다시 요청해 주세요."
 
@@ -687,7 +695,8 @@ class AgentRunner:
             async with limit:
                 out = await tool.run(call)
             ok = out.ok
-            content = out.content if out.ok else f"error: {out.content}"
+            # 주민·카드·계좌번호는 모델·대화 기록·화면에 넘기기 전에 가린다 (첨부 문서·메일 등 모든 툴 결과)
+            content = mask_pii(out.content if out.ok else f"error: {out.content}")
         except TimeoutError as e:
             if limit.expired():  # 하네스 제한에 걸림. 툴이 스스로 던진 TimeoutError 와 구분한다
                 content = f"error: tool '{call.tool_name}' timed out after {seconds:g}s"
@@ -699,6 +708,42 @@ class AgentRunner:
         await self.audit.log(AuditRecord(call, result, approval=approval, executed=True, tool_ok=ok))
         await self.progress.step(step_id, kind, spec.label, "done" if ok else "error", None if ok else "실행 실패")
         return _Outcome(tool_msg(content or "(empty result)"), ok=ok, label=spec.label)
+
+
+_ISO_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def base_date_line(new_messages: list[Message], answer: str, today: date) -> str | None:
+    """이번 요청의 조회 결과에 기준일(as_of, 예: 만기 대출 조회)이 있는데 답에 기준일이 없으면 붙일 한 줄.
+    2026-12-03 QA: 만기 대출 답에 무슨 날짜 기준인지 없어서, 지난 기준일로 센 '7일 이내'를 오늘 기준으로 읽게 됐다."""
+    as_of = None
+    for message in new_messages:
+        if message.role != "tool" or not message.content.startswith("{"):
+            continue
+        try:
+            data = json.loads(message.content)
+        except ValueError:
+            continue
+        value = data.get("as_of") if isinstance(data, dict) else None
+        if isinstance(value, str) and _ISO_DAY.fullmatch(value):
+            as_of = value
+    if as_of is None or (as_of in answer and "기준" in answer):
+        return None
+    if as_of == today.isoformat():
+        return f"기준일: {as_of} (오늘)"
+    return f"기준일: {as_of} (오늘 {today.isoformat()}이 아니라 이 날짜 기준으로 센 결과입니다)"
+
+
+def stamp_base_date(result: RunResult, history_size: int, today: date) -> RunResult:
+    """완료된 답 맨 앞에 기준일 줄을 붙인다 (모델이 빠뜨려도 코드가 넣는다). 대화 기록의 마지막 답도 같이 바꾼다."""
+    final = result.final_message
+    if result.stop_reason != "completed" or final is None or not result.messages or result.messages[-1] is not final:
+        return result
+    line = base_date_line(result.messages[history_size:], final.content, today)
+    if line is None:
+        return result
+    stamped = Message("assistant", f"{line}\n\n{final.content}")
+    return replace(result, final_message=stamped, messages=[*result.messages[:-1], stamped])
 
 
 def create_harness(

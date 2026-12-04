@@ -11,11 +11,15 @@ from pathlib import Path
 from typing import Any
 
 from contracts.permission import AuditRecord
+from permission.pii import mask_pii
 
 MAX_STR = 500  # 인자 값이 길면(예: 메일 본문) 감사 로그에는 앞부분만 남긴다
 
 
 def clip(v: Any) -> Any:
+    """긴 값은 앞부분만, 주민·카드·계좌번호는 가려서 남긴다."""
+    if isinstance(v, str):
+        v = mask_pii(v)
     if isinstance(v, str) and len(v) > MAX_STR:
         return v[:MAX_STR] + f"…(+{len(v) - MAX_STR} chars)"
     if isinstance(v, dict):
