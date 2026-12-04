@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Bot, ChevronRight } from 'lucide-react';
 import { agentToolNames, updateWorkflowAgent } from './workflow-graph';
+import { t, tf } from './i18n';
 
 const MAX_CARDS_PER_ROW = 3;
 const MIN_CARD_WIDTH = 250;
@@ -51,7 +52,7 @@ export function AgentWorkflowMembers({ agent, tools, request, canEdit, Editor, r
     try {
       await request(path, { method: 'PUT', body });
       setRecord({ ...record, name, graph, version: record.version + 1 });
-      setFeedback({ message: '변경사항을 저장했습니다.' });
+      setFeedback({ message: t('변경사항을 저장했습니다.') });
       await refresh();
     } catch (error) {
       setFeedback({ message: error.message, error: true });
@@ -66,7 +67,7 @@ export function AgentWorkflowMembers({ agent, tools, request, canEdit, Editor, r
     return <Editor key={`${id}:${record.version ?? 'readonly'}`} draft={{
       name: data.name, description: data.description ?? (single ? agent.description : '') ?? '',
       system_prompt: data.systemPrompt ?? '', prompt: data.prompt ?? '', tools: agentToolNames(graph, id),
-    }} tools={tools} onSave={value => save(id, value)} submitLabel="변경사항 저장"
+    }} tools={tools} onSave={value => save(id, value)} submitLabel={t('변경사항 저장')}
       withWorkflowInput disabled={!editable} busy={saving} onCancel={onCancel} />;
   }
   const singleNode = single && agents.find(node =>
@@ -77,7 +78,7 @@ export function AgentWorkflowMembers({ agent, tools, request, canEdit, Editor, r
       aria-expanded={selectedId === id} disabled={saving}
       onClick={() => { setFeedback(null); setSelectedId(previous => previous === id ? null : id); }}>
       <Bot size={20} aria-hidden="true" />
-      <span><strong>{data.name}</strong><small>{data.description || '설명 없음'}</small></span>
+      <span><strong>{data.name}</strong><small>{data.description || t('설명 없음')}</small></span>
       <ChevronRight size={16} aria-hidden="true" />
     </button>
   );
@@ -91,8 +92,8 @@ export function AgentWorkflowMembers({ agent, tools, request, canEdit, Editor, r
       </div>,
     );
   }
-  return <section ref={section} className="workflow-members" aria-label={single ? '에이전트 설정' : '워크플로의 구성 에이전트'}>
-    {!single && <div className="section-heading"><h3>구성 에이전트{graph ? ` · ${agents.length}개` : ''}</h3></div>}
+  return <section ref={section} className="workflow-members" aria-label={t(single ? '에이전트 설정' : '워크플로의 구성 에이전트')}>
+    {!single && <div className="section-heading"><h3>{graph ? tf('구성 에이전트 · {n}개', { n: agents.length }) : t('구성 에이전트')}</h3></div>}
     {feedback && <div className={`notice ${feedback.error ? 'error' : 'ok'}`} role={feedback.error ? 'alert' : 'status'}>
       {feedback.message}
       {feedback.error && <button type="button" className="quiet" onClick={() => {
@@ -100,10 +101,10 @@ export function AgentWorkflowMembers({ agent, tools, request, canEdit, Editor, r
         setSelectedId(null);
         setFeedback(null);
         setReload(value => value + 1);
-      }}>다시 불러오기</button>}
+      }}>{t('다시 불러오기')}</button>}
     </div>}
-    {!graph && !feedback && <p className="muted" role="status">에이전트 설정을 불러오는 중입니다.</p>}
-    {graph && (single ? !singleNode : !agents.length) && <p className="muted">에이전트 노드가 없습니다.</p>}
+    {!graph && !feedback && <p className="muted" role="status">{t('에이전트 설정을 불러오는 중입니다.')}</p>}
+    {graph && (single ? !singleNode : !agents.length) && <p className="muted">{t('에이전트 노드가 없습니다.')}</p>}
     {singleNode && editor(singleNode)}
     {!single && cards.length > 0 && <div className="workflow-member-grid"
       style={{ '--member-columns': columns, gap: CARD_GAP }}>{cards}</div>}

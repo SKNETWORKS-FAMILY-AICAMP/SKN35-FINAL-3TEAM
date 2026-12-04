@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Bot, Check, ChevronDown, Search, Workflow, X } from 'lucide-react';
+import { t, tf } from './i18n';
 
 // 작업 에이전트 고르기: 에이전트가 많아져도 찾기 쉽게
 //  - 맨 위 검색칸 (이름·설명·만든 사람)
@@ -23,7 +24,7 @@ export default function AgentSelect({ agents, value, onChange, disabled, user, r
       const words = q.split(/\s+/);
       const hits = agents.filter(agent => words.every(word =>
         `${agent.name} ${agent.description ?? ''} ${agent.owner_user_id ?? ''}`.toLowerCase().includes(word)));
-      return [{ key: 'result', title: `검색 결과 ${hits.length}개`, items: hits }];
+      return [{ key: 'result', title: '검색 결과', items: hits }];
     }
     const byId = new Map(agents.map(agent => [agent.agent_id ?? null, agent]));
     const recent = [...new Set(recentIds)].map(id => byId.get(id ?? null)).filter(Boolean).slice(0, 3);
@@ -69,18 +70,18 @@ export default function AgentSelect({ agents, value, onChange, disabled, user, r
   let index = -1;
   return <div className="agent-select" ref={root} onKeyDown={onKey}>
     <button type="button" className="agent-picker" disabled={disabled} aria-haspopup="listbox" aria-expanded={open}
-      aria-label={'작업 에이전트: ' + current.name} onClick={() => setOpen(value => !value)}>
+      aria-label={t('작업 에이전트') + ': ' + current.name} onClick={() => setOpen(value => !value)}>
       {current.is_workflow ? <Workflow size={17} /> : <Bot size={17} />}<span className="agent-select-name">{current.name}</span><ChevronDown size={15} className="agent-select-chev" />
     </button>
     {open && <div className="agent-menu">
       <label className="agent-menu-search"><Search size={15} />
         <input ref={search} value={query} onChange={event => setQuery(event.target.value)}
-          placeholder={`에이전트 ${agents.length}개 중 검색`} aria-label="에이전트 검색" />
-        {query && <button type="button" aria-label="검색어 지우기" onClick={() => { setQuery(''); search.current?.focus(); }}><X size={14} /></button>}
+          placeholder={tf('에이전트 {n}개 중 검색', { n: agents.length })} aria-label={t('에이전트 검색')} />
+        {query && <button type="button" aria-label={t('검색어 지우기')} onClick={() => { setQuery(''); search.current?.focus(); }}><X size={14} /></button>}
       </label>
-      <div className="agent-menu-list" role="listbox" aria-label="작업 에이전트">
+      <div className="agent-menu-list" role="listbox" aria-label={t('작업 에이전트')}>
         {shown.map(group => <section key={group.key} className="agent-menu-group">
-          <p className="agent-menu-title">{group.title}{!q && <span>{group.items.length}</span>}</p>
+          <p className="agent-menu-title">{group.key === 'result' ? tf('검색 결과 {n}개', { n: group.items.length }) : t(group.title)}{!q && <span>{group.items.length}</span>}</p>
           {group.visible.map(agent => {
             index += 1;
             const at = index;
@@ -89,19 +90,19 @@ export default function AgentSelect({ agents, value, onChange, disabled, user, r
             return <div key={group.key + (agent.agent_id ?? 'default')} role="option" aria-selected={selected}
               className={'agent-menu-item ' + (at === cursor ? 'active ' : '') + (selected ? 'selected' : '')}
               onMouseEnter={() => setCursor(at)} onClick={() => pick(agent)}>
-              <span className="agent-menu-icon">{agent.is_workflow ? <Workflow size={15} aria-label="워크플로" /> : <Bot size={15} />}</span>
+              <span className="agent-menu-icon">{agent.is_workflow ? <Workflow size={15} aria-label={t('워크플로')} /> : <Bot size={15} />}</span>
               <span className="agent-menu-text"><strong>{agent.name}</strong>
-                <small>{other ? `만든 사람 ${agent.owner_user_id} · ` : ''}{agent.description || '설명 없음'}</small></span>
+                <small>{other ? tf('만든 사람 {owner} · ', { owner: agent.owner_user_id }) : ''}{agent.description || t('설명 없음')}</small></span>
               {selected && <Check size={16} className="agent-menu-check" />}
             </div>;
           })}
           {!q && group.items.length > PER_GROUP && <button type="button" className="agent-menu-more" onClick={() => setExpanded(prev => {
             const next = new Set(prev); next.has(group.key) ? next.delete(group.key) : next.add(group.key); return next;
-          })}>{expanded.has(group.key) ? '접기' : `${group.items.length - PER_GROUP}개 더 보기`}</button>}
+          })}>{expanded.has(group.key) ? t('접기') : tf('{n}개 더 보기', { n: group.items.length - PER_GROUP })}</button>}
         </section>)}
-        {q && !flat.length && <p className="agent-menu-empty">"{query}"에 맞는 에이전트가 없습니다.</p>}
+        {q && !flat.length && <p className="agent-menu-empty">{tf('"{query}"에 맞는 에이전트가 없습니다.', { query })}</p>}
       </div>
-      {showCatalog && <a className="agent-menu-foot" href="#agents" onClick={() => setOpen(false)}>에이전트 목록 보기<ArrowRight size={14} /></a>}
+      {showCatalog && <a className="agent-menu-foot" href="#agents" onClick={() => setOpen(false)}>{t('에이전트 목록 보기')}<ArrowRight size={14} /></a>}
     </div>}
   </div>;
 }

@@ -1,3 +1,5 @@
+import { t } from './i18n';
+
 export async function request(user, path, { method = 'GET', body, signal } = {}) {
   let response;
   try {
@@ -10,7 +12,7 @@ export async function request(user, path, { method = 'GET', body, signal } = {})
     });
   } catch (error) {
     if (error.name === 'AbortError') throw error;
-    throw new Error('API에 연결할 수 없습니다. FastAPI 서버를 확인해 주세요.');
+    throw new Error(t('API에 연결할 수 없습니다. FastAPI 서버를 확인해 주세요.'));
   }
 
   if (response.status === 204) return;
@@ -19,7 +21,7 @@ export async function request(user, path, { method = 'GET', body, signal } = {})
     const detail = data?.detail;
     const message = typeof detail === 'string' ? detail : Array.isArray(detail)
       ? detail.map(item => item.msg).join(', ')
-      : 'API 응답을 읽을 수 없습니다. FastAPI 서버를 확인해 주세요.';
+      : t('API 응답을 읽을 수 없습니다. FastAPI 서버를 확인해 주세요.');
     throw Object.assign(new Error(message), { status: response.status });
   }
   return data;

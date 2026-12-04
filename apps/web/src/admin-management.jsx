@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { MembersPage } from './members';
 import { PagePermissions } from './page-permissions';
+import { t } from './i18n';
 
 const tabs = [
   { id: 'profile', title: '구성원 정보 변경' },
@@ -24,11 +25,11 @@ export function AdminManagement({ pages, membersRequest, permissionsRequest, loa
   }
 
   return <div className="admin-management-section">
-    <div className="admin-management-tabs" role="tablist" aria-label="관리 항목">
+    <div className="admin-management-tabs" role="tablist" aria-label={t('관리 항목')}>
       {tabs.map(({ id, title }, index) => <button type="button" key={id} id={`management-tab-${id}`}
         role="tab" aria-selected={current === id} aria-controls="management-panel"
         tabIndex={current === id ? 0 : -1} onClick={() => setCurrent(id)} onKeyDown={event => moveFocus(event, index)}>
-        {title}
+        {t(title)}
       </button>)}
     </div>
     <section id="management-panel" role="tabpanel" aria-labelledby={`management-tab-${current}`}>
