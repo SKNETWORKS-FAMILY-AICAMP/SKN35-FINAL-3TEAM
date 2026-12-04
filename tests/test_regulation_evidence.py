@@ -283,3 +283,23 @@ def test_same_article_paragraph_with_the_missing_question_words_is_added():
     [(_, quote)] = selected_quotes(json.dumps({"status": "supported", "evidence": ["784#3"]}), [record],
                                    "거치식예금 중도해지이자는 어떻게 셈해?")
     assert quote == split_units(ARTICLE18)[2]
+
+
+ARTICLE34 = ("제34조(자기앞수표)\n"
+             "② 사고신고 있는 자기앞수표의 지급요청이 있는 때에는 다음에 의하여 지급할 수 있다.\n"
+             "1. 사고신고인과 제시인(소지인)이 합의한 때\n"
+             "사고신고인과 제시인(소지인)이 연서한 사고신고철회서와 해당 사고수표를 받는다.\n"
+             "2. 수표소지인에게 지급할 때\n"
+             "사고수표가 지급제시기간내에 제시되고 법적절차 서류를 5영업일 이내에 제출하지 않을 때에는 소지인에게 지급한다.\n"
+             "③ 사고신고서는 5년간 보관한다.")
+
+
+def test_picking_the_body_under_an_item_shows_that_item_not_the_next_one():
+    """2026-12-04 Raon 평가: 1호 아래 본문만 골랐는데 다음 호 제목("2. 수표소지인에게 지급할 때")이 붙어 나갔다."""
+    record = Evidence("937", "기업은행 예금규정", "제34조(자기앞수표)", ARTICLE34)
+    units = split_units(ARTICLE34)
+    [(_, quote)] = selected_quotes(selection("937#4")["content"], [record], "수표 사고신고 철회하려면 어떻게 처리해?")
+    assert quote.splitlines() == units[1:4]          # 머리말(②) + 1호 + 그 본문, 2호는 넣지 않음
+    # 2호 제목을 고르면 2호 본문과 머리말만 (1호는 다른 경우라 넣지 않음)
+    [(_, quote)] = selected_quotes(selection("937#5")["content"], [record], "사고 수표를 소지인에게 줄 수 있어?")
+    assert quote.splitlines() == [units[1], units[4], units[5]]

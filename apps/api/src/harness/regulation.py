@@ -94,6 +94,25 @@ def _article_body(units: list[str], title: int) -> list[int]:
     return body
 
 
+_CLAUSE = re.compile(r"^\s*[①-⑳]")
+
+
+def _item_body(units: list[str], i: int) -> bool:
+    """호 바로 아래 줄에 이어 쓴 본문인지 (예: "1. 합의한 때" 다음 줄 "…철회서를 받는다."). 항(①)·조 제목은 아니다."""
+    return (0 < i < len(units) and bool(_ITEM.match(units[i - 1])) and not _ITEM.match(units[i])
+            and not _CLAUSE.match(units[i]) and not _ARTICLE_TITLE.match(units[i]))
+
+
+def _list_span(units: list[str], start: int) -> list[int]:
+    """start 부터 이어지는 목록 (호와 호 아래 본문)."""
+    span = []
+    for k in range(start, len(units)):
+        if not (_ITEM.match(units[k]) or _item_body(units, k)):
+            break
+        span.append(k)
+    return span
+
+
 def widen(units: list[str], picked: set[int]) -> list[int]:
     """목록의 호를 골랐으면 그 목록의 머리말과 같은 목록의 다른 호도 넣는다.
     조 제목만 고르고 그 조의 본문을 하나도 고르지 않았으면 본문을 넣는다 (2026-11-25 실측: "당좌예금 개설 서류" 질문에
@@ -104,24 +123,26 @@ def widen(units: list[str], picked: set[int]) -> list[int]:
             body = _article_body(units, i)
             if not picked & set(body):
                 picked |= set(body)
+    # 호 아래 줄에 이어 쓴 본문만 골랐으면 그 호 제목도 넣는다 (2026-12-04 Raon 평가: "1. 합의한 때" 아래 본문만 골랐는데
+    # 그 본문을 목록 머리말로 보고 다음 호 "2. 수표소지인에게 지급할 때"를 붙여 보여 줬다)
+    picked |= {i - 1 for i in picked if _item_body(units, i)}
     leads, wide = set(), set(picked)
     for i in picked:
         if not _ITEM.match(units[i]):
-            # 목록의 머리말("다음 서류를 받는다.")만 골랐으면 바로 뒤의 목록도 넣는다
-            k = i + 1
-            while k < len(units) and _ITEM.match(units[k]):
-                wide.add(k)
-                k += 1
+            if not _item_body(units, i):
+                # 목록의 머리말("다음 서류를 받는다.")만 골랐으면 바로 뒤의 목록도 넣는다
+                wide.update(_list_span(units, i + 1))
             continue
         lead = i - 1
-        while lead >= 0 and _ITEM.match(units[lead]):
+        while lead >= 0 and (_ITEM.match(units[lead]) or _item_body(units, lead)):
             lead -= 1
         if lead >= 0:
             leads.add(lead)
-        k = lead + 1
-        while k < len(units) and _ITEM.match(units[k]):
-            wide.add(k)
-            k += 1
+        span = _list_span(units, lead + 1)
+        if all(_ITEM.match(units[k]) for k in span):
+            wide.update(span)                 # 서류 목록처럼 호만 있는 목록: 다른 호도 함께
+        elif _item_body(units, i + 1):
+            wide.add(i + 1)                   # 호마다 본문이 있는 목록: 고른 호와 그 본문만
     wide |= leads
     if sum(len(units[k]) for k in wide) > MAX_QUOTE:   # 너무 길면 고른 조각과 머리말만
         wide = set(picked) | leads
