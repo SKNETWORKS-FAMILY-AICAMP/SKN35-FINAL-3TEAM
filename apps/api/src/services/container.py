@@ -286,6 +286,17 @@ def stores_from_env() -> dict:
             "sessions": DbSessionStore(session_scope), "tool_access": DbToolAccess(session_scope)}
 
 
+def uploads_from_env(directory: Path):
+    """대화 첨부의 연결 기록. STORE=db 면 PostgreSQL work_file, 아니면 로컬 SQLite. 실제 파일은 둘 다 directory 아래."""
+    if os.environ.get("STORE", "memory").strip().lower() == "db":
+        from db.engine import session_scope
+        from services.uploads import DbUploadStore
+
+        log.info("저장소: 팀 DB (대화 첨부 연결 기록 work_file)")
+        return DbUploadStore(session_scope, directory)
+    return UploadStore(directory)
+
+
 def output_stores_from_env(forms: dict) -> tuple:
     """알림함·문서·고객 안내 발송 기록. STORE=db 면 PostgreSQL(0013) + 파일 저장소, 아니면 로컬 SQLite."""
     env = os.environ.get
@@ -309,7 +320,7 @@ def build_from_env(*, gmail_account_resolver: GmailAccountResolver | None = None
     )
     doc_path = env("DOC_CHUNKS_PATH", str(REPO_ROOT / "data/fixtures/doc_chunks.json"))
     holiday_path = Path(env("BUSINESS_HOLIDAYS_PATH", str(FIXTURES / "business_holidays_demo.json")))
-    uploads = UploadStore(Path(env("UPLOAD_DIR", str(REPO_ROOT / "data/uploads"))))
+    uploads = uploads_from_env(Path(env("UPLOAD_DIR", str(REPO_ROOT / "data/uploads"))))
     review_store = ReviewStore(
         Path(env("REVIEW_CASES_PATH", str(FIXTURES / "review_cases.json"))),
         Path(env("REVIEW_REQUEST_DB_PATH", str(REPO_ROOT / "data" / "review_requests.sqlite3"))),

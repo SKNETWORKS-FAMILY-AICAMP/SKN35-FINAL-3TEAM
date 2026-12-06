@@ -177,7 +177,9 @@ class Scheduler:
 
     async def _upload_cleanup(self, job: Job) -> dict:
         """대화 첨부 중 days 일 동안 안 쓰인 연결을 지운다. 아무도 안 쓰게 된 원본·파싱본도 지운다 (services/uploads.py)."""
-        return await asyncio.to_thread(self.svc.uploads.expire, int(job.options.get("days", 30)))
+        from services.uploads import store_call
+
+        return await store_call(self.svc.uploads.expire, int(job.options.get("days", 30)))
 
     # ── 시각에 맞춰 돌기 ───────────────────────────────
 

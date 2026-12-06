@@ -18,7 +18,9 @@ from threading import Lock
 
 from contracts.harness import ToolResult, ToolSpec
 from contracts.permission import ToolCall
-from services.uploads import UploadStore
+from sqlalchemy.exc import SQLAlchemyError
+
+from services.uploads import BlobFiles, store_call
 from knowledge.ingestion.parsers import DocParser, ParseResult
 from knowledge.ingestion.parsers.pipeline import PARSER_VERSION
 from tools.document_passages import select_passages
@@ -152,7 +154,7 @@ class ParseDocTool:
     spec = PARSE_DOC_SPEC
 
     def __init__(self, upload_dir: Path, parser: DocParser | None = None, timeout: float | None = DEFAULT_TIMEOUT,
-                 uploads: UploadStore | None = None) -> None:
+                 uploads: BlobFiles | None = None) -> None:  # UploadStore·DbUploadStore
         self.upload_dir = Path(upload_dir)
         # 파서는 툴과 함께 한 번만 만든다 → 모델(배치·표 인식·OCR)을 첫 PDF 때 한 번만 읽고 계속 쓴다
         self.parser = parser or DocParser()
@@ -184,7 +186,7 @@ class ParseDocTool:
             file_id = call.arguments.get("file_id")
             if not isinstance(file_id, str):
                 return ToolResult(call.call_id, False, "열람 가능한 첨부 파일을 찾을 수 없습니다.")
-            found = await asyncio.to_thread(self.uploads.locate, file_id.strip(), call.principal.user_id)
+            found = await store_call(self.uploads.locate, file_id.strip(), call.principal.user_id)
             if found is None:
                 return ToolResult(call.call_id, False, "열람 가능한 첨부 파일을 찾을 수 없습니다. 첨부 목록의 file_id 전체(확장자 포함)를 그대로 사용해 주세요.")
             attachment, path = found
@@ -206,7 +208,7 @@ class ParseDocTool:
 
         # file_id 는 사용자 연결 번호, 파싱본 이름은 실제 파일 이름 (같은 내용이면 같은 파싱본)
         file_id = attachment["file_id"] if attachment is not None else path.name
-        cache = UploadStore.parsed_path(path)
+        cache = BlobFiles.parsed_path(path)
         d = await asyncio.to_thread(load_cache, cache, path)
         cached = d is not None
         if d is None:
@@ -230,8 +232,8 @@ class ParseDocTool:
         if attachment is not None:
             payload["filename"] = attachment["filename"]
             try:  # 답에 쓰였다 → 30일을 다시 센다. 기록 실패로 답을 막지는 않는다
-                await asyncio.to_thread(self.uploads.touch, file_id, call.principal.user_id)
-            except (OSError, sqlite3.Error):
+                await store_call(self.uploads.touch, file_id, call.principal.user_id)
+            except (OSError, sqlite3.Error, SQLAlchemyError):
                 pass
         return ToolResult(call.call_id, True, json.dumps(payload, ensure_ascii=False),
                           data={**payload, "status": d.get("status"), "elements": d.get("elements"), "evidence": evidence})
