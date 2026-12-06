@@ -286,6 +286,16 @@ def stores_from_env() -> dict:
             "sessions": DbSessionStore(session_scope), "tool_access": DbToolAccess(session_scope)}
 
 
+def mail_dispatches_from_env():
+    """"메일로 보내기" 요청 키. STORE=db 면 PostgreSQL mail_dispatch(0026), 아니면 로컬 SQLite."""
+    if os.environ.get("STORE", "memory").strip().lower() == "db":
+        from db.engine import session_scope
+        from services.mail_dispatches import DbMailDispatchStore
+
+        return DbMailDispatchStore(session_scope)
+    return MailDispatchStore(REPO_ROOT / "data/mail_dispatches.sqlite3")
+
+
 def uploads_from_env(directory: Path):
     """대화 첨부의 연결 기록. STORE=db 면 PostgreSQL work_file, 아니면 로컬 SQLite. 실제 파일은 둘 다 directory 아래."""
     if os.environ.get("STORE", "memory").strip().lower() == "db":
@@ -349,6 +359,7 @@ def build_from_env(*, gmail_account_resolver: GmailAccountResolver | None = None
         inbox=inbox,
         documents=documents,
         uploads=uploads,
+        mail_dispatches=mail_dispatches_from_env(),
         checker=CustomerMailRule(create_checker(rules=rules, default=default), loan_store, notices),
         approvals=FutureApprovalHandler(float(env("PERMISSION_APPROVAL_TIMEOUT_SECONDS", "120"))),
         audit=JsonlAuditLogger(env("PERMISSION_AUDIT_LOG_PATH", "logs/permission_audit.jsonl")),

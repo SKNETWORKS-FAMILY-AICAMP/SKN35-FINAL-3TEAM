@@ -1,6 +1,5 @@
 """직원 선택 → 기존 하네스 승인 → Gmail 발송. 발신자는 항상 로그인 사용자다."""
 
-import asyncio
 import hashlib
 import json
 import logging
@@ -16,6 +15,7 @@ from routers.chat import usable_agent
 from routers.deps import current_user, get_services
 from services.container import AppServices
 from services.mail_recipients import mail_recipients
+from services.uploads import store_call
 from tools.gmail import GmailTool, SendMailInput
 
 router = APIRouter(prefix="/api/mail", tags=["mail"])
@@ -71,11 +71,11 @@ async def send_draft(req: SendDraft, user: Principal = Depends(current_user), sv
     key = str(req.request_id)
     # 같은 요청 키는 수신자 연결 정보가 바뀌어도 재실행하지 않는다.
     try:
-        reserved = await asyncio.to_thread(svc.mail_dispatches.reserve, user.user_id, key, fingerprint)
+        reserved = await store_call(svc.mail_dispatches.reserve, user.user_id, key, fingerprint)
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
     if not reserved:
-        previous = await asyncio.to_thread(svc.mail_dispatches.result, user.user_id, key)
+        previous = await store_call(svc.mail_dispatches.result, user.user_id, key)
         if previous is not None:
             return previous
         raise HTTPException(409, "발송 중이거나 결과를 확인하지 못한 요청입니다. 보낸편지함을 확인해 주세요.")
@@ -87,8 +87,8 @@ async def send_draft(req: SendDraft, user: Principal = Depends(current_user), sv
         arguments = SendMailInput(to=list(dict.fromkeys(directory[uid]["email"] for uid in ids)),
                                   subject=req.subject, body=req.body).model_dump()
     except HTTPException as error:
-        await asyncio.to_thread(svc.mail_dispatches.finish, user.user_id, key,
-                                {"status": "not_sent", "message": error.detail})
+        await store_call(svc.mail_dispatches.finish, user.user_id, key,
+                         {"status": "not_sent", "message": error.detail})
         raise
     run_id = str(uuid.uuid4())
     call = ToolCall(key, "send_mail", arguments, user, session.session_id, session.agent_id, run_id)
@@ -116,7 +116,7 @@ async def send_draft(req: SendDraft, user: Principal = Depends(current_user), sv
             status, text = "unknown", "발송 성공을 확인하지 못했습니다. 자동 재시도하지 않았으니 보낸편지함을 확인해 주세요."
         result = {"status": status, "message": text}
         # 발송 결과를 먼저 영구 보관한다. 대화 저장 실패 뒤에도 같은 키로 재발송하지 않는다.
-        await asyncio.to_thread(svc.mail_dispatches.finish, user.user_id, key, result)
+        await store_call(svc.mail_dispatches.finish, user.user_id, key, result)
         messages = [Message("user", "선택한 직원에게 메일 발송: " + req.subject),
                     Message("assistant", tool_calls=(LLMToolCall(key, "send_mail", arguments),)),
                     outcome.message, Message("assistant", text)]
