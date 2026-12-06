@@ -1,4 +1,7 @@
+import hashlib
 import json
+import sqlite3
+from contextlib import closing
 
 import httpx
 import pytest
@@ -128,3 +131,105 @@ async def test_existing_unregistered_files_cannot_bypass_ownership(setup):
     (svc.uploads.directory / "shared.hwpx").write_bytes(_hwpx())
     result = await tool.run(ToolCall("c1", "parse_doc", {"file_id": "shared.hwpx"}, KIM, "s1"))
     assert not result.ok
+
+
+# ── 같은 파일은 하나만 저장, 연결이 0개가 되면 실제 파일 삭제 (12/06) ──
+
+DAY = 86400
+
+
+def _files(store: UploadStore) -> list:
+    return sorted(p.name for p in (store.directory / "files").glob("*") if p.is_file())
+
+
+def _row(store: UploadStore, file_id: str) -> dict:
+    with closing(sqlite3.connect(store.directory / "uploads.sqlite3")) as connection:
+        connection.row_factory = sqlite3.Row
+        return dict(connection.execute("SELECT * FROM uploads WHERE file_id=?", (file_id,)).fetchone())
+
+
+def test_same_content_is_stored_once_and_deleted_after_last_link(tmp_path):
+    store = UploadStore(tmp_path)
+    data = _hwpx()
+    a = store.create("kim", "규정.hwpx", data)
+    b = store.create("park", "규정 사본.hwpx", data)
+    assert a["file_id"] != b["file_id"]
+    assert _files(store) == [hashlib.sha256(data).hexdigest() + ".hwpx"]   # 실제 파일은 하나
+    _, path = store.locate(b["file_id"], "park")
+    UploadStore.parsed_path(path).parent.mkdir()
+    UploadStore.parsed_path(path).write_text("{}", encoding="utf-8")
+
+    assert store.release([a["file_id"]], "kim") == {"released": 1, "files_deleted": 0}   # B 가 아직 씀
+    assert store.get_owned(a["file_id"], "kim") is None
+    assert store.get_owned(b["file_id"], "park")["filename"] == "규정 사본.hwpx"
+    assert path.is_file()
+
+    assert store.release([b["file_id"]], "park") == {"released": 1, "files_deleted": 1}  # 마지막 연결
+    assert not path.exists() and not UploadStore.parsed_path(path).exists()
+    row = _row(store, a["file_id"])   # 기록 줄은 남는다 (누가·이름·sha256·삭제 시각)
+    assert row["owner"] == "kim" and row["sha256"] == hashlib.sha256(data).hexdigest() and row["deleted_at"]
+
+
+def test_release_only_touches_my_links(tmp_path):
+    store = UploadStore(tmp_path)
+    a = store.create("kim", "규정.hwpx", _hwpx())
+    assert store.release([a["file_id"]], "park") == {"released": 0, "files_deleted": 0}
+    assert store.get_owned(a["file_id"], "kim") is not None
+
+
+def test_unused_links_expire_after_30_days(tmp_path):
+    store = UploadStore(tmp_path)
+    data = _hwpx()
+    a = store.create("kim", "규정.hwpx", data, now=0)
+    b = store.create("park", "규정.hwpx", data, now=0)
+    store.touch(a["file_id"], "kim", now=20 * DAY)          # kim 은 20일째에 답에 썼다
+    assert store.expire(now=31 * DAY) == {"released": 1, "files_deleted": 0}   # park 만 만료, 파일은 kim 이 씀
+    assert store.get_owned(b["file_id"], "park") is None and store.get_owned(a["file_id"], "kim") is not None
+    assert store.expire(now=51 * DAY) == {"released": 1, "files_deleted": 1}
+    assert _files(store) == []
+
+
+def test_old_uploads_keep_working_and_are_cleaned_the_same_way(tmp_path):
+    with closing(sqlite3.connect(tmp_path / "uploads.sqlite3")) as connection, connection:   # 예전 표 (4칸)
+        connection.execute("CREATE TABLE uploads (file_id TEXT PRIMARY KEY, owner TEXT NOT NULL,"
+                           " filename TEXT NOT NULL, size_bytes INTEGER NOT NULL)")
+        connection.execute("INSERT INTO uploads VALUES ('old1.hwpx', 'kim', '예전.hwpx', 3)")
+    (tmp_path / "old1.hwpx").write_bytes(b"old")
+    (tmp_path / "parsed").mkdir()
+    (tmp_path / "parsed" / "old1.hwpx.json").write_text("{}", encoding="utf-8")
+    store = UploadStore(tmp_path)
+    assert store.get_owned("old1.hwpx", "kim")["filename"] == "예전.hwpx"
+    assert store.release(["old1.hwpx"], "kim") == {"released": 1, "files_deleted": 1}
+    assert not (tmp_path / "old1.hwpx").exists() and not (tmp_path / "parsed" / "old1.hwpx.json").exists()
+
+
+async def test_parse_doc_shares_parsed_copy_and_counts_as_use(setup):
+    _, svc, tool = setup
+    data = _hwpx()
+    a = svc.uploads.create("kim", "규정.hwpx", data, now=0)
+    b = svc.uploads.create("park", "규정.hwpx", data, now=0)
+    first = json.loads((await tool.run(ToolCall("c1", "parse_doc", {"file_id": a["file_id"]}, KIM, "s1"))).content)
+    second = json.loads((await tool.run(ToolCall("c2", "parse_doc", {"file_id": b["file_id"]}, PARK, "s2"))).content)
+    assert first["file_id"] == a["file_id"] and second["file_id"] == b["file_id"]   # 실제 파일 이름은 안 보인다
+    assert not first["cached"] and second["cached"]                                  # 파싱본을 같이 쓴다
+    assert _row(svc.uploads, a["file_id"])["last_used_at"] > 0                       # 읽은 것 = 쓴 것
+
+
+async def test_deleting_a_session_releases_its_attachments(setup):
+    app, svc, _ = setup
+    data = _hwpx()
+    other = svc.uploads.create("park", "규정.hwpx", data)        # 같은 파일을 park 도 올려 둠
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        mine = (await client.post("/api/uploads", headers=HEADERS, files={"file": ("규정.hwpx", data)})).json()
+        svc.llm = ScriptedLLM([{"content": "받았습니다."}] * 3)
+        agent = (await client.post("/api/agents", headers=HEADERS, json={
+            "name": "파서", "system_prompt": "첨부를 읽으세요.", "tools": ["parse_doc"],
+        })).json()
+        chat = (await client.post("/api/chat/messages", headers=HEADERS, json={
+            "agent_id": agent["agent_id"], "content": "보관만 해 줘", "file_ids": [mine["file_id"]],
+        })).json()
+        assert (await client.delete(f"/api/chat/sessions/{chat['session_id']}", headers=HEADERS)).status_code == 204
+    assert svc.uploads.get_owned(mine["file_id"], "kim") is None
+    assert svc.uploads.get_owned(other["file_id"], "park") is not None   # park 연결은 그대로 → 파일도 남음
+    svc.uploads.release([other["file_id"]], "park")
+    assert _files(svc.uploads) == []

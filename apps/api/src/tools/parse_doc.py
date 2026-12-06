@@ -2,7 +2,9 @@
 
 - RAG 적재는 이 툴을 거치지 않는다. 적재 쪽은 knowledge.ingestion.parsers.DocParser 를 직접 부른다.
 - 인자는 업로드 API가 발급한 file_id다. 플랫폼은 소유자를 검사하며 서버 경로는 받지 않는다.
-- 한 번 파싱한 결과는 원본 옆 parsed/{file_id}.json (파서 입출력 계약) 으로 남기고, 다음 호출부터는 그걸 읽는다.
+- 한 번 파싱한 결과는 원본 옆 parsed/{원본 이름}.json (파서 입출력 계약) 으로 남기고, 다음 호출부터는 그걸 읽는다.
+  같은 내용의 파일은 실제 파일이 하나라서 (services/uploads.py) 파싱본도 같이 쓴다.
+- 읽을 때마다 그 연결의 마지막 사용 시각을 갱신한다 (30일 동안 안 쓰이면 예약 작업이 지운다).
 - PDF·이미지는 표 인식 모델 때문에 오래 걸릴 수 있어서, 이 툴은 하네스 기본 제한시간 대신 자기 timeout 을 쓴다.
 """
 
@@ -10,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from pathlib import Path
 from threading import Lock
 
@@ -159,7 +162,7 @@ class ParseDocTool:
         self._lock = Lock()
 
     def _parse_and_save(self, path: Path, file_id: str) -> ParseResult:
-        """(스레드에서 실행) 파싱하고, 성공하면 원본 옆 parsed/{file_id}.json 으로 남긴다."""
+        """(스레드에서 실행) 파싱하고, 성공하면 원본 옆 parsed/{원본 이름}.json 으로 남긴다."""
         # asyncio 대기가 취소돼도 실제 파싱 스레드가 끝날 때까지 변환기 잠금을 유지한다.
         with self._lock:
             result = self.parser.parse(path)
@@ -181,12 +184,14 @@ class ParseDocTool:
             file_id = call.arguments.get("file_id")
             if not isinstance(file_id, str):
                 return ToolResult(call.call_id, False, "열람 가능한 첨부 파일을 찾을 수 없습니다.")
-            attachment = await asyncio.to_thread(self.uploads.get_owned, file_id, call.principal.user_id)
-            if attachment is None:
+            found = await asyncio.to_thread(self.uploads.locate, file_id.strip(), call.principal.user_id)
+            if found is None:
                 return ToolResult(call.call_id, False, "열람 가능한 첨부 파일을 찾을 수 없습니다. 첨부 목록의 file_id 전체(확장자 포함)를 그대로 사용해 주세요.")
-        path = resolve_upload(self.upload_dir, call.arguments.get("file_id"))
-        if path is None:
-            return ToolResult(call.call_id, False, "업로드된 파일을 찾을 수 없습니다. 파일 이름을 확인해 주세요.")
+            attachment, path = found
+        else:
+            path = resolve_upload(self.upload_dir, call.arguments.get("file_id"))
+            if path is None:
+                return ToolResult(call.call_id, False, "업로드된 파일을 찾을 수 없습니다. 파일 이름을 확인해 주세요.")
         page_range = parse_pages(call.arguments.get("pages"))
         if isinstance(page_range, str):
             return ToolResult(call.call_id, False, page_range)
@@ -199,12 +204,13 @@ class ParseDocTool:
                 or (limit is not None and (type(limit) is not int or not 256 <= limit <= MAX_CHARS))):
             return ToolResult(call.call_id, False, "문서 검색어·절 제목·읽기 범위를 확인해 주세요.")
 
-        file_id = path.name
-        cache = path.parent / "parsed" / f"{file_id}.json"
+        # file_id 는 사용자 연결 번호, 파싱본 이름은 실제 파일 이름 (같은 내용이면 같은 파싱본)
+        file_id = attachment["file_id"] if attachment is not None else path.name
+        cache = UploadStore.parsed_path(path)
         d = await asyncio.to_thread(load_cache, cache, path)
         cached = d is not None
         if d is None:
-            result = await asyncio.to_thread(self._parse_and_save, path, file_id)
+            result = await asyncio.to_thread(self._parse_and_save, path, path.name)
             if result.status != "ok":
                 # rejected(암호 문서·지원 안 하는 형식) / failed(읽다 실패) — 이유를 그대로 알려 준다
                 return ToolResult(call.call_id, False, f"문서를 읽지 못했습니다: {result.reason}",
@@ -223,5 +229,9 @@ class ParseDocTool:
                                             "notice": "쪽 정보가 없어 문단 기준으로 읽었습니다. 문서 본문이 아닌 처리 상태입니다."}
         if attachment is not None:
             payload["filename"] = attachment["filename"]
+            try:  # 답에 쓰였다 → 30일을 다시 센다. 기록 실패로 답을 막지는 않는다
+                await asyncio.to_thread(self.uploads.touch, file_id, call.principal.user_id)
+            except (OSError, sqlite3.Error):
+                pass
         return ToolResult(call.call_id, True, json.dumps(payload, ensure_ascii=False),
                           data={**payload, "status": d.get("status"), "elements": d.get("elements"), "evidence": evidence})

@@ -19,7 +19,7 @@ from services import agents as agent_rules
 from services.agents import Agent
 from services.chat import past_turns, send_message
 from services.container import AppServices
-from services.uploads import MAX_ATTACHMENTS, attachment_context
+from services.uploads import MAX_ATTACHMENTS, attachment_context, split_attachment_context
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/chat", tags=["chat"])
@@ -307,9 +307,25 @@ async def delete_session(
         raise HTTPException(404, "대화를 찾을 수 없습니다.")
     if session.lock.locked():
         raise HTTPException(409, "답을 만드는 중인 대화는 지울 수 없습니다. 끝난 뒤 다시 시도해 주세요.")
+    file_ids = session_file_ids(session)
     if not await svc.sessions.delete_owned(session_id, user.user_id):
         raise HTTPException(404, "대화를 찾을 수 없습니다.")
+    # 이 대화에 올린 첨부의 내 연결도 지운다. 같은 파일을 다른 사람이 아직 쓰면 실제 파일은 남는다.
+    # 실패해도 대화는 이미 지워졌다 → 남은 연결은 30일 정리 작업이 치운다.
+    try:
+        await asyncio.to_thread(svc.uploads.release, file_ids, user.user_id)
+    except (OSError, sqlite3.Error):
+        log.warning("대화 삭제 후 첨부 정리 실패 (%s)", session_id, exc_info=True)
     return Response(status_code=204)
+
+
+def session_file_ids(session) -> list[str]:
+    """대화에 올린 첨부 file_id. 질문 메시지에 붙은 첨부 목록(DB 에도 저장됨) + 서버가 들고 있는 목록."""
+    ids = set(session.attachments)
+    for message in session.messages:
+        if message.role == "user":
+            ids.update(item["file_id"] for item in split_attachment_context(message.content)[1] if item["file_id"])
+    return sorted(ids)
 
 
 @router.get("/sessions/{session_id}/turns", response_model=list[PastTurnOut], dependencies=[Depends(require_features("chat"))])

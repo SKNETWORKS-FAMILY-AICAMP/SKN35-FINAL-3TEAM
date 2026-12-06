@@ -44,7 +44,7 @@ def services(tmp_path):
 def test_jobs_run_on_weekdays_only():
     tz, jobs = load_jobs(ROOT / "config/schedules.yaml")
     assert [(j.id, j.at) for j in jobs] == [("market_collect", time(9, 10)), ("market_report", time(9, 20)),
-                                           ("maturity_alert", time(9, 30))]
+                                           ("maturity_alert", time(9, 30)), ("upload_cleanup", time(9, 0))]
     friday_evening = datetime(2026, 11, 27, 18, 0, tzinfo=SEOUL)
     assert next_run(friday_evening, time(9, 30)) == datetime(2026, 11, 30, 9, 30, tzinfo=SEOUL)  # 월요일
     tuesday_morning = datetime(2026, 11, 24, 8, 0, tzinfo=SEOUL)
@@ -77,7 +77,7 @@ async def test_only_admin_sees_and_runs_jobs(tmp_path):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         assert (await client.get("/api/admin/schedules", headers={"X-User-Id": "E1001"})).status_code == 403
         listing = (await client.get("/api/admin/schedules", headers={"X-User-Id": "E0001"})).json()
-        assert [j["id"] for j in listing["jobs"]] == ["market_collect", "market_report", "maturity_alert"]
+        assert [j["id"] for j in listing["jobs"]] == ["market_collect", "market_report", "maturity_alert", "upload_cleanup"]
         ran = await client.post("/api/admin/schedules/maturity_alert/run", headers={"X-User-Id": "E0001"})
         assert ran.status_code == 200 and ran.json()["trigger"] == "manual"
         assert (await client.post("/api/admin/schedules/nope/run", headers={"X-User-Id": "E0001"})).status_code == 404
@@ -117,3 +117,14 @@ async def test_market_jobs_go_through_the_market_mcp(tmp_path):
     reported = await scheduler.run_job("market_report")
     assert reported["result"]["reports"] == {"E1001": "저장", "E2001": "저장"}
     assert [d["kind"] for d in await documents.list("E1001")] == ["market_report"]
+
+
+async def test_upload_cleanup_job_expires_unused_attachments(tmp_path):
+    from services.uploads import UploadStore
+
+    svc = services(tmp_path)
+    svc.uploads = UploadStore(tmp_path / "uploads")
+    item = svc.uploads.create("E1001", "a.md", b"# a", now=0)   # 아주 오래전에 올리고 안 씀
+    result = await Scheduler(svc, ROOT / "config/schedules.yaml").run_job("upload_cleanup")
+    assert result["status"] == "ok" and result["result"] == {"released": 1, "files_deleted": 1}
+    assert svc.uploads.get_owned(item["file_id"], "E1001") is None
