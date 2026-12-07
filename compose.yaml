@@ -1,17 +1,23 @@
 services:
   api:
-    image: agent-argus-api:dy
+    image: agent-argus-api:main
+    build:
+      context: .
+      dockerfile: deploy/docker/api.Dockerfile
+    restart: unless-stopped
     env_file:
       - .env
     environment:
-      LLM_BASE_URL: http://host.docker.internal:11434/v1
-      LLM_MODEL: qwen3:8b-24k
+      LLM_BASE_URL: ${LLM_BASE_URL:?Set LLM_BASE_URL in .env}
+      LLM_MODEL: ${LLM_MODEL:?Set LLM_MODEL in .env}
       SCHEDULER_ENABLED: "false"
       AUTH_MODE: session
       STORE: db
       DOC_STORE: db
+      AUTH_COOKIE_SECURE: "true"
       EMBEDDING_MODEL_PATH: /models/KURE-v3
       STORAGE_ROOT: /app/data/storage
+      UPLOAD_DIR: /app/data/uploads
       GMAIL_MCP_URL: http://gmail:8001/mcp
       MARKET_MCP_URL: http://market:8002/mcp
     ports:
@@ -24,30 +30,53 @@ services:
         bind:
           create_host_path: false
       - type: bind
-        source: ${STORAGE_ROOT:-./data/storage}
+        source: /opt/agent-argus/storage
         target: /app/data/storage
         bind:
           create_host_path: false
+      - type: bind
+        source: /opt/agent-argus/uploads
+        target: /app/data/uploads
+        bind:
+          create_host_path: false
+
   web:
-    image: agent-argus-web:dy
+    image: agent-argus-web:main
+    build:
+      context: .
+      dockerfile: deploy/docker/web.Dockerfile
+    restart: unless-stopped
     depends_on:
       - api
     ports:
-      - "8080:80"
+      - "127.0.0.1:8080:80"
+
   gmail:
-    image: agent-argus-api:dy
-    command: ["uv", "run", "--no-sync", "--package", "gmail-mcp", "gmail-mcp"]
+    image: agent-argus-gmail:main
+    build:
+      context: .
+      dockerfile: deploy/docker/mcp.Dockerfile
+      args:
+        MCP_PACKAGE: gmail-mcp
+    restart: unless-stopped
+    command: ["gmail-mcp"]
     environment:
       GMAIL_ADAPTER: fake
       MCP_HOST: "0.0.0.0"
       MCP_PORT: "8001"
-      GMAIL_MCP_TOKEN: "${GMAIL_MCP_TOKEN:-}"
+      GMAIL_MCP_TOKEN: ${GMAIL_MCP_TOKEN:-}
 
   market:
-    image: agent-argus-api:dy
-    command: ["uv", "run", "--no-sync", "--package", "market-mcp", "market-mcp"]
+    image: agent-argus-market:main
+    build:
+      context: .
+      dockerfile: deploy/docker/mcp.Dockerfile
+      args:
+        MCP_PACKAGE: market-mcp
+    restart: unless-stopped
+    command: ["market-mcp"]
     environment:
       MARKET_DATA_MODE: replay
       MARKET_MCP_HOST: "0.0.0.0"
       MARKET_MCP_PORT: "8002"
-      MARKET_MCP_TOKEN: "${MARKET_MCP_TOKEN:-}"
+      MARKET_MCP_TOKEN: ${MARKET_MCP_TOKEN:-}
