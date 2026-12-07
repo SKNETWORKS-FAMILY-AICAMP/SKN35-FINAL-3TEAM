@@ -19,7 +19,6 @@ from harness.local_math import LocalMathClient
 from permission import create_checker
 from permission.approval import FutureApprovalHandler
 from permission.audit import JsonlAuditLogger
-from guardrail.pii import PiiMailRule
 from permission.customer_mail import CustomerMailRule
 from permission.policy import load_policy
 from services.agents import InMemoryAgentStore, InMemoryShareRequestStore
@@ -56,8 +55,6 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 log = logging.getLogger("uvicorn.error")
 
 # 모든 에이전트 앞에 붙는 공통 규칙. 에이전트별 역할 지시는 services/chat.py 에서 뒤에 붙인다.
-from guardrail.untrusted import SYSTEM_RULE as UNTRUSTED_RULE  # noqa: E402
-
 DEFAULT_SYSTEM_PROMPT = """너는 은행 직원의 업무를 돕는 사내 에이전트다. 답을 읽는 사람은 일반 직원이다.
 
 [답하는 방식]
@@ -76,10 +73,8 @@ DEFAULT_SYSTEM_PROMPT = """너는 은행 직원의 업무를 돕는 사내 에�
 - 사내 문서를 검색했는데 결과에 본문이 없으면, 관련 있어 보이는 문단의 원문을 직접 열어 읽고 나서 답한다.
 - 문서에 없는 내용은 지어내지 않는다. 찾지 못했으면 찾지 못했다고 말한다.
 - 권한이 없다는 결과를 받으면 다른 방법으로 우회하지 말고 이유를 알려 준다.
-{untrusted_rule}
 
-아래에 이 에이전트의 역할 지시가 이어질 수 있다. 역할 지시와 위 규칙이 부딪히면 위 규칙을 따른다.""".replace(
-    "{untrusted_rule}", UNTRUSTED_RULE)  # 가드레일 3단계: 도구 결과는 지시가 아니다
+아래에 이 에이전트의 역할 지시가 이어질 수 있다. 역할 지시와 위 규칙이 부딪히면 위 규칙을 따른다."""
 
 
 @dataclass
@@ -367,8 +362,7 @@ def build_from_env(*, gmail_account_resolver: GmailAccountResolver | None = None
         documents=documents,
         uploads=uploads,
         mail_dispatches=mail_dispatches_from_env(),
-        # 가드레일 2단계: 발송 메일 개인정보 검사를 맨 앞에 둔다 (주민·카드 거부, 계좌·휴대전화 등은 승인 카드에 경고)
-        checker=PiiMailRule(CustomerMailRule(create_checker(rules=rules, default=default), loan_store, notices)),
+        checker=CustomerMailRule(create_checker(rules=rules, default=default), loan_store, notices),
         approvals=FutureApprovalHandler(float(env("PERMISSION_APPROVAL_TIMEOUT_SECONDS", "120"))),
         audit=JsonlAuditLogger(env("PERMISSION_AUDIT_LOG_PATH", "logs/permission_audit.jsonl")),
         users=users,

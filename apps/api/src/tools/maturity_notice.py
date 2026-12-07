@@ -27,7 +27,6 @@ from sqlalchemy.exc import SQLAlchemyError
 from contracts.harness import ToolResult, ToolSpec
 from contracts.permission import ToolCall
 from tools.loans import OVERDUE, LoanStore
-from guardrail.pii import mask_emails
 
 SEND_TOOL = "send_maturity_notice"
 log = logging.getLogger("uvicorn.error")
@@ -115,7 +114,7 @@ class PrepareMaturityNoticesTool:
             payload = await self._prepare(call, arguments.days)
         except (OSError, ValueError, KeyError, SQLAlchemyError):
             return ToolResult(call.call_id, False, "여신 데이터 또는 발송 기록을 읽을 수 없습니다.")
-        return ToolResult(call.call_id, True, json.dumps(mask_emails(payload), ensure_ascii=False), data=payload)  # LLM 에는 이메일을 가려 보낸다 (가드레일 2단계)
+        return ToolResult(call.call_id, True, json.dumps(payload, ensure_ascii=False), data=payload)
 
 
 class SendNoticeInput(BaseModel):
@@ -222,4 +221,4 @@ class SendMaturityNoticeTool:
                            f"{notice['to'][0]} 로 \"{notice['subject']}\" 메일을 보냈습니다.", "sent")
         payload = {"sent": True, "loan_id": item["loan_id"], "customer": item["customer"], "to": notice["to"],
                    "subject": notice["subject"], "mail": sent.data}
-        return ToolResult(call.call_id, True, json.dumps(mask_emails(payload), ensure_ascii=False), data=payload)  # LLM 에는 이메일을 가려 보낸다 (가드레일 2단계)
+        return ToolResult(call.call_id, True, json.dumps(payload, ensure_ascii=False), data=payload)

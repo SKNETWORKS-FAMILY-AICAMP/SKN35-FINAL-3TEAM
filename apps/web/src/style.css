@@ -344,8 +344,6 @@ details[open] .more { display: none; }
   border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
 .approval strong { display: inline-flex; align-items: center; gap: 6px; }
 .approval p { margin: 4px 0 6px; font-size: .86rem; }
-.approval p.approval-warn { padding: 6px 10px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
-  background: color-mix(in srgb, var(--warn) 10%, var(--surface)); color: var(--warn); font-weight: 600; }
 .approval code { display: block; padding: 6px 9px; border-radius: 8px; background: var(--raised); color: var(--muted); font-size: .78rem; overflow-wrap: anywhere; }
 
 .compose-area { padding: 8px 0 18px; }
@@ -1326,11 +1324,3 @@ button.workflow-history-row { cursor: pointer; }
 .workflow-history-detail { display: grid; gap: 8px; padding: 0 10px 10px; min-width: 0; }
 .badge.run-completed { color: var(--ok, #15803d); }
 .badge.run-error, .badge.run-denied { color: var(--danger); }
-/* 역할 지시 검토 표시 (가드레일 HITL) */
-.prompt-review { display: grid; gap: 8px; padding: 12px 14px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); background: color-mix(in srgb, var(--warn) 7%, var(--surface)); font-size: .88rem; }
-.prompt-review.caution { border-color: color-mix(in srgb, var(--danger) 40%, transparent); background: color-mix(in srgb, var(--danger) 6%, var(--surface)); }
-.prompt-review strong { display: flex; align-items: center; gap: 6px; }
-.prompt-review ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
-.prompt-review li { display: grid; grid-template-columns: auto 1fr; gap: 4px 8px; align-items: start; }
-.prompt-review li small { grid-column: 2; color: var(--muted); }
-.review-gate { display: grid; gap: 10px; margin-top: 12px; }
