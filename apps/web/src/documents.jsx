@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Download, FileText, LoaderCircle, Trash2 } from 'lucide-react';
 import { request } from './api';
+import { t, tf } from './i18n';
 
 // 서류가 나오는 모든 작업이 같은 내려받기 버튼을 쓴다.
 // 규칙: 툴 결과(JSON)에 document_id 가 있으면 문서가 만들어진 것 → [PDF] [DOCX] 버튼.
@@ -34,7 +35,7 @@ async function download(user, document, format) {
   });
   if (!response.ok) {
     const data = await response.json().catch(() => null);
-    throw new Error(typeof data?.detail === 'string' ? data.detail : '문서를 받지 못했습니다.');
+    throw new Error(typeof data?.detail === 'string' ? data.detail : t('문서를 받지 못했습니다.'));
   }
   const url = URL.createObjectURL(await response.blob());
   const link = Object.assign(window.document.createElement('a'), { href: url, download: savedName(response, `${document.title}.${format}`) });
@@ -67,25 +68,25 @@ export function DocumentsPage({ user, notify, canDownload, canDelete }) {
   useEffect(() => { load(); }, [load]);
   // 지우기: 내 문서함에서만 빠진다 (서버는 지운 시각만 남기고, 내려받은 기록은 그대로)
   async function remove(item) {
-    if (!confirm(`"${item.title}" 문서를 내 문서함에서 지울까요?`)) return;
+    if (!confirm(tf('"{title}" 문서를 작업 결과에서 지울까요?', { title: item.title }))) return;
     setDeleting(item.document_id);
     try {
       await request(user, '/documents/' + encodeURIComponent(item.document_id), { method: 'DELETE' });
       setItems(previous => previous.filter(other => other.document_id !== item.document_id));
-      notify('문서를 지웠습니다.', 'ok');
+      notify(t('문서를 지웠습니다.'), 'ok');
     } catch (error) {
       notify(error.message);
     } finally {
       setDeleting('');
     }
   }
-  if (items === null) return <p className="muted">불러오는 중…</p>;
-  if (!items.length) return <p className="muted">만든 문서가 없습니다. 채팅에서 "만기 대출 정리표" 에이전트에게 요청해 보세요.</p>;
+  if (items === null) return <p className="muted">{t('불러오는 중…')}</p>;
+  if (!items.length) return <p className="muted">{t('만든 문서가 없습니다. 채팅에서 "만기 대출 정리표" 에이전트에게 요청해 보세요.')}</p>;
   return <ul className="request-log">{items.map(item => <li key={item.document_id} className="panel inbox-item document-item">
     {canDownload ? <DocumentDownloads user={user} documents={[item]} notify={notify} /> : <strong>{item.title}</strong>}
     <small className="muted">{new Date(item.created_at).toLocaleString()}</small>
     {canDelete && <button type="button" className="icon document-delete" disabled={!!deleting} onClick={() => remove(item)}
-      aria-label={`${item.title} 지우기`} title="지우기">
+      aria-label={tf('{title} 지우기', { title: item.title })} title={t('지우기')}>
       {deleting === item.document_id ? <LoaderCircle size={15} className="spin" /> : <Trash2 size={15} />}</button>}
   </li>)}</ul>;
 }

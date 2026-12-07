@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import re
 from typing import Callable
 
@@ -26,6 +27,7 @@ class DriveFile(BaseModel):
     type: str  # folder | file
     mime_type: str
     modified: str = ""
+    link: str = ""  # Google Drive 에서 여는 주소. 연결된 계정으로 로그인한 브라우저에서만 열린다
 
 
 class DriveFileList(BaseModel):
@@ -40,8 +42,19 @@ class DriveFileContent(BaseModel):
     # title·location·partial 은 플랫폼의 "참고 문서" 표시 형식 (services/chat.py sources)
     title: str
     location: str = "Google Drive"
+    link: str = ""
     partial: bool = False
     notice: str = NOTICE
+
+
+class DriveFileDownload(BaseModel):
+    """원본 파일 (플랫폼이 사내 파서로 읽는 용도). LLM 에게 그대로 보여 주지 않는다. 저장하지 않는다."""
+    file_id: str
+    name: str
+    mime_type: str
+    size: int
+    link: str = ""
+    content_base64: str
 
 
 # "연결시험 문서" 처럼 붙여 온 일반 단어. 그대로 검색하면 그 단어가 없는 파일이 결과에서 빠진다.
@@ -54,9 +67,14 @@ def clean_query(query: str) -> str:
     return " ".join(kept or words)
 
 
+def _link(item: Item) -> str:
+    """Google 이 준 https 주소만 넘긴다."""
+    return item.link if item.link.startswith("https://") else ""
+
+
 def _out(item: Item) -> DriveFile:
     return DriveFile(file_id=item.id, name=item.name, type="folder" if item.is_folder else "file",
-                     mime_type=item.mime_type, modified=item.modified)
+                     mime_type=item.mime_type, modified=item.modified, link=_link(item))
 
 
 def _check_id(file_id: str) -> str:
@@ -103,4 +121,21 @@ class DriveService:
         limit = self.settings.max_read_chars
         truncated = len(text) > limit
         return DriveFileContent(file_id=item.id, name=item.name, title=item.name, text=text[:limit],
-                                truncated=truncated, partial=truncated)
+                                truncated=truncated, partial=truncated, link=_link(item))
+
+    async def download(self, requester_id: str, file_id: str) -> DriveFileDownload:
+        """Google 형식이 아닌 올린 파일(PDF·DOCX·XLSX·HWP 등)의 원본 바이트. 읽는 것은 플랫폼 파서가 한다."""
+        _check_id(file_id)
+        client = self.client_for(requester_id)
+        item = await asyncio.to_thread(client.get, file_id)
+        if item.is_folder:
+            raise InvalidRequest("폴더입니다. list_drive_files 로 안의 파일을 확인하세요.")
+        if item.mime_type.startswith("application/vnd.google-apps."):
+            raise InvalidRequest("Google 문서·시트·슬라이드는 read_drive_file 로 읽습니다.")
+        if item.size > self.settings.max_download_bytes:
+            raise InvalidRequest("파일이 너무 커서 내려받지 않았습니다.")
+        raw = await asyncio.to_thread(client.read_bytes, item)
+        if len(raw) > self.settings.max_download_bytes:
+            raise InvalidRequest("파일이 너무 커서 내려받지 않았습니다.")
+        return DriveFileDownload(file_id=item.id, name=item.name, mime_type=item.mime_type, size=len(raw),
+                                 link=_link(item), content_base64=base64.b64encode(raw).decode("ascii"))

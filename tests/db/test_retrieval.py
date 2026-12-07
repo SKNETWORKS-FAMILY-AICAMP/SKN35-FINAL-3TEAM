@@ -93,3 +93,32 @@ async def test_search_respects_permissions_in_real_db(conn):  # noqa: F811
         made = {mine, theirs, secret, old}                     # DB 에 이미 등록된 다른 문서는 빼고 본다
         assert hits and {h["doc_version_id"] for h in hits} & made == {mine}
         assert hits[0]["chunk_id"] == tid and hits[0]["score"] > 0.99      # 같은 청크가 1등 (halfvec 오차 감안)
+
+
+def _parsed_with(word: str) -> dict:
+    el = lambda t, s: {"type": t, "text": s, "page": 1, "pages": [1], "bbox": None, "heading_path": []}  # noqa: E731
+    return {"status": "ok", "file_name": "가상_서식규정.hwpx",
+            "elements": [el("title", "가상 서식규정"), el("text", f"제1조(서식) 상속 때에는 {word}를 받는다."),
+                         el("text", "제2조(보관) 받은 서류는 5년 동안 보관한다.")]}
+
+
+async def test_hybrid_search_finds_exact_word_within_permissions(conn):  # noqa: F811
+    """하이브리드 검색: 낱말이 정확히 맞는 청크를 찾되, 권한 밖 문서의 같은 낱말은 내보내지 않는다."""
+    from knowledge.retrieval import hybrid_search
+
+    word = "가상검인조서칠칠"   # 다른 문서에 없는 말
+    uid = await _user(conn)
+    dept = await conn.scalar(text("SELECT dept_id FROM users WHERE id = :u"), {"u": uid})
+    other = await conn.scalar(text("INSERT INTO dept (name) VALUES ('다른 부서') RETURNING id"))
+    emb = QueryEmbedder()
+    async with AsyncSession(bind=conn, join_transaction_mode="create_savepoint") as session:
+        mine = await _doc(conn, uid, dept, "dept", 2)
+        theirs = await _doc(conn, uid, other, "dept", 2)       # 다른 부서 → 낱말이 맞아도 안 보여야 함
+        for v in (mine, theirs):
+            await index_doc_version(session, v, _parsed_with(word), embedder=emb, count_tokens=COUNT)
+        question = f"{word}는 언제 받아?"
+        hits = await hybrid_search(session, question, emb.embed_query(question), dept_id=dept, security_grade=2, k=5)
+        # 가짜 벡터는 뜻과 무관해 벡터 순위로는 못 찾는다 → 5위 안에 든 것은 낱말 순위 덕분
+        assert any(word in h["content"] and h["doc_version_id"] == mine for h in hits)
+        assert theirs not in {h["doc_version_id"] for h in hits}
+        assert all(isinstance(h["score"], float) for h in hits)

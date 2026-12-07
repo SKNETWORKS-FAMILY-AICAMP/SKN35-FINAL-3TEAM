@@ -13,16 +13,22 @@
 
 pgvector HNSW 는 거리 순으로 후보를 뽑은 뒤 WHERE 조건을 거르므로, 권한 조건이 많이 걸러내면 결과가 k개보다 적을 수 있다.
 그래서 pgvector 0.8 의 반복 탐색(hnsw.iterative_scan = strict_order)을 이 트랜잭션에서만 켠다(SET LOCAL).
+
+하이브리드 검색(hybrid_search): 벡터 순위 + 낱말(BM25) 순위를 RRF 로 합친다 (knowledge.keyword).
+낱말 색인은 서버 메모리에 두고, 청크가 바뀌면(개수·최대 id·사용 중인 청크 수) 다시 만든다.
+낱말 후보도 같은 권한 조건 SQL 을 거쳐서만 결과에 들어간다. 점수(score)는 두 방식 모두 코사인 점수.
 """
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterable
 from typing import NamedTuple
 
-from sqlalchemy import and_, or_, select, text
+from sqlalchemy import and_, case, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models import Chunk, Doc, DocVersion
+from knowledge.keyword import KeywordIndex, rrf
 
 JOBS = ("여신", "수신", "외환", "준법", "감사", "경영지원")  # 직무 (2026-12-03 팀 결정, 마이그레이션 0024 와 같게)
 
@@ -43,11 +49,15 @@ def _scope(model, *, dept_id: int | None, job: str | None):
     return or_(*allowed)
 
 
+def _live() -> list:
+    """사용 중인 문서: 현재 버전 · 처리 끝남 · 문서 사용 중."""
+    return [DocVersion.is_current.is_(True), DocVersion.status == "ready", Doc.status == "active"]
+
+
 def doc_conditions(*, dept_id: int | None, security_grade: int, job: str | None = None,
                    doc_ids: Iterable[int] | None = None) -> list:
     """사용자가 볼 수 있는 문서 조건 (권한 + 문서 상태). doc_ids 를 주면 그 문서 안에서만."""
-    conditions = [DocVersion.is_current.is_(True), DocVersion.status == "ready", Doc.status == "active",
-                  Doc.security_grade <= security_grade, _scope(Doc, dept_id=dept_id, job=job)]
+    conditions = [*_live(), Doc.security_grade <= security_grade, _scope(Doc, dept_id=dept_id, job=job)]
     if doc_ids is not None:
         conditions.append(Doc.id.in_(list(doc_ids)))
     return conditions
@@ -103,6 +113,69 @@ async def search_chunks(session: AsyncSession, query: str | list[float], *, dept
     query_sql = build_query(qvec, dept_id=dept_id, security_grade=security_grade, k=k, job=job, doc_ids=doc_ids)
     rows = (await session.execute(query_sql)).mappings().all()
     return [_row(r, 1.0 - float(r["distance"])) for r in rows]
+
+
+VECTOR_POOL = 50    # 합치기 전 벡터 후보 수
+KEYWORD_POOL = 50   # 합치기 전 낱말 후보 수 (권한 거르기 전이라 넉넉히)
+# 낱말 순위의 무게 (벡터 = 1). 2026-12-04 평가(data/eval_sets, 34문항, 붙은 글 전체도 낱말로 넣은 뒤):
+# 0.5·0.7·1.0 모두 3위 안 적중(규정 모드 후보 수) 100%, 1등 적중은 1.0 이 가장 높았다 (서식·조 번호 질문 67% → 75%).
+# 1보다 낮추면 낱말에만 걸린 청크(벡터 50위 밖)는 5위 안에 못 든다 — 문서가 늘면 그런 경우가 생기므로 1.0.
+KEYWORD_WEIGHT = 1.0
+
+
+class _KeywordCache:
+    """낱말 색인을 한 번 만들어 두고, 청크가 바뀌었을 때만 다시 만든다 (프로세스마다 하나)."""
+
+    def __init__(self) -> None:
+        self.key: tuple | None = None
+        self.index: KeywordIndex | None = None
+        self._lock: asyncio.Lock | None = None
+
+    async def get(self, session: AsyncSession) -> KeywordIndex:
+        live = case((and_(*_live()), 1), else_=0)
+        key = tuple((await session.execute(
+            select(func.count(Chunk.id), func.max(Chunk.id), func.coalesce(func.sum(live), 0))
+            .select_from(Chunk).join(DocVersion, Chunk.doc_version_id == DocVersion.id)
+            .join(Doc, DocVersion.doc_id == Doc.id))).one())
+        if self.index is not None and key == self.key:
+            return self.index
+        self._lock = self._lock or asyncio.Lock()
+        async with self._lock:
+            if self.index is None or key != self.key:
+                rows = (await session.execute(_base_select().where(*_live()))).mappings().all()
+                self.index = KeywordIndex((r["id"], r["doc_id"], index_text(r)) for r in rows)
+                self.key = key
+        return self.index
+
+
+keyword_cache = _KeywordCache()
+
+
+def index_text(row) -> str:
+    """낱말 색인에 넣는 글: 문서 제목 + 장·조 경로 + 본문 ("여신규정 제14조" 처럼 묻는 질문도 맞게)."""
+    return "\n".join([row["title"] or "", " ".join(row["heading_path"] or []), row["content"] or ""])
+
+
+async def hybrid_search(session: AsyncSession, query: str, qvec: list[float], *, dept_id: int | None,
+                        security_grade: int, k: int = 5, iterative_scan: bool = True, job: str | None = None,
+                        doc_ids: Iterable[int] | None = None) -> list[dict]:
+    """벡터 순위와 낱말 순위를 합친 상위 k개. 결과 모양·권한 조건·score(코사인)는 search_chunks 와 같다."""
+    doc_ids = list(doc_ids) if doc_ids is not None else None
+    vector_rows = await search_chunks(session, qvec, dept_id=dept_id, security_grade=security_grade,
+                                      k=max(k, VECTOR_POOL), iterative_scan=iterative_scan, job=job, doc_ids=doc_ids)
+    index = await keyword_cache.get(session)
+    keyword_ids = [chunk_id for chunk_id, _ in index.search(query, KEYWORD_POOL, doc_ids=doc_ids)]
+    by_id = {r["chunk_id"]: r for r in vector_rows}
+    missing = [c for c in keyword_ids if c not in by_id]
+    if missing:   # 낱말로만 찾은 청크: 같은 권한 조건으로 다시 읽고 코사인 점수도 붙인다
+        dist = Chunk.embedding.cosine_distance(qvec).label("distance")
+        conditions = readable_conditions(dept_id=dept_id, security_grade=security_grade, job=job, doc_ids=doc_ids)
+        rows = (await session.execute(_base_select(dist).where(Chunk.id.in_(missing), *conditions))).mappings().all()
+        for r in rows:
+            by_id[r["id"]] = _row(r, 1.0 - float(r["distance"]) if r["distance"] is not None else 0.0)
+    readable_keywords = [c for c in keyword_ids if c in by_id]
+    fused = rrf([r["chunk_id"] for r in vector_rows], readable_keywords, weights=[1.0, KEYWORD_WEIGHT])
+    return [by_id[c] for c in fused[:k]]
 
 
 async def search_for_principal(session: AsyncSession, query: str, principal, **kw) -> list[dict]:

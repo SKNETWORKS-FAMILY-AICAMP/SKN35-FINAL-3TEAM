@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { t, tf } from './i18n';
 
 const requestFeatures = [
   ['sent', '보낸 요청 확인'],
@@ -66,7 +67,7 @@ export function MemberPermissionPanel({ member, pages, request, onClose }) {
     try {
       setData(await request(`${path}/${key}`, { method: 'PUT', body: { mode } }));
       setMode(null);
-      setFeedback({ text: '개별 권한을 저장했습니다.', tone: 'ok' });
+      setFeedback({ text: t('개별 권한을 저장했습니다.'), tone: 'ok' });
     } catch (error) {
       setFeedback({ text: error.message, tone: 'error' });
     } finally {
@@ -74,38 +75,38 @@ export function MemberPermissionPanel({ member, pages, request, onClose }) {
     }
   }
 
-  const source = !data?.editable ? '관리자 역할' : current?.mode === 'inherit' ? '등급 기본값' : '개별 예외';
+  const source = !data?.editable ? t('관리자 역할') : current?.mode === 'inherit' ? t('등급 기본값') : t('개별 예외');
   return <dialog ref={dialog} className="member-permission-drawer" aria-labelledby="member-permission-title"
     onCancel={event => { event.preventDefault(); if (!saving) onClose(); }}>
     <header className="member-permission-header">
-      <div><h2 id="member-permission-title">개별 권한</h2>
-        <p className="muted">{member.name} · {member.dept_name} · {data?.security_grade ?? member.security_grade}등급</p></div>
-      <button type="button" className="quiet" onClick={onClose} disabled={saving}>닫기</button>
+      <div><h2 id="member-permission-title">{t('개별 권한')}</h2>
+        <p className="muted">{member.name} · {member.dept_name} · {tf('{n}등급', { n: data?.security_grade ?? member.security_grade })}</p></div>
+      <button type="button" className="quiet" onClick={onClose} disabled={saving}>{t('닫기')}</button>
     </header>
-    {!data && !feedback && <p role="status">권한을 불러오는 중입니다.</p>}
+    {!data && !feedback && <p role="status">{t('권한을 불러오는 중입니다.')}</p>}
     {current && <form className="member-permission-fields" onSubmit={save}>
       <div className="member-permission-pickers">
-        <label>페이지 <select value={page} disabled={saving} onChange={event => select(event.target.value)}>
-          {pages.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-        <label>기능 <select value={feature} disabled={saving} onChange={event => select(page, event.target.value)}>
-          {features.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>
+        <label>{t('페이지')} <select value={page} disabled={saving} onChange={event => select(event.target.value)}>
+          {pages.map(item => <option key={item.id} value={item.id}>{t(item.name)}</option>)}</select></label>
+        <label>{t('기능')} <select value={feature} disabled={saving} onChange={event => select(page, event.target.value)}>
+          {features.map(([id, name]) => <option key={id} value={id}>{t(name)}</option>)}</select></label>
       </div>
       <dl className="member-permission-summary">
-        <div><dt>등급 기본값</dt><dd>{current.default_allowed ? '허용' : '차단'}</dd></div>
-        <div><dt>현재 적용 권한</dt><dd>{current.allowed ? '허용' : '차단'} · {source}</dd></div>
+        <div><dt>{t('등급 기본값')}</dt><dd>{current.default_allowed ? t('허용') : t('차단')}</dd></div>
+        <div><dt>{t('현재 적용 권한')}</dt><dd>{current.allowed ? t('허용') : t('차단')} · {source}</dd></div>
       </dl>
-      {feature && !data.permissions[page].allowed && <p className="muted">페이지 보기 권한을 먼저 허용해야 이 기능을 사용할 수 있습니다.</p>}
+      {feature && !data.permissions[page].allowed && <p className="muted">{t('페이지 보기 권한을 먼저 허용해야 이 기능을 사용할 수 있습니다.')}</p>}
       {(feature === 'approve' || feature === 'reject') && !data.permissions[`${page}.received`].allowed &&
-        <p className="muted">이 기능을 사용하려면 받은 요청 확인 권한도 필요합니다.</p>}
+        <p className="muted">{t('이 기능을 사용하려면 받은 요청 확인 권한도 필요합니다.')}</p>}
       {data.editable ? <>
-        <fieldset disabled={saving}><legend>개별 예외</legend>
+        <fieldset disabled={saving}><legend>{t('개별 예외')}</legend>
           {overrideModes.map(([value, label]) => <label key={value}>
             <input type="radio" name="override-mode" value={value} checked={(mode ?? current.mode) === value}
-              onChange={() => setMode(value)} />{label}
+              onChange={() => setMode(value)} />{t(label)}
           </label>)}
         </fieldset>
-        <button className="primary" disabled={saving || mode === null || mode === current.mode}>{saving ? '저장 중…' : '저장'}</button>
-      </> : <p className="muted">관리자 계정은 역할에 지정된 권한을 사용합니다.</p>}
+        <button className="primary" disabled={saving || mode === null || mode === current.mode}>{saving ? t('저장 중…') : t('저장')}</button>
+      </> : <p className="muted">{t('관리자 계정은 역할에 지정된 권한을 사용합니다.')}</p>}
     </form>}
     {feedback && <p role="status" className={`notice ${feedback.tone}`}>{feedback.text}</p>}
   </dialog>;
@@ -143,7 +144,7 @@ export function PagePermissions({ pages, request }) {
       const saved = await request('/' + selectedKey, { method: 'PUT', body: { grades } });
       setRules(previous => ({ ...previous, [selectedKey]: saved }));
       setGrades(saved);
-      setFeedback('권한 설정을 저장했습니다.');
+      setFeedback(t('권한 설정을 저장했습니다.'));
     } catch (error) {
       setFeedback(error.message);
     } finally {
@@ -151,29 +152,29 @@ export function PagePermissions({ pages, request }) {
     }
   }
 
-  if (!rules) return <p role="status">{feedback || '권한 설정을 불러오는 중입니다.'}</p>;
+  if (!rules) return <p role="status">{feedback || t('권한 설정을 불러오는 중입니다.')}</p>;
 
   return <div className="permission-layout">
-    <nav className="panel permission-menu" aria-label="사용자 페이지">
+    <nav className="panel permission-menu" aria-label={t('사용자 페이지')}>
       {pages.map(({ id, name, icon: Icon }) => <button type="button" key={id} disabled={saving}
-        aria-current={id === page ? 'true' : undefined} onClick={() => select(id)}><Icon size={16} />{name}</button>)}
+        aria-current={id === page ? 'true' : undefined} onClick={() => select(id)}><Icon size={16} />{t(name)}</button>)}
     </nav>
-    <nav className="panel permission-menu" aria-label="페이지 기능">
+    <nav className="panel permission-menu" aria-label={t('페이지 기능')}>
       {features.map(([id, name]) => <button type="button" key={id} disabled={saving}
-        aria-current={id === feature ? 'true' : undefined} onClick={() => select(page, id)}>{name}</button>)}
+        aria-current={id === feature ? 'true' : undefined} onClick={() => select(page, id)}>{t(name)}</button>)}
     </nav>
     <form className="panel permission-editor" onSubmit={save}>
-      <h2>{features.find(([id]) => id === feature)[1]}</h2>
+      <h2>{t(features.find(([id]) => id === feature)[1])}</h2>
       <fieldset disabled={saving}>
-        <legend>허용할 권한 등급</legend>
+        <legend>{t('허용할 권한 등급')}</legend>
         {[1, 2, 3, 4, 5].map(grade => <label key={grade}>
           <input type="checkbox" checked={grades.includes(grade)} onChange={event =>
             setGrades(event.target.checked ? [...grades, grade] : grades.filter(value => value !== grade))} />
-          {grade}등급
+          {tf('{n}등급', { n: grade })}
         </label>)}
       </fieldset>
-      <p className="muted">모든 등급을 해제하면 이 항목이 사용자에게 숨겨집니다.</p>
-      <button className="primary" disabled={saving}>{saving ? '저장 중…' : '저장'}</button>
+      <p className="muted">{t('모든 등급을 해제하면 이 항목이 사용자에게 숨겨집니다.')}</p>
+      <button className="primary" disabled={saving}>{saving ? t('저장 중…') : t('저장')}</button>
       {feedback && <p role="status">{feedback}</p>}
     </form>
   </div>;

@@ -64,6 +64,12 @@ class User(Base):
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class UserAdditionalDept(Base):
+    __tablename__ = "user_additional_dept"
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    dept_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("dept.id", ondelete="CASCADE"), primary_key=True)
+
+
 class UserRole(Base):
     __tablename__ = "user_role"
     role: Mapped[str] = mapped_column(String(50), primary_key=True)  # admin | dept_head | member
@@ -415,6 +421,17 @@ class OutputFile(Base):
     public_id: Mapped[str | None] = mapped_column(CHAR(32), unique=True)  # [0013] 화면·툴이 쓰는 문서 번호
     kind: Mapped[str] = mapped_column(String(30), nullable=False, server_default=text("'form'"))  # [0013]
 
+
+
+class MailDispatch(Base):
+    """[0026] "메일로 보내기" 요청 키. 같은 키로 두 번 발송하지 않게 막는다 (services/mail_dispatches.py)."""
+    __tablename__ = "mail_dispatch"
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    request_key: Mapped[str] = mapped_column(String(100), primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(CHAR(64), nullable=False)
+    result: Mapped[dict | None] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = _now()
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 class OutputSource(Base):
     __tablename__ = "output_source"

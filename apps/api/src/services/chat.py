@@ -22,7 +22,7 @@ from tools.today import kst_today
 from services.agents import Agent
 from services.container import AppServices
 from services.sessions import ChatSession
-from services.uploads import split_attachment_context
+from services.uploads import split_attachment_context, store_call
 
 
 @dataclass(frozen=True)
@@ -260,7 +260,7 @@ async def send_message(
         active_files = []
         if await tools.get("parse_doc") is not None:
             for file_id in session.attachments:
-                item = await asyncio.to_thread(svc.uploads.get_owned, file_id, principal.user_id)
+                item = await store_call(svc.uploads.get_owned, file_id, principal.user_id)
                 if item is not None:
                     active_files.append({"file_id": item["file_id"], "filename": item["filename"]})
         selected = attachment_request(content, active_files)
