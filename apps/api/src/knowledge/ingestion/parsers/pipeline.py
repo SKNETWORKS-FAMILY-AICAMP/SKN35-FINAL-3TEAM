@@ -19,8 +19,9 @@
   HWP (바이너리)  → syhwp (readers.hwp) — 암호·배포용은 거절, 머리말·꼬리말·각주는 본문과 나눔
   HWPML (XML)     → 우리 추출기 (hangul/hwpml.py) — 법제처 법령 '.hwp' 가 실제로 이 형식
   PDF · 이미지     → Docling(heron 배치, TableFormer accurate, RapidOCR) + 우리 후처리 (최종본 순서, 아래)
-  XLSX            → Docling + 우리 후처리 (office/xlsx.py: 시트 이름 제목, 1칸 표 → 글, 숫자 서식, 빈 수식 기록)
-  DOCX·PPTX·HTML·EML·CSV·MD → Docling
+  XLSX            → Docling + 우리 후처리 (office/xlsx.py: 시트 이름 제목, 작은 표 → 글, 표 빈 가장자리·제목·주석 줄, 숫자 서식, 빈 수식 기록)
+  DOCX            → Docling + 우리 보완 (office/docx.py: 넘기기 전 콘텐츠 컨트롤 풀기, 읽은 뒤 표 안의 표)
+  PPTX·HTML·EML·CSV·MD → Docling
   그 밖(옛 Office, 암호 PDF, 알 수 없음) → 거절 + 이유
 
 PDF·이미지 후처리 순서 (2026-11-19 최종본 = 실험 PY15 설정과 같다)
@@ -172,6 +173,10 @@ class DocParser:
             data = data.decode(r.encoding, errors="replace").encode("utf-8")     # Docling 은 모르면 cp1252 로 추측한다
         if r.format in ("pdf", "image") and (self.models is None or not self.models.is_dir()):
             return ParseResult("failed", f"모델 폴더 없음 — DocParser(models_dir=...) 나 환경변수 {MODELS_ENV} 로 지정", name, info)
+        pre_log = {}
+        if r.format == "docx":                                  # 콘텐츠 컨트롤(체크박스·입력칸) 풀기 — 메모리에서만 (office/docx.py)
+            from knowledge.ingestion.parsers.office.docx import unwrap_content_controls
+            data, pre_log = unwrap_content_controls(data)
         stream = DocumentStream(name=f"{Path(name).stem}{r.docling_ext or path.suffix}", stream=__import__("io").BytesIO(data))
         conv = self._docling().convert(stream, raises_on_error=False)
         status = str(getattr(conv.status, "value", conv.status))
@@ -183,9 +188,12 @@ class DocParser:
         sources: dict[int, dict] = {}
         if r.format in ("pdf", "image"):
             log.update(self._postprocess(doc, path, data, r.format, sources))
-        elif r.format == "xlsx":                                # 시트 이름·1칸 표·숫자 서식·빈 수식 보완 (office/xlsx.py)
+        elif r.format == "xlsx":                                # 시트 이름·작은 표·표 영역·숫자 서식·빈 수식 보완 (office/xlsx.py)
             from knowledge.ingestion.parsers.office.xlsx import fix_xlsx
             log["xlsx"] = fix_xlsx(doc, data)
+        elif r.format == "docx":                                # 표 안의 표: 빈 바깥 칸 채우기·작은 안쪽 표 지우기 (office/docx.py)
+            from knowledge.ingestion.parsers.office.docx import fix_nested_tables
+            log["docx"] = {"content_controls": pre_log, "nested_tables": fix_nested_tables(doc)}
         default = "모델(TableFormer)" if r.format in ("pdf", "image") else f"Docling({r.format})"
         return self._result(doc, name, info, sources, log, default_table_source=default)
 
@@ -248,7 +256,10 @@ class DocParser:
                                                             RapidOcrOptions, TableFormerMode)
             from docling.document_converter import DocumentConverter, ImageFormatOption, PdfFormatOption
 
-            ocr = RapidOcrOptions(lang=["korean"])
+            # use_cls=False: 줄마다 '180° 뒤집힌 글자인가' 판정하는 방향 분류를 끈다 (12-07 v6 스캔 진단).
+            #   살짝 기운 스캔에서 멀쩡한 줄을 뒤집어 읽어 '이을를용' 같은 글자가 되거나 신뢰도가 낮아 버려졌다
+            #   → 같은 OCR 로 껐을 때 스캔 4개 글자 재현율 0.83~0.89 → 0.965~0.976. 기울기 보정은 효과 없었다.
+            ocr = RapidOcrOptions(lang=["korean"], use_cls=False)
             ocr.mode = OcrMode.DEFAULT
             o = PdfPipelineOptions(artifacts_path=str(self.models) if self.models else None, do_ocr=True, ocr_options=ocr,
                                    do_table_structure=True, document_timeout=self.timeout)
