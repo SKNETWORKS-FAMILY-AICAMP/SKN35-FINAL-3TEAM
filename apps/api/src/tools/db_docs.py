@@ -4,6 +4,7 @@
 이름(search_doc, get_doc_chunk)·설명·입력·결과 모양이 같다. 그래서 하네스·근거 확인 코드는 그대로 쓴다.
 
 - 검색: 질문 → KURE-v3 질문 벡터 → 볼 수 있는 청크만 뜻이 가까운 순 (knowledge.retrieval)
+  mode="hybrid" 이면 낱말(BM25) 순위도 합친다 — 서식 이름·조 번호처럼 글자가 맞아야 하는 질문용 (DOC_SEARCH_MODE)
 - 권한: 하네스 can_read_chunk 와 같은 규칙을 SQL 에서 먼저 건다
   (보안등급 사용자 ≥ 청크, scope 'company' 는 누구나, 'dept' 는 같은 dept_id 만, 'job' 은 같은 직무만)
 - 에이전트 고정 문서: 에이전트에 문서를 고정했으면 그 문서 안에서만 찾고 읽는다 (고정 ∩ 볼 수 있는 문서).
@@ -22,6 +23,7 @@ from tools.read_doc import READ_DOC_SPEC
 from tools.search_doc import PREVIEW_LENGTH, SEARCH_DOC_SPEC
 
 DEFAULT_TOP_K = 5  # 검색 실험: 정답이 99% 이상 들어오는 가장 작은 k
+SEARCH_MODES = ("vector", "hybrid")
 
 
 class BackgroundEmbedder:
@@ -85,15 +87,18 @@ class DbSearchDocsTool(_PinnedScope):
     spec = SEARCH_DOC_SPEC
 
     def __init__(self, embedder, *, session_factory=_session_factory, top_k: int = DEFAULT_TOP_K,
-                 pinned_docs=None) -> None:
+                 pinned_docs=None, mode: str = "vector") -> None:
+        if mode not in SEARCH_MODES:
+            raise ValueError(f"검색 방식은 {SEARCH_MODES} 중 하나여야 합니다: {mode!r}")
         self.embedder = embedder
         self.session_factory = session_factory
         self.top_k = top_k
+        self.mode = mode
         if pinned_docs is not None:
             self.pinned_docs = pinned_docs
 
     async def run(self, call: ToolCall) -> ToolResult:
-        from knowledge.retrieval import principal_access, search_chunks
+        from knowledge.retrieval import hybrid_search, principal_access, search_chunks
 
         query = call.arguments.get("query")
         if not isinstance(query, str):
@@ -109,7 +114,11 @@ class DbSearchDocsTool(_PinnedScope):
                 doc_ids = await self._scope(call)
                 qvec = await asyncio.to_thread(self.embedder.embed_query, query)
                 async with self.session_factory() as session:
-                    rows = await search_chunks(session, qvec, **access._asdict(), k=self.top_k, doc_ids=doc_ids)
+                    if self.mode == "hybrid":
+                        rows = await hybrid_search(session, query, qvec, **access._asdict(), k=self.top_k,
+                                                   doc_ids=doc_ids)
+                    else:
+                        rows = await search_chunks(session, qvec, **access._asdict(), k=self.top_k, doc_ids=doc_ids)
             except Exception:
                 return ToolResult(call.call_id, False, "문서 검색을 할 수 없습니다. 잠시 뒤 다시 시도해 주세요.")
 
@@ -122,7 +131,7 @@ class DbSearchDocsTool(_PinnedScope):
             "is_truncated": len(r["content"]) > PREVIEW_LENGTH,
             "score": r["score"],
         } for r in rows]
-        payload = {"query": query, "matches": matches, "search_backend": "db_vector"}
+        payload = {"query": query, "matches": matches, "search_backend": f"db_{self.mode}"}
         return ToolResult(call.call_id, True, json.dumps(payload, ensure_ascii=False), data=payload)
 
 

@@ -67,6 +67,27 @@ async def test_search_result_shape(monkeypatch):
     assert len(m["preview"]) == PREVIEW_LENGTH and m["is_truncated"] is True
 
 
+async def test_hybrid_mode_passes_query_text(monkeypatch):
+    """DOC_SEARCH_MODE=hybrid: 낱말 검색에 쓰도록 질문 글도 넘기고, 결과 모양은 벡터 검색과 같다."""
+    async def fake_hybrid(session, query, qvec, *, dept_id, security_grade, k, job=None, doc_ids=None):
+        assert query == "유언서검인조서" and isinstance(qvec, list) and (dept_id, security_grade, k) == (10, 2, 5)
+        return [ROW]
+
+    async def boom(*a, **k):
+        raise AssertionError("hybrid 모드에서는 벡터 검색만 따로 부르지 않는다")
+    monkeypatch.setattr(retrieval, "hybrid_search", fake_hybrid)
+    monkeypatch.setattr(retrieval, "search_chunks", boom)
+    tool = DbSearchDocsTool(QueryEmbedder(), session_factory=_no_session, mode="hybrid")
+    r = await tool.run(_call({"query": "유언서검인조서"}, {"dept_id": 10, "security_grade": 2}))
+    assert r.ok and r.data["search_backend"] == "db_hybrid" and set(r.data["matches"][0]) == SEARCH_KEYS
+
+
+def test_unknown_search_mode_is_rejected():
+    import pytest
+    with pytest.raises(ValueError):
+        DbSearchDocsTool(QueryEmbedder(), mode="bm25")
+
+
 async def test_search_without_grade_returns_nothing(monkeypatch):
     async def boom(*a, **k):
         raise AssertionError("권한 없는 사용자는 DB 를 부르지 않아야 함")
