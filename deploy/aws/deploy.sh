@@ -38,11 +38,13 @@ printf '%s' "$encoded_compose" | base64 -d >"$release/compose.yaml"
 "${candidate[@]}" config --quiet
 /usr/local/bin/aws ecr get-login-password --region "$region" |
   docker login --username AWS --password-stdin "$registry"
-"${candidate[@]}" pull "${services[@]}"
+echo "Pulling images for $tag."
+"${candidate[@]}" pull --quiet "${services[@]}"
+echo "Images pulled. Starting services for $tag."
 
 healthy() {
   local curl_args=(--fail --silent --show-error --output /dev/null --noproxy '*' --max-time 5
-    --retry 30 --retry-delay 2 --retry-connrefused --retry-max-time 90)
+    --retry 60 --retry-delay 2 --retry-all-errors --retry-max-time 120)
   curl "${curl_args[@]}" http://127.0.0.1:8000/health &&
     curl "${curl_args[@]}" http://127.0.0.1:8080/
 }
