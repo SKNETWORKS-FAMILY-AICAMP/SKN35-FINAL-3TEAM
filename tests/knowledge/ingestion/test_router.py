@@ -299,3 +299,18 @@ def test_ole_hwp_viewtext_means_distribution():
     # 속성 비트가 없어도 본문이 ViewText에 있으면 배포용
     fmt, ev = classify_ole(["FileHeader", "ViewText/Section0"], _hwp_header(0b001))
     assert fmt == "hwp_distribution" and "ViewText stream" in ev
+
+
+def test_txt_goes_to_text_reader(tmp_path):
+    """.txt 는 예전엔 '형식을 정할 수 없는 텍스트'로 거부됐다 → 일반 텍스트 리더로 (인코딩도 정한다)."""
+    p = tmp_path / "안내.txt"
+    p.write_bytes("제1조(목적) 이 규정은 대출 업무를 정한다.\n".encode("cp949"))
+    r = route(p)
+    assert (r.format, r.group, r.handler.value, r.encoding) == ("txt", Group.WRITTEN, "text_extract", "cp949")
+
+
+def test_txt_unknown_encoding_rejected(tmp_path):
+    p = tmp_path / "깨짐.txt"
+    p.write_bytes(b"notice line\n" * 500 + b"abc \xff\xfe\xfa\xfb def\n")   # 앞 4KB(판별 구간)는 멀쩡, 뒤에서 깨짐
+    r = route(p)
+    assert r.group == Group.REJECT and "인코딩" in r.reject_reason

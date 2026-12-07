@@ -54,6 +54,7 @@ logs/
 # 미업로드 파일
 presentations/
 runbooks/
+eval/
 
 # 로컬 PostgreSQL 데이터 폴더
 data/pgdata/
@@ -66,3 +67,6 @@ data/storage/
 
 # 시장 데이터 수집기가 받은 파일 (UC-02-1 받은 편지함)
 data/market_inbox/
+
+# 평가 실행 결과 (scripts/evaluation 이 만든 기록, 질문 세트는 data/eval_sets 에 올린다)
+data/eval_results/

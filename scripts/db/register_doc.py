@@ -6,6 +6,7 @@
     uv run python scripts/db/register_doc.py 새판.hwpx --doc-id 12 --owner E0001     # 이미 있는 문서의 새 버전
 
 - --scope dept 면 --dept(읽을 수 있는 부서)를 주거나, 주지 않으면 --owner 의 부서가 된다.
+- --scope job 이면 --domain(직무)이 꼭 있어야 하고, 그 직무의 직원만 읽는다. --domain 만 주면 업무 분류로만 쓴다.
 - 같은 문서에 같은 파일(sha256)을 다시 올리면 건너뛴다.
 - 파싱에 실패하면 그 버전은 failed 로 남고 현재 버전은 바뀌지 않는다.
 - 필요한 값(.env): DATABASE_URL, EMBEDDING_MODEL_PATH(KURE-v3 폴더), CHUNKER_TOKENIZER_PATH(없으면 모델 폴더의 tokenizer.json),
@@ -29,6 +30,7 @@ from sqlalchemy import func, select, text, update  # noqa: E402
 from scripts.db._env import load_dotenv  # noqa: E402
 
 CATEGORIES = ("내규", "매뉴얼", "상품", "법령", "공문")
+JOBS = ("여신", "수신", "외환", "준법", "감사", "경영지원")  # knowledge/retrieval.py JOBS 와 같다
 SUFFIXES = {".hwp", ".hwpx", ".pdf", ".docx", ".png", ".jpg", ".jpeg", ".txt", ".md"}
 MIME = {".hwp": "application/x-hwp", ".hwpx": "application/hwp+zip"}
 
@@ -61,7 +63,8 @@ async def register(path: Path, args, *, parser, embedder, storage, tokenizer: st
         else:
             doc = Doc(owner_user_id=owner.id, owner_dept_id=args.dept or owner.dept_id,
                            title=args.title if (args.title and not args.many) else path.stem,
-                           category=args.category, scope=args.scope, security_grade=args.grade)
+                           category=args.category, scope=args.scope, security_grade=args.grade,
+                           domain=getattr(args, "domain", None))
             s.add(doc)
             await s.flush()
         dup = await s.scalar(select(DocVersion.id).where(DocVersion.doc_id == doc.id, DocVersion.sha256 == sha))
@@ -125,11 +128,14 @@ def main() -> None:
     ap.add_argument("--owner", required=True, help="등록하는 사람 login_id (users 표)")
     ap.add_argument("--title", help="문서 제목 (파일 하나일 때만, 없으면 파일 이름)")
     ap.add_argument("--category", choices=CATEGORIES, default="내규")
-    ap.add_argument("--scope", choices=("company", "dept"), default="company")
+    ap.add_argument("--scope", choices=("company", "dept", "job"), default="company")
     ap.add_argument("--dept", type=int, help="scope=dept 일 때 읽을 수 있는 부서 (기본: 등록자 부서)")
     ap.add_argument("--grade", type=int, default=1, choices=range(1, 6), help="보안등급 1~5")
+    ap.add_argument("--domain", choices=JOBS, help="직무 (업무 분류). scope=job 이면 꼭 필요")
     ap.add_argument("--doc-id", type=int, help="이미 있는 문서에 새 버전으로 올릴 때")
     args = ap.parse_args()
+    if args.scope == "job" and not args.domain:
+        ap.error("--scope job 은 --domain 이 필요합니다")
     load_dotenv()
     asyncio.run(main_async(args))
 

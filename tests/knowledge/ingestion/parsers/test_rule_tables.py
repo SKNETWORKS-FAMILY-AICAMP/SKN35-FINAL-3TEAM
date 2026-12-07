@@ -110,3 +110,36 @@ def test_single_bullet_sentence_kept_in_one_cell():
     data = _table_data([100, 130], [50, 150, 500], [(0, 1, 0, 1), (0, 1, 1, 2)],
                        [("정책일반", 60, 105, 110, 117), ("◆", 160, 105, 168, 117), ("검토하였습니까?", 175, 105, 260, 117)])
     assert (data.num_rows, data.num_cols) == (1, 2) and data.grid[0][1].text == "◆ 검토하였습니까?"
+
+
+def test_inner_fragment_line_does_not_split_region():
+    """같은 y 에 오른쪽 끝이 표 끝보다 안쪽인 조각선(겹줄·일부 칸만 긋는 선)이 있어도 표 자리가 끊기지 않는다
+    (2026-11-27 v4: 서울 '사전 검토' 서식표가 머리행 위·가운데에서 잘리던 문제)."""
+    from knowledge.ingestion.parsers.pdf.rule_tables import find_regions
+    hs = [(100, 50, 500), (150, 50, 500), (150, 110, 400),        # 머리행 아래 선 + 같은 y 조각선
+          (180, 110, 400), (180, 50, 500), (220, 50, 500), (260, 50, 500)]
+    assert find_regions(PageLines(height=H, h=hs, v=[]), 600) == [(50, 100, 500, 260)]
+
+
+def test_outer_line_with_other_right_end_still_splits():
+    """표 범위 밖으로 뻗은(오른쪽 끝이 다른) 선은 예전처럼 다른 표로 나눈다."""
+    from knowledge.ingestion.parsers.pdf.rule_tables import find_regions
+    hs = [(100, 50, 500), (130, 50, 500), (160, 50, 500), (190, 50, 500),
+          (220, 50, 560), (250, 50, 560), (280, 50, 560), (310, 50, 560)]
+    assert len(find_regions(PageLines(height=H, h=hs, v=[]), 600)) == 2
+
+
+def test_closed_two_row_grid_is_region():
+    """머리 행 + 쪽 대부분을 차지하는 본문 행 하나(가로선 3개, 간격 672pt)인 신구조문표 쪽도, 네 변·열 경계가 그려져
+    있으면 표 자리다. 양옆만 그린 상자·세로선 없는 선은 아니다 (v4 금융위 규제영향분석서 4쪽, 2026-12-02)."""
+    from knowledge.ingestion.parsers.pdf.pdf_lines import PageLines
+    from knowledge.ingestion.parsers.pdf.rule_tables import find_regions
+    hs = [(82.0, 58.0, 538.0), (106.0, 58.0, 538.0), (778.0, 58.0, 538.0)]
+    closed = PageLines(height=841, h=hs, v=[(58.0, 82.0, 778.0), (298.0, 82.0, 778.0), (538.0, 82.0, 778.0)])
+    assert find_regions(closed, 595, chain=True) == [(58.0, 82.0, 538.0, 778.0)]
+    # 평소(이어지는 표 근거 없음)에는 받지 않는다: 보도자료 머리 상자·흐름도가 표가 되던 문제 (2026-12-02 전후 비교)
+    assert find_regions(closed, 595) == []
+    box_only = PageLines(height=841, h=hs, v=[(58.0, 82.0, 778.0), (538.0, 82.0, 778.0)])     # 안쪽 열 경계 없음
+    assert find_regions(box_only, 595, chain=True) == []
+    no_sides = PageLines(height=841, h=hs, v=[])
+    assert find_regions(no_sides, 595, chain=True) == []

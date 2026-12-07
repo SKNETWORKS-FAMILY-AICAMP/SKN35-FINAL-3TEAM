@@ -5,7 +5,9 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
+from typing import Any
 
 from openai import NotFoundError
 
@@ -20,6 +22,7 @@ from permission.audit import JsonlAuditLogger
 from permission.customer_mail import CustomerMailRule
 from permission.policy import load_policy
 from services.agents import InMemoryAgentStore, InMemoryShareRequestStore
+from services.tool_access import DbToolAccess, InMemoryToolAccess, ToolAccess, ToolAccessChecker
 from services.customer_notices import DbNoticeLog, NoticeLog
 from services.documents import DbDocumentStore, DocumentStore, load_forms
 from services.inbox import DbInboxStore, InboxStore
@@ -41,6 +44,7 @@ from tools.search_doc import SearchDocsTool
 from tools.submit_review_request import SubmitReviewRequestTool
 from tools.today import TodayTool
 from tools.gmail import build_gmail_tools
+from tools.drive import build_drive_tools
 from tools.fill_document import FillDocumentTool
 from tools.loans import LoanStore, LoansMaturingTool
 from tools.market import build_market_tools, report_service
@@ -55,6 +59,7 @@ DEFAULT_SYSTEM_PROMPT = """너는 은행 직원의 업무를 돕는 사내 에�
 
 [답하는 방식]
 - 한국어 존댓말로, 결론부터 한두 문장으로 말한다. 그다음 지켜야 할 내용을 짧은 목록으로 정리한다.
+- 일본어·중국어 단어나 어미를 섞지 않는다. 사용자가 번역을 요청했거나 원문을 그대로 옮길 때만 예외다.
 - "근거:" 줄은 이번에 사내 문서를 검색하거나 열어서 실제로 확인한 경우에만 마지막 줄에 쓴다.
   확인한 문서의 이름과 조항을 결과에 나온 그대로 쓴다. 예) 근거: 영업점 서류 처리 공통 지침 제2절 1항
 - 심사 건 조회, 날짜 계산처럼 문서가 아닌 결과로 답했으면 "근거:" 줄을 쓰지 않는다.
@@ -98,6 +103,29 @@ class AppServices:
     # 플래너 하네스 (harness/plan_runner.py): 계획을 세우고 단계마다 툴 하나씩 붙여 실행. False 면 예전 루프
     use_planner: bool = False
     auth: AuthService | None = None  # AUTH_MODE=session 이면 로그인(쿠키·DB 세션). None 이면 개발용 X-User-Id
+    tool_access: InMemoryToolAccess | DbToolAccess = field(default_factory=InMemoryToolAccess)
+    # 에이전트에 고정할 수 있는 문서·문서 등급 (knowledge/catalog.py). None = 문서 고정을 쓰지 않음 (DOC_STORE=file)
+    doc_catalog: Any = None
+
+    def __post_init__(self) -> None:
+        self.checker = ToolAccessChecker(self.tool_access, self.checker)
+
+    async def pinned_doc_ids(self, agent_id: str | None) -> list[int] | None:
+        """에이전트 고정 문서 (문서 검색 도구의 범위). 에이전트가 없거나 고정하지 않았으면 None = 볼 수 있는 문서 전체."""
+        agent = await self.agents.get(agent_id) if agent_id else None
+        if agent is None or not agent.doc_ids:
+            return None
+        return [int(d) for d in agent.doc_ids if str(d).isdigit()]
+
+    async def available_tools(self) -> SimpleToolRegistry:
+        policies = await self.tool_access.all()
+        tools = []
+        for spec in await self.tools.specs():
+            if policies.get(spec.name, ToolAccess()).enabled:
+                tool = await self.tools.get(spec.name)
+                if tool is not None:
+                    tools.append(tool)
+        return SimpleToolRegistry(tools)
 
 
 def llm_from_env() -> LLMClient:
@@ -193,30 +221,42 @@ def build_tools(doc_path: str | Path = FIXTURES / "doc_chunks.json", upload_dir:
     providers = {"loans_maturing": lambda principal, params: loan_store.maturing(principal, params["days"])}
     gmail = build_gmail_tools(account_resolver=gmail_account_resolver)
     mailer = next((tool for tool in gmail if tool.spec.name == "send_mail"), None)
+    parse_tool = ParseDocTool(uploads, timeout=parse_timeout, uploads=upload_store)
     return [
         *arithmetic_tools(), *(doc_tools or [SearchDocsTool(doc), ReadDocTool(doc)]),
         TodayTool(Path(holiday_path) if holiday_path is not None else None),
-        ParseDocTool(uploads, timeout=parse_timeout, uploads=upload_store),
+        parse_tool,
         GetReviewCaseTool(review_store), SubmitReviewRequestTool(review_store),
         LoansMaturingTool(loan_store), SendMaturityAlertTool(loan_store, inbox), PrepareMaturityNoticesTool(loan_store, notices),
         SendMaturityNoticeTool(loan_store, mailer, notices, inbox),
         FillDocumentTool(documents, providers),
         *gmail,
+        *build_drive_tools(parse=parse_tool.parse_bytes),  # Drive 의 PDF·DOCX 등도 첨부와 같은 파서로 읽는다
         *build_market_tools(report_service(documents, Path(os.environ.get("REPORT_TEMPLATES_DIR", str(REPORT_TEMPLATES))))),
     ]
 
 
 def db_doc_tools_from_env() -> list | None:
     """DOC_STORE=db 이면 팀 DB(pgvector) 문서 도구, 아니면 None (파일 예시를 읽는 기존 도구).
-    필요한 값: DATABASE_URL, EMBEDDING_MODEL_PATH(KURE-v3 폴더). 모델은 서버가 뜰 때 미리 올린다."""
+    필요한 값: DATABASE_URL, EMBEDDING_MODEL_PATH(KURE-v3 폴더). 모델은 서버가 뜰 때 미리 올린다.
+    DOC_SEARCH_MODE: hybrid(기본, 벡터 + 낱말) 또는 vector(벡터만)."""
     if os.environ.get("DOC_STORE", "file").strip().lower() != "db":
         return None
     from knowledge.ingestion.embedders import KureEmbedder
     from tools.db_docs import BackgroundEmbedder, DbReadDocTool, DbSearchDocsTool
 
+    mode = os.environ.get("DOC_SEARCH_MODE", "hybrid").strip().lower() or "hybrid"
     embedder = BackgroundEmbedder(lambda: KureEmbedder())
-    log.info("문서 도구: 팀 DB(pgvector) 사용 — KURE-v3 를 미리 불러오는 중")
-    return [DbSearchDocsTool(embedder), DbReadDocTool()]
+    log.info("문서 도구: 팀 DB(pgvector) 사용, 검색 방식 %s — KURE-v3 를 미리 불러오는 중", mode)
+    return [DbSearchDocsTool(embedder, mode=mode), DbReadDocTool()]
+
+
+def doc_catalog_from_env():
+    """DOC_STORE=db 이면 에이전트 문서 고정에 쓰는 팀 DB 문서 목록, 아니면 None."""
+    if os.environ.get("DOC_STORE", "file").strip().lower() != "db":
+        return None
+    from knowledge.catalog import DbDocCatalog
+    return DbDocCatalog()
 
 
 def users_from_env() -> tuple[UserDirectory, AuthService | None]:
@@ -245,7 +285,28 @@ def stores_from_env() -> dict:
 
     log.info("저장소: 팀 DB (에이전트·공유 요청·대화)")
     return {"agents": DbAgentStore(session_scope), "share_requests": DbShareRequestStore(session_scope),
-            "sessions": DbSessionStore(session_scope)}
+            "sessions": DbSessionStore(session_scope), "tool_access": DbToolAccess(session_scope)}
+
+
+def mail_dispatches_from_env():
+    """"메일로 보내기" 요청 키. STORE=db 면 PostgreSQL mail_dispatch(0026), 아니면 로컬 SQLite."""
+    if os.environ.get("STORE", "memory").strip().lower() == "db":
+        from db.engine import session_scope
+        from services.mail_dispatches import DbMailDispatchStore
+
+        return DbMailDispatchStore(session_scope)
+    return MailDispatchStore(REPO_ROOT / "data/mail_dispatches.sqlite3")
+
+
+def uploads_from_env(directory: Path):
+    """대화 첨부의 연결 기록. STORE=db 면 PostgreSQL work_file, 아니면 로컬 SQLite. 실제 파일은 둘 다 directory 아래."""
+    if os.environ.get("STORE", "memory").strip().lower() == "db":
+        from db.engine import session_scope
+        from services.uploads import DbUploadStore
+
+        log.info("저장소: 팀 DB (대화 첨부 연결 기록 work_file)")
+        return DbUploadStore(session_scope, directory)
+    return UploadStore(directory)
 
 
 def output_stores_from_env(forms: dict) -> tuple:
@@ -271,17 +332,22 @@ def build_from_env(*, gmail_account_resolver: GmailAccountResolver | None = None
     )
     doc_path = env("DOC_CHUNKS_PATH", str(REPO_ROOT / "data/fixtures/doc_chunks.json"))
     holiday_path = Path(env("BUSINESS_HOLIDAYS_PATH", str(FIXTURES / "business_holidays_demo.json")))
-    uploads = UploadStore(Path(env("UPLOAD_DIR", str(REPO_ROOT / "data/uploads"))))
+    uploads = uploads_from_env(Path(env("UPLOAD_DIR", str(REPO_ROOT / "data/uploads"))))
     review_store = ReviewStore(
         Path(env("REVIEW_CASES_PATH", str(FIXTURES / "review_cases.json"))),
         Path(env("REVIEW_REQUEST_DB_PATH", str(REPO_ROOT / "data" / "review_requests.sqlite3"))),
     )
-    loan_store = LoanStore(Path(env("LOANS_PATH", str(FIXTURES / "loans_demo.json"))))
+    # LOANS_AS_OF: 만기 계산 기준일. today(기본) = 한국 시간 오늘, file = 데이터 파일의 as_of, YYYY-MM-DD = 그 날짜로 고정
+    loans_as_of = env("LOANS_AS_OF", "today").strip() or "today"
+    loan_store = LoanStore(Path(env("LOANS_PATH", str(FIXTURES / "loans_demo.json"))),
+                           as_of=None if loans_as_of in ("today", "file") else date.fromisoformat(loans_as_of),
+                           follow_today=loans_as_of == "today")
     inbox, documents, notices = output_stores_from_env(load_forms(Path(env("DOCUMENT_FORMS_DIR", str(DOCUMENT_FORMS)))))
     llm = llm_from_env()
     users, auth = users_from_env()
     stores = stores_from_env()
-    return AppServices(
+    doc_tools = db_doc_tools_from_env()
+    svc = AppServices(
         **stores,
         llm=llm,
         draft_llm=draft_llm_from_env(llm),
@@ -289,12 +355,13 @@ def build_from_env(*, gmail_account_resolver: GmailAccountResolver | None = None
             doc_path, upload_dir=env("UPLOAD_DIR"),
             parse_timeout=float(env("PARSE_TOOL_TIMEOUT_SECONDS", str(DEFAULT_PARSE_TIMEOUT))),
             holiday_path=holiday_path, review_store=review_store, upload_store=uploads,
-            doc_tools=db_doc_tools_from_env(), loan_store=loan_store, inbox=inbox, documents=documents, notices=notices,
+            doc_tools=doc_tools, loan_store=loan_store, inbox=inbox, documents=documents, notices=notices,
             gmail_account_resolver=gmail_account_resolver,
         )),
         inbox=inbox,
         documents=documents,
         uploads=uploads,
+        mail_dispatches=mail_dispatches_from_env(),
         checker=CustomerMailRule(create_checker(rules=rules, default=default), loan_store, notices),
         approvals=FutureApprovalHandler(float(env("PERMISSION_APPROVAL_TIMEOUT_SECONDS", "120"))),
         audit=JsonlAuditLogger(env("PERMISSION_AUDIT_LOG_PATH", "logs/permission_audit.jsonl")),
@@ -304,4 +371,8 @@ def build_from_env(*, gmail_account_resolver: GmailAccountResolver | None = None
         max_turns=int(env("HARNESS_MAX_TURNS", "10")),
         tool_timeout=float(env("HARNESS_TOOL_TIMEOUT_SECONDS", "30")),
         use_planner=env("HARNESS_PLANNER", "1").lower() not in ("0", "false", "off", ""),
+        doc_catalog=doc_catalog_from_env(),
     )
+    for tool in doc_tools or ():   # 문서 검색·열람은 에이전트 고정 문서 안에서만 (tools/db_docs.py)
+        tool.pinned_docs = svc.pinned_doc_ids
+    return svc

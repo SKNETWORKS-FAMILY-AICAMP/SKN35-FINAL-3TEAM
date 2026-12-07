@@ -46,6 +46,12 @@ CREATE TABLE users (
 ALTER TABLE dept
     ADD CONSTRAINT fk_dept_head FOREIGN KEY (head_user_id) REFERENCES users (id);
 
+CREATE TABLE user_additional_dept (
+    user_id BIGINT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    dept_id BIGINT NOT NULL REFERENCES dept (id) ON DELETE CASCADE,
+    PRIMARY KEY (user_id, dept_id)
+);
+
 CREATE TABLE user_role (
     role     VARCHAR(50) NOT NULL CHECK (role IN ('admin', 'dept_head', 'member')),
     user_id  BIGINT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
@@ -95,10 +101,61 @@ CREATE TABLE agent (
     system_prompt  TEXT NOT NULL,
     scope          VARCHAR(20) NOT NULL DEFAULT 'personal' CHECK (scope IN ('personal', 'dept', 'company')),
     status         VARCHAR(20) NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
+    min_grade      INT NOT NULL DEFAULT 1 CONSTRAINT ck_agent_min_grade CHECK (min_grade BETWEEN 1 AND 5),
     template_id    BIGINT REFERENCES agent_template (id) ON DELETE SET NULL,  -- 만들 때 고른 템플릿
     created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     disabled_by    BIGINT REFERENCES users (id)  -- [0008] 비활성화한 사람. 주인이 직접 끈 것만 주인이 다시 켤 수 있다
+    -- [0020] workflow_id UUID REFERENCES private_workflow (id) ON DELETE SET NULL
+    --        개발자 모드 워크플로로 동작하는 에이전트 (채팅에서 고르면 워크플로 실행). 워크플로 하나에 에이전트 하나 (부분 UNIQUE)
+);
+
+-- [0019] 개발자 모드 워크플로 초안 (저장할 때마다 graph 를 덮어쓴다, version 은 동시 저장 충돌 확인용)
+CREATE TABLE private_workflow (
+    id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    owner_user_id  BIGINT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    name           VARCHAR(100) NOT NULL,
+    graph          JSONB NOT NULL,
+    version        INT NOT NULL DEFAULT 1,
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- [0021] 게시한 워크플로 스냅샷. 채팅은 release_no 가 가장 큰 것만 실행한다. 되돌리기도 새 게시로 남는다 (지우지 않음)
+CREATE TABLE private_workflow_release (
+    id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    workflow_id   UUID NOT NULL REFERENCES private_workflow (id) ON DELETE CASCADE,
+    release_no    INT NOT NULL CHECK (release_no >= 1),
+    name          VARCHAR(100) NOT NULL,
+    graph         JSONB NOT NULL,
+    note          VARCHAR(200),
+    published_by  BIGINT REFERENCES users (id) ON DELETE SET NULL,
+    published_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (workflow_id, release_no)
+);
+
+-- [0021] 워크플로 실행 기록. 실행한 본인만 조회한다. steps 는 노드별 상태·결과 미리보기 (최대 1000자)
+CREATE TABLE workflow_run (
+    id           UUID PRIMARY KEY,
+    workflow_id  UUID NOT NULL REFERENCES private_workflow (id) ON DELETE CASCADE,
+    release_no   INT,                       -- NULL = 초안 테스트 실행
+    user_id      BIGINT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    trigger      VARCHAR(20) NOT NULL CHECK (trigger IN ('test', 'chat', 'schedule')),
+    status       VARCHAR(20) NOT NULL CHECK (status IN ('running', 'completed', 'denied', 'error')),
+    input        TEXT,
+    inputs       JSONB,
+    output       TEXT,
+    detail       TEXT,
+    steps        JSONB NOT NULL DEFAULT '[]'::jsonb,
+    llm_calls    INT NOT NULL DEFAULT 0,
+    started_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at  TIMESTAMPTZ
+);
+CREATE INDEX idx_workflow_run_list ON workflow_run (workflow_id, user_id, started_at);
+
+CREATE TABLE tool_access (
+    name           VARCHAR(100) PRIMARY KEY,
+    min_grade      INT NOT NULL DEFAULT 1 CONSTRAINT ck_tool_access_min_grade CHECK (min_grade BETWEEN 1 AND 5),
+    enabled        BOOLEAN NOT NULL DEFAULT TRUE
 );
 
 CREATE TABLE agent_tool (

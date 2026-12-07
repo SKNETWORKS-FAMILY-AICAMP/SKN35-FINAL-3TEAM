@@ -54,8 +54,8 @@ def test_same_tool_names_as_file_tools():
 
 
 async def test_search_result_shape(monkeypatch):
-    async def fake_search(session, q, *, dept_id, security_grade, k):
-        assert (dept_id, security_grade, k) == (10, 2, 5) and isinstance(q, list)
+    async def fake_search(session, q, *, dept_id, security_grade, k, job=None, doc_ids=None):
+        assert (dept_id, security_grade, k, job, doc_ids) == (10, 2, 5, None, None) and isinstance(q, list)
         return [ROW]
     monkeypatch.setattr(retrieval, "search_chunks", fake_search)
     tool = DbSearchDocsTool(QueryEmbedder(), session_factory=_no_session)
@@ -65,6 +65,27 @@ async def test_search_result_shape(monkeypatch):
     assert set(m) == SEARCH_KEYS
     assert (m["doc_id"], m["chunk_id"], m["location"]) == ("7", "42", "제2장 여신 > 제12조(사후관리)")
     assert len(m["preview"]) == PREVIEW_LENGTH and m["is_truncated"] is True
+
+
+async def test_hybrid_mode_passes_query_text(monkeypatch):
+    """DOC_SEARCH_MODE=hybrid: 낱말 검색에 쓰도록 질문 글도 넘기고, 결과 모양은 벡터 검색과 같다."""
+    async def fake_hybrid(session, query, qvec, *, dept_id, security_grade, k, job=None, doc_ids=None):
+        assert query == "유언서검인조서" and isinstance(qvec, list) and (dept_id, security_grade, k) == (10, 2, 5)
+        return [ROW]
+
+    async def boom(*a, **k):
+        raise AssertionError("hybrid 모드에서는 벡터 검색만 따로 부르지 않는다")
+    monkeypatch.setattr(retrieval, "hybrid_search", fake_hybrid)
+    monkeypatch.setattr(retrieval, "search_chunks", boom)
+    tool = DbSearchDocsTool(QueryEmbedder(), session_factory=_no_session, mode="hybrid")
+    r = await tool.run(_call({"query": "유언서검인조서"}, {"dept_id": 10, "security_grade": 2}))
+    assert r.ok and r.data["search_backend"] == "db_hybrid" and set(r.data["matches"][0]) == SEARCH_KEYS
+
+
+def test_unknown_search_mode_is_rejected():
+    import pytest
+    with pytest.raises(ValueError):
+        DbSearchDocsTool(QueryEmbedder(), mode="bm25")
 
 
 async def test_search_without_grade_returns_nothing(monkeypatch):
@@ -83,7 +104,7 @@ async def test_search_rejects_bad_query():
 
 
 async def test_read_result_shape_and_hidden_chunks(monkeypatch):
-    async def fake_get(session, chunk_id, *, dept_id, security_grade):
+    async def fake_get(session, chunk_id, *, dept_id, security_grade, job=None, doc_ids=None):
         return ROW if chunk_id == 42 else None
     monkeypatch.setattr(retrieval, "get_chunk", fake_get)
     tool = DbReadDocTool(session_factory=_no_session)
@@ -91,6 +112,36 @@ async def test_read_result_shape_and_hidden_chunks(monkeypatch):
     assert r.ok and set(r.data) == READ_KEYS and r.data["text"] == ROW["content"]
     for bad in ("43", "doc-001-01", ""):                       # 없는 문단, 파일 예시 ID, 빈 값
         assert not (await tool.run(_call({"chunk_id": bad}, {"dept_id": 10, "security_grade": 2}))).ok
+
+
+async def test_pinned_agent_searches_only_its_docs(monkeypatch):
+    """에이전트에 문서를 고정했으면 고정 문서 안에서만 찾고 읽는다 (직무도 같이 넘긴다)."""
+    seen = []
+
+    async def fake_search(session, q, *, dept_id, security_grade, k, job=None, doc_ids=None):
+        seen.append(("search", job, doc_ids))
+        return [ROW]
+
+    async def fake_get(session, chunk_id, *, dept_id, security_grade, job=None, doc_ids=None):
+        seen.append(("read", job, doc_ids))
+        return ROW
+
+    async def pins(agent_id):
+        return [7] if agent_id == "a1" else None
+
+    monkeypatch.setattr(retrieval, "search_chunks", fake_search)
+    monkeypatch.setattr(retrieval, "get_chunk", fake_get)
+    attrs = {"dept_id": 10, "security_grade": 2, "job": "여신"}
+    search = DbSearchDocsTool(QueryEmbedder(), session_factory=_no_session, pinned_docs=pins)
+    read = DbReadDocTool(session_factory=_no_session, pinned_docs=pins)
+    pinned = ToolCall(call_id="c1", tool_name="x", arguments={"query": "사후관리"},
+                      principal=Principal(user_id="u", attributes=attrs), session_id="s1", agent_id="a1")
+    assert (await search.run(pinned)).ok
+    assert (await read.run(ToolCall(call_id="c2", tool_name="x", arguments={"chunk_id": "42"},
+                                    principal=Principal(user_id="u", attributes=attrs), session_id="s1",
+                                    agent_id="a1"))).ok
+    assert (await search.run(_call({"query": "사후관리"}, {**attrs, "job": "모르는 직무"}))).ok
+    assert seen == [("search", "여신", [7]), ("read", "여신", [7]), ("search", None, None)]
 
 
 def test_background_embedder_reports_load_failure():

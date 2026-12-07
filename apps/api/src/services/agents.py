@@ -15,6 +15,12 @@
 - 공유 중이거나 승인 대기 중인 에이전트는 아무도(admin 포함) 수정할 수 없다. 승인받은 내용 그대로 쓰게 하려는 것.
   고치려면 공유를 해제하고 고친 뒤 다시 요청한다. 비활성화·삭제·공유 해제는 그대로 된다.
 
+문서 중심 권한 (2026-12-03 결정):
+- 에이전트에는 자기 등급이 없다. 만든 사람이 자기가 볼 수 있는 문서를 고정(doc_ids = agent_knowledge)하고,
+  에이전트의 문서 검색은 고정 문서 ∩ 쓰는 사람이 볼 수 있는 문서 안에서만 한다 (tools/db_docs.py).
+- 필요 등급은 고정 문서 등급 중 가장 높은 값으로 계산해 보여 주기만 한다 (routers/agents.py). 쓰는 사람이 못 보는
+  고정 문서가 있어도 에이전트는 쓸 수 있고, 그 문서만 검색에서 빠진다 ("이 에이전트의 문서 일부는 볼 수 없습니다").
+
 저장소: 메모리(InMemory*, 기본·테스트) 또는 DB(services/db_stores.py, STORE=db). 둘 다 같은 async 메서드.
 """
 
@@ -49,6 +55,10 @@ class Agent:
     scope: Scope = "personal"
     status: Status = "active"
     disabled_by: str | None = None  # 누가 비활성화했는지 (주인이 직접 끈 것만 주인이 다시 켤 수 있다)
+    workflow_id: str | None = None  # 개발자 모드 워크플로로 동작하는 에이전트면 그 워크플로 id (채팅이 워크플로를 실행)
+    doc_ids: tuple[str, ...] = ()  # 고정 문서 (agent_knowledge). 비어 있으면 볼 수 있는 문서 전체를 검색
+    owner_name: str | None = None
+    owner_dept_name: str | None = None
 
 
 # ── 권한 판단 ───────────────────────────────────────────────
@@ -78,12 +88,23 @@ def _shared_with(p: Principal, a: Agent) -> bool:
 
 
 def can_view(p: Principal, a: Agent) -> bool:
-    return _is_admin(p) or _is_owner(p, a) or _heads_owner_dept(p, a) or _shared_with(p, a)
+    if _is_admin(p):
+        return True
+    return _is_owner(p, a) or _heads_owner_dept(p, a) or _shared_with(p, a)
 
 
 def can_use(p: Principal, a: Agent) -> bool:
     """채팅에 쓸 수 있는가. 비활성화된 에이전트는 아무도 못 쓴다."""
     return a.status == "active" and can_view(p, a)
+
+
+def can_copy(p: Principal, a: Agent) -> bool:
+    return can_use(p, a) and (_is_owner(p, a) or _shared_with(p, a))
+
+
+def copy_name(source: Agent, name: str | None) -> str:
+    suffix = " (복사본)"
+    return name or source.name[:100 - len(suffix)].rstrip() + suffix
 
 
 def can_edit(p: Principal, a: Agent) -> bool:
@@ -110,7 +131,8 @@ class InMemoryAgentStore:
 
     async def create(
         self, owner: Principal, *, name: str, system_prompt: str,
-        tools: tuple[str, ...] = (), description: str = "",
+        tools: tuple[str, ...] = (), description: str = "", workflow_id: str | None = None,
+        doc_ids: tuple[str, ...] = (),
     ) -> Agent:
         a = Agent(
             agent_id=str(uuid.uuid4()),
@@ -120,12 +142,25 @@ class InMemoryAgentStore:
             system_prompt=system_prompt,
             tools=tools,
             description=description,
+            workflow_id=workflow_id,
+            doc_ids=tuple(doc_ids),
+            owner_name=owner.attributes.get("name"),
+            owner_dept_name=owner.attributes.get("department"),
         )
         self._agents[a.agent_id] = a
         return a
 
     async def get(self, agent_id: str) -> Agent | None:
         return self._agents.get(agent_id)
+
+    async def copy(self, owner: Principal, source_id: str, name: str | None) -> Agent | None:
+        source = await self.get(source_id)
+        if source is None or not can_copy(owner, source):
+            return None
+        if source.workflow_id:
+            raise ValueError("워크플로를 복사하려면 DB 저장소가 필요합니다.")
+        return await self.create(owner, name=copy_name(source, name), system_prompt=source.system_prompt,
+                                 tools=source.tools, description=source.description, doc_ids=source.doc_ids)
 
     async def visible_to(self, p: Principal) -> list[Agent]:
         return [a for a in self._agents.values() if can_view(p, a)]
@@ -135,9 +170,10 @@ class InMemoryAgentStore:
         return agent
 
     async def update(self, agent: Agent, **changes: object) -> Agent:
-        return await self.save(replace(agent, **changes))
+        current = await self.get(agent.agent_id)
+        return await self.save(replace(current, **changes)) if current is not None else agent
 
-    async def delete(self, agent_id: str) -> None:
+    async def delete(self, agent_id: str, *, actor: Principal | None = None) -> None:
         self._agents.pop(agent_id, None)
 
 
@@ -197,7 +233,19 @@ class InMemoryShareRequestStore:
         items = [r for r in self._requests.values() if can_see_request(p, r)]
         return sorted(items, key=lambda r: r.requested_at, reverse=True)
 
-    async def decide(self, r: ShareRequest, by: Principal, approved: bool, comment: str = "") -> ShareRequest:
+    async def decide(self, r: ShareRequest, by: Principal, approved: bool, comment: str = "",
+                     *, agents: InMemoryAgentStore | None = None) -> ShareRequest:
+        current = self._requests.get(r.request_id)
+        if current is not None and current.status != "pending":
+            if agents is not None:
+                raise ValueError("이미 처리된 요청입니다")
+            return current
+        if approved and agents is not None:
+            agent = await agents.get(r.agent_id)
+            if agent is None or agent.status != "active":
+                raise ValueError("에이전트가 삭제됐거나 비활성화되어 승인할 수 없습니다")
+            if SCOPE_ORDER[r.requested_scope] > SCOPE_ORDER[agent.scope]:
+                await agents.update(agent, scope=r.requested_scope)
         r = replace(
             r, status="approved" if approved else "rejected", decided_by=by.user_id,
             decision_comment=comment, decided_at=_now(),

@@ -251,3 +251,55 @@ def test_picking_only_an_article_title_brings_its_body():
     # 본문을 함께 골랐으면 고른 것만 (넓히지 않는다)
     [(_, quote)] = selected_quotes('{"status":"supported","evidence":["326#1","326#2"]}', [record], "개설 서류")
     assert "제12조" not in quote and "1. 거래신청서 3부" in quote
+
+
+ARTICLE11 = ("제11조(개설서류)\n① 당좌예금을 개설할 때에는 다음 서류를 받는다.\n" +
+             "".join(f"{n}. 서류{n}\n" for n in range(1, 11)) + "② 삭제<2018.12.21.>")
+
+
+def test_picking_more_than_the_limit_keeps_the_first_ones_instead_of_dropping_all():
+    """2026-12-03 QA: 상한(8개)을 넘게 고르면 전부 버려 '근거를 찾지 못했습니다'로 끝났다. 앞의 8개만 쓰고 목록은 다시 채운다."""
+    record = Evidence("326", "예금규정", "제11조(개설서류)", ARTICLE11)
+    picks = json.dumps({"status": "supported", "evidence": [f"326#{n}" for n in range(2, 13)]})
+    [(_, quote)] = selected_quotes(picks, [record], "당좌예금 개설할 때 필요한 서류는?")
+    assert quote.splitlines() == split_units(ARTICLE11)[1:12]   # 머리말 + 1~10호 전부, ②(삭제)는 넣지 않음
+    # 지어낸 번호가 하나라도 섞이면 여전히 받지 않는다
+    assert not selected_quotes(json.dumps({"status": "supported", "evidence": ["326#2", "326#99"]}), [record], "서류")
+
+
+ARTICLE18 = ("제18조(이자지급)\n"
+             "①만기이자는 약정한 거치기간에 따라 입금일 당시 영업점에 게시한 예치기간별 이율로 셈하여 거치기간이후 원금과 함께 지급한다.\n"
+             "②중도해지이자는 거치기간전에 원금을 지급청구할 때 입금일부터 지급일 전날까지 기간에 대해 입금일 당시 영업점에 게시한 중도해지이율로 셈하여 지급한다.\n"
+             "③만기후 이자는 최장예치기일후 지급청구할 때에는 최장예치기일부터 지급일 전날까지 기간에 대해 만기후 이율로 셈한 이자를 더하여 지급한다.")
+
+
+def test_same_article_paragraph_with_the_missing_question_words_is_added():
+    """2026-12-03 QA: '만기 전에 해지하면 이자는?' 에 모델이 ①(만기이자)만 골랐다. 질문의 '해지·전에'를 담은 ②를 더한다."""
+    record = Evidence("784", "기업은행 거치식예금규정", "제2장 정기예금 > 제18조(이자지급)", ARTICLE18)
+    picks = json.dumps({"status": "supported", "evidence": ["784#2"]})
+    [(_, quote)] = selected_quotes(picks, [record], "거치식예금을 만기 전에 해지하면 이자는 어떻게 줘?")
+    assert quote.splitlines() == split_units(ARTICLE18)[1:3]   # ① + ②, ③(만기후)은 넣지 않음
+    # 고른 항이 질문 낱말을 이미 다 담고 있으면 더하지 않는다
+    [(_, quote)] = selected_quotes(json.dumps({"status": "supported", "evidence": ["784#3"]}), [record],
+                                   "거치식예금 중도해지이자는 어떻게 셈해?")
+    assert quote == split_units(ARTICLE18)[2]
+
+
+ARTICLE34 = ("제34조(자기앞수표)\n"
+             "② 사고신고 있는 자기앞수표의 지급요청이 있는 때에는 다음에 의하여 지급할 수 있다.\n"
+             "1. 사고신고인과 제시인(소지인)이 합의한 때\n"
+             "사고신고인과 제시인(소지인)이 연서한 사고신고철회서와 해당 사고수표를 받는다.\n"
+             "2. 수표소지인에게 지급할 때\n"
+             "사고수표가 지급제시기간내에 제시되고 법적절차 서류를 5영업일 이내에 제출하지 않을 때에는 소지인에게 지급한다.\n"
+             "③ 사고신고서는 5년간 보관한다.")
+
+
+def test_picking_the_body_under_an_item_shows_that_item_not_the_next_one():
+    """2026-12-04 Raon 평가: 1호 아래 본문만 골랐는데 다음 호 제목("2. 수표소지인에게 지급할 때")이 붙어 나갔다."""
+    record = Evidence("937", "기업은행 예금규정", "제34조(자기앞수표)", ARTICLE34)
+    units = split_units(ARTICLE34)
+    [(_, quote)] = selected_quotes(selection("937#4")["content"], [record], "수표 사고신고 철회하려면 어떻게 처리해?")
+    assert quote.splitlines() == units[1:4]          # 머리말(②) + 1호 + 그 본문, 2호는 넣지 않음
+    # 2호 제목을 고르면 2호 본문과 머리말만 (1호는 다른 경우라 넣지 않음)
+    [(_, quote)] = selected_quotes(selection("937#5")["content"], [record], "사고 수표를 소지인에게 줄 수 있어?")
+    assert quote.splitlines() == [units[1], units[4], units[5]]

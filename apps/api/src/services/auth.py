@@ -97,7 +97,7 @@ BAD_CREDENTIALS = "사번 또는 비밀번호가 올바르지 않습니다."
 # ── DB 사용자 목록 (부서장·관리자 찾기용) ─────────────────
 
 _USER_SQL = """
-    SELECT u.id, u.login_id, u.name, u.dept_id, u.position, u.security_grade, u.is_active,
+    SELECT u.id, u.login_id, u.name, u.dept_id, u.position, u.security_grade, u.job, u.is_active,
            u.password_hash, u.failed_login_count, u.locked_until,
            COALESCE(array_agg(r.role ORDER BY r.role) FILTER (WHERE r.role IS NOT NULL), '{}') AS roles
     FROM users u LEFT JOIN user_role r ON r.user_id = u.id
@@ -105,7 +105,7 @@ _USER_SQL = """
 
 # 유효한 세션(로그아웃·만료 아님, 계정 사용 중)의 사용자 한 명
 _SESSION_SQL = """
-    SELECT ls.last_seen_at, u.id, u.login_id, u.name, u.dept_id, u.position, u.security_grade,
+    SELECT ls.last_seen_at, u.id, u.login_id, u.name, u.dept_id, u.position, u.security_grade, u.job,
            COALESCE(array_agg(r.role ORDER BY r.role) FILTER (WHERE r.role IS NOT NULL), '{}') AS roles
     FROM login_session ls
     JOIN users u ON u.id = ls.user_id
@@ -124,10 +124,26 @@ def principal_from_row(row: Any) -> Principal:
             "dept_id": row.dept_id,
             "position": row.position,
             "security_grade": row.security_grade,
+            "job": getattr(row, "job", None),  # 직무 (여신·수신·외환·준법·감사·경영지원). 직무 한정 문서를 볼지 정한다
             "name": row.name,
             "user_pk": row.id,   # users.id (감사 로그·DB 외래키용)
         },
     )
+
+
+_MEMBER_SQL = """
+    SELECT u.login_id AS user_id, u.name, u.position, u.security_grade, u.job,
+           d.id AS dept_id, d.name AS dept_name,
+           array_prepend(d.id, ARRAY(
+               SELECT x.id FROM user_additional_dept a JOIN dept x ON x.id = a.dept_id
+               WHERE a.user_id = u.id AND x.id <> d.id ORDER BY x.name, x.id
+           )) AS dept_ids,
+           array_prepend(d.name, ARRAY(
+               SELECT x.name FROM user_additional_dept a JOIN dept x ON x.id = a.dept_id
+               WHERE a.user_id = u.id AND x.id <> d.id ORDER BY x.name, x.id
+           )) AS dept_names
+    FROM users u JOIN dept d ON d.id = u.dept_id
+"""
 
 
 class DbUserDirectory(UserDirectory):
@@ -145,6 +161,60 @@ class DbUserDirectory(UserDirectory):
         async with self._sessions() as s:
             rows = (await s.execute(text(_USER_SQL + " WHERE u.is_active GROUP BY u.id ORDER BY u.id"))).all()
         self._users = {r.login_id: principal_from_row(r) for r in rows}
+
+    async def list_members(self) -> list[dict[str, Any]]:
+        async with self._sessions() as s:
+            rows = (await s.execute(text(_MEMBER_SQL + " ORDER BY u.name, u.login_id"))).mappings().all()
+        return [dict(row) for row in rows]
+
+    async def list_departments(self) -> list[dict[str, Any]]:
+        async with self._sessions() as session:
+            rows = (await session.execute(text("SELECT id AS dept_id, name AS dept_name FROM dept ORDER BY name, id"))
+                    ).mappings().all()
+        return [dict(row) for row in rows]
+
+    async def update_member(self, login_id: str, dept_id: int | None, position: str | None, grade: int | None,
+                            *, change_position: bool = True, dept_ids: list[int] | None = None) -> dict[str, Any] | None:
+        async with self._sessions() as session:
+            user = (await session.execute(text("SELECT id, dept_id FROM users WHERE login_id = :login_id FOR UPDATE"),
+                                          {"login_id": login_id})).one_or_none()
+            if user is None:
+                return None
+            selected = list(dict.fromkeys(dept_ids)) if dept_ids is not None else None
+            if selected == []:
+                raise ValueError("부서를 하나 이상 선택해 주세요.")
+            requested = selected if selected is not None else ([dept_id] if dept_id is not None else [])
+            if requested:
+                valid = (await session.scalars(text("SELECT id FROM dept WHERE id = ANY(CAST(:ids AS bigint[])) "
+                                                    "ORDER BY id FOR KEY SHARE"), {"ids": requested})).all()
+                if len(valid) != len(requested):
+                    raise ValueError("등록된 부서를 선택해 주세요.")
+            primary = dept_id if dept_id is not None else user.dept_id
+            if selected is not None and primary not in selected:
+                primary = selected[0]
+            await session.execute(text("""
+                UPDATE users SET dept_id = :dept_id,
+                    position = CASE WHEN :change_position THEN :position ELSE position END,
+                    security_grade = COALESCE(:grade, security_grade)
+                WHERE id = :user_id
+            """), {"user_id": user.id, "dept_id": primary, "position": position, "grade": grade,
+                    "change_position": change_position})
+            if selected is not None:
+                await session.execute(text("DELETE FROM user_additional_dept WHERE user_id = :id"), {"id": user.id})
+                await session.execute(text("""
+                    INSERT INTO user_additional_dept (user_id, dept_id)
+                    SELECT :id, department FROM unnest(CAST(:ids AS bigint[])) AS d(department)
+                """), {"id": user.id, "ids": [value for value in selected if value != primary]})
+            elif dept_id is not None:
+                await session.execute(text("DELETE FROM user_additional_dept WHERE user_id = :id AND dept_id = :dept"),
+                                      {"id": user.id, "dept": primary})
+            row = (await session.execute(text(_MEMBER_SQL + " WHERE u.id = :id"), {"id": user.id})).mappings().one()
+            member = (await session.execute(text(_USER_SQL + " WHERE u.is_active AND u.login_id = :login_id GROUP BY u.id"),
+                                            {"login_id": login_id})).one_or_none()
+            await session.commit()
+        if member is not None:
+            self._users[login_id] = principal_from_row(member)
+        return dict(row)
 
 
 # ── 로그인 서비스 ───────────────────────────────────────
@@ -269,7 +339,7 @@ class AuthService:
     @staticmethod
     async def _audit(s: AsyncSession, event: str, row: Any, reason: str | None) -> None:
         snapshot = {"user_id": row.login_id, "roles": list(row.roles or ()), "dept_id": row.dept_id,
-                    "security_grade": row.security_grade}
+                    "security_grade": row.security_grade, "job": getattr(row, "job", None)}
         await s.execute(text("""
             INSERT INTO audit_log (event_type, user_id, principal_snapshot, reason, executed)
             VALUES (:e, :u, CAST(:p AS JSONB), :r, :x)"""),

@@ -1,3 +1,6 @@
+-- ⚠️ 실제 DB 스키마가 아닙니다. ERDCloud 그림용 MySQL 문법 파일이며 실행·개발 기준으로 쓰지 않습니다.
+--    실제 DB(PostgreSQL) 기준: alembic/versions/ 마이그레이션 → docs/architecture/schema.postgres.sql, apps/api/src/db/models.py
+--
 -- 업무 자동화 에이전트 ERD 최종본 (2026-11-18, ERDCloud 내보내기 기준)
 -- 수정: CopyOfagent → agent_run 정리, message.id2/id3 → session_id/run_id,
 --       ERDCloud 내보내기에서 빠진 비식별 관계 FK 를 파일 끝에 추가

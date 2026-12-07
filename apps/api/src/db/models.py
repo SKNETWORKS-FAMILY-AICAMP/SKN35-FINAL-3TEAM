@@ -12,7 +12,7 @@ import uuid
 from datetime import date, datetime
 
 from pgvector.sqlalchemy import HALFVEC
-from sqlalchemy import (CHAR, BigInteger, Boolean, Date, DateTime, Float, ForeignKey, Identity, Index, Integer, Numeric, String,
+from sqlalchemy import (CHAR, BigInteger, Boolean, CheckConstraint, Date, DateTime, Float, ForeignKey, Identity, Index, Integer, Numeric, String,
                         Text, text)
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -52,6 +52,7 @@ class User(Base):
     dept_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("dept.id"), nullable=False)
     position: Mapped[str | None] = mapped_column(String(50))
     security_grade: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))  # 1~5
+    job: Mapped[str | None] = mapped_column(String(20))  # [0024] 직무 (여신·수신·외환·준법·감사·경영지원)
     # [DB 추가] 사내 통합 로그인(SSO) 연결용. 로그인 방식이 정해지기 전까지 비어 있다.
     auth_provider: Mapped[str | None] = mapped_column(String(30))   # 예: ldap, saml, oidc
     external_id: Mapped[str | None] = mapped_column(String(255))    # SSO 쪽 계정 ID
@@ -61,6 +62,12 @@ class User(Base):
     failed_login_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class UserAdditionalDept(Base):
+    __tablename__ = "user_additional_dept"
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    dept_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("dept.id", ondelete="CASCADE"), primary_key=True)
 
 
 class UserRole(Base):
@@ -84,6 +91,53 @@ class LoginSession(Base):
 
 # ── 에이전트 ────────────────────────────────────────────
 
+class PrivateWorkflow(Base):
+    __tablename__ = "private_workflow"
+    __table_args__ = (Index("idx_private_workflow_owner_updated", "owner_user_id", "updated_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    owner_user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    graph: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
+    updated_at: Mapped[datetime] = _now()
+
+
+class PrivateWorkflowRelease(Base):
+    """[0021] 게시한 워크플로 스냅샷. 채팅·일정 실행은 가장 큰 release_no 를 쓴다 (초안 편집은 반영되지 않는다)."""
+    __tablename__ = "private_workflow_release"
+    id: Mapped[int] = _id()
+    workflow_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("private_workflow.id", ondelete="CASCADE"),
+                                                   nullable=False)
+    release_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    graph: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    note: Mapped[str | None] = mapped_column(String(200))
+    published_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    published_at: Mapped[datetime] = _now()
+
+
+class WorkflowRun(Base):
+    """[0021] 워크플로 실행 기록. 실행한 본인만 본다. steps 는 노드별 상태·결과 미리보기."""
+    __tablename__ = "workflow_run"
+    __table_args__ = (Index("idx_workflow_run_list", "workflow_id", "user_id", "started_at"),)
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    workflow_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("private_workflow.id", ondelete="CASCADE"),
+                                                   nullable=False)
+    release_no: Mapped[int | None] = mapped_column(Integer)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    trigger: Mapped[str] = mapped_column(String(20), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    input: Mapped[str | None] = mapped_column(Text)
+    inputs: Mapped[dict | None] = mapped_column(JSONB)
+    output: Mapped[str | None] = mapped_column(Text)
+    detail: Mapped[str | None] = mapped_column(Text)
+    steps: Mapped[list] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    llm_calls: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    started_at: Mapped[datetime] = _now()
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class AgentTemplate(Base):
     __tablename__ = "agent_template"
     id: Mapped[int] = _id()
@@ -104,6 +158,7 @@ class AgentTemplateTool(Base):
 
 class Agent(Base):
     __tablename__ = "agent"
+    __table_args__ = (CheckConstraint("min_grade BETWEEN 1 AND 5", name="ck_agent_min_grade"),)
     id: Mapped[int] = _id()
     owner_user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), nullable=False)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
@@ -111,10 +166,23 @@ class Agent(Base):
     system_prompt: Mapped[str] = mapped_column(Text, nullable=False)
     scope: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'personal'"))
     status: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'active'"))
+    min_grade: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))  # [0024] 쓰지 않음
     template_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("agent_template.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = _now()
     updated_at: Mapped[datetime] = _now()
     disabled_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))  # [0008]
+    # [0020] 개발자 모드 워크플로로 동작하는 에이전트 (채팅에서 고르면 워크플로를 실행한다)
+    workflow_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True),
+                                                         ForeignKey("private_workflow.id", ondelete="SET NULL"))
+
+
+class ToolAccess(Base):
+    __tablename__ = "tool_access"
+    __table_args__ = (CheckConstraint("min_grade BETWEEN 1 AND 5", name="ck_tool_access_min_grade"),)
+    name: Mapped[str] = mapped_column(String(100), primary_key=True)
+    # 0023과 구버전 서버의 호환을 위해 보존하며 현재 도구 실행·목록에서는 읽지 않는다.
+    min_grade: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
 
 
 class AgentTool(Base):
@@ -254,9 +322,11 @@ class Doc(Base):
     owner_dept_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("dept.id"), nullable=False)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     category: Mapped[str] = mapped_column(String(30), nullable=False)  # 내규 | 매뉴얼 | 상품 | 법령 | 공문
-    scope: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'company'"))
+    scope: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'company'"))  # dept | company | job
     security_grade: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
+    domain: Mapped[str | None] = mapped_column(String(20))  # [0024] 업무 분류 (직무). 비어 있으면 공통
     status: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'active'"))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class DocVersion(Base):
@@ -351,6 +421,17 @@ class OutputFile(Base):
     public_id: Mapped[str | None] = mapped_column(CHAR(32), unique=True)  # [0013] 화면·툴이 쓰는 문서 번호
     kind: Mapped[str] = mapped_column(String(30), nullable=False, server_default=text("'form'"))  # [0013]
 
+
+
+class MailDispatch(Base):
+    """[0026] "메일로 보내기" 요청 키. 같은 키로 두 번 발송하지 않게 막는다 (services/mail_dispatches.py)."""
+    __tablename__ = "mail_dispatch"
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    request_key: Mapped[str] = mapped_column(String(100), primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(CHAR(64), nullable=False)
+    result: Mapped[dict | None] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = _now()
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 class OutputSource(Base):
     __tablename__ = "output_source"

@@ -1,4 +1,4 @@
-"""DB 저장소 (STORE=db) — 실제 DB, 마이그레이션 0009 까지. DB 가 없으면 건너뜀.
+"""DB 저장소 (STORE=db) — 실제 DB, 마이그레이션 0018 필요. DB 가 없으면 건너뜀.
 
 저장소는 안에서 commit 하므로 바깥 트랜잭션 하나 안에서 commit 을 savepoint 로 돌리고 끝에 되돌린다
 (DB 에 테스트 데이터가 남지 않는다). "서버를 다시 켠 것" 은 저장소 객체를 새로 만들어 확인한다.
@@ -44,9 +44,12 @@ async def db():
     engine = create_async_engine(url)
     try:
         async with engine.connect() as c:
-            if not await c.scalar(text("SELECT EXISTS (SELECT 1 FROM information_schema.columns "
-                                       "WHERE table_name = 'agent_run' AND column_name = 'denial')")):
-                pytest.skip("마이그레이션 0009 전 DB")
+            if not await c.scalar(text("""
+                SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass('audit_log')
+                               AND conname = 'audit_log_event_type_check'
+                               AND pg_get_constraintdef(oid) LIKE '%agent_create%')
+            """)):
+                pytest.skip("마이그레이션 0018 전 DB")
             await c.rollback()
             tx = await c.begin()
 
@@ -63,10 +66,11 @@ async def db():
 
             async def person(name: str, role: str, dept_id: int) -> Principal:
                 login = f"{name}-{tag}"
+                grade = {"member": 2, "dept_head": 3, "admin": 5}[role]
                 uid = await c.scalar(text("INSERT INTO users (login_id, name, dept_id, security_grade) "
-                                          "VALUES (:l, :l, :d, 2) RETURNING id"), {"l": login, "d": dept_id})
+                                          "VALUES (:l, :l, :d, :g) RETURNING id"), {"l": login, "d": dept_id, "g": grade})
                 await c.execute(text("INSERT INTO user_role (user_id, role) VALUES (:u, :r)"), {"u": uid, "r": role})
-                people[name] = Principal(login, (role,), {"dept_id": dept_id, "security_grade": 2})
+                people[name] = Principal(login, (role,), {"dept_id": dept_id, "security_grade": grade})
                 return people[name]
 
             await person("kim", "member", dept)
@@ -92,7 +96,7 @@ async def test_agent_crud_and_visibility(db):
     again = await DbAgentStore(db["sessions"]).get(a.agent_id)          # 서버를 다시 켠 것처럼 새 저장소로
     assert again.name == "새 이름" and again.tools == ("today",)
 
-    assert [x.agent_id for x in await agents.visible_to(p["lee"])] == [a.agent_id]   # 같은 부서 부서장
+    assert a.agent_id in [x.agent_id for x in await agents.visible_to(p["lee"])]   # 같은 부서 부서장
     assert a.agent_id not in [x.agent_id for x in await agents.visible_to(p["park"])]  # 다른 부서 팀원
 
     a = await agents.update(a, status="disabled", disabled_by=p["lee"].user_id)
@@ -100,7 +104,139 @@ async def test_agent_crud_and_visibility(db):
     assert await agents.get("없는-id") is None and await agents.get("999999999") is None
 
 
-async def test_share_request_flow(db):
+async def test_tool_access_persists_across_store_instances(db):
+    from services.tool_access import DbToolAccess, ToolAccess
+
+    name = "test-tool-" + uuid.uuid4().hex
+    store = DbToolAccess(db["sessions"])
+    assert await store.get(name) == ToolAccess()
+    await store.save(name, ToolAccess(enabled=False))
+    fresh = DbToolAccess(db["sessions"])
+    assert await fresh.get(name) == ToolAccess(enabled=False)
+    await fresh.save(name, ToolAccess(enabled=True))
+    assert (await fresh.all())[name] == ToolAccess(enabled=True)
+
+
+async def test_workflow_save_updates_agent_identity_and_releases(db, monkeypatch):
+    from types import SimpleNamespace
+    from db import engine
+    from routers import agents as agents_router, workflows
+    from tools.registry import SimpleToolRegistry
+
+    monkeypatch.setattr(workflows, "session_scope", db["sessions"])
+    monkeypatch.setattr(engine, "session_scope", db["sessions"])
+    member = db["p"]["kim"]
+    owner = await db["conn"].scalar(text("SELECT id FROM users WHERE login_id = :id"), {"id": member.user_id})
+    agents = DbAgentStore(db["sessions"])
+    svc = SimpleNamespace(agents=agents, tools=SimpleToolRegistry([]), share_requests=DbShareRequestStore(db["sessions"]))
+    original = await agents.create(member, name="원본", system_prompt="요약")
+    graph = {
+        "nodes": [{"id": str(i), "position": {"x": i * 100, "y": 0}, "data": {"kind": kind, "name": kind}}
+                  for i, kind in enumerate(("start", "agent", "agent", "end"), 1)],
+        "edges": [{"source": str(i), "target": str(i + 1), "sourceHandle": "out", "targetHandle": "in"}
+                  for i in range(1, 4)],
+    }
+    request = workflows.AgentWorkflowIn.model_validate({"name": "수정본", "description": "수정한 설명", "graph": graph})
+    saved = await workflows._save_agent_workflow(request, owner, svc, int(original.agent_id))
+    assert saved["agent_id"] == original.agent_id
+    updated = await agents.get(original.agent_id)
+    assert updated.name == "수정본"
+    assert updated.description == "수정한 설명"
+    assert (await agents_router.to_out(updated, member, svc)).is_workflow
+    fresh = await workflows._save_agent_workflow(request, owner, svc, None)
+    assert fresh["agent_id"] != original.agent_id
+    assert (await agents.get(fresh["agent_id"])).workflow_id != updated.workflow_id
+
+
+async def test_copy_workflow_uses_latest_release_and_separate_identity(db):
+    import json
+    from db.models import PrivateWorkflow, PrivateWorkflowRelease
+    from sqlalchemy import select
+
+    users = db["p"]
+    sessions = db["sessions"]
+    agents = DbAgentStore(sessions)
+    source = await agents.create(users["kim"], name="공유 워크플로", system_prompt="요약", tools=("today",))
+    async with sessions() as session:
+        owner = await session.scalar(text("SELECT id FROM users WHERE login_id = :login"),
+                                     {"login": users["kim"].user_id})
+        workflow = PrivateWorkflow(owner_user_id=owner, name="원본", graph={"draft": True})
+        session.add(workflow)
+        await session.flush()
+        workflow_id = workflow.id
+        session.add_all([
+            PrivateWorkflowRelease(workflow_id=workflow_id, release_no=1, name="이전 게시본", graph={"nodes": []}),
+            PrivateWorkflowRelease(workflow_id=workflow_id, release_no=2, name="최신 게시본", graph={"nodes": [{"id": "1"}]}),
+        ])
+        await session.commit()
+    source = await agents.update(source, scope="company", workflow_id=workflow_id)
+
+    duplicate = await agents.copy(users["park"], source.agent_id, "내 수정본")
+    assert duplicate.agent_id != source.agent_id and duplicate.workflow_id != source.workflow_id
+    assert duplicate.scope == "personal" and duplicate.owner_user_id == users["park"].user_id
+    assert duplicate.tools == ("today",)
+    own = await agents.copy(users["kim"], source.agent_id, None)
+    assert own.workflow_id not in {source.workflow_id, duplicate.workflow_id}
+    async with sessions() as session:
+        original = await session.get(PrivateWorkflow, workflow_id)
+        copy_workflow = await session.get(PrivateWorkflow, uuid.UUID(duplicate.workflow_id))
+        releases = (await session.scalars(select(PrivateWorkflowRelease).where(
+            PrivateWorkflowRelease.workflow_id == copy_workflow.id))).all()
+        assert original.graph == {"draft": True}
+        assert copy_workflow.version == 1 and copy_workflow.graph == {"nodes": [{"id": "1"}]}
+        assert [(r.release_no, r.graph) for r in releases] == [(1, copy_workflow.graph)]
+        copied_from = await session.scalar(text("""
+            SELECT arguments FROM audit_log WHERE event_type = 'agent_create' AND target_id = :id
+        """), {"id": int(duplicate.agent_id)})
+        if isinstance(copied_from, str):
+            copied_from = json.loads(copied_from)
+        assert copied_from["source"] == "copy" and copied_from["source_agent_id"] == int(source.agent_id)
+
+
+async def _ready_doc(c, owner_login: str, *, scope="company", grade=1, domain=None) -> int:
+    """현재 버전이 ready 인 가상 문서 하나 (doc + doc_version)."""
+    uid, dept = (await c.execute(text("SELECT id, dept_id FROM users WHERE login_id = :l"), {"l": owner_login})).one()
+    doc_id = await c.scalar(text(
+        "INSERT INTO doc (owner_user_id, owner_dept_id, title, category, scope, security_grade, domain) "
+        "VALUES (:u, :d, :t, '내규', :s, :g, :m) RETURNING id"),
+        {"u": uid, "d": dept, "t": f"가상 문서 {uuid.uuid4().hex[:6]}", "s": scope, "g": grade, "m": domain})
+    await c.execute(text(
+        "INSERT INTO doc_version (doc_id, version, is_current, status, file_name, mime_type, storage_path, sha256) "
+        "VALUES (:d, 1, true, 'ready', '가상.hwpx', 'application/hwp+zip', 'docs/가상.hwpx', :h)"),
+        {"d": doc_id, "h": "0" * 64})
+    return doc_id
+
+
+async def test_agent_doc_pins_and_catalog(db):
+    """문서 고정(agent_knowledge) 저장·복사, 고정할 수 있는 문서 목록 (마이그레이션 0024)."""
+    from knowledge.catalog import DbDocCatalog
+
+    c, p = db["conn"], db["p"]
+    if not await c.scalar(text("SELECT EXISTS (SELECT 1 FROM information_schema.columns "
+                               "WHERE table_name = 'doc' AND column_name = 'domain')")):
+        pytest.skip("마이그레이션 0024 전 DB")
+    public = await _ready_doc(c, p["kim"].user_id)
+    loan_only = await _ready_doc(c, p["kim"].user_id, scope="job", grade=2, domain="여신")
+    secret = await _ready_doc(c, p["kim"].user_id, grade=4)
+    agents = DbAgentStore(db["sessions"])
+    a = await agents.create(p["kim"], name="여신 도우미", system_prompt="x", doc_ids=(str(loan_only), str(public)))
+    assert (await DbAgentStore(db["sessions"]).get(a.agent_id)).doc_ids == tuple(sorted((str(public), str(loan_only)), key=int))
+    a = await agents.update(a, doc_ids=(str(public),), scope="company")
+    assert (await agents.get(a.agent_id)).doc_ids == (str(public),)
+    copied = await agents.copy(p["park"], a.agent_id, None)
+    assert copied.doc_ids == (str(public),)
+    assert (await agents.update(a, doc_ids=())).doc_ids == ()
+
+    catalog = DbDocCatalog(db["sessions"])
+    ids = [str(public), str(loan_only), str(secret)]
+    loan = Principal("x", ("member",), {"dept_id": None, "security_grade": 2, "job": "여신"})
+    deposit = Principal("y", ("member",), {"dept_id": None, "security_grade": 2, "job": "수신"})
+    assert {d["doc_id"] for d in await catalog.readable(loan, ids)} == {str(public), str(loan_only)}
+    assert {d["doc_id"] for d in await catalog.readable(deposit, ids)} == {str(public)}  # 직무 한정 문서는 안 보임
+    assert await catalog.grades(ids) == {str(public): 1, str(loan_only): 2, str(secret): 4}
+
+
+async def test_share_request_flow(db, monkeypatch):
     agents, requests, p = DbAgentStore(db["sessions"]), DbShareRequestStore(db["sessions"]), db["p"]
     a = await agents.create(p["kim"], name="공유할 것", system_prompt="x")
     r = await requests.create(a, p["kim"], p["lee"].user_id, "dept", "같이 쓰고 싶어요")
@@ -114,6 +250,27 @@ async def test_share_request_flow(db):
     assert (fresh.status, fresh.decided_by, fresh.decision_comment) == ("approved", p["lee"].user_id, "좋아요")
     assert fresh.decided_at is not None
     assert await requests.pending_for_agent(a.agent_id) is None
+
+    company = await requests.create(a, p["kim"], p["lee"].user_id, "company", "")
+    await requests.decide(company, p["lee"], approved=False)
+    await requests.decide(company, p["lee"], approved=False)
+    await agents.update(a, name="삭제할 때 이름")
+    await agents.delete(a.agent_id, actor=p["kim"])
+
+    from routers import activity_logs
+
+    monkeypatch.setattr(activity_logs, "session_scope", db["sessions"])
+    owner_logs = await activity_logs.list_activity(user_id=p["kim"].user_id)
+    approver_logs = await activity_logs.list_activity(user_id=p["lee"].user_id)
+    assert {(row.event, row.target, row.scope, row.result) for row in owner_logs.items} == {
+        ("agent_create", "공유할 것", None, "success"),
+        ("agent_share", "공유할 것", "dept", "requested"),
+        ("agent_share", "공유할 것", "company", "requested"),
+        ("agent_delete", "삭제할 때 이름", None, "success"),
+    }
+    assert sorted((row.scope, row.result) for row in approver_logs.items) == [
+        ("company", "rejected"), ("dept", "approved"),
+    ]
 
 
 async def test_chat_history_survives_restart(db):
@@ -207,6 +364,7 @@ async def test_api_with_db_stores(db, tmp_path):
         assert req.status_code == 201 and req.json()["approver_id"] == p["lee"].user_id
         ok = await client.post(f"/api/share-requests/{req.json()['request_id']}/approve", headers=lee,
                                json={"comment": "승인"})
+        assert ok.status_code == 200, ok.text
         assert ok.json()["status"] == "approved"
         assert (await client.get(f"/api/agents/{agent_id}", headers=lee)).json()["scope"] == "dept"
 

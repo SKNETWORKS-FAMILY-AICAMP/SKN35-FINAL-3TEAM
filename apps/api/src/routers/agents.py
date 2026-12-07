@@ -2,6 +2,10 @@
 
 볼 수 없는 에이전트는 404 (있는지도 알려주지 않는다), 볼 수는 있지만 권한이 없으면 403.
 권한 규칙은 services/agents.py 참고.
+
+문서 고정 (2026-12-03): 만든 사람은 자기가 볼 수 있는 문서만 고정한다 (check_docs).
+에이전트 필요 등급은 고정 문서 등급 중 가장 높은 값으로 계산만 한다 (관리자가 따로 정하지 않는다).
+보는 사람이 못 보는 고정 문서는 제목·id 를 숨기고 개수(hidden_doc_count)만 알려 준다.
 """
 
 from __future__ import annotations
@@ -16,14 +20,17 @@ from pydantic import BaseModel, Field
 
 from contracts.permission import Principal
 from routers.deps import current_user, get_services
+from routers.page_permissions import can_access, load_rules, require_features
 from services import agents as rules
 from services.agent_draft import draft_agent
 from services.agents import Agent, ShareRequest
 from services.container import AppServices
+from services.tool_access import ToolAccess
 
 router = APIRouter(tags=["agents"])
 
 MAX_TOOLS = 20
+MAX_DOCS = 50
 
 
 class ToolOut(BaseModel):
@@ -32,6 +39,19 @@ class ToolOut(BaseModel):
     description: str
     effect: str  # read(조회) | write(등록·변경) | send(발송)
     domain: str  # 화면에서 묶어 보여 주는 업무 분류
+
+
+class ToolAccessIn(BaseModel):
+    enabled: bool = Field(strict=True)
+
+
+class AdminToolOut(ToolOut, ToolAccessIn):
+    pass
+
+
+def tool_out(spec) -> ToolOut:
+    return ToolOut(name=spec.name, display_name=spec.label, description=spec.description,
+                   effect=spec.effect, domain=spec.domain)
 
 
 class AgentIn(BaseModel):
@@ -46,6 +66,7 @@ class AgentIn(BaseModel):
     description: str = Field(default="", max_length=1000)
     system_prompt: str = Field(min_length=1, max_length=4000)
     tools: list[str] = Field(default_factory=list, max_length=MAX_TOOLS)
+    doc_ids: list[str] = Field(default_factory=list, max_length=MAX_DOCS)  # 고정 문서. 비우면 볼 수 있는 문서 전체
 
 
 class AgentPatch(BaseModel):
@@ -55,6 +76,16 @@ class AgentPatch(BaseModel):
     description: str | None = Field(default=None, max_length=1000)
     system_prompt: str | None = Field(default=None, min_length=1, max_length=4000)
     tools: list[str] | None = Field(default=None, max_length=MAX_TOOLS)
+    doc_ids: list[str] | None = Field(default=None, max_length=MAX_DOCS)  # [] 를 보내면 고정을 모두 푼다
+
+
+class DocOut(BaseModel):
+    doc_id: str
+    title: str
+    category: str | None = None
+    domain: str | None = None  # 직무 (업무 분류). 비어 있으면 공통
+    scope: str
+    security_grade: int
 
 
 class AgentOut(BaseModel):
@@ -66,14 +97,20 @@ class AgentOut(BaseModel):
     tools: list[str]
     scope: str
     status: str
+    required_grade: int = 1  # 고정 문서 등급 중 가장 높은 값 (고정 문서가 없으면 1)
+    docs: list[DocOut] = []  # 고정 문서 중 보는 사람이 볼 수 있는 것
+    hidden_doc_count: int = 0  # 고정 문서 중 보는 사람이 볼 수 없는 것 (검색에서 빠진다)
     # 화면에서 버튼을 보여줄지 정하는 값 (실제 검사는 서버가 다시 한다)
     can_edit: bool  # 이름·설명·프롬프트·툴 수정 (공유 중·승인 대기 중이면 false)
+    can_copy: bool
     can_delete: bool
     can_disable: bool
     can_enable: bool
     can_request_share: bool
     can_unshare: bool
     pending_share_scope: str | None = None  # 승인 대기 중인 공유 요청이 있으면 그 범위
+    workflow_id: str | None = None  # 개발자 모드 워크플로로 동작하는 에이전트
+    is_workflow: bool = False
 
 
 async def edit_lock(a: Agent, svc: AppServices) -> str | None:
@@ -85,13 +122,52 @@ async def edit_lock(a: Agent, svc: AppServices) -> str | None:
     return None
 
 
+async def pinned_docs(a: Agent, p: Principal, svc: AppServices) -> tuple[int, list[DocOut], int]:
+    """(필요 등급, 보는 사람이 볼 수 있는 고정 문서, 못 보는 고정 문서 수)."""
+    if not a.doc_ids or svc.doc_catalog is None:
+        return 1, [], 0
+    grades = await svc.doc_catalog.grades(list(a.doc_ids))
+    docs = [DocOut(**d) for d in await svc.doc_catalog.readable(p, list(a.doc_ids))]
+    existing = [d for d in a.doc_ids if d in grades]  # 지워진 문서는 세지 않는다
+    return max(grades.values(), default=1), docs, len(existing) - len(docs)
+
+
+async def check_docs(svc: AppServices, user: Principal, doc_ids: list[str]) -> tuple[str, ...]:
+    """고정할 문서는 고정하는 사람이 볼 수 있는 문서여야 한다 (없는 문서와 못 보는 문서를 같은 문구로)."""
+    doc_ids = [str(d).strip() for d in doc_ids]
+    if not doc_ids:
+        return ()
+    if len(set(doc_ids)) != len(doc_ids):
+        raise HTTPException(422, "같은 문서를 두 번 고정할 수 없습니다")
+    if svc.doc_catalog is None:
+        raise HTTPException(422, "문서 고정은 문서 DB(DOC_STORE=db)를 쓸 때만 할 수 있습니다")
+    readable = {d["doc_id"] for d in await svc.doc_catalog.readable(user, doc_ids)}
+    if missing := [d for d in doc_ids if d not in readable]:
+        raise HTTPException(422, f"고정할 수 없는 문서입니다 (없거나 볼 권한이 없음): {', '.join(missing)}")
+    return tuple(doc_ids)
+
+
 async def to_out(a: Agent, p: Principal, svc: AppServices) -> AgentOut:
+    from services.workflow_runs import load_release
+
     pending = await svc.share_requests.pending_for_agent(a.agent_id)
     widest = a.scope == "company"
+    release = await load_release(a.workflow_id) if a.workflow_id else None
+    graph = release[1] if release else {}
+    flow_ids = {node_id for edge in graph.get("edges", []) if edge.get("targetHandle") == "in"
+                for node_id in (edge["source"], edge["target"])}
+    kinds = [node["data"]["kind"] for node in graph.get("nodes", []) if node["id"] in flow_ids]
+    is_workflow = bool(a.workflow_id) and (
+        not release or kinds.count("agent") != 1
+        or any(kind not in {"start", "end", "agent"} for kind in kinds)
+    )
+    required_grade, docs, hidden = await pinned_docs(a, p, svc)
     return AgentOut(
         agent_id=a.agent_id, owner_user_id=a.owner_user_id, name=a.name, description=a.description,
         system_prompt=a.system_prompt, tools=list(a.tools), scope=a.scope, status=a.status,
+        required_grade=required_grade, docs=docs, hidden_doc_count=hidden,
         can_edit=rules.can_edit(p, a) and await edit_lock(a, svc) is None,
+        can_copy=rules.can_copy(p, a),
         can_delete=rules.can_edit(p, a),
         can_disable=a.status == "active" and rules.can_disable(p, a),
         can_enable=a.status == "disabled" and rules.can_enable(p, a),
@@ -99,6 +175,8 @@ async def to_out(a: Agent, p: Principal, svc: AppServices) -> AgentOut:
                            and rules.can_request_share(p, a)),
         can_unshare=a.scope != "personal" and rules.can_unshare(p, a),
         pending_share_scope=pending.requested_scope if pending else None,
+        workflow_id=a.workflow_id,
+        is_workflow=is_workflow,
     )
 
 
@@ -121,15 +199,23 @@ async def load(svc: AppServices, agent_id: str, user: Principal, allowed: Callab
     return a
 
 
+@router.get("/api/agent-docs", response_model=list[DocOut])
+async def list_pinnable_docs(
+    user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
+) -> list[DocOut]:
+    """에이전트에 고정할 수 있는 문서 = 내가 볼 수 있는 문서. 문서 DB 를 쓰지 않으면 빈 목록."""
+    if svc.doc_catalog is None:
+        return []
+    return [DocOut(**d) for d in await svc.doc_catalog.readable(user)]
+
+
 @router.get("/api/tools", response_model=list[ToolOut])
 async def list_tools(
     _: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
 ) -> list[ToolOut]:
     """에이전트를 만들 때 고를 수 있는 툴. 실제 실행 가능 여부는 실행 때 권한 정책이 다시 판정한다."""
-    return [
-        ToolOut(name=s.name, display_name=s.label, description=s.description, effect=s.effect, domain=s.domain)
-        for s in await svc.tools.specs()
-    ]
+    tools = await svc.available_tools()
+    return [tool_out(spec) for spec in await tools.specs()]
 
 
 class DraftIn(BaseModel):
@@ -151,25 +237,29 @@ class DraftOut(BaseModel):
     missing: list[str]  # 필요하지만 등록된 툴로는 못 하는 일 (관리자에게 툴 요청할 때 근거)
 
 
-@router.post("/api/agents/draft", response_model=DraftOut)
+@router.post("/api/agents/draft", response_model=DraftOut, dependencies=[Depends(require_features("create.draft"))])
 async def make_draft(
     body: DraftIn, _: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
 ) -> DraftOut:
     """자연어 설명으로 에이전트 초안을 만든다. 저장하지 않는다 (확인 후 POST /api/agents)."""
     try:
-        d = await draft_agent(svc.draft_llm or svc.llm, body.description, await svc.tools.specs())
+        tools = await svc.available_tools()
+        d = await draft_agent(svc.draft_llm or svc.llm, body.description, await tools.specs())
     except (APITimeoutError, APIConnectionError, APIError) as e:
         raise HTTPException(502, "LLM 서버 응답이 없습니다. 잠시 후 다시 시도해 주세요.") from e
     return DraftOut(**d.__dict__)
 
 
-@router.post("/api/agents", response_model=AgentOut, status_code=201)
+@router.post("/api/agents", response_model=AgentOut, status_code=201, dependencies=[Depends(require_features("create.save"))])
 async def create_agent(
     body: AgentIn, user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
 ) -> AgentOut:
     tools = await check_tools(svc, body.tools)
+    await check_tools_enabled(svc, tools)
+    doc_ids = await check_docs(svc, user, body.doc_ids)
     a = await svc.agents.create(
         user, name=body.name, system_prompt=body.system_prompt, tools=tools, description=body.description,
+        doc_ids=doc_ids,
     )
     return await to_out(a, user, svc)
 
@@ -185,6 +275,65 @@ async def list_agents(
     return [await to_out(a, user, svc) for a in agents]
 
 
+class AdminAgentOut(BaseModel):
+    agent_id: str
+    name: str
+    description: str
+    owner_user_id: str
+    owner_name: str | None
+    owner_dept_id: int | str | None
+    owner_dept_name: str | None
+    scope: str
+    status: str
+    required_grade: int  # 고정 문서에서 계산 (관리자가 정하지 않는다)
+    doc_count: int  # 고정 문서 수
+
+
+def agent_admin(user: Principal = Depends(current_user)) -> Principal:
+    if rules.ADMIN not in user.roles:
+        raise HTTPException(403, "관리자만 에이전트 권한을 설정할 수 있습니다.")
+    return user
+
+
+async def check_tools_enabled(svc: AppServices, names) -> None:
+    policies = await svc.tool_access.all()
+    if any(not policies.get(name, ToolAccess()).enabled for name in names):
+        raise HTTPException(403, "비활성화된 도구가 포함되어 있습니다.")
+
+
+@router.get("/api/admin/tools", response_model=list[AdminToolOut], dependencies=[Depends(agent_admin)])
+async def list_managed_tools(svc: AppServices = Depends(get_services)) -> list[AdminToolOut]:
+    policies = await svc.tool_access.all()
+    results = []
+    for spec in await svc.tools.specs():
+        access = policies.get(spec.name, ToolAccess())
+        results.append(AdminToolOut(**tool_out(spec).model_dump(), enabled=access.enabled))
+    return results
+
+
+@router.put("/api/admin/tools/{name}", response_model=AdminToolOut, dependencies=[Depends(agent_admin)])
+async def update_tool_access(name: str, body: ToolAccessIn, svc: AppServices = Depends(get_services)) -> AdminToolOut:
+    tool = await svc.tools.get(name)
+    if tool is None:
+        raise HTTPException(404, "등록된 도구를 찾을 수 없습니다.")
+    await svc.tool_access.save(name, ToolAccess(body.enabled))
+    return AdminToolOut(**tool_out(tool.spec).model_dump(), **body.model_dump())
+
+
+@router.get("/api/admin/agents", response_model=list[AdminAgentOut])
+async def list_managed_agents(
+    user: Principal = Depends(agent_admin), svc: AppServices = Depends(get_services),
+) -> list[AdminAgentOut]:
+    results = []
+    for a in await svc.agents.visible_to(user):
+        required_grade, _, _ = await pinned_docs(a, user, svc)
+        results.append(AdminAgentOut(
+            **{k: getattr(a, k) for k in AdminAgentOut.model_fields if k not in ("required_grade", "doc_count")},
+            required_grade=required_grade, doc_count=len(a.doc_ids),
+        ))
+    return results
+
+
 @router.get("/api/agents/{agent_id}", response_model=AgentOut)
 async def get_agent(
     agent_id: str, user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
@@ -192,7 +341,33 @@ async def get_agent(
     return await to_out(await load(svc, agent_id, user, rules.can_view), user, svc)
 
 
-@router.patch("/api/agents/{agent_id}", response_model=AgentOut)
+class AgentCopyIn(BaseModel):
+    model_config = {"str_strip_whitespace": True}
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+
+
+@router.post("/api/agents/{agent_id}/copy", response_model=AgentOut, status_code=201,
+             dependencies=[Depends(require_features("agents", "create.save"))])
+async def copy_agent(
+    agent_id: str, body: AgentCopyIn,
+    user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
+) -> AgentOut:
+    try:
+        duplicate = await svc.agents.copy(user, agent_id, body.name)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+    if duplicate is None:
+        raise HTTPException(404, "복사할 수 있는 에이전트를 찾을 수 없습니다.")
+    if duplicate.doc_ids:  # 복사하는 사람이 볼 수 없는 고정 문서는 복사본에 넣지 않는다
+        readable = ({d["doc_id"] for d in await svc.doc_catalog.readable(user, list(duplicate.doc_ids))}
+                    if svc.doc_catalog is not None else set())
+        keep = tuple(d for d in duplicate.doc_ids if d in readable)
+        if keep != duplicate.doc_ids:
+            duplicate = await svc.agents.update(duplicate, doc_ids=keep)
+    return await to_out(duplicate, user, svc)
+
+
+@router.patch("/api/agents/{agent_id}", response_model=AgentOut, dependencies=[Depends(require_features("agents.edit"))])
 async def update_agent(
     agent_id: str, body: AgentPatch,
     user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
@@ -203,10 +378,13 @@ async def update_agent(
     changes = body.model_dump(exclude_unset=True, exclude_none=True)
     if "tools" in changes:
         changes["tools"] = await check_tools(svc, changes["tools"])
+        await check_tools_enabled(svc, set(changes["tools"]) - set(a.tools))
+    if "doc_ids" in changes:
+        changes["doc_ids"] = await check_docs(svc, user, changes["doc_ids"])
     return await to_out(await svc.agents.update(a, **changes), user, svc)
 
 
-@router.post("/api/agents/{agent_id}/disable", response_model=AgentOut)
+@router.post("/api/agents/{agent_id}/disable", response_model=AgentOut, dependencies=[Depends(require_features("agents.disable"))])
 async def disable_agent(
     agent_id: str, user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
 ) -> AgentOut:
@@ -214,7 +392,7 @@ async def disable_agent(
     return await to_out(await svc.agents.update(a, status="disabled", disabled_by=user.user_id), user, svc)
 
 
-@router.post("/api/agents/{agent_id}/enable", response_model=AgentOut)
+@router.post("/api/agents/{agent_id}/enable", response_model=AgentOut, dependencies=[Depends(require_features("agents.enable"))])
 async def enable_agent(
     agent_id: str, user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
 ) -> AgentOut:
@@ -222,13 +400,13 @@ async def enable_agent(
     return await to_out(await svc.agents.update(a, status="active", disabled_by=None), user, svc)
 
 
-@router.delete("/api/agents/{agent_id}", status_code=204)
+@router.delete("/api/agents/{agent_id}", status_code=204, dependencies=[Depends(require_features("agents.delete"))])
 async def delete_agent(
     agent_id: str, user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
 ) -> None:
     await load(svc, agent_id, user, rules.can_edit)
     await svc.share_requests.cancel_pending(agent_id, user, "에이전트가 삭제됨")
-    await svc.agents.delete(agent_id)
+    await svc.agents.delete(agent_id, actor=user)
 
 
 # ── 공유 요청 ──────────────────────────────────────────────
@@ -258,7 +436,7 @@ class ShareRequestOut(BaseModel):
     can_decide: bool
 
 
-async def request_out(r: ShareRequest, p: Principal, svc: AppServices) -> ShareRequestOut:
+async def request_out(r: ShareRequest, p: Principal, svc: AppServices, *, may_decide: bool = True) -> ShareRequestOut:
     a = await svc.agents.get(r.agent_id)
     return ShareRequestOut(
         **{k: getattr(r, k) for k in (
@@ -266,11 +444,12 @@ async def request_out(r: ShareRequest, p: Principal, svc: AppServices) -> ShareR
             "status", "decided_by", "decision_comment", "requested_at", "decided_at",
         )},
         agent_name=a.name if a else "(삭제된 에이전트)",
-        can_decide=r.status == "pending" and rules.can_decide(p, r),
+        can_decide=may_decide and r.status == "pending" and rules.can_decide(p, r),
     )
 
 
-@router.post("/api/agents/{agent_id}/share-requests", response_model=ShareRequestOut, status_code=201)
+@router.post("/api/agents/{agent_id}/share-requests", response_model=ShareRequestOut, status_code=201,
+             dependencies=[Depends(require_features("agents.share"))])
 async def request_share(
     agent_id: str, body: ShareRequestIn,
     user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
@@ -287,8 +466,10 @@ async def request_share(
     superior = svc.users.superior_of(user)
     if superior is None:  # admin: 위가 없으니 바로 적용 (기록은 남긴다)
         r = await svc.share_requests.create(a, user, user.user_id, body.scope, body.comment)
-        r = await svc.share_requests.decide(r, user, approved=True, comment="관리자 직접 적용")
-        await svc.agents.update(a, scope=body.scope)
+        try:
+            r = await svc.share_requests.decide(r, user, approved=True, comment="관리자 직접 적용", agents=svc.agents)
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
     else:
         r = await svc.share_requests.create(a, user, superior.user_id, body.scope, body.comment)
     return await request_out(r, user, svc)
@@ -296,52 +477,69 @@ async def request_share(
 
 @router.get("/api/share-requests", response_model=list[ShareRequestOut])
 async def list_share_requests(
-    box: Literal["inbox", "outbox", "all"] = "all",
+    box: Literal["inbox", "received", "outbox", "all"] = "all",
+    surface: Literal["inbox", "shares"] = "shares",
     user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
 ) -> list[ShareRequestOut]:
-    """inbox: 내가 결정할 대기 요청 / outbox: 내가 보낸 요청 / all: 볼 수 있는 전부 (최근 순)."""
+    """내가 보냈거나 받은 요청 중 해당 화면에서 볼 수 있는 항목."""
+    grants = await load_rules(user)
+    sent = box in ("outbox", "all") and can_access(user, grants, f"{surface}.sent")
+    received = box in ("inbox", "received", "all") and can_access(user, grants, f"{surface}.received")
+    may_decide = received and any(can_access(user, grants, f"{surface}.{action}") for action in ("approve", "reject"))
+    if not sent and not received:
+        return []
     items = await svc.share_requests.visible_to(user)
-    if box == "inbox":
-        items = [r for r in items if r.status == "pending" and rules.can_decide(user, r)]
-    elif box == "outbox":
-        items = [r for r in items if r.requester_id == user.user_id]
-    return [await request_out(r, user, svc) for r in items]
+    return [await request_out(r, user, svc, may_decide=may_decide)
+            for r in items if (sent and r.requester_id == user.user_id)
+            or (received and r.approver_id == user.user_id and (box != "inbox" or r.status == "pending"))]
 
 
-async def _decide(svc: AppServices, request_id: str, user: Principal, approved: bool, comment: str) -> ShareRequestOut:
+@router.get("/api/admin/share-requests", response_model=list[ShareRequestOut])
+async def list_admin_share_requests(
+    user: Principal = Depends(agent_admin), svc: AppServices = Depends(get_services),
+) -> list[ShareRequestOut]:
+    return [await request_out(item, user, svc) for item in await svc.share_requests.visible_to(user)]
+
+
+async def _decide(svc: AppServices, request_id: str, user: Principal, approved: bool, comment: str,
+                  surface: Literal["inbox", "shares"]) -> ShareRequestOut:
     r = await svc.share_requests.get(request_id)
     if r is None or not rules.can_see_request(user, r):
         raise HTTPException(404, "공유 요청을 찾을 수 없습니다")
     if not rules.can_decide(user, r):
         raise HTTPException(403, "이 요청을 결정할 권한이 없습니다")
+    grants = await load_rules(user)
+    action = "approve" if approved else "reject"
+    if not all(can_access(user, grants, f"{surface}.{feature}") for feature in ("received", action)):
+        raise HTTPException(403, "이 요청을 결정할 권한이 없습니다")
     if r.status != "pending":
         raise HTTPException(409, "이미 처리된 요청입니다")
-    a = await svc.agents.get(r.agent_id)
-    if approved:
-        if a is None or a.status != "active":
-            raise HTTPException(409, "에이전트가 삭제됐거나 비활성화되어 승인할 수 없습니다")
-        if rules.SCOPE_ORDER[r.requested_scope] > rules.SCOPE_ORDER[a.scope]:
-            await svc.agents.update(a, scope=r.requested_scope)
-    return await request_out(await svc.share_requests.decide(r, user, approved, comment), user, svc)
+    try:
+        decided = await svc.share_requests.decide(r, user, approved, comment, agents=svc.agents)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+    return await request_out(decided, user, svc)
 
 
 @router.post("/api/share-requests/{request_id}/approve", response_model=ShareRequestOut)
 async def approve_share(
     request_id: str, body: DecisionIn | None = None,
     user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
+    surface: Literal["inbox", "shares"] = "shares",
 ) -> ShareRequestOut:
-    return await _decide(svc, request_id, user, True, body.comment if body else "")
+    return await _decide(svc, request_id, user, True, body.comment if body else "", surface)
 
 
 @router.post("/api/share-requests/{request_id}/reject", response_model=ShareRequestOut)
 async def reject_share(
     request_id: str, body: DecisionIn | None = None,
     user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
+    surface: Literal["inbox", "shares"] = "shares",
 ) -> ShareRequestOut:
-    return await _decide(svc, request_id, user, False, body.comment if body else "")
+    return await _decide(svc, request_id, user, False, body.comment if body else "", surface)
 
 
-@router.post("/api/agents/{agent_id}/unshare", response_model=AgentOut)
+@router.post("/api/agents/{agent_id}/unshare", response_model=AgentOut, dependencies=[Depends(require_features("agents.unshare"))])
 async def unshare_agent(
     agent_id: str, user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
 ) -> AgentOut:

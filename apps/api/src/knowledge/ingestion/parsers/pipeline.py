@@ -16,16 +16,17 @@
 
 형식별 경로 (router 판별 — 확장자를 믿지 않는다)
   HWPX            → 우리 추출기 (readers.hwpx) — 원본 구조 그대로
-  HWP (바이너리)  → syhwp (readers.hwp) — 암호·배포용은 거절
+  HWP (바이너리)  → syhwp (readers.hwp) — 암호·배포용은 거절, 머리말·꼬리말·각주는 본문과 나눔
+  HWPML (XML)     → 우리 추출기 (hangul/hwpml.py) — 법제처 법령 '.hwp' 가 실제로 이 형식
   PDF · 이미지     → Docling(heron 배치, TableFormer accurate, RapidOCR) + 우리 후처리 (최종본 순서, 아래)
-  DOCX·XLSX·PPTX·HTML·EML·CSV·MD → Docling
-  그 밖(옛 Office, HWPML, 암호 PDF, 알 수 없음) → 거절 + 이유
+  XLSX            → Docling + 우리 후처리 (office/xlsx.py: 시트 이름 제목, 1칸 표 → 글, 숫자 서식, 빈 수식 기록)
+  DOCX·PPTX·HTML·EML·CSV·MD → Docling
+  그 밖(옛 Office, 암호 PDF, 알 수 없음) → 거절 + 이유
 
 PDF·이미지 후처리 순서 (2026-11-19 최종본 = 실험 PY15 설정과 같다)
   1) 글자 충실도(낱말): 둥근 따옴표·원문자·글꼴 지문 (text_fidelity) — 표 칸 글자가 낱말에서 오므로 먼저
   2) 스캔 쪽 다시 읽기 (ocr_reread) → 그림 속 글자 꺼내기 (picture_text) → 쪽 안 병합 칸 되살리기 (table_spans)
-  3) 선 격자 표 (line_tables — 한컴 PDF 가 아니면 가상 테두리·늘려 만들기 격자도) → 규칙선 표 (rule_tables)
-  4) 한컴 칸 클립 표 혼합 (clip_tables + kordoc_tables, 칸 클립 우선)
+  3·4) 표 후보(칸 클립·선 격자·늘려 만들기·가상 테두리·규칙선)를 근거 순위로 고르고 한 번에 반영 (pdf/arbiter.py)
   5) 쪽 넘김 표 합치기 (table_merge)
   6) 글자 충실도(문서): 글 항목·표 칸의 따옴표·원문자
 
@@ -40,7 +41,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-PARSER_VERSION = "parsers 0.2.0 (최종본 2026-11-19)"
+PARSER_VERSION = "parsers 0.4.0 (표 층 구조 정리: 읽기·후보·고르기·반영 2026-12-01)"
 SCHEMA = "parse_result/1"
 MODELS_ENV = "PARSER_MODELS_DIR"   # 모델 폴더 (heron 배치, TableFormer, RapidOcr) — 용량이 커서 git 에 넣지 않는다
 
@@ -131,25 +132,37 @@ class DocParser:
         info = {"format": r.format, "group": r.group.value, "handler": r.handler.value, "evidence": r.evidence}
         if r.handler == Handler.REJECT:
             return ParseResult("rejected", r.reject_reason, name, info)
-        if r.handler == Handler.HWPML_EXTRACT:
-            return ParseResult("rejected", "HWPML(XML) 리더 없음", name, info)
-        if r.handler in (Handler.HWPX_EXTRACT, Handler.HWP_CONVERT):
-            return self._parse_hangul(path, name, info, r.handler == Handler.HWPX_EXTRACT)
+        kind = {Handler.HWPX_EXTRACT: "hwpx", Handler.HWP_CONVERT: "hwp", Handler.HWPML_EXTRACT: "hwpml"}.get(r.handler)
+        if kind:
+            return self._parse_hangul(path, name, info, kind)
+        if r.handler == Handler.TEXT_EXTRACT:
+            return self._parse_text(path, name, info, r.encoding)
         return self._parse_docling(path, name, info, r)
 
-    def _parse_hangul(self, path: Path, name: str, info: dict, hwpx: bool) -> ParseResult:
+    def _parse_hangul(self, path: Path, name: str, info: dict, kind: str) -> ParseResult:
+        """kind: hwpx(우리 추출기) · hwp(syhwp) · hwpml(우리 추출기, 법제처 법령 '.hwp' 가 실제로 이것)."""
         from knowledge.ingestion.parsers.hangul import builder, headings
         from knowledge.ingestion.parsers.hangul.hwp import read_hwp
+        from knowledge.ingestion.parsers.hangul.hwpml import read_hwpml
         from knowledge.ingestion.parsers.hangul.hwpx import read_hwpx
 
         data = path.read_bytes()
-        r = read_hwpx(data) if hwpx else read_hwp(data)
+        r = {"hwpx": read_hwpx, "hwp": read_hwp, "hwpml": read_hwpml}[kind](data)
         if r["status"] != "ok":
             why = r.get("reason") or {"encrypted": "암호가 걸린 문서", "distribution": "배포용 문서(읽기 제한)"}.get(r["status"], r["status"])
             return ParseResult("rejected" if r["status"] in ("encrypted", "distribution") else "failed", why, name, info)
         doc = builder.build(headings.assign(r["blocks"]), Path(name).stem)
-        src = "원본(HWPX)" if hwpx else "원본(HWP·syhwp)"
+        src = {"hwpx": "원본(HWPX)", "hwp": "원본(HWP·syhwp)", "hwpml": "원본(HWPML)"}[kind]
         return self._result(doc, name, info, {}, {"reader": src}, default_table_source=src)
+
+    def _parse_text(self, path: Path, name: str, info: dict, encoding: str) -> ParseResult:
+        """일반 텍스트: 줄을 문단으로 → 한글 경로와 같은 제목 판정(headings: 제1장·제1조 등)·문서 만들기(builder)."""
+        from knowledge.ingestion.parsers.hangul import builder, headings
+        from knowledge.ingestion.parsers.text import read_txt
+
+        blocks = read_txt(path.read_bytes(), encoding)
+        doc = builder.build(headings.assign(blocks), Path(name).stem)
+        return self._result(doc, name, info, {}, {"reader": f"원본(TXT·{encoding})"}, default_table_source="원본(TXT)")
 
     def _parse_docling(self, path: Path, name: str, info: dict, r) -> ParseResult:
         from docling.datamodel.base_models import DocumentStream
@@ -170,41 +183,37 @@ class DocParser:
         sources: dict[int, dict] = {}
         if r.format in ("pdf", "image"):
             log.update(self._postprocess(doc, path, data, r.format, sources))
+        elif r.format == "xlsx":                                # 시트 이름·1칸 표·숫자 서식·빈 수식 보완 (office/xlsx.py)
+            from knowledge.ingestion.parsers.office.xlsx import fix_xlsx
+            log["xlsx"] = fix_xlsx(doc, data)
         default = "모델(TableFormer)" if r.format in ("pdf", "image") else f"Docling({r.format})"
         return self._result(doc, name, info, sources, log, default_table_source=default)
 
     # ---- PDF·이미지 후처리 (최종본 순서) ------------------------------------
     def _postprocess(self, doc, path: Path, raw: bytes, fmt: str, sources: dict) -> dict:
         from knowledge.ingestion.parsers.pdf import ocr_reread
-        from knowledge.ingestion.parsers.pdf.clip_tables import clip_tables_for_pdf, is_hancom_pdf
-        from knowledge.ingestion.parsers.pdf.image_lines import read_lines
-        from knowledge.ingestion.parsers.pdf.kordoc_tables import apply_kordoc_tables
-        from knowledge.ingestion.parsers.pdf.line_tables import apply_line_tables
-        from knowledge.ingestion.parsers.pdf.pdf_lines import read_pdf_words
+        from knowledge.ingestion.parsers.pdf.clip_tables import clip_candidates
+        from knowledge.ingestion.parsers.pdf.evidence import read_evidence
+        from knowledge.ingestion.parsers.pdf.arbiter import arrange_tables
         from knowledge.ingestion.parsers.pdf.picture_text import lift_picture_text
-        from knowledge.ingestion.parsers.pdf.rule_tables import apply_rule_tables
         from knowledge.ingestion.parsers.pdf.table_merge import merge_split_tables
         from knowledge.ingestion.parsers.pdf.table_spans import fix_table_spans
-        from knowledge.ingestion.parsers.pdf.text_fidelity import FidelityLog, fix_doc, fix_words, read_quote_chars
+        from knowledge.ingestion.parsers.pdf.text_fidelity import fix_doc
 
         def tag(obj, **kw):
             """표 객체에 '만든 방법'을 붙인다 (각 단계 log.items = 그 단계가 바꾸거나 넣은 표 객체, log 기록과 같은 순서)."""
             sources[id(obj)] = {**sources.get(id(obj), {}), **kw}
 
         log: dict = {}
-        lines = words = quotes = tflog = None
-        if fmt == "pdf":
-            lines = read_lines(raw)
-            words = read_pdf_words(raw)
-            quotes = read_quote_chars(raw)
-            tflog = FidelityLog()
-            words = fix_words(words, quotes, tflog)
+        # ① 읽기 층: 선·낱말(바로잡은 것)·따옴표 글자·한컴 여부·칸 클립 그래픽 (pdf/evidence.py)
+        ev = read_evidence(path, raw, fmt)
+        lines, words, quotes, tflog = ev.lines, ev.words, ev.quotes, ev.tflog
         # 스캔 쪽(이미지 파일, 글자층 없는 PDF 쪽) 다시 읽기
         imgs = {}
         if fmt == "image":
             imgs = ocr_reread.page_images_from_file(raw, doc)
-        elif words is not None:
-            scan = {p for p in doc.pages if not words.get(p)}
+        else:
+            scan = ev.scan_pages(doc)
             if scan:
                 imgs = ocr_reread.page_images_from_pdf(raw, scan)
         if imgs:
@@ -212,30 +221,11 @@ class DocParser:
         log["picture_text"] = lift_picture_text(doc, words if words is not None else {}).pictures
         log["table_spans"] = fix_table_spans(doc, lines, words).tables
         if fmt == "pdf" and lines and words:
-            relaxed = True
-            try:
-                from pypdf import PdfReader
-                meta = PdfReader(str(path)).metadata or {}
-                relaxed = not is_hancom_pdf(" | ".join(str(meta.get(k) or "") for k in ("/Producer", "/Creator")))
-            except Exception:
-                pass
-            log["hancom_pdf"] = not relaxed
-            llog = apply_line_tables(doc, lines, words, relaxed)
-            for obj, x in zip(llog.items, llog.replaced):
-                tag(obj, source="선 격자" + (" · 가상 테두리" if x.get("virtual_edges") else "") + (" · 늘려 만들기" if x.get("greedy") else ""))
-            rtlog = apply_rule_tables(doc, lines, words)
-            for obj in rtlog.items:
-                tag(obj, source="규칙선")
-            log["line_tables"] = {"replaced": llog.replaced, "skipped": llog.skipped}
-            log["rule_tables"] = {"added": rtlog.added, "skipped": rtlog.skipped}
-            # 칸 클립 혼합 — 가상 테두리·늘려 만들기로 만든 선 표는 보호하지 않는다(칸 클립이 원본 칸 그대로)
-            prot = {x.get("ref") for x in [y for y in llog.replaced if not y.get("virtual_edges") and not y.get("greedy")]
-                    + rtlog.added} - {None}
-            keep = {x.get("ref") for x in rtlog.added} - {None}
-            clog = apply_kordoc_tables(doc, clip_tables_for_pdf(path, words), words, prot, keep, trusted=True)
-            for obj, x in zip(clog.items, clog.replaced):
-                tag(obj, source="칸 클립", extra_pages=x.get("absorbed_pages") or [])
-            log["clip_tables"] = {"replaced": clog.replaced, "kept": clog.kept}
+            log["hancom_pdf"] = ev.hancom
+            if ev.underlines:                                   # 표 근거에서 뺀 글자 밑줄 수 (읽기 층)
+                log["underlines"] = {pg: len(u) for pg, u in ev.underlines.items()}
+            # ②→③→④: 후보(칸 클립·선 격자·규칙선)를 근거 순위로 고르고 한 번에 반영 (pdf/arbiter.py)
+            log.update(arrange_tables(doc, lines, words, clip_candidates(path, words, graphics=ev.graphics()), tag))
         mlog = merge_split_tables(doc, lines)
         log["table_merge"] = {"merged": mlog.merged, "refused": mlog.refused}
         if tflog is not None:

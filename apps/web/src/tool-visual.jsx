@@ -6,6 +6,7 @@ import {
   Asterisk, BookOpenText, Calculator, CalendarDays, ChevronRight, ClipboardCheck, ClipboardList,
   Eye, FileSearch, FileText, FileUp, Globe, Mail, MailOpen, MailSearch, Minus, PenLine, Plus, Search, Send, Wrench, X,
 } from 'lucide-react';
+import { t, tf } from './i18n';
 
 const BY_NAME = {
   add: Plus, subtract: Minus, multiply: Asterisk,
@@ -53,13 +54,13 @@ export function splitDesc(text = '') {
   return { short: first.length > 90 ? first.slice(0, 88) + '…' : first, more: t.length > first.length || first.length > 90 };
 }
 
-function Desc({ text }) {
+function Desc({ text, canExpand = true }) {
   const [open, setOpen] = useState(false);
   const { short, more } = splitDesc(text);
   return <>
-    <p className={'tool-desc' + (open ? ' open' : '')}>{open ? text : short}</p>
-    <span className="desc-foot">{more && <button type="button" className="desc-more" onClick={event => { event.preventDefault(); event.stopPropagation(); setOpen(value => !value); }}>
-      {open ? '접기' : '자세히'}</button>}</span>
+    <p className={'tool-desc' + (canExpand && open ? ' open' : '')}>{canExpand && open ? text : short}</p>
+    <span className="desc-foot">{canExpand && more && <button type="button" className="desc-more" onClick={event => { event.preventDefault(); event.stopPropagation(); setOpen(value => !value); }}>
+      {open ? t('접기') : t('자세히')}</button>}</span>
   </>;
 }
 
@@ -94,17 +95,17 @@ export function ToolPicker({ tools, selected, suggested = [], onChange, effectLa
 
   return <div className="tool-picker">
     <div className="picker-bar">
-      <label className="search"><Search size={16} /><input aria-label="도구 검색" placeholder={`도구 ${tools.length}개 중 검색 (이름·설명·분류)`}
+      <label className="search"><Search size={16} /><input aria-label={t('도구 검색')} placeholder={tf('도구 {n}개 중 검색 (이름·설명·분류)', { n: tools.length })}
         value={query} onChange={event => setQuery(event.target.value)} />
-        {query && <button type="button" className="icon" aria-label="검색어 지우기" onClick={() => setQuery('')}><X size={14} /></button>}</label>
+        {query && <button type="button" className="icon" aria-label={t('검색어 지우기')} onClick={() => setQuery('')}><X size={14} /></button>}</label>
       {!q && groups.length > 1 && <button type="button" className="quiet small" onClick={() => setOpen(allOpen ? new Set() : new Set(groups.map(([d]) => d)))}>
-        {allOpen ? '모두 접기' : '모두 펼치기'}</button>}
+        {allOpen ? t('모두 접기') : t('모두 펼치기')}</button>}
     </div>
     <div className="chosen" aria-live="polite">
-      <span className="muted">선택 {chosen.length}개</span>
+      <span className="muted">{tf('선택 {n}개', { n: chosen.length })}</span>
       {chosen.map(tool => <span className="chosen-chip" key={tool.name} style={{ '--hue': toolHue(tool.domain) }}>
         {React.createElement(toolIcon(tool), { size: 13 })}{tool.display_name}
-        <button type="button" aria-label={tool.display_name + ' 빼기'} onClick={() => toggle(tool.name, false)}><X size={12} /></button>
+        <button type="button" aria-label={tf('{name} 빼기', { name: tool.display_name })} onClick={() => toggle(tool.name, false)}><X size={12} /></button>
       </span>)}
     </div>
     {groups.map(([domain, items]) => {
@@ -114,9 +115,9 @@ export function ToolPicker({ tools, selected, suggested = [], onChange, effectLa
         <button type="button" className="group-head" aria-expanded={isOpen} onClick={() => !q && toggleGroup(domain)}>
           <ChevronRight size={15} className="chev" />
           <span className="group-dot" />
-          <strong>{domain}</strong><span className="muted">{items.length}개</span>
-          {picked > 0 && <span className="group-picked">{picked}개 선택</span>}
-          {items.some(t => suggested.includes(t.name) && !selected.includes(t.name)) && <span className="group-suggest">추천 있음</span>}
+          <strong>{domain}</strong><span className="muted">{tf('{n}개', { n: items.length })}</span>
+          {picked > 0 && <span className="group-picked">{tf('{n}개 선택', { n: picked })}</span>}
+          {items.some(t => suggested.includes(t.name) && !selected.includes(t.name)) && <span className="group-suggest">{t('추천 있음')}</span>}
         </button>
         {isOpen && <div className="tool-row">
           {items.map(tool => {
@@ -126,47 +127,86 @@ export function ToolPicker({ tools, selected, suggested = [], onChange, effectLa
               <input type="checkbox" checked={on} onChange={event => toggle(tool.name, event.target.checked)} />
               <ToolIcon tool={tool} />
               <span className="tool-text"><span className="tool-title">{tool.display_name}<code> {tool.name}</code>
-                <span className="tool-badges"><Badge tone={'effect-' + tool.effect}>{effectLabel[tool.effect] ?? tool.effect}</Badge>
-                  {hint && <Badge tone="suggest">추천</Badge>}</span></span>
+                <span className="tool-badges"><Badge tone={'effect-' + tool.effect}>{t(effectLabel[tool.effect] ?? tool.effect)}</Badge>
+                  {hint && <Badge tone="suggest">{t('추천')}</Badge>}</span></span>
                 <small>{splitDesc(tool.description).short}</small></span>
             </label>;
           })}
         </div>}
       </section>;
     })}
-    {q && !visible.length && <p className="muted">"{query}"에 맞는 도구가 없습니다.</p>}
-    {!tools.length && <p className="muted">등록된 도구가 없습니다.</p>}
+    {q && !visible.length && <p className="muted">{tf('"{query}"에 맞는 도구가 없습니다.', { query })}</p>}
+    {!tools.length && <p className="muted">{t('등록된 도구가 없습니다.')}</p>}
   </div>;
 }
 
 // 도구 목록 화면: 검색 + 분류별 접기
-export function ToolCatalog({ tools, effectLabel, Badge }) {
+export function ToolCatalog({ tools, effectLabel, Badge, compact = false, canSearch = true, canExpand = true, renderControls }) {
   const [query, setQuery] = useState('');
+  const [domainFilter, setDomainFilter] = useState('');
+  const [effectFilter, setEffectFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
   const [closed, setClosed] = useState(() => new Set());
-  const q = norm(query.trim());
-  const groups = group(tools.filter(tool => matches(tool, q)));
+  const q = canSearch ? norm(query.trim()) : '';
+  const filtering = canSearch && Boolean(q || domainFilter || effectFilter || (renderControls && statusFilter));
+  const domains = [...new Set(tools.map(tool => tool.domain || '기타'))].sort((a, b) => a.localeCompare(b, 'ko'));
+  const visible = filtering ? tools.filter(tool =>
+    matches(tool, q) &&
+    (!domainFilter || (tool.domain || '기타') === domainFilter) &&
+    (!effectFilter || tool.effect === effectFilter) &&
+    (!renderControls || !statusFilter || tool.enabled === (statusFilter === 'enabled'))
+  ) : tools;
+  const groups = group(visible);
+
+  function resetFilters() {
+    setQuery('');
+    setDomainFilter('');
+    setEffectFilter('');
+    setStatusFilter('');
+  }
+
   return <>
-    <div className="picker-bar">
-      <label className="search"><Search size={16} /><input aria-label="도구 검색" placeholder={`도구 ${tools.length}개 중 검색`} value={query} onChange={event => setQuery(event.target.value)} /></label>
-    </div>
+    {canSearch && <div className="picker-bar tool-catalog-filters">
+      <label className="search"><Search size={16} /><input aria-label={t('도구 검색')} placeholder={tf('도구 {n}개 중 검색', { n: tools.length })} value={query} onChange={event => setQuery(event.target.value)} /></label>
+      <div className="members-filters">
+        <label>{t('업무 분류')} <select value={domainFilter} onChange={event => setDomainFilter(event.target.value)}>
+          <option value="">{t('전체 분류')}</option>
+          {domains.map(domain => <option key={domain}>{domain}</option>)}
+        </select></label>
+        <label>{t('동작')} <select value={effectFilter} onChange={event => setEffectFilter(event.target.value)}>
+          <option value="">{t('전체 동작')}</option>
+          {Object.entries(effectLabel).map(([id, label]) => <option key={id} value={id}>{t(label)}</option>)}
+        </select></label>
+        {renderControls && <>
+          <label>{t('상태')} <select value={statusFilter} onChange={event => setStatusFilter(event.target.value)}>
+            <option value="">{t('전체 상태')}</option><option value="enabled">{t('활성')}</option><option value="disabled">{t('비활성')}</option>
+          </select></label>
+        </>}
+      </div>
+      {filtering && <>
+        <span className="muted" role="status">{tf('{n}개 표시', { n: visible.length })}</span>
+        <button type="button" className="quiet" onClick={resetFilters}>{t('초기화')}</button>
+      </>}
+    </div>}
     {groups.map(([domain, items]) => {
-      const isOpen = Boolean(q) || !closed.has(domain);
-      return <section key={domain} className={'tool-group catalog' + (isOpen ? ' open' : '')} style={{ '--hue': toolHue(domain) }}>
-        <button type="button" className="group-head" aria-expanded={isOpen} onClick={() => !q && setClosed(prev => {
+      const isOpen = filtering || !closed.has(domain);
+      return <section key={domain} className={'tool-group catalog' + (compact ? ' catalog-compact' : '') + (isOpen ? ' open' : '')} style={{ '--hue': toolHue(domain) }}>
+        <button type="button" className="group-head" aria-expanded={isOpen} onClick={() => !filtering && setClosed(prev => {
           const next = new Set(prev); next.has(domain) ? next.delete(domain) : next.add(domain); return next;
-        })}><ChevronRight size={15} className="chev" /><span className="group-dot" /><strong>{domain}</strong><span className="muted">{items.length}개</span></button>
+        })}><ChevronRight size={15} className="chev" /><span className="group-dot" /><strong>{domain}</strong><span className="muted">{tf('{n}개', { n: items.length })}</span></button>
         {isOpen && <ul className="tool-catalog">{items.map(tool => <li className="panel catalog-tool" key={tool.name}>
-          <ToolIcon tool={tool} size={20} box={42} />
+          <ToolIcon tool={tool} size={compact ? 17 : 20} box={compact ? 32 : 42} />
           <div className="catalog-body">
             <h2 title={tool.display_name}>{tool.display_name}</h2>
-            <p className="catalog-sub"><code title={tool.name}>{tool.name}</code><Badge tone={'effect-' + tool.effect}>{effectLabel[tool.effect] ?? tool.effect}</Badge></p>
-            <Desc text={tool.description} />
+            <p className="catalog-sub"><code title={tool.name}>{tool.name}</code><Badge tone={'effect-' + tool.effect}>{t(effectLabel[tool.effect] ?? tool.effect)}</Badge></p>
+            <Desc text={tool.description} canExpand={canExpand} />
+            {renderControls?.(tool)}
           </div>
         </li>)}</ul>}
       </section>;
     })}
-    {q && !groups.length && <p className="muted">"{query}"에 맞는 도구가 없습니다.</p>}
-    {!tools.length && <p className="muted">등록된 도구가 없습니다.</p>}
+    {tools.length > 0 && !groups.length && <p className="muted">{t('검색어와 필터에 맞는 도구가 없습니다.')}</p>}
+    {!tools.length && <p className="muted">{t('등록된 도구가 없습니다.')}</p>}
   </>;
 }
 

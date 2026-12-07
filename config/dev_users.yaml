@@ -3,20 +3,28 @@
 # 부서 이름은 아직 정하지 않았다 (DB dept.name 은 "부서 10" 처럼 번호만).
 # AUTH_MODE=dev  : API 요청 헤더 X-User-Id 에 user_id 를 넣으면 그 사용자로 동작한다.
 # AUTH_MODE=session : scripts/db/seed_users.py 로 DB(users, user_role)에 넣고 scripts/db/set_password.py 로 비밀번호를 정한다.
+# job = 직무 (여신·수신·외환·준법·감사·경영지원, 2026-12-03 결정). 직무 한정 문서(doc.scope='job')를 볼지 정한다.
+# E1003·E2003 은 실제 팀원이 아닌 가상 직원 (부서마다 여신 담당 2명, 합성 대출 데이터 data/fixtures/loans_demo.json).
 # 중간 발표까지는 사원 추가·가입 화면 없이 "기존 직원이 모두 등록돼 있다"고 가정한다 (2026-11-23 팀 합의).
 users:
   - user_id: E1001
     roles: [member]
-    attributes: {name: 김도영, dept_id: 10, position: 사원, security_grade: 2}
+    attributes: {name: 김도영, dept_id: 10, position: 사원, security_grade: 2, job: 여신}
   - user_id: E1002
     roles: [dept_head]
-    attributes: {name: 박종원, dept_id: 10, position: 팀장, security_grade: 3}
+    attributes: {name: 박종원, dept_id: 10, position: 팀장, security_grade: 3, job: 여신}
+  - user_id: E1003
+    roles: [member]
+    attributes: {name: 정하늘, dept_id: 10, position: 주임, security_grade: 2, job: 여신}
   - user_id: E2001
     roles: [member]
-    attributes: {name: 나치훈, dept_id: 20, position: 대리, security_grade: 2}
+    attributes: {name: 나치훈, dept_id: 20, position: 대리, security_grade: 2, job: 여신}
   - user_id: E2002
     roles: [dept_head]
-    attributes: {name: 손채영, dept_id: 20, position: 팀장, security_grade: 3}
+    attributes: {name: 손채영, dept_id: 20, position: 팀장, security_grade: 3, job: 여신}
+  - user_id: E2003
+    roles: [member]
+    attributes: {name: 윤서진, dept_id: 20, position: 주임, security_grade: 2, job: 여신}
   - user_id: E0001
     roles: [admin]
-    attributes: {name: 이형민, dept_id: 1, position: 관리자, security_grade: 5}
+    attributes: {name: 이형민, dept_id: 1, position: 관리자, security_grade: 5, job: 경영지원}

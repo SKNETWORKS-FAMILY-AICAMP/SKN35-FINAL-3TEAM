@@ -191,17 +191,21 @@ async def test_superior_lookup_from_db(env):
     assert auth.users.superior_of(auth.users.get(kim)).user_id == head
 
 
-async def test_api_session_mode(env, tmp_path):
+async def test_api_session_mode(env, tmp_path, monkeypatch):
     """API 로: 로그인 → 쿠키 → /api/me, X-User-Id 무시, 개발용 목록 막힘, 로그아웃 → 401."""
     from contracts.permission import Decision
     from permission import create_checker
     from permission.approval import FutureApprovalHandler
     from permission.audit import JsonlAuditLogger
+    from routers import activity_logs, page_permissions, workflows
     from services.container import AppServices
     from tests.fakes import ScriptedLLM
     from tools.registry import SimpleToolRegistry
 
     auth = env["auth"]
+    monkeypatch.setattr(page_permissions, "session_scope", auth._sessions)
+    monkeypatch.setattr(activity_logs, "session_scope", auth._sessions)
+    monkeypatch.setattr(workflows, "session_scope", auth._sessions)
     kim = await env["add_user"]("kim", grade=3)
     svc = AppServices(llm=ScriptedLLM([]), tools=SimpleToolRegistry([]), checker=create_checker(rules=[], default=Decision.DENY),
                       approvals=FutureApprovalHandler(5), audit=JsonlAuditLogger(tmp_path / "a.jsonl"),
@@ -212,6 +216,9 @@ async def test_api_session_mode(env, tmp_path):
         assert (await client.get("/api/auth/mode")).json() == {"mode": "session"}
         assert (await client.get("/api/me", headers={"X-User-Id": "admin"})).status_code == 401  # 헤더로는 못 들어옴
         assert (await client.get("/api/dev/users")).status_code == 404
+        assert (await client.get("/api/admin/members")).status_code == 401
+        logs_path = "/api/admin/activity-logs"
+        assert (await client.get(logs_path)).status_code == 401
 
         bad = await client.post("/api/auth/login", json={"login_id": kim, "password": "nope"})
         assert bad.status_code == 401
@@ -224,6 +231,121 @@ async def test_api_session_mode(env, tmp_path):
 
         me = await client.get("/api/me")
         assert me.status_code == 200 and me.json()["attributes"]["security_grade"] == 3
+        assert (await client.get("/api/admin/members")).status_code == 403
+        assert (await client.get(logs_path)).status_code == 403
+        member_path = f"/api/admin/members/{kim}"
+        changes = {"dept_id": env["dept"], "position": "대리", "security_grade": 2}
+        assert (await client.patch(member_path, json=changes)).status_code == 403
+        assert (await client.get("/api/admin/departments")).status_code == 403
+        member_cookie = client.cookies.get(auth.cookie_name)
+        workflows_path = "/api/workflows"
+        if not await env["conn"].scalar(text("SELECT to_regclass('private_workflow') IS NOT NULL")):
+            from runpy import run_path
+            from alembic.migration import MigrationContext
+            from alembic.operations import Operations
+
+            migration = run_path(str(ROOT / "alembic/versions/0019_private_workflows.py"))
+
+            def upgrade_workflows(connection):
+                with Operations.context(MigrationContext.configure(connection)):
+                    migration["upgrade"]()
+
+            await env["conn"].run_sync(upgrade_workflows)
+        graph = {
+            "nodes": [
+                {"id": "1", "position": {"x": 28, "y": 120}, "data": {"kind": "start", "name": "시작", "variable": "input"}},
+                {"id": "2", "position": {"x": 100, "y": 180}, "data": {"kind": "agent", "name": "요약", "systemPrompt": "요약하세요."}},
+            ],
+            "edges": [{"source": "1", "target": "2", "sourceHandle": "out", "targetHandle": "in"}],
+        }
+        saved_workflow = await client.post(workflows_path, json={"name": " 개인 초안 ", "graph": graph})
+        assert saved_workflow.status_code == 201, saved_workflow.text
+        saved_graph = saved_workflow.json()["graph"]
+        workflow_path = f"{workflows_path}/{saved_workflow.json()['id']}"
+        assert [item["name"] for item in (await client.get(workflows_path)).json()] == ["개인 초안"]
+        assert (await client.get(workflow_path)).json()["graph"] == saved_graph
+        updated_workflow = await client.put(workflow_path, json={"name": "수정 초안", "graph": graph, "version": 1})
+        assert updated_workflow.status_code == 200 and updated_workflow.json()["version"] == 2
+        assert (await client.put(workflow_path, json={"name": "오래된 편집", "graph": graph, "version": 1})).status_code == 409
+        invalid = {**graph, "edges": [{"source": "1", "target": "5", "sourceHandle": "out", "targetHandle": "in"}]}
+        assert (await client.post(workflows_path, json={"name": "끊긴 연결", "graph": invalid})).status_code == 422
+        override_path = f"{member_path}/permissions"
+        assert (await client.get(override_path)).status_code == 403
+        assert (await client.put(f"{override_path}/shares.received", json={"mode": "allow"})).status_code == 403
+
+        admin = await env["add_user"]("admin", roles=("admin",))
+        assert (await client.post("/api/auth/login", json={"login_id": admin, "password": PASSWORD})).status_code == 200
+        assert (await client.get(workflows_path)).json() == []
+        assert (await client.get(workflow_path)).status_code == 404
+        assert (await client.put(workflow_path, json={"name": "다른 사람의 초안", "graph": graph, "version": 2})).status_code == 404
+        members = await client.get("/api/admin/members")
+        assert members.status_code == 200
+        by_id = {member["user_id"]: member for member in members.json()}
+        assert by_id[kim]["security_grade"] == 3
+        assert by_id[kim]["dept_id"] == env["dept"]
+        assert by_id[kim]["dept_name"].startswith("테스트부서-")
+        assert by_id[kim]["dept_ids"] == [env["dept"]]
+        assert by_id[kim]["dept_names"] == [by_id[kim]["dept_name"]]
+
+        dept_name = f"이동부서-{uuid.uuid4().hex[:8]}"
+        dept_id = await env["conn"].scalar(text("INSERT INTO dept (name) VALUES (:name) RETURNING id"), {"name": dept_name})
+        departments = await client.get("/api/admin/departments")
+        assert departments.status_code == 200 and {"dept_id": dept_id, "dept_name": dept_name} in departments.json()
+        assert (await client.patch(member_path, json={**changes, "security_grade": 6})).status_code == 422
+        assert (await client.patch(member_path, json={**changes, "dept_id": 2**63 - 1})).status_code == 422
+        saved = await client.patch(member_path, json={**changes, "dept_id": dept_id, "position": " 대리 "})
+        assert saved.status_code == 200
+        assert saved.json() == {**by_id[kim], **changes, "dept_id": dept_id, "dept_name": dept_name,
+                                "dept_ids": [dept_id], "dept_names": [dept_name]}
+        assert auth.users.get(kim).attributes["dept_id"] == dept_id
+        multi = await client.patch(member_path, json={"dept_ids": [env["dept"], dept_id]})
+        assert multi.status_code == 200
+        assert multi.json()["dept_ids"] == [dept_id, env["dept"]]
+        assert multi.json()["dept_names"] == [dept_name, by_id[kim]["dept_name"]]
+        assert (await client.patch(member_path, json={"dept_ids": []})).status_code == 422
+        assert (await client.patch(member_path, json={"dept_ids": [dept_id, 2**63 - 1]})).status_code == 422
+        partial = await client.patch(member_path, json={"position": "과장"})
+        assert partial.status_code == 200 and partial.json() == {**multi.json(), "position": "과장"}
+        assert (await client.patch(member_path, json={})).status_code == 422
+        session_id = await env["conn"].scalar(text("""
+            INSERT INTO chat_session (user_id) SELECT id FROM users WHERE login_id = :login_id RETURNING id
+        """), {"login_id": kim})
+        await env["conn"].execute(text("""
+            INSERT INTO agent_run (session_id, stop_reason, started_at)
+            VALUES (:session_id, 'completed', TIMESTAMPTZ '2026-11-25 15:00:00+00')
+        """), {"session_id": session_id})
+        old_dept_logs = await client.get(logs_path, params={"dept_id": env["dept"], "user_id": kim})
+        assert old_dept_logs.status_code == 200
+        assert {row["event"] for row in old_dept_logs.json()["items"]} == {"login", "login_failed"}
+        filters = {"dept_id": dept_id, "user_id": kim, "start": "2026-11-26", "end": "2026-11-26"}
+        chat_logs = await client.get(logs_path, params=filters)
+        assert chat_logs.status_code == 200
+        assert [row["event"] for row in chat_logs.json()["items"]] == ["chat_run"]
+        assert (await client.get(logs_path, params={**filters, "user_id": admin})).json()["items"] == []
+        assert (await client.get(logs_path, params={**filters, "end": "2026-11-25"})).status_code == 422
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
+                                     cookies={auth.cookie_name: member_cookie}) as member_client:
+            updated = (await member_client.get("/api/me")).json()
+            assert updated["attributes"]["security_grade"] == 2
+            assert updated["attributes"]["dept_id"] == dept_id
+            assert updated["attributes"]["position"] == "과장"
+            assert updated["roles"] == ["member"]
+            # Set explicit fixture defaults in the rollback transaction, independent of the local workspace's choices.
+            for key, grades in {"shares": [2], "shares.received": [], "shares.approve": [], "chat": [2]}.items():
+                assert (await client.put(f"/api/admin/page-permissions/{key}", json={"grades": grades})).status_code == 200
+            panel = (await client.get(override_path)).json()
+            assert panel["permissions"]["shares.received"] == {
+                "default_allowed": False, "mode": "inherit", "allowed": False,
+            }
+            assert (await client.put(f"{override_path}/shares.approve", json={"mode": "allow"})).status_code == 200
+            assert not (await member_client.get("/api/page-permissions")).json()["shares.approve"]
+            assert (await client.put(f"{override_path}/shares.received", json={"mode": "allow"})).status_code == 200
+            assert (await member_client.get("/api/page-permissions")).json()["shares.approve"]
+            assert (await client.put(f"{override_path}/chat", json={"mode": "deny"})).status_code == 200
+            assert (await member_client.get("/api/chat/sessions")).status_code == 403
+            assert (await client.put(f"{override_path}/chat", json={"mode": "inherit"})).status_code == 200
+            assert (await member_client.get("/api/chat/sessions")).status_code == 200
+            assert (await client.put(f"/api/admin/members/{admin}/permissions/chat", json={"mode": "deny"})).status_code == 403
 
         assert (await client.post("/api/auth/logout")).status_code == 204
         assert (await client.get("/api/me")).status_code == 401

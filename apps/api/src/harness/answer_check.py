@@ -6,10 +6,17 @@
 2. 근거: "근거:" 줄의 조항(제N조)·문서 이름이 이번 요청의 조회 결과에 있어야 한다.
 3. 완료 주장: "보냈습니다·저장했습니다·등록했습니다…" 라고 썼는데 이번 요청에서 쓰기(write·send) 툴이
    하나도 성공하지 않았으면 거짓이다 (qwen3 가 툴을 부르지 않고 "보냈다"고만 하는 문제).
+4. 외국어 섞임: 일본어 가나나 두 글자 이상 이어진 한자, 한글 낱말 중간에 붙은 영문 소문자("메eting")가 답에 있으면
+   다시 쓰게 한다 (qwen3 가 문장 중간에 섞는 문제). 질문·도구 결과에 있던 글자는 그대로 옮긴 것이므로 두고,
+   번역·일본어·중국어·한자를 묻는 질문은 보지 않는다.
+5. 조회 없는 근거: 이번 요청에서 조회한 것이 없는데 "근거:" 줄을 쓰면 지어낸 출처다 (2026-12-03 QA: 메일 초안에
+   "근거: 영업점 서류 처리 공통 지침 제2절 1항"). 다시 써도 남으면 그 줄만 뺀다.
+6. 날짜: "내일(10월 25일)"처럼 오늘·내일·모레를 날짜와 함께 쓰면 한국 시간 오늘 기준으로 맞는지,
+   "12월 4일(목)"처럼 요일을 붙였으면 요일이 맞는지 본다. 다시 써도 틀리면 그 문장을 뺀다.
 
 걸리면 (runner.py)
 - 한 번만 다시 쓰게 한다. 툴도 같이 주므로 모델이 이번에는 실제로 툴을 부를 수 있다.
-- 그래도 걸리면: 숫자만 틀린 경우 그 문장을 빼고, 나머지는 고정 문구로 답한다.
+- 그래도 걸리면: 숫자·외국어만 문제면 그 문장을 빼고, 나머지는 고정 문구로 답한다.
 - 걸린 답은 관리자만 보는 기록(ANSWER_CHECK_LOG_PATH, 기본 logs/answer_checks.jsonl)에 남긴다.
 """
 
@@ -20,10 +27,11 @@ import json
 import os
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from tools.number_check import numbers_in
+from tools.today import kst_today
 
 WRITE_EFFECTS = ("write", "send")
 
@@ -44,6 +52,27 @@ _CLAIM = re.compile(
     # 2026-11-25 실측: 발송 툴을 부르지 않고 "성공: 메일 발송 준비 완료 (시스템에서 자동 발송)"이라고 답함
     r"|자동\s*(?:으로\s*)?(?:발송|전송)|(?:발송|전송)\s*(?:준비\s*)?(?:완료|성공)"
 )
+
+# 일본어 가나(가운뎃점 U+30FB 는 한국어 문서에도 써서 제외) · 두 글자 이상 한자 (甲·美 같은 한 글자 표기는 둔다)
+_FOREIGN = re.compile(r"[ぁ-ゟァ-ヺー-ヿ]+|[一-鿿]{2,}|[가-힣][a-z]{2,}")
+_FOREIGN_ASKED = re.compile(r"번역|일본|일어|중국|중어|한자|translat", re.IGNORECASE)
+
+
+def foreign_text(answer: str, *, question: str, sources: list[str]) -> set[str]:
+    if _FOREIGN_ASKED.search(question):
+        return set()
+    allowed = question + "\n" + "\n".join(sources)
+    return {run for run in _FOREIGN.findall(answer) if run not in allowed}
+
+
+def drop_foreign_sentences(answer: str, runs: set[str]) -> str:
+    """외국어가 섞인 문장만 뺀다. 줄 단위로 처리해 목록의 줄바꿈은 남긴다."""
+    lines = []
+    for line in answer.split("\n"):
+        kept = "".join(p for p in _SENTENCE.findall(line) if not any(run in p for run in runs)).rstrip()
+        if kept or not line.strip():
+            lines.append(kept)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
 def _date_numbers(text: str) -> set[str]:
@@ -86,6 +115,63 @@ def citation_problems(answer: str, sources: list[str]) -> list[str]:
     return problems
 
 
+_NO_SOURCE = re.compile(r"없음|없습니다|없다|찾지 못")
+
+
+def stray_citations(answer: str, sources: list[str]) -> list[str]:
+    """조회 규칙의 툴 없이 쓴 "근거:" 줄. 조회 결과가 하나도 없으면 내용이 있는 근거 줄은 모두 지어낸 것이다."""
+    lines = [line.strip(" *") for line in _CITATION_LINE.findall(answer)
+             if line.strip(" *") and not _NO_SOURCE.search(line)]   # "근거: 없음" 같은 줄은 화면에서 지운다
+    if not lines:
+        return []
+    if not sources:
+        return [f"조회하지 않은 근거: {line}" for line in lines]
+    return citation_problems(answer, sources)
+
+
+def drop_citation_lines(answer: str) -> str:
+    return re.sub(r"\n{3,}", "\n\n", _CITATION_LINE.sub("", answer)).strip()
+
+
+_WEEKDAYS = "월화수목금토일"
+_RELATIVE = {"그저께": -2, "그제": -2, "어제": -1, "오늘": 0, "금일": 0, "내일": 1, "명일": 1, "모레": 2, "글피": 3}
+_DATE = (r"(?:(?:(?P<y1>\d{4})\s*년\s*)?(?P<m1>\d{1,2})\s*월\s*(?P<d1>\d{1,2})\s*일"
+         r"|(?P<y2>\d{4})[-.]\s?(?P<m2>\d{1,2})[-.]\s?(?P<d2>\d{1,2})(?!\d))")
+_RELATIVE_DATE = re.compile(r"(?P<rel>" + "|".join(_RELATIVE) + r")\s*(?:\(\s*|인\s+|[은는]\s+|,\s*)?" + _DATE)
+_DATED_WEEKDAY = re.compile(_DATE + r"\s*\(\s*(?P<wd>[월화수목금토일])(?:요일)?\s*\)")
+
+
+def _when(match: re.Match, today: date) -> date | None:
+    year, month, day = (match["y1"] or match["y2"]), (match["m1"] or match["m2"]), (match["d1"] or match["d2"])
+    try:
+        if year:
+            return date(int(year), int(month), int(day))
+        options = [date(y, int(month), int(day)) for y in (today.year - 1, today.year, today.year + 1)]
+    except ValueError:
+        return None
+    return min(options, key=lambda d: abs((d - today).days))   # 연도가 없으면 오늘에 가장 가까운 해
+
+
+def _label(day: date) -> str:
+    return f"{day.isoformat()}({_WEEKDAYS[day.weekday()]})"
+
+
+def date_problems(answer: str, *, today: date, question: str = "", sources: list[str] = ()) -> dict[str, str]:
+    """틀린 날짜 표기 → 이유. 질문·조회 결과에 그대로 있던 표기는 옮긴 것이므로 보지 않는다."""
+    given = question + "\n" + "\n".join(sources)
+    found: dict[str, str] = {}
+    for match in _RELATIVE_DATE.finditer(answer):
+        expected = today + timedelta(days=_RELATIVE[match["rel"]])
+        when = _when(match, today)
+        if when is not None and when != expected and match.group(0) not in given:
+            found[match.group(0)] = f"{match['rel']} 날짜가 틀렸다: {match.group(0)} → {_label(expected)}"
+    for match in _DATED_WEEKDAY.finditer(answer):
+        when = _when(match, today)
+        if when is not None and _WEEKDAYS[when.weekday()] != match["wd"] and match.group(0) not in given:
+            found[match.group(0)] = f"요일이 틀렸다: {match.group(0)} → {_label(when)}"
+    return found
+
+
 def false_completion(answer: str, wrote: bool) -> bool:
     return not wrote and bool(_CLAIM.search(answer))
 
@@ -95,10 +181,13 @@ class Verdict:
     numbers: set[str] = field(default_factory=set)
     citations: list[str] = field(default_factory=list)
     completion: bool = False
+    foreign: set[str] = field(default_factory=set)
+    stray: list[str] = field(default_factory=list)       # 조회 없이 쓴 근거 줄
+    dates: dict[str, str] = field(default_factory=dict)  # 틀린 날짜 표기 → 이유
 
     @property
     def ok(self) -> bool:
-        return not (self.numbers or self.citations or self.completion)
+        return not (self.numbers or self.citations or self.completion or self.foreign or self.stray or self.dates)
 
     def problems(self) -> list[str]:
         out = []
@@ -106,21 +195,36 @@ class Verdict:
             out.append("이번 요청에서 실제로 실행하지 않은 작업(발송·저장·등록 등)을 완료했다고 썼다")
         if self.numbers:
             out.append("조회 결과에 없는 숫자: " + ", ".join(sorted(self.numbers)))
-        out += self.citations
+        out += self.citations + self.stray + list(self.dates.values())
+        if self.foreign:
+            out.append("한국어가 아닌 글자를 섞어 썼다: " + ", ".join(sorted(self.foreign)))
         return out
 
     def nudge(self) -> str:
-        return ("[답 검사] 방금 답은 쓸 수 없다: " + "; ".join(self.problems()) + ". "
-                "작업을 해야 하면 지금 툴을 호출하라. 아니면 조회 결과에 있는 사실·숫자·조항만으로 다시 답하고, "
-                "실행하지 않은 일은 하지 않았다고 말하라.")
+        head = "[답 검사] 방금 답은 쓸 수 없다: " + "; ".join(self.problems()) + ". "
+        korean = "답 전체를 한국어로만 써라." if self.foreign else ""
+        if self.stray:
+            head += "조회하지 않은 문서·조항을 근거로 적지 말고 근거 줄을 빼라. "
+        if self.dates:
+            head += "날짜는 시스템 지시의 오늘 날짜를 기준으로 다시 계산하라. "
+        if not (self.numbers or self.citations or self.completion):
+            return (head + "같은 내용을 다시 써라. " + korean).rstrip()
+        return (head + "작업을 해야 하면 지금 툴을 호출하라. 아니면 조회 결과에 있는 사실·숫자·조항만으로 다시 답하고, "
+                "실행하지 않은 일은 하지 않았다고 말하라. " + korean).rstrip()
 
 
-def check_answer(answer: str, *, sources: list[str], grounded: bool, wrote: bool) -> Verdict:
-    """grounded: 이번 요청에서 조회 규칙의 툴이 성공했는가 (아니면 숫자·근거는 보지 않는다)."""
-    verdict = Verdict(completion=false_completion(answer, wrote))
+def check_answer(answer: str, *, sources: list[str], grounded: bool, wrote: bool, question: str = "",
+                 today: date | None = None) -> Verdict:
+    """grounded: 이번 요청에서 조회 규칙의 툴이 성공했는가 (아니면 숫자는 보지 않고, 근거 줄은 지어낸 것으로 본다).
+    today: 날짜 검사 기준일 (기본: 한국 시간 오늘)."""
+    verdict = Verdict(completion=false_completion(answer, wrote),
+                      foreign=foreign_text(answer, question=question, sources=sources),
+                      dates=date_problems(answer, today=today or kst_today(), question=question, sources=sources))
     if grounded:
         verdict.numbers = unknown_answer_numbers(answer, sources)
         verdict.citations = citation_problems(answer, sources)
+    else:
+        verdict.stray = stray_citations(answer, sources)
     return verdict
 
 

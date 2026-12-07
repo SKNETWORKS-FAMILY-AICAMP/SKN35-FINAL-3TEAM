@@ -1,0 +1,508 @@
+"""개발자 모드 워크플로 실행기 (harness/workflow_runner.py)."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from contracts.harness import ToolSpec
+from contracts.permission import Principal
+from harness import create_harness
+from harness.workflow_runner import WorkflowError, WorkflowRunner, check_inputs
+from tests.fakes import FakeRegistry, FakeTool, FixedApprover, MemoryAudit, ScriptedChecker, ScriptedLLM
+
+KIM = Principal("E1001", ("member",), {"dept_id": 1, "security_grade": 3})
+SEARCH = json.dumps({"matches": [{"title": "여비 규정", "preview": "출장비는 1일 5만원"}]}, ensure_ascii=False)
+
+
+def node(nid, kind, **data):
+    return {"id": nid, "position": {"x": 0, "y": 0}, "data": {"kind": kind, "name": data.pop("name", kind), **data}}
+
+
+def edge(source, target, handle="out", target_handle="in"):
+    return {"source": source, "target": target, "sourceHandle": handle, "targetHandle": target_handle}
+
+
+def search_tool():
+    tool = FakeTool("search_doc", SEARCH, display_name="사내 문서 검색")
+    tool.spec = ToolSpec(name="search_doc", description="검색", display_name="사내 문서 검색", effect="read",
+                         parameters={"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]})
+    return tool
+
+
+def build(script, tools, *, checker=None, approver=None):
+    events: list[dict] = []
+
+    async def on_event(event):
+        events.append(event)
+
+    llm, registry, audit = ScriptedLLM(script), FakeRegistry(tools), MemoryAudit()
+    approver = approver or FixedApprover(True)
+    runner = WorkflowRunner(llm=llm, tools=registry, executor=None, approver=approver, audit=audit,
+                            max_turns=4, on_event=on_event)
+    runner.executor = create_harness(llm=llm, tools=registry, checker=checker or ScriptedChecker({}),
+                                     approver=approver, audit=audit, max_turns=4, on_event=runner.tool_progress)
+    return runner, events, llm, audit
+
+
+def trail(events):
+    return [(e["node_id"], e["status"]) for e in events]
+
+
+async def test_chain_runs_in_order_and_passes_results_forward():
+    graph = {"nodes": [node("1", "start", variable="question"), node("3", "rag_search", query="{{question}}"),
+                       node("4", "llm", prompt="규정: {{3}}\n질문: {{input}}"), node("2", "end", variable="output")],
+             "edges": [edge("1", "3"), edge("3", "4"), edge("4", "2")]}
+    runner, events, llm, audit = build([{"content": "출장비는 1일 5만원입니다."}], [search_tool()])
+
+    result = await runner.run(graph, "출장비 얼마야?", KIM)
+
+    assert result.status == "completed" and result.output == "출장비는 1일 5만원입니다."
+    assert trail(events) == [("1", "running"), ("1", "done"), ("3", "running"), ("3", "done"),
+                             ("4", "running"), ("4", "done"), ("2", "running"), ("2", "done")]
+    prompt = llm.calls[0][0][-1].content  # 검색 결과와 시작 입력이 LLM 프롬프트에 들어갔다
+    assert "출장비는 1일 5만원" in prompt and "출장비 얼마야?" in prompt
+    assert [r.call.tool_name for r in audit.records] == ["search_doc"]  # 도구는 감사 기록을 남긴다
+    assert audit.records[0].call.principal == KIM  # 실행한 사람의 권한으로
+
+
+async def test_condition_takes_one_branch_and_skips_the_other():
+    graph = {"nodes": [node("1", "start"), node("3", "condition", operator="contains", compareValue="긴급"),
+                       node("4", "llm", name="긴급"), node("5", "llm", name="일반"), node("2", "end")],
+             "edges": [edge("1", "3"), edge("3", "4", "true"), edge("3", "5", "false"), edge("4", "2"), edge("5", "2")]}
+    runner, events, llm, _ = build([{"content": "일반 처리"}], [])
+
+    result = await runner.run(graph, "평소 문의입니다", KIM)
+
+    assert result.output == "일반 처리"
+    assert ("4", "skipped") in trail(events) and len(llm.calls) == 1
+    assert next(e for e in events if e["node_id"] == "3" and e["status"] == "done")["branch"] == "false"
+
+
+@pytest.mark.parametrize("payload, status, branch", [
+    ('{"total":7}', "completed", "true"),
+    ('{"total":3}', "completed", "false"),
+    ('{"total":"7"}', "error", None),
+    ('{"items":[]}', "error", None),
+    ('{"total":7', "error", None),
+])
+async def test_output_field_numeric_mapping(payload, status, branch):
+    graph = {"nodes": [node("1", "start"), node("3", "condition", expression="{{last.total}}",
+                            operator=">=", compareValue="5"), node("2", "end")],
+             "edges": [edge("1", "3"), edge("3", "2", "true"), edge("3", "2", "false")]}
+    runner, events, llm, _ = build([], [])
+    result = await runner.run(graph, payload, KIM)
+    assert result.status == status and not llm.calls
+    assert next(event for event in events if event["node_id"] == "3" and event["status"] != "running").get("branch") == branch
+
+
+async def test_tool_argument_mapping_uses_typed_fields_without_a_model_call():
+    graph = {"nodes": [node("1", "start"), node("3", "tool", toolName="search_doc",
+                            argumentsTemplate='{"query":"{{1.items[0].title}}","limit":"{{last.total}}"}'), node("2", "end")],
+             "edges": [edge("1", "3"), edge("3", "2")]}
+    tool = search_tool()
+    tool.spec.parameters["properties"]["limit"] = {"type": "integer"}
+    runner, _, llm, audit = build([], [tool])
+    result = await runner.run(graph, '{"items":[{"title":"연차 규정"}],"total":3}', KIM)
+    assert result.status == "completed" and not llm.calls
+    assert audit.records[0].call.arguments == {"query": "연차 규정", "limit": 3}
+    result = await runner.run(graph, '{"items":[{"title":"연차 규정"}],"total":"3"}', KIM)
+    assert result.status == "error" and len(audit.records) == 1 and not llm.calls
+
+
+async def test_router_matches_case_text():
+    graph = {"nodes": [node("1", "start"), node("3", "router", case1="금리", case2="환율"),
+                       node("4", "end", name="금리 끝"), node("5", "end", name="환율 끝"), node("6", "end", name="기본 끝")],
+             "edges": [edge("1", "3"), edge("3", "4", "case_1"), edge("3", "5", "case_2"), edge("3", "6", "default")]}
+    runner, events, _, _ = build([], [])
+
+    result = await runner.run(graph, "오늘 환율 알려줘", KIM)
+
+    assert result.status == "completed"
+    assert ("5", "done") in trail(events) and ("4", "skipped") in trail(events)
+
+
+async def test_denied_tool_stops_the_run():
+    graph = {"nodes": [node("1", "start"), node("3", "rag_search"), node("2", "end")],
+             "edges": [edge("1", "3"), edge("3", "2")]}
+    runner, events, _, audit = build([], [search_tool()], checker=ScriptedChecker({"search_doc": "deny"}))
+
+    result = await runner.run(graph, "규정", KIM)
+
+    assert result.status == "denied"
+    assert trail(events)[-1] == ("3", "denied") and ("2", "running") not in trail(events)
+    assert audit.records[0].executed is False
+
+
+async def test_rejected_human_approval_follows_rejected_path_or_stops():
+    graph = {"nodes": [node("1", "start"), node("3", "human_approval", approvalMessage="보낼까요?"), node("2", "end")],
+             "edges": [edge("1", "3"), edge("3", "2", "approved")]}
+    approver = FixedApprover(False)
+    runner, events, _, audit = build([], [], approver=approver)
+
+    result = await runner.run(graph, "안내문", KIM)
+
+    assert result.status == "denied"
+    assert any(e["status"] == "waiting" and e.get("call_id") for e in events)  # 화면이 승인 카드를 띄울 id
+    assert audit.records[0].call.tool_name == "workflow_approval" and audit.records[0].approval == "rejected"
+
+
+async def test_agent_node_only_uses_connected_tools():
+    graph = {"nodes": [node("1", "start"), node("3", "agent", systemPrompt="규정 담당"), node("5", "tool", toolName="search_doc"),
+                       node("2", "end")],
+             "edges": [edge("1", "3"), edge("3", "2"), edge("5", "3", "resource", "tool")]}
+    runner, events, llm, _ = build([
+        {"tool_calls": [{"id": "c1", "name": "search_doc", "arguments": {"query": "출장비"}}]},
+        {"content": "1일 5만원입니다."},
+    ], [search_tool(), FakeTool("send_mail")])
+
+    result = await runner.run(graph, "출장비?", KIM)
+
+    assert result.output == "1일 5만원입니다."
+    assert [spec.name for spec in llm.calls[0][1]] == ["search_doc"]  # 연결 안 한 메일 도구는 보이지 않는다
+    assert "5" not in {e["node_id"] for e in events}  # 에이전트에 붙은 도구는 실행 순서 밖
+
+
+async def test_graph_without_single_start_is_rejected():
+    runner, _, _, _ = build([], [])
+    with pytest.raises(WorkflowError):
+        await runner.run({"nodes": [node("2", "end")], "edges": []}, "x", KIM)
+
+
+# ── 실패 처리 (retries · timeoutSec · onError) ─────────────
+
+def flaky(name="lookup", effect="read", fails=1, log=None):
+    """처음 fails 번 실패하고 그다음부터 성공하는 도구."""
+    log = log if log is not None else []
+
+    class Flaky(FakeTool):
+        async def run(self, call):
+            log.append(name)
+            if len(log) <= fails:
+                raise RuntimeError("일시 장애")
+            return await super().run(call)
+
+    tool = Flaky(name, "조회 결과")
+    tool.spec = ToolSpec(name=name, description="조회", effect=effect)
+    return tool, log
+
+
+def recovering(runner):
+    runner.retry_delay = 0
+    return runner
+
+
+async def test_read_tool_is_retried_until_it_succeeds():
+    tool, log = flaky(fails=2)
+    graph = {"nodes": [node("1", "start"), node("3", "tool", toolName="lookup", retries=2), node("2", "end")],
+             "edges": [edge("1", "3"), edge("3", "2")]}
+    runner, events, _, _ = build([], [tool])
+
+    result = await recovering(runner).run(graph, "x", KIM)
+
+    assert result.status == "completed" and result.output == "조회 결과" and len(log) == 3
+    assert [e["detail"][:12] for e in events if e["node_id"] == "3" and "다시" in (e["detail"] or "")] == [
+        "실패해 다시 시도합니다"] * 2
+
+
+async def test_write_tool_is_never_retried():
+    tool, log = flaky("send", effect="write", fails=1)
+    graph = {"nodes": [node("1", "start"), node("3", "tool", toolName="send", retries=3), node("2", "end")],
+             "edges": [edge("1", "3"), edge("3", "2")]}
+    runner, _, _, _ = build([], [tool])
+
+    result = await recovering(runner).run(graph, "x", KIM)
+
+    assert result.status == "error" and log == ["send"]  # 메일이 두 번 나가면 안 된다
+
+
+async def test_fallback_value_continues_the_run():
+    tool, _ = flaky(fails=9)
+    graph = {"nodes": [node("1", "start"), node("3", "tool", toolName="lookup", onError="default", fallback="조회 불가"),
+                       node("2", "end")], "edges": [edge("1", "3"), edge("3", "2")]}
+    runner, events, _, _ = build([], [tool])
+
+    result = await runner.run(graph, "x", KIM)
+
+    assert result.status == "completed" and result.output == "조회 불가"
+    failed = next(e for e in events if e["node_id"] == "3" and e["status"] == "error")
+    assert "대체값" in failed["detail"]
+
+
+async def test_error_branch_takes_failure_path_only():
+    tool, _ = flaky(fails=9)
+    graph = {"nodes": [node("1", "start"), node("3", "tool", toolName="lookup", onError="branch"),
+                       node("4", "end", name="정상"), node("5", "end", name="실패")],
+             "edges": [edge("1", "3"), edge("3", "4"), edge("3", "5", "error")]}
+    runner, events, _, _ = build([], [tool])
+
+    result = await runner.run(graph, "x", KIM)
+
+    assert result.status == "completed" and "일시 장애" in result.output
+    assert ("4", "skipped") in trail(events) and ("5", "done") in trail(events)
+
+
+async def test_success_does_not_follow_error_path():
+    tool, _ = flaky(fails=0)
+    graph = {"nodes": [node("1", "start"), node("3", "tool", toolName="lookup", onError="branch"),
+                       node("4", "end", name="정상"), node("5", "end", name="실패")],
+             "edges": [edge("1", "3"), edge("3", "4"), edge("3", "5", "error")]}
+    runner, events, _, _ = build([], [tool])
+
+    assert (await runner.run(graph, "x", KIM)).output == "조회 결과"
+    assert ("5", "skipped") in trail(events)
+
+
+async def test_permission_denial_is_not_recovered():
+    graph = {"nodes": [node("1", "start"), node("3", "rag_search", retries=3, onError="default", fallback="몰래 계속"),
+                       node("2", "end")], "edges": [edge("1", "3"), edge("3", "2")]}
+    runner, _, _, _ = build([], [search_tool()], checker=ScriptedChecker({"search_doc": "deny"}))
+
+    result = await recovering(runner).run(graph, "규정", KIM)
+
+    assert result.status == "denied"  # 권한 거부는 대체값으로 넘어가지 않는다
+
+
+async def test_slow_node_times_out():
+    import asyncio
+
+    class SlowLLM(ScriptedLLM):
+        async def chat(self, messages, tools):
+            await asyncio.sleep(5)
+
+    graph = {"nodes": [node("1", "start"), node("3", "llm", timeoutSec=0.05, onError="default", fallback="늦음"),
+                       node("2", "end")], "edges": [edge("1", "3"), edge("3", "2")]}
+    runner, events, _, _ = build([], [])
+    runner.llm = SlowLLM([])
+
+    result = await runner.run(graph, "x", KIM)
+
+    assert result.output == "늦음"
+    assert "초 안에 끝나지 않았습니다" in next(e for e in events if e["status"] == "error")["detail"]
+
+
+def test_api_schema_checks_failure_settings():
+    from pydantic import ValidationError
+
+    from routers.workflows import WorkflowGraph
+
+    def graph(data, edges):
+        return {"nodes": [node("1", "start"), node("3", "llm", **data), node("4", "end"), node("5", "end")],
+                "edges": edges}
+    ok = graph({"onError": "branch", "retries": 2}, [edge("1", "3"), edge("3", "4"), edge("3", "5", "error")])
+    assert WorkflowGraph.model_validate(ok).nodes[1].data.retries == 2
+    for bad in (graph({}, [edge("1", "3"), edge("3", "5", "error")]),  # 실패 경로는 onError=branch 일 때만
+                graph({"retries": 9}, []),
+                {"nodes": [node("1", "start", retries=1)], "edges": []}):  # 시작 노드에는 실패 처리 없음
+        with pytest.raises(ValidationError):
+            WorkflowGraph.model_validate(bad)
+
+
+# ── 입력 항목 (시작 노드 inputs) ────────────────────────────
+
+FIELDS = [{"name": "customer_id", "label": "고객번호", "type": "text", "required": True},
+          {"name": "base_date", "label": "기준일", "type": "date", "required": True},
+          {"name": "product", "label": "상품", "type": "select", "options": ["예금", "대출"]},
+          {"name": "amount", "label": "금액", "type": "number"}]
+
+
+def input_graph(prompt="{{input.customer_id}} / {{base_date}} / {{last}}"):
+    return {"nodes": [node("1", "start", inputs=FIELDS), node("3", "llm", prompt=prompt), node("2", "end")],
+            "edges": [edge("1", "3"), edge("3", "2")]}
+
+
+async def test_input_fields_fill_templates_and_start_summary():
+    runner, _, llm, _ = build([{"content": "보고서"}], [])
+
+    result = await runner.run(input_graph(), "", KIM, inputs={"customer_id": "C-7", "base_date": "2026-12-31"})
+
+    assert result.status == "completed"
+    prompt = llm.calls[0][0][-1].content
+    assert prompt.startswith("C-7 / 2026-12-31 / ")  # {{input.x}} 와 {{x}} 둘 다
+    assert "고객번호: C-7" in prompt and "기준일: 2026-12-31" in prompt  # 자유 입력이 없으면 항목 요약이 {{last}}
+
+
+@pytest.mark.parametrize("inputs, message", [
+    ({"base_date": "2026-12-31"}, "고객번호"),
+    ({"customer_id": "C", "base_date": "12/31"}, "YYYY-MM-DD"),
+    ({"customer_id": "C", "base_date": "2026-12-31", "product": "펀드"}, "선택지"),
+    ({"customer_id": "C", "base_date": "2026-12-31", "amount": "많이"}, "숫자"),
+])
+async def test_bad_inputs_are_rejected_before_anything_runs(inputs, message):
+    runner, events, llm, _ = build([], [])
+    with pytest.raises(WorkflowError, match=message):
+        await runner.run(input_graph(), "", KIM, inputs=inputs)
+    assert events == [] and llm.calls == []
+
+
+def test_check_inputs_normalizes_values():
+    assert check_inputs(input_graph(), {"customer_id": " C-1 ", "base_date": "2026-01-02", "amount": 3}) == {
+        "customer_id": "C-1", "base_date": "2026-01-02", "product": "", "amount": "3"}
+
+
+def test_api_schema_rejects_bad_input_definitions():
+    from pydantic import ValidationError
+
+    from routers.workflows import WorkflowGraph
+
+    ok = {"nodes": [node("1", "start", inputs=FIELDS), node("2", "end")], "edges": [edge("1", "2")]}
+    assert WorkflowGraph.model_validate(ok).nodes[0].data.inputs[1].type == "date"
+    for fields in ([{"name": "1bad"}], [{"name": "a"}, {"name": "a"}], [{"name": "p", "type": "select"}]):
+        bad = {"nodes": [node("1", "start", inputs=fields), node("2", "end")], "edges": [edge("1", "2")]}
+        with pytest.raises(ValidationError):
+            WorkflowGraph.model_validate(bad)
+    with pytest.raises(ValidationError):  # 입력 항목은 시작 노드에만
+        WorkflowGraph.model_validate({"nodes": [node("1", "start"), node("2", "end", inputs=FIELDS)], "edges": []})
+
+
+# ── 실행 API (POST /api/workflows/run, SSE) ─────────────────
+
+def api_client(script, tools, checker=None):
+    import httpx
+    from fastapi import FastAPI
+
+    from permission.approval import FutureApprovalHandler
+    from routers import workflows
+    from routers.deps import current_user, get_services
+    from services.container import AppServices
+
+    svc = AppServices(llm=ScriptedLLM(script), tools=FakeRegistry(tools), checker=checker or ScriptedChecker({}),
+                      approvals=FutureApprovalHandler(5.0), audit=MemoryAudit(), users=None)
+    app = FastAPI()
+    app.include_router(workflows.router)
+    app.dependency_overrides[current_user] = lambda: KIM
+    app.dependency_overrides[workflows.workflow_owner] = lambda: 1
+    app.dependency_overrides[get_services] = lambda: svc
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+
+
+async def read_events(response) -> list[dict]:
+    return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+
+
+async def test_draft_run_streams_start_steps_and_result():
+    graph = {"nodes": [node("1", "start"), node("3", "llm", prompt="요약: {{input}}"), node("2", "end")],
+             "edges": [edge("1", "3"), edge("3", "2")]}
+    async with api_client([{"content": "요약 결과"}], []) as client:
+        response = await client.post("/api/workflows/run", json={"graph": graph, "input": "긴 글"})
+    events = await read_events(response)
+
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert events[0]["type"] == "start" and events[-1] == {
+        "type": "result", "run_id": events[0]["run_id"], "status": "completed", "output": "요약 결과", "detail": ""}
+    assert [e["node_id"] for e in events if e["type"] == "step" and e["status"] == "done"] == ["1", "3", "2"]
+
+
+async def test_draft_run_passes_inputs():
+    async with api_client([{"content": "ok"}], []) as client:
+        response = await client.post("/api/workflows/run", json={
+            "graph": input_graph(), "inputs": {"customer_id": "C-9", "base_date": "2026-12-01"}})
+        missing = await client.post("/api/workflows/run", json={"graph": input_graph(), "inputs": {}})
+    assert (await read_events(response))[-1]["status"] == "completed"
+    last = (await read_events(missing))[-1]
+    assert last["type"] == "error" and last["status"] == 422 and "고객번호" in last["message"]
+
+
+async def test_draft_run_reports_unrunnable_graph_as_error_event():
+    graph = {"nodes": [node("1", "start")], "edges": []}
+    async with api_client([], []) as client:
+        response = await client.post("/api/workflows/run", json={"graph": graph, "input": "x"})
+    events = await read_events(response)
+
+    assert events[-1]["type"] == "error" and events[-1]["status"] == 422
+
+
+# ── 채팅 연결 (services/workflow_runs.py) ──────────────────
+
+
+
+async def test_publish_makes_one_personal_agent_per_workflow(tmp_path):
+    from services.workflow_runs import WORKFLOW_PROMPT, publish_agent
+    from tests.test_api import make
+
+    _, svc = make([], tmp_path)
+    owner = Principal("kim", ("member",), {"dept_id": 1})
+    graph = {"nodes": [node("1", "start"), node("3", "tool", toolName="add"), node("4", "tool", toolName="gone"),
+                       node("2", "end")], "edges": []}
+
+    first = await publish_agent(svc, owner, "wf-1", "덧셈 흐름", graph)
+    again = await publish_agent(svc, owner, "wf-1", "덧셈 흐름 v2", graph)
+
+    assert first.workflow_id == "wf-1" and first.scope == "personal" and first.system_prompt == WORKFLOW_PROMPT
+    assert first.tools == ("add",)  # 등록되지 않은 도구는 빼고
+    assert again.agent_id == first.agent_id and again.name == "덧셈 흐름 v2"  # 새로 만들지 않고 이름만 맞춘다
+    assert len([a for a in await svc.agents.visible_to(owner) if a.workflow_id == "wf-1"]) == 1
+
+
+async def test_chat_with_workflow_agent_runs_the_workflow(tmp_path, monkeypatch):
+    from services import workflow_runs
+    from services.workflow_runs import publish_agent
+    from tests.test_api import KIM as KIM_HEADERS, make
+
+    graph = {"nodes": [node("1", "start"), node("3", "tool", toolName="add"),
+                       node("4", "llm", prompt="결과 {{3}} 를 한 문장으로"), node("2", "end")],
+             "edges": [edge("1", "3"), edge("3", "4"), edge("4", "2")]}
+    client, svc = make([tool_call_reply("add", a=3, b=4), {"content": "합은 7입니다."}], tmp_path)
+    owner = Principal("kim", ("member",), {"dept_id": 1})
+    agent = await publish_agent(svc, owner, "wf-1", "덧셈 흐름", graph)
+
+    async def fake_release(workflow_id):
+        return (1, graph) if workflow_id == "wf-1" else None
+    monkeypatch.setattr(workflow_runs, "load_release", fake_release)
+
+    r = await client.post("/api/chat/messages", json={"content": "3 더하기 4", "agent_id": agent.agent_id},
+                          headers=KIM_HEADERS)
+    body = r.json()
+
+    assert r.status_code == 200, r.text
+    assert body["message"] == "합은 7입니다." and body["stop_reason"] == "completed"
+    history = (await client.get(f"/api/chat/sessions/{body['session_id']}/messages", headers=KIM_HEADERS)).json()
+    assert [m["content"] for m in history] == ["3 더하기 4", "합은 7입니다."]  # 대화 기록에 남는다
+
+
+async def test_chat_reports_deleted_workflow(tmp_path, monkeypatch):
+    from services import workflow_runs
+    from services.workflow_runs import GONE, publish_agent
+    from tests.test_api import KIM as KIM_HEADERS, make
+
+    client, svc = make([], tmp_path)
+    agent = await publish_agent(svc, Principal("kim", ("member",), {"dept_id": 1}), "wf-x", "사라진 흐름", {"nodes": []})
+
+    async def no_release(workflow_id):
+        return None
+    monkeypatch.setattr(workflow_runs, "load_release", no_release)
+
+    r = await client.post("/api/chat/messages", json={"content": "실행", "agent_id": agent.agent_id}, headers=KIM_HEADERS)
+    assert r.json()["message"] == GONE
+
+
+async def test_chat_asks_for_missing_inputs_then_runs_with_earlier_message(tmp_path, monkeypatch):
+    from services import workflow_runs
+    from services.workflow_runs import publish_agent
+    from tests.test_api import KIM as KIM_HEADERS, make
+
+    graph = input_graph("{{input.customer_id}} {{input.base_date}}")
+    client, svc = make([tool_call_reply("fill_inputs", customer_id="C-3", base_date=""),
+                        tool_call_reply("fill_inputs", customer_id="C-3", base_date="2026-12-31"),
+                        {"content": "C-3 만기 보고서"}], tmp_path)
+    agent = await publish_agent(svc, Principal("kim", ("member",), {"dept_id": 1}), "wf-1", "만기 보고서", graph)
+
+    async def fake_release(workflow_id):
+        return 1, graph
+    monkeypatch.setattr(workflow_runs, "load_release", fake_release)
+
+    first = (await client.post("/api/chat/messages", json={"content": "C-3 고객 보고서", "agent_id": agent.agent_id},
+                               headers=KIM_HEADERS)).json()
+    assert "기준일" in first["message"] and "고객번호" not in first["message"]  # 빠진 것만 되묻는다
+    second = (await client.post("/api/chat/messages", json={
+        "content": "기준일은 2026-12-31", "agent_id": agent.agent_id, "session_id": first["session_id"]},
+        headers=KIM_HEADERS)).json()
+    assert second["message"] == "C-3 만기 보고서"
+    prompt = svc.llm.calls[1][0][-1].content
+    assert "[이전] C-3 고객 보고서" in prompt  # 두 번째 추출은 직전 질문도 본다
+    assert svc.llm.calls[2][0][-1].content == "C-3 2026-12-31"
+
+
+def tool_call_reply(name, **args):
+    return {"tool_calls": [{"id": "a1", "name": name, "arguments": args}]}

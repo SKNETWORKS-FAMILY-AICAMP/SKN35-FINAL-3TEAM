@@ -7,7 +7,7 @@ import json
 import httpx
 import pytest
 
-from contracts.permission import Decision, PolicyRule, Principal
+from contracts.permission import Decision, PolicyRule, Principal, ToolCall
 from main import create_app
 from permission import create_checker
 from permission.approval import FutureApprovalHandler
@@ -173,6 +173,124 @@ async def test_chat_rejects_hidden_or_disabled_agent(tmp_path):
     assert r.status_code == 409
 
 
+# ── 문서 고정 (2026-12-03 문서 중심 권한) ─────────────────────
+
+PIN_DOCS = [
+    {"doc_id": "1", "title": "가상 여신규정", "domain": "여신", "security_grade": 1},
+    {"doc_id": "2", "title": "가상 여신 심사 지침", "domain": "여신", "scope": "job", "security_grade": 3},
+    {"doc_id": "3", "title": "가상 부서 메모", "scope": "dept", "owner_dept_id": 10, "security_grade": 2},
+]
+G_KIM = Principal("kim", ("member",), {"dept_id": 10, "security_grade": 3, "job": "여신"})
+G_PARK = Principal("park", ("member",), {"dept_id": 20, "security_grade": 2, "job": "수신"})
+G_ADMIN = Principal("admin", ("admin",), {"dept_id": 1, "security_grade": 5})
+
+
+def make_with_docs(tmp_path, script=()):
+    from knowledge.catalog import MemoryDocCatalog
+
+    client, svc = make(script, tmp_path)
+    svc.users = UserDirectory({**USERS, "kim": G_KIM, "park": G_PARK, "admin": G_ADMIN})
+    svc.doc_catalog = MemoryDocCatalog(PIN_DOCS)
+    return client, svc
+
+
+async def test_pinnable_docs_are_what_i_can_read(tmp_path):
+    client, svc = make_with_docs(tmp_path)
+    ids = lambda r: sorted(d["doc_id"] for d in r.json())  # noqa: E731
+    assert ids(await client.get("/api/agent-docs", headers=h(G_KIM))) == ["1", "2", "3"]
+    assert ids(await client.get("/api/agent-docs", headers=h(G_PARK))) == ["1"]  # 직무·부서·등급이 안 맞음
+    svc.doc_catalog = None  # 문서 DB 를 안 쓰면 고를 문서가 없다
+    assert (await client.get("/api/agent-docs", headers=h(G_KIM))).json() == []
+
+
+async def test_pin_only_readable_docs_and_required_grade_is_computed(tmp_path):
+    client, svc = make_with_docs(tmp_path)
+    r = await client.post("/api/agents", json={**BODY, "doc_ids": ["1", "2", "3"]}, headers=h(G_KIM))
+    assert r.status_code == 201
+    a = r.json()
+    assert (a["required_grade"], a["hidden_doc_count"]) == (3, 0)
+    assert sorted(d["doc_id"] for d in a["docs"]) == ["1", "2", "3"]
+
+    for bad in (["2"], ["9"], ["1", "1"]):  # 못 보는 문서, 없는 문서, 같은 문서 두 번
+        assert (await client.post("/api/agents", json={**BODY, "doc_ids": bad}, headers=h(G_PARK))).status_code == 422
+    assert (await client.post("/api/agents", json={**BODY, "doc_ids": ["1"]}, headers=h(G_PARK))).status_code == 201
+
+    svc.doc_catalog = None
+    r = await client.post("/api/agents", json={**BODY, "doc_ids": ["1"]}, headers=h(G_KIM))
+    assert r.status_code == 422 and "DOC_STORE" in r.json()["detail"]
+
+
+async def test_shared_agent_hides_unreadable_pins_but_stays_usable(tmp_path):
+    client, svc = make_with_docs(tmp_path, [{"content": "ok"}])
+    aid = (await client.post("/api/agents", json={**BODY, "doc_ids": ["1", "2", "3"]}, headers=h(G_KIM))).json()["agent_id"]
+    await svc.agents.update(await svc.agents.get(aid), scope="company")
+
+    seen = await client.get(f"/api/agents/{aid}", headers=h(G_PARK))
+    assert seen.status_code == 200
+    body = seen.json()
+    assert [d["doc_id"] for d in body["docs"]] == ["1"] and body["hidden_doc_count"] == 2
+    assert body["required_grade"] == 3
+    assert "심사 지침" not in seen.text and "부서 메모" not in seen.text  # 못 보는 문서 제목은 알려 주지 않는다
+    # 못 보는 고정 문서가 있어도 쓸 수는 있다 (검색에서만 빠진다)
+    message = {"content": "계산해 줘", "agent_id": aid}
+    assert (await client.post("/api/chat/messages", json=message, headers=h(G_PARK))).status_code == 200
+    assert await svc.pinned_doc_ids(aid) == [1, 2, 3]  # 검색 도구는 이 목록 ∩ 볼 수 있는 문서 안에서만 찾는다
+
+    # 복사본에는 복사하는 사람이 볼 수 있는 문서만 남는다
+    copied = (await client.post(f"/api/agents/{aid}/copy", json={}, headers=h(G_PARK))).json()
+    assert [d["doc_id"] for d in copied["docs"]] == ["1"]
+    assert (copied["hidden_doc_count"], copied["required_grade"]) == (0, 1)
+
+    admin_rows = (await client.get("/api/admin/agents", headers=h(G_ADMIN))).json()
+    assert {r["agent_id"]: (r["required_grade"], r["doc_count"]) for r in admin_rows}[aid] == (3, 3)
+    # 필요 등급은 관리자가 따로 정하지 않는다
+    assert (await client.patch(f"/api/admin/agents/{aid}/grade", json={"min_grade": 1}, headers=h(G_ADMIN))).status_code in (404, 405)
+
+
+async def test_owner_changes_or_clears_pins(tmp_path):
+    client, svc = make_with_docs(tmp_path)
+    aid = (await client.post("/api/agents", json={**BODY, "doc_ids": ["1", "2"]}, headers=h(G_KIM))).json()["agent_id"]
+    url = f"/api/agents/{aid}"
+    r = await client.patch(url, json={"name": "이름만"}, headers=h(G_KIM))  # doc_ids 를 안 보내면 그대로
+    assert sorted(d["doc_id"] for d in r.json()["docs"]) == ["1", "2"]
+    r = await client.patch(url, json={"doc_ids": ["3"]}, headers=h(G_KIM))
+    assert [d["doc_id"] for d in r.json()["docs"]] == ["3"] and r.json()["required_grade"] == 2
+    r = await client.patch(url, json={"doc_ids": []}, headers=h(G_KIM))
+    assert (r.json()["docs"], r.json()["required_grade"]) == ([], 1)
+    assert await svc.pinned_doc_ids(aid) is None  # 고정을 풀면 볼 수 있는 문서 전체
+    assert await svc.pinned_doc_ids(None) is None and await svc.pinned_doc_ids("없음") is None
+
+
+async def test_copy_own_and_shared_agents_creates_independent_private_versions(tmp_path):
+    client, svc = make(tmp_path=tmp_path)
+    original = (await client.post("/api/agents", json=BODY, headers=h(KIM))).json()
+    aid = original["agent_id"]
+    endpoint = f"/api/agents/{aid}/copy"
+    own = await client.post(endpoint, json={"name": "새 수정본"}, headers=h(KIM))
+    assert own.status_code == 201
+    assert own.json()["agent_id"] != aid and own.json()["name"] == "새 수정본"
+    assert (await client.post(endpoint, json={}, headers=h(PARK))).status_code == 404
+    assert (await client.post(endpoint, json={}, headers=h(LEE))).status_code == 404
+
+    await svc.agents.update(await svc.agents.get(aid), scope="company")
+    shared = await client.post(endpoint, json={}, headers=h(PARK))
+    assert shared.status_code == 201
+    duplicate = shared.json()
+    assert duplicate["name"] == original["name"] + " (복사본)"
+    assert duplicate["agent_id"] not in (aid, own.json()["agent_id"])
+    assert duplicate["owner_user_id"] == PARK.user_id and duplicate["scope"] == "personal"
+    assert duplicate["system_prompt"] == original["system_prompt"] and duplicate["tools"] == original["tools"]
+    assert duplicate["can_edit"] and duplicate["can_request_share"]
+    copy_url = f"/api/agents/{duplicate['agent_id']}"
+    assert (await client.get(copy_url, headers=h(CHOI))).status_code == 404
+    assert (await client.patch(copy_url, json={"system_prompt": "사본 역할"}, headers=h(PARK))).status_code == 200
+    assert (await svc.agents.get(aid)).system_prompt == original["system_prompt"]
+    assert (await client.delete(copy_url, headers=h(PARK))).status_code == 204
+    assert await svc.agents.get(aid) is not None
+    assert (await client.post(f"/api/agents/{aid}/disable", headers=h(ADMIN))).status_code == 200
+    assert (await client.post(endpoint, json={}, headers=h(KIM))).status_code == 404
+
+
 # ── 공유 요청 ───────────────────────────────────────────────
 
 def test_superior_is_dept_head_then_admin():
@@ -209,11 +327,15 @@ async def test_share_to_dept_needs_dept_head_approval(tmp_path):
     rid = req["request_id"]
     assert [x["request_id"] for x in (await client.get("/api/share-requests?box=inbox", headers=h(LEE))).json()] == [rid]
     assert (await client.get("/api/share-requests?box=inbox", headers=h(KIM))).json() == []
+    assert (await client.get("/api/share-requests?surface=inbox&box=received", headers=h(KIM))).json() == []
+    assert (await client.get("/api/share-requests?surface=inbox&box=outbox", headers=h(LEE))).json() == []
+    assert [x["request_id"] for x in
+            (await client.get("/api/share-requests?surface=inbox&box=outbox", headers=h(KIM))).json()] == [rid]
     assert (await client.post(f"/api/share-requests/{rid}/approve", headers=h(CHOI))).status_code == 404
     assert (await client.post(f"/api/share-requests/{rid}/approve", headers=h(HAN))).status_code == 404
     assert (await client.post(f"/api/share-requests/{rid}/approve", headers=h(KIM))).status_code == 403  # 셀프 승인 불가
 
-    done = await client.post(f"/api/share-requests/{rid}/approve", json={"comment": "좋아요"}, headers=h(LEE))
+    done = await client.post(f"/api/share-requests/{rid}/approve?surface=inbox", json={"comment": "좋아요"}, headers=h(LEE))
     assert done.json()["status"] == "approved" and done.json()["decided_by"] == "lee"
     assert (await client.post(f"/api/share-requests/{rid}/approve", headers=h(LEE))).status_code == 409
 
@@ -221,6 +343,8 @@ async def test_share_to_dept_needs_dept_head_approval(tmp_path):
     assert [a["scope"] for a in (await client.get("/api/agents", headers=h(CHOI))).json()] == ["dept"]
     assert (await client.get("/api/agents", headers=h(PARK))).json() == []
     assert [x["status"] for x in (await client.get("/api/share-requests?box=outbox", headers=h(KIM))).json()] == ["approved"]
+    assert [x["status"] for x in
+            (await client.get("/api/share-requests?surface=inbox&box=received", headers=h(LEE))).json()] == ["approved"]
 
 
 async def test_reject_keeps_personal_and_admin_can_decide(tmp_path):
@@ -230,6 +354,45 @@ async def test_reject_keeps_personal_and_admin_can_decide(tmp_path):
     r = await client.post(f"/api/share-requests/{rid}/reject", json={"comment": "전사는 과함"}, headers=h(ADMIN))
     assert r.json()["status"] == "rejected" and r.json()["decision_comment"] == "전사는 과함"
     assert (await client.get(f"/api/agents/{aid}", headers=h(KIM))).json()["scope"] == "personal"
+
+
+async def test_admin_share_queue_tracks_decisions_and_agent_activation(tmp_path):
+    client, _ = make(tmp_path=tmp_path)
+    aid = await _new_agent(client)
+    endpoint = "/api/admin/share-requests"
+    request = await client.post(f"/api/agents/{aid}/share-requests", json={"scope": "company"}, headers=h(KIM))
+    rid = request.json()["request_id"]
+    assert (await client.get(endpoint, headers=h(LEE))).status_code == 403
+    pending = (await client.get(endpoint, headers=h(ADMIN))).json()
+    assert pending[0]["request_id"] == rid and pending[0]["can_decide"]
+    approve = f"/api/share-requests/{rid}/approve"
+    assert (await client.post(f"/api/agents/{aid}/disable", headers=h(ADMIN))).status_code == 200
+    assert (await client.post(approve, headers=h(ADMIN))).status_code == 409
+    assert (await client.post(f"/api/agents/{aid}/enable", headers=h(ADMIN))).status_code == 200
+    assert (await client.post(approve, headers=h(ADMIN), json={"comment": "공유 승인"})).status_code == 200
+    history = (await client.get(endpoint, headers=h(ADMIN))).json()
+    assert history[0]["status"] == "approved" and history[0]["decided_by"] == ADMIN.user_id
+    assert history[0]["decision_comment"] == "공유 승인" and history[0]["decided_at"]
+    assert not history[0]["can_decide"]
+
+
+async def test_admin_tool_settings_filter_catalog_and_deny_execution(tmp_path):
+    client, svc = make(tmp_path=tmp_path)
+    endpoint = "/api/admin/tools/add"
+    settings = {"enabled": True}
+    assert (await client.put(endpoint, headers=h(KIM), json=settings)).status_code == 403
+    enabled = (await client.put(endpoint, headers=h(ADMIN), json=settings)).json()
+    assert enabled["enabled"] and "min_grade" not in enabled
+    names = {tool["name"] for tool in (await client.get("/api/tools", headers=h(KIM))).json()}
+    assert "add" in names and "multiply" in names
+    call = ToolCall("test", "add", {"a": 1, "b": 2}, KIM, "test")
+    assert (await svc.checker.check(call)).decision is Decision.ALLOW
+    assert (await client.put(endpoint, headers=h(ADMIN), json={**settings, "enabled": False})).status_code == 200
+    assert (await svc.checker.check(call)).decision is Decision.DENY
+    assert await (await svc.available_tools()).get("add") is None
+    assert (await client.post("/api/agents", headers=h(KIM), json=BODY)).status_code == 403
+    admin_items = (await client.get("/api/admin/tools", headers=h(ADMIN))).json()
+    assert next(tool for tool in admin_items if tool["name"] == "add")["enabled"] is False
 
 
 async def test_dept_head_request_goes_to_admin_and_admin_applies_directly(tmp_path):

@@ -70,7 +70,9 @@ def test_split_table_merged_and_repeated_header_dropped():
 def test_three_pages_chain():
     d = _doc()
     d.add_table(data=_table([HEAD, ["1", "가", "양호"]]), prov=_prov(1, 600, 760))
-    d.add_table(data=_table([HEAD, ["2", "나", "양호"]]), prov=_prov(2, 60, 760))
+    # 2쪽 조각은 쪽 끝(760) 전에 끝난다 — 두 쪽이 같은 아래 끝(본문 맨 아래)까지 차면 '쪽에서 잘린 행'으로 이어 붙인다
+    # (test_row_cut_by_reaching_page_bottom). 이 시험은 행이 따로인 표라 아래 끝이 다르게 둔다.
+    d.add_table(data=_table([HEAD, ["2", "나", "양호"]]), prov=_prov(2, 60, 700))
     d.add_table(data=_table([HEAD, ["3", "다", "양호"]]), prov=_prov(3, 60, 200))
     merge_split_tables(d)
     (t,) = _tables(d)
@@ -123,7 +125,7 @@ def test_row_cut_by_page_is_joined():
     (t,) = _tables(d)
     assert t.data.num_rows == 4
     assert _texts(t)[3] == ["3", "개인정보 암호화 저 장", "미 흡"]
-    assert log.merged[0]["row_continued"] is True
+    assert log.merged[0]["row_continued"] == "번호 열"
 
 
 def test_fewer_columns_mapped_by_position():
@@ -168,7 +170,7 @@ def test_row_cut_found_when_subheader_row_has_empty_id():
     (t,) = _tables(d)
     assert t.data.num_rows == 6
     assert _texts(t)[5] == ["27", "개인정보 암호화 저 장", "11. 30."]
-    assert log.merged[0]["row_continued"] is True
+    assert log.merged[0]["row_continued"] == "번호 열"
 
 
 def test_vertical_span_continues_on_next_page():
@@ -278,3 +280,29 @@ def test_separate_tables_with_different_headers_not_merged():
     log = merge_split_tables(d)
     assert len(_tables(d)) == 2
     assert log.refused[0]["why"] == "머리글이 다른 새 표"
+
+
+def test_row_cut_by_reaching_page_bottom():
+    """번호 열이 없는 2열 표(신구조문표): 앞 조각들이 같은 본문 맨 아래(760)까지 차면 쪽에서 잘린 행 → 한 행으로 잇는다."""
+    d = _doc()
+    two = [(60, 290), (310, 540)]
+    h2 = ["현 행", "개 정 안"]
+    d.add_table(data=_table([h2, ["제1조 앞부분", "제1조 고친 앞"]], cols=two), prov=_prov(1, 80, 760))
+    d.add_table(data=_table([h2, ["뒷부분", "고친 뒤"]], cols=two), prov=_prov(2, 60, 760))
+    d.add_table(data=_table([h2, ["끝", "고친 끝"]], cols=two), prov=_prov(3, 60, 300))
+    log = merge_split_tables(d)
+    (t,) = _tables(d)
+    assert t.data.num_rows == 2
+    assert _texts(t)[1] == ["제1조 앞부분 뒷부분 끝", "제1조 고친 앞 고친 뒤 고친 끝"]
+    assert [m["row_continued"] for m in log.merged] == ["쪽 끝까지 참", "쪽 끝까지 참"]
+
+
+def test_page_bottom_needs_two_pages():
+    """본문 맨 아래가 한 쪽에서만 나오면(그 표가 문서에서 가장 낮은 항목일 뿐) 잘린 행으로 보지 않는다."""
+    d = _doc()
+    two = [(60, 290), (310, 540)]
+    d.add_table(data=_table([["현 행", "개 정 안"], ["가", "나"]], cols=two), prov=_prov(1, 80, 760))
+    d.add_table(data=_table([["현 행", "개 정 안"], ["다", "라"]], cols=two), prov=_prov(2, 60, 300))
+    merge_split_tables(d)
+    (t,) = _tables(d)
+    assert t.data.num_rows == 3

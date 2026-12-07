@@ -30,6 +30,7 @@ from harness.attachment_grounding import compact_system, evidence_problem, extra
 from harness.denial import DoneTool
 from harness.grounding import RequireSearch
 from harness.planner import Plan, PlanStep, make_plan, require_regulation_steps
+from harness.progress import ANSWER, CHECK, PLAN, tool_kind
 from harness.regulation import (SELECT_PROMPT, UNAVAILABLE, read_evidence, render_quotes, selected_quotes,
                                 selection_request, still_present)
 from harness.steps import AFTER, BIND, Args, Calls, Finish, Skip, StepContext, load
@@ -75,6 +76,8 @@ class PlannedRun:
         r = self.r
         limit = max(1, min(MAX_STEPS, r.max_turns - 2))
         history = self.messages[:-1]
+        progress = r.progress
+        await progress.step("plan:1", "plan", PLAN, "running")
         if r.max_turns >= 2:
             self.plan = await make_plan(r.llm, self.question, history, list(self.specs.values()), r.rules,
                                         limit=limit, files=self.files)
@@ -91,8 +94,12 @@ class PlannedRun:
         regulation = r.regulation_mode and "parse_doc" not in self.plan.tools  # 첨부를 읽는 계획은 첨부 답으로
         if regulation:
             if "search_doc" not in self.specs:
+                await progress.step("plan:1", "plan", PLAN, "error", "필요한 도구 없음")
                 return self._finish("이 에이전트에 사내 문서 검색 도구가 없어 규정의 근거를 확인할 수 없습니다.")
             require_regulation_steps(self.plan, self.specs)
+        # 계획 요약: 단계마다 툴의 화면 이름만 (LLM 이 쓴 목표 문장은 질문 내용을 담을 수 있어 보내지 않는다)
+        labels = [self.specs[t].label for t in self.plan.tools if t in self.specs]
+        await progress.step("plan:1", "plan", PLAN, "done", " → ".join(labels) if labels else "도구 없이 답하기")
         ctx = StepContext(self.question, r.llm, self.specs, later=[], files=self.files,
                           regulation=regulation, min_score=r.regulation_min_score, history=history)
         if r.mail_recipients is not None:
@@ -111,15 +118,20 @@ class PlannedRun:
 
     async def _step(self, step: PlanStep, index: int, total: int, ctx: StepContext) -> RunResult | None:
         spec = self.specs[step.tool]
+        # 인자를 정하는 동안(LLM 호출일 수 있음)에도 화면이 이 단계에 와 있게 알린다. 실제 실행은 tool:<call_id> 이벤트
+        progress, prep = self.r.progress, (f"step:{index + 1}", tool_kind(spec), spec.label)
+        await progress.step(*prep, "running", "실행 준비")
         ctx.llm_budget = max(0, self.r.max_turns - self.calls - 1)  # 답 쓰기 한 번은 남긴다
         bind = BIND.get(step.tool)
         bound = await bind(ctx) if bind else None
         self.calls += ctx.llm_calls
         ctx.llm_calls = 0
         if isinstance(bound, Finish):
+            await progress.step(*prep, "done")
             return self._finish(bound.text)
         if isinstance(bound, Skip):
             log.info("단계 %s 건너뜀 (run %s): %s", step.tool, self.run_id, bound.note)
+            await progress.step(*prep, "done", "건너뜀")
             self.notes.append(bound.note)
             return None
         if isinstance(bound, Args):
@@ -128,6 +140,7 @@ class PlannedRun:
             calls = [self._call(step.tool, args) for args in bound.arguments[:MAX_CALLS_PER_STEP]]
         else:
             calls = await self._ask(step, index, total, spec, ctx)
+        await progress.step(*prep, "done", None if calls else "건너뜀")
         if not calls:
             log.info("단계 %s 를 실행할 인자를 정하지 못해 건너뜁니다 (run %s)", step.tool, self.run_id)
             if spec.effect in ("write", "send"):
@@ -220,22 +233,33 @@ class PlannedRun:
         rule_tools = frozenset().union(*(rule.grounded_tools for rule in r.rules)) if r.rules else frozenset()
         doc_rule = next((rule for rule in r.rules if isinstance(rule, RequireSearch) and rule.tool in self.specs), None)
         nudge: str | None = None
+        progress = r.progress
         while self.calls < r.max_turns:
             prompt = [*self.messages, Message("user", nudge)] if nudge else list(self.messages)
+            answer_id = progress.new_id("answer")
+            await progress.step(answer_id, "answer", ANSWER, "running", "다시 쓰기" if nudge else None)
             reply = (await r.llm.chat(prompt, [])).message
             self.calls += 1
+            await progress.step(answer_id, "answer", ANSWER, "done")
             reply = Message("assistant", reply.content)  # 답 단계에서는 툴을 주지 않는다
             if r.check_answers:
+                check_id = progress.new_id("check")
+                await progress.step(check_id, "check", CHECK, "running", "숫자·근거·완료 주장 대조")
                 verdict = check_answer(reply.content, sources=self.evidence_sources,
-                                       grounded=bool(self.succeeded & rule_tools), wrote=self.wrote)
+                                       grounded=bool(self.succeeded & rule_tools), wrote=self.wrote,
+                                       question=self.question)
                 if not verdict.ok:
                     await log_blocked({"run_id": self.run_id, "session_id": self.session_id,
                                        "user_id": self.principal.user_id, "problems": verdict.problems(),
                                        "answer": reply.content[:1000], "retried": nudge is not None})
                     if nudge is None and self.calls < r.max_turns:
+                        await progress.step(check_id, "check", CHECK, "error", "문제 발견 · 다시 쓰게 함")
                         nudge = verdict.nudge()
                         continue
+                    await progress.step(check_id, "check", CHECK, "error", "통과 못 함 · 안전한 문구로 바꿈")
                     reply = Message("assistant", r._fallback(reply.content, verdict, doc_rule))
+                else:
+                    await progress.step(check_id, "check", CHECK, "done", "통과")
             return self._finish(reply.content)
         return RunResult(None, self.messages, self.calls, "max_turns")
 
@@ -246,6 +270,8 @@ class PlannedRun:
             return self._finish(UNAVAILABLE)
         # 예전 대화·사용자 인용·개인 역할 프롬프트는 검증 가능한 규정 원문이 아니다
         request = selection_request(self.question, ctx.evidence)   # 원문을 번호 붙은 조각으로
+        progress = r.progress
+        await progress.step("answer:1", "answer", ANSWER, "running", "인용할 조문 고르기")
         try:
             self.calls += 1
             reply = (await r.llm.chat([Message("system", SELECT_PROMPT),
@@ -253,8 +279,12 @@ class PlannedRun:
             quotes = [] if reply.tool_calls else selected_quotes(reply.content, ctx.evidence, self.question)
         except Exception:
             log.warning("규정 원문 선택 실패, 추측 답변을 차단합니다 (run %s)", self.run_id)
+            await progress.step("answer:1", "answer", ANSWER, "error", "조문 고르기 실패")
             return self._finish(UNAVAILABLE)
+        await progress.step("answer:1", "answer", ANSWER, "done", "인용할 조문 고르기")
+        await progress.step("check:1", "check", CHECK, "running", "규정 원문과 대조")
         if not quotes:
+            await progress.step("check:1", "check", CHECK, "error", "원문과 맞는 인용 없음")
             await log_blocked({"run_id": self.run_id, "session_id": self.session_id, "user_id": self.principal.user_id,
                                "problems": ["규정 원문 인용 검증 실패 또는 근거 부족"], "answer": reply.content[:1000]})
             return self._finish(UNAVAILABLE)
@@ -267,9 +297,11 @@ class PlannedRun:
                 ok, content = outcomes[0]
                 fresh = read_evidence(content, {"chunk_id": record.chunk_id}) if ok else None
                 if not still_present(fresh, quote):
+                    await progress.step("check:1", "check", CHECK, "error", "원문이 바뀌었거나 볼 수 없음")
                     return self._finish(UNAVAILABLE)
                 checked.append((fresh, quote))
             quotes = checked
+        await progress.step("check:1", "check", CHECK, "done", "통과")
         return self._finish(render_quotes(quotes))
 
     async def _answer_from_attachments(self, ctx: StepContext) -> RunResult:
@@ -288,17 +320,26 @@ class PlannedRun:
 
         focus = focus_messages()
         answer, retried = "", False
+        progress = r.progress
         while self.calls < r.max_turns:
+            answer_id = progress.new_id("answer")
+            await progress.step(answer_id, "answer", ANSWER, "running", "다시 쓰기" if retried else None)
             reply = (await r.llm.chat(focus, [])).message
             self.calls += 1
+            await progress.step(answer_id, "answer", ANSWER, "done")
             answer = reply.content
+            check_id = progress.new_id("check")
+            await progress.step(check_id, "check", CHECK, "running", "첨부 원문과 대조")
             issue = evidence_problem(answer, evidence(), self.question)
             if issue is None:
+                await progress.step(check_id, "check", CHECK, "done", "통과")
                 break
             log.info("첨부 답변 재검증 (run %s): %s", self.run_id, issue)
             if retried:
+                await progress.step(check_id, "check", CHECK, "error", "통과 못 함 · 원문 발췌로 바꿈")
                 answer = ""
                 break
+            await progress.step(check_id, "check", CHECK, "error", "문제 발견 · 이어 읽고 다시 쓰게 함")
             retried = True
             more = await self._read_more(ctx)
             if isinstance(more, RunResult):
