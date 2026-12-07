@@ -4,6 +4,8 @@
 - 인자는 업로드 API가 발급한 file_id다. 플랫폼은 소유자를 검사하며 서버 경로는 받지 않는다.
 - 한 번 파싱한 결과는 원본 옆 parsed/{원본 이름}.json (파서 입출력 계약) 으로 남기고, 다음 호출부터는 그걸 읽는다.
   같은 내용의 파일은 실제 파일이 하나라서 (services/uploads.py) 파싱본도 같이 쓴다.
+- 지금 파서 버전의 파싱본이 생기면 원본은 지운다 (UPLOAD_KEEP_ORIGINAL=1 이면 둔다). 파싱본에는 docling_doc 을 넣지 않는다.
+  파서 버전이 바뀌었는데 원본이 없으면 옛 파싱본으로 답한다. 같은 파일을 다시 올리면 원본이 생겨 새 파서로 다시 파싱한다.
 - 읽을 때마다 그 연결의 마지막 사용 시각을 갱신한다 (30일 동안 안 쓰이면 예약 작업이 지운다).
 - PDF·이미지는 표 인식 모델 때문에 오래 걸릴 수 있어서, 이 툴은 하네스 기본 제한시간 대신 자기 timeout 을 쓴다.
 """
@@ -12,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import sqlite3
 from pathlib import Path
 from threading import Lock
@@ -24,6 +27,8 @@ from services.uploads import BlobFiles, store_call
 from knowledge.ingestion.parsers import DocParser, ParseResult
 from knowledge.ingestion.parsers.pipeline import PARSER_VERSION
 from tools.document_passages import select_passages
+
+log = logging.getLogger("uvicorn.error")
 
 MAX_CHARS = 20_000  # LLM 에게 돌려줄 본문 글자 수 상한. 넘으면 자르고 잘렸다고 알린다
 DEFAULT_TIMEOUT = 600.0  # 이 툴만의 실행 제한시간(초). 러너가 tool.timeout 을 보고 기본값 대신 쓴다
@@ -84,16 +89,20 @@ def parse_pages(value: object) -> tuple[int, int] | None | str:
     return value[0], value[1]
 
 
-def load_cache(cache: Path, original: Path) -> dict | None:
+def load_cache(cache: Path, original: Path, *, check_mtime: bool = True, any_version: bool = False) -> dict | None:
     """저장해 둔 파싱 결과를 쓸 수 있으면 dict, 아니면 None.
-    원본이 그 뒤에 바뀌었거나, 파서 버전이 다르거나, 실패 결과였으면 다시 파싱한다."""
+    원본이 그 뒤에 바뀌었거나, 파서 버전이 다르거나, 실패 결과였으면 다시 파싱한다.
+    check_mtime=False: 원본 이름이 내용(sha256)이라 바뀔 수 없을 때 (첨부 저장소). 원본을 다시 올려도 다시 파싱하지 않는다.
+    any_version=True: 원본이 없어 다시 파싱할 수 없을 때 옛 파서 버전의 결과도 쓴다."""
     try:
-        if cache.stat().st_mtime < original.stat().st_mtime:
+        if check_mtime and cache.stat().st_mtime < original.stat().st_mtime:
             return None
         d = json.loads(cache.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError):
         return None
-    if not isinstance(d, dict) or d.get("parser_version") != PARSER_VERSION or d.get("status") != "ok":
+    if not isinstance(d, dict) or d.get("status") != "ok":
+        return None
+    if not any_version and d.get("parser_version") != PARSER_VERSION:
         return None
     if not isinstance(d.get("markdown"), str) or not isinstance(d.get("elements"), list):
         return None
@@ -154,8 +163,9 @@ class ParseDocTool:
     spec = PARSE_DOC_SPEC
 
     def __init__(self, upload_dir: Path, parser: DocParser | None = None, timeout: float | None = DEFAULT_TIMEOUT,
-                 uploads: BlobFiles | None = None) -> None:  # UploadStore·DbUploadStore
+                 uploads: BlobFiles | None = None, keep_original: bool = False) -> None:  # UploadStore·DbUploadStore
         self.upload_dir = Path(upload_dir)
+        self.keep_original = keep_original  # True 면 파싱 뒤에도 원본을 둔다
         # 파서는 툴과 함께 한 번만 만든다 → 모델(배치·표 인식·OCR)을 첫 PDF 때 한 번만 읽고 계속 쓴다
         self.parser = parser or DocParser()
         self.timeout = timeout
@@ -163,17 +173,28 @@ class ParseDocTool:
         # Docling 변환기를 여러 스레드가 동시에 쓰지 않도록 한 번에 한 문서씩 파싱한다
         self._lock = Lock()
 
-    def _parse_and_save(self, path: Path, file_id: str) -> ParseResult:
-        """(스레드에서 실행) 파싱하고, 성공하면 원본 옆 parsed/{원본 이름}.json 으로 남긴다."""
+    def _parse_and_save(self, path: Path, file_id: str, *, check_mtime: bool = True) -> tuple[dict | None, bool, ParseResult | None]:
+        """(스레드에서 실행) 파싱하고, 성공하면 원본 옆 parsed/{원본 이름}.json 으로 남긴다.
+        → (파싱 결과 dict, 파싱본으로 저장됐나, 실패 결과). 잠금을 기다리는 동안 다른 요청이 같은 파일을
+        먼저 파싱했으면 (그리고 원본을 지웠으면) 그 파싱본을 쓴다."""
+        cache = BlobFiles.parsed_path(path)
         # asyncio 대기가 취소돼도 실제 파싱 스레드가 끝날 때까지 변환기 잠금을 유지한다.
         with self._lock:
+            d = load_cache(cache, path, check_mtime=check_mtime)
+            if d is not None:
+                return d, True, None
+            if not path.is_file():  # 원본이 없어 다시 파싱할 수 없다 → 옛 파서 버전의 파싱본이라도 쓴다
+                d = load_cache(cache, path, check_mtime=False, any_version=True)
+                return d, False, None
             result = self.parser.parse(path)
-            if result.status == "ok":
-                try:
-                    result.save_beside(path, doc_version_id=file_id)
-                except OSError:
-                    pass  # 저장 실패는 캐시만 못 쓰는 것이다. 이번 결과는 그대로 돌려준다
-            return result
+            if result.status != "ok":
+                return None, False, result
+            saved = True
+            try:
+                result.save_beside(path, doc_version_id=file_id, include_docling=False)
+            except OSError:
+                saved = False  # 저장 실패는 캐시만 못 쓰는 것이다. 이번 결과는 그대로 돌려준다
+            return result.to_dict(include_docling=False), saved, None
 
     def parse_bytes(self, data: bytes, file_name: str) -> ParseResult:
         """(스레드에서 실행) 바이트를 파싱만 한다. 저장하지 않는다 — Drive 원본 읽기용 (tools/drive.py)."""
@@ -208,16 +229,24 @@ class ParseDocTool:
 
         # file_id 는 사용자 연결 번호, 파싱본 이름은 실제 파일 이름 (같은 내용이면 같은 파싱본)
         file_id = attachment["file_id"] if attachment is not None else path.name
+        managed = attachment is not None  # 첨부 저장소의 원본 = 내용(sha256) 이름 → 바뀌지 않는다
         cache = BlobFiles.parsed_path(path)
-        d = await asyncio.to_thread(load_cache, cache, path)
-        cached = d is not None
+        d = await asyncio.to_thread(load_cache, cache, path, check_mtime=not managed)
+        cached = current = d is not None
         if d is None:
-            result = await asyncio.to_thread(self._parse_and_save, path, path.name)
-            if result.status != "ok":
+            d, current, failed = await asyncio.to_thread(self._parse_and_save, path, path.name, check_mtime=not managed)
+            if failed is not None:
                 # rejected(암호 문서·지원 안 하는 형식) / failed(읽다 실패) — 이유를 그대로 알려 준다
-                return ToolResult(call.call_id, False, f"문서를 읽지 못했습니다: {result.reason}",
-                                  data={"file_id": file_id, "status": result.status, "reason": result.reason})
-            d = result.to_dict(include_docling=False)
+                return ToolResult(call.call_id, False, f"문서를 읽지 못했습니다: {failed.reason}",
+                                  data={"file_id": file_id, "status": failed.status, "reason": failed.reason})
+            if d is None:
+                return ToolResult(call.call_id, False, "첨부 원본이 정리되어 다시 읽을 수 없습니다. 파일을 다시 첨부해 주세요.",
+                                  data={"file_id": file_id, "status": "gone"})
+        if managed and current and not self.keep_original and path.is_file():
+            try:  # 지금 파서 버전의 파싱본이 있으니 원본은 더 필요 없다
+                await store_call(self.uploads.discard_original, path)
+            except (OSError, sqlite3.Error, SQLAlchemyError):
+                log.warning("첨부 원본 정리 실패: %s", file_id, exc_info=True)
 
         no_pages = page_range is not None and d.get("pages") is None
         if no_pages:

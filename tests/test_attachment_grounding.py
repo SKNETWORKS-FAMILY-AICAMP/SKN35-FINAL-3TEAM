@@ -192,7 +192,9 @@ async def test_deleted_attachment_is_not_replaced_with_corporate_search(setup): 
         first = (await client.post("/api/chat/messages", headers=HEADERS, json={
             "content": "첨부 문서의 보존 기간", "file_ids": [item["file_id"]],
         })).json()
-        svc.uploads.locate(item["file_id"], HEADERS["X-User-Id"])[1].unlink()   # 실제 파일이 없어진 상황
+        original = svc.uploads.locate(item["file_id"], HEADERS["X-User-Id"])[1]   # 실제 파일이 없어진 상황
+        original.unlink(missing_ok=True)                                              # (원본은 파싱 뒤 이미 지워졌을 수 있다)
+        svc.uploads.parsed_path(original).unlink(missing_ok=True)
         svc.llm = ScriptedLLM([])
         second = (await client.post("/api/chat/messages", headers=HEADERS, json={
             "content": "이 문서 보존 기간 다시 알려줘", "session_id": first["session_id"],
