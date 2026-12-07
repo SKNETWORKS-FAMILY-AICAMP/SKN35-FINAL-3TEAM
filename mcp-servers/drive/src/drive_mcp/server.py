@@ -23,7 +23,7 @@ from .client import FileNotAvailable, GoogleDriveClient
 from .config import Settings
 from .fake import FakeDriveClient
 from .google_auth import DriveAuthError, load_credentials
-from .service import DriveFileContent, DriveFileList, DriveService, InvalidRequest
+from .service import DriveFileContent, DriveFileDownload, DriveFileList, DriveService, InvalidRequest
 
 RequesterId = Annotated[str, Field(description="요청자 사번 (플랫폼이 채움)")]
 
@@ -73,6 +73,14 @@ def build_server(service: DriveService) -> MCPServer:
     ) -> DriveFileContent:
         """파일 본문을 텍스트로 읽는다. Google 문서·시트·슬라이드와 텍스트 파일만 지원한다."""
         return await _run(service.read(requester_id, file_id))
+
+    @mcp.tool()
+    async def download_drive_file(
+        requester_id: RequesterId,
+        file_id: Annotated[str, Field(description="검색·목록 결과의 file_id")],
+    ) -> DriveFileDownload:
+        """올린 파일(PDF·DOCX·XLSX·HWP 등)의 원본. 플랫폼이 사내 파서로 읽을 때만 쓴다 (LLM 도구로 노출하지 않음)."""
+        return await _run(service.download(requester_id, file_id))
 
     @mcp.custom_route("/health", methods=["GET"])
     async def health(_: Request) -> JSONResponse:

@@ -21,6 +21,7 @@ class Settings:
     max_results: int = 20
     max_read_chars: int = 20_000  # read_drive_file 이 돌려주는 본문 길이 (LLM 컨텍스트 보호)
     max_file_bytes: int = 2 * 1024 * 1024  # 이보다 큰 일반 파일은 내려받지 않는다
+    max_download_bytes: int = 20 * 1024 * 1024  # download_drive_file(플랫폼 파서용 원본) 상한. 채팅 첨부 상한과 같다
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -33,4 +34,5 @@ class Settings:
             port=int(e("GDRIVE_MCP_PORT", str(cls.port))),
             max_read_chars=int(e("GDRIVE_MAX_READ_CHARS", str(cls.max_read_chars))),
             max_file_bytes=int(e("GDRIVE_MAX_FILE_BYTES", str(cls.max_file_bytes))),
+            max_download_bytes=int(e("GDRIVE_MAX_DOWNLOAD_BYTES", str(cls.max_download_bytes))),
         )

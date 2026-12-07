@@ -6,6 +6,8 @@
                          (시장 툴만 준 하네스 → 코드가 순서를 정하는 흐름, 채팅에서 만든 것과 같은 리포트)
 - maturity_alert  09:30  UC-03 대출 만기 알림. 담당자마다 send_maturity_alert 를 그 담당자 권한으로 부른다
                          (안내 문장 없이 목록만. 같은 기준일·기간 알림은 다시 만들지 않는다)
+- upload_cleanup  09:00  대화 첨부 정리. 30일 동안 안 쓰인 연결을 지우고, 아무도 안 쓰는 원본·파싱본을 지운다
+                         (툴 호출 없음. 대화 기록은 남긴다)
 
 툴 호출은 모두 권한 검사(ALLOW 일 때만)와 감사 기록을 거친다. 승인(ASK)이 필요한 툴은 예약 실행에서 부르지 않는다.
 SCHEDULER_ENABLED=true 일 때만 시각에 맞춰 돈다. 관리자는 언제든 run_job 으로 바로 돌릴 수 있다 (routers/schedules.py).
@@ -172,6 +174,12 @@ class Scheduler:
         out = await tool.run(call)
         await self.svc.audit.log(AuditRecord(call, verdict, executed=True, tool_ok=out.ok))
         return {"ok": out.ok, "data": out.data, "error": None if out.ok else out.content}
+
+    async def _upload_cleanup(self, job: Job) -> dict:
+        """대화 첨부 중 days 일 동안 안 쓰인 연결을 지운다. 아무도 안 쓰게 된 원본·파싱본도 지운다 (services/uploads.py)."""
+        from services.uploads import store_call
+
+        return await store_call(self.svc.uploads.expire, int(job.options.get("days", 30)))
 
     # ── 시각에 맞춰 돌기 ───────────────────────────────
 

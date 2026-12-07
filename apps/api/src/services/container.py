@@ -221,16 +221,17 @@ def build_tools(doc_path: str | Path = FIXTURES / "doc_chunks.json", upload_dir:
     providers = {"loans_maturing": lambda principal, params: loan_store.maturing(principal, params["days"])}
     gmail = build_gmail_tools(account_resolver=gmail_account_resolver)
     mailer = next((tool for tool in gmail if tool.spec.name == "send_mail"), None)
+    parse_tool = ParseDocTool(uploads, timeout=parse_timeout, uploads=upload_store)
     return [
         *arithmetic_tools(), *(doc_tools or [SearchDocsTool(doc), ReadDocTool(doc)]),
         TodayTool(Path(holiday_path) if holiday_path is not None else None),
-        ParseDocTool(uploads, timeout=parse_timeout, uploads=upload_store),
+        parse_tool,
         GetReviewCaseTool(review_store), SubmitReviewRequestTool(review_store),
         LoansMaturingTool(loan_store), SendMaturityAlertTool(loan_store, inbox), PrepareMaturityNoticesTool(loan_store, notices),
         SendMaturityNoticeTool(loan_store, mailer, notices, inbox),
         FillDocumentTool(documents, providers),
         *gmail,
-        *build_drive_tools(),
+        *build_drive_tools(parse=parse_tool.parse_bytes),  # Drive 의 PDF·DOCX 등도 첨부와 같은 파서로 읽는다
         *build_market_tools(report_service(documents, Path(os.environ.get("REPORT_TEMPLATES_DIR", str(REPORT_TEMPLATES))))),
     ]
 
@@ -287,6 +288,27 @@ def stores_from_env() -> dict:
             "sessions": DbSessionStore(session_scope), "tool_access": DbToolAccess(session_scope)}
 
 
+def mail_dispatches_from_env():
+    """"메일로 보내기" 요청 키. STORE=db 면 PostgreSQL mail_dispatch(0026), 아니면 로컬 SQLite."""
+    if os.environ.get("STORE", "memory").strip().lower() == "db":
+        from db.engine import session_scope
+        from services.mail_dispatches import DbMailDispatchStore
+
+        return DbMailDispatchStore(session_scope)
+    return MailDispatchStore(REPO_ROOT / "data/mail_dispatches.sqlite3")
+
+
+def uploads_from_env(directory: Path):
+    """대화 첨부의 연결 기록. STORE=db 면 PostgreSQL work_file, 아니면 로컬 SQLite. 실제 파일은 둘 다 directory 아래."""
+    if os.environ.get("STORE", "memory").strip().lower() == "db":
+        from db.engine import session_scope
+        from services.uploads import DbUploadStore
+
+        log.info("저장소: 팀 DB (대화 첨부 연결 기록 work_file)")
+        return DbUploadStore(session_scope, directory)
+    return UploadStore(directory)
+
+
 def output_stores_from_env(forms: dict) -> tuple:
     """알림함·문서·고객 안내 발송 기록. STORE=db 면 PostgreSQL(0013) + 파일 저장소, 아니면 로컬 SQLite."""
     env = os.environ.get
@@ -310,7 +332,7 @@ def build_from_env(*, gmail_account_resolver: GmailAccountResolver | None = None
     )
     doc_path = env("DOC_CHUNKS_PATH", str(REPO_ROOT / "data/fixtures/doc_chunks.json"))
     holiday_path = Path(env("BUSINESS_HOLIDAYS_PATH", str(FIXTURES / "business_holidays_demo.json")))
-    uploads = UploadStore(Path(env("UPLOAD_DIR", str(REPO_ROOT / "data/uploads"))))
+    uploads = uploads_from_env(Path(env("UPLOAD_DIR", str(REPO_ROOT / "data/uploads"))))
     review_store = ReviewStore(
         Path(env("REVIEW_CASES_PATH", str(FIXTURES / "review_cases.json"))),
         Path(env("REVIEW_REQUEST_DB_PATH", str(REPO_ROOT / "data" / "review_requests.sqlite3"))),
@@ -339,6 +361,7 @@ def build_from_env(*, gmail_account_resolver: GmailAccountResolver | None = None
         inbox=inbox,
         documents=documents,
         uploads=uploads,
+        mail_dispatches=mail_dispatches_from_env(),
         checker=CustomerMailRule(create_checker(rules=rules, default=default), loan_store, notices),
         approvals=FutureApprovalHandler(float(env("PERMISSION_APPROVAL_TIMEOUT_SECONDS", "120"))),
         audit=JsonlAuditLogger(env("PERMISSION_AUDIT_LOG_PATH", "logs/permission_audit.jsonl")),

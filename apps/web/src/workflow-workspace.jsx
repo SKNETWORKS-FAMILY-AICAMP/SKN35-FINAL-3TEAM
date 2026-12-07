@@ -3,6 +3,7 @@ import { WorkflowEditor } from './workflow-editor';
 import { nodeStatuses, WorkflowRunPanel } from './workflow-run';
 import { WorkflowHistory } from './workflow-history';
 import { restoreWorkflow, serializeWorkflow } from './workflow-graph';
+import { t } from './i18n';
 
 const snapshot = (name, graph) => JSON.stringify({ name: name.trim(), graph: serializeWorkflow(graph) });
 
@@ -23,7 +24,7 @@ export function WorkflowWorkspace({ user, draft, setDraft, request, tools, agent
     previous ? { ...previous, graph: change(previous.graph) } : previous), [setDraft]);
 
   function back() {
-    if (!dirty || window.confirm('저장하지 않은 변경사항을 두고 돌아갈까요?')) onBack();
+    if (!dirty || window.confirm(t('저장하지 않은 변경사항을 두고 돌아갈까요?'))) onBack();
   }
 
   async function save(event) {
@@ -45,7 +46,7 @@ export function WorkflowWorkspace({ user, draft, setDraft, request, tools, agent
   }
 
   async function restore(releaseNo) {
-    if (!draft.id || !editable || !window.confirm('이 버전을 편집 내용으로 불러올까요?')) return;
+    if (!draft.id || !editable || !window.confirm(t('이 버전을 편집 내용으로 불러올까요?'))) return;
     setBusy(true);
     setFeedback(null);
     try {
@@ -55,7 +56,7 @@ export function WorkflowWorkspace({ user, draft, setDraft, request, tools, agent
         published: record.published_release_no,
       }));
       setRunSteps([]);
-      setFeedback({ text: '버전을 편집 화면으로 불러왔습니다. 에이전트에 적용하려면 저장하세요.' });
+      setFeedback({ text: t('버전을 편집 화면으로 불러왔습니다. 에이전트에 적용하려면 저장하세요.') });
     } catch (error) {
       setFeedback({ text: error.message, error: true });
     } finally {
@@ -66,14 +67,14 @@ export function WorkflowWorkspace({ user, draft, setDraft, request, tools, agent
   return <>
     {feedback && <p role={feedback.error ? 'alert' : 'status'} className={'notice ' + (feedback.error ? 'error' : 'ok')}>{feedback.text}</p>}
     <form className="panel workflow-save-bar" onSubmit={save}>
-      <button type="button" className="quiet" onClick={back} disabled={busy}>돌아가기</button>
-      <label>에이전트 이름<input required maxLength={100} value={draft.name} disabled={!editable}
+      <button type="button" className="quiet" onClick={back} disabled={busy}>{t('돌아가기')}</button>
+      <label>{t('에이전트 이름')}<input required maxLength={100} value={draft.name} disabled={!editable}
         onChange={event => {
           const name = event.target.value;
           setDraft(previous => ({ ...previous, name }));
         }} /></label>
-      {!draft.readOnly && <button className="primary" disabled={busy || !draft.name.trim()}>{busy ? '저장 중…' : '저장'}</button>}
-      {draft.readOnly && <span className="muted">읽기 전용</span>}
+      {!draft.readOnly && <button className="primary" disabled={busy || !draft.name.trim()}>{t(busy ? '저장 중…' : '저장')}</button>}
+      {draft.readOnly && <span className="muted">{t('읽기 전용')}</span>}
     </form>
     <div className="workflow-draft" inert={busy || undefined}>
       <WorkflowEditor graph={draft.graph} setGraph={setGraph} tools={tools} agents={agents} theme={theme} paletteHost={paletteHost}

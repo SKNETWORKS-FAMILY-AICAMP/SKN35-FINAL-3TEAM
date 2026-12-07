@@ -140,6 +140,8 @@ code { font-family: Consolas, "D2Coding", monospace; }
 .status-dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: #2bb58b; }
 .theme-toggle { width: 34px; height: 34px; flex: none; display: grid; place-items: center; border-radius: 99px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); }
 .theme-toggle:hover { color: var(--text); border-color: var(--line-strong); }
+/* 언어 전환 (lang-toggle.jsx): 테마 버튼 모양에 글자를 붙인다 */
+.lang-toggle { width: auto; padding: 0 11px; display: inline-flex; align-items: center; gap: 5px; font-size: .74rem; font-weight: 800; letter-spacing: .02em; }
 
 /* ── 공통 부품 ────────────────────────────────────────── */
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); }
@@ -324,6 +326,17 @@ details[open] .more { display: none; }
 .sources-title { display: inline-flex; align-items: center; gap: 6px; color: var(--accent-ink); font-weight: 700; font-size: .78rem; }
 .sources ul { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 3px; }
 .sources .loc { color: var(--muted); }
+
+.drive-files { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); font-size: .85rem; }
+.drive-files ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.drive-files li { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); }
+.drive-icon { flex: none; color: var(--muted); }
+.drive-name { flex: 1; min-width: 0; display: grid; overflow-wrap: anywhere; }
+.drive-name small { color: var(--muted); font-size: .76rem; }
+.drive-open { flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 5px 10px; border-radius: 99px; border: 1px solid var(--line);
+  color: var(--accent-ink); font-weight: 700; font-size: .78rem; text-decoration: none; }
+.drive-open:hover { border-color: var(--accent-ink); }
+.drive-more { margin-top: 6px; padding: 4px 0; border: 0; background: transparent; color: var(--muted); font-size: .8rem; cursor: pointer; }
 .unread-warning { display: flex; align-items: flex-start; gap: 6px; margin-bottom: 8px; color: var(--warn); font-size: .82rem; }
 .unread-warning svg { flex: none; margin-top: 2px; }
 
@@ -582,6 +595,7 @@ button, a, input, textarea, select, .panel, .quick, .agent-card, .template { tra
 .login-brand-foot svg { flex: none; margin-top: 2px; }
 .login-form-side { position: relative; display: grid; place-items: center; padding: 32px 20px; }
 .login-theme { position: absolute; top: 18px; right: 18px; }
+.login-lang { position: absolute; top: 18px; right: 60px; }
 .login-panel { width: min(400px, 100%); gap: 14px; padding: 32px 30px 26px; border-radius: 16px; box-shadow: var(--shadow-hover); }
 .login-panel h1 { font-size: 1.7rem; }
 .login-panel > .muted { margin-top: -8px; }
@@ -1074,52 +1088,99 @@ code, pre, .tool code, .catalog-tool code { font-family: Consolas, "D2Coding", u
 .activity-table table { min-width: 740px; }
 .activity-table th, .activity-table td { white-space: nowrap; padding-inline: 12px; }
 .activity-table thead th:nth-child(-n+3) { width: auto; }
-.shell.workflow-edit-shell { grid-template-columns: 172px minmax(0, 1fr); }
+.shell.workflow-edit-shell { grid-template-columns: 236px minmax(0, 1fr); }
 .workflow-sidebar { min-width: 0; overflow: auto; background: var(--surface); border-inline-end: 1px solid var(--line); }
 .developer-page { width: calc(100% - 28px); padding-top: 14px; padding-bottom: 20px; gap: 12px; }
-.workflow-editor { display: grid; grid-template-columns: minmax(0, 1fr) minmax(200px, 235px); min-width: 0; overflow: hidden; }
-.workflow-palette, .workflow-inspector { display: grid; align-content: start; gap: 10px; padding: 14px; min-width: 0; }
-.workflow-palette h2, .workflow-inspector h2 { font-size: .92rem; }
-.workflow-palette label, .workflow-inspector label { display: grid; min-width: 0; gap: 4px; color: var(--muted); font-size: .82rem; }
+/* 워크플로 편집기 (AgentForge 처럼 차분하게: 흰 카드, 옅은 그림자, 색은 아이콘 칸에만) */
+.workflow-editor { display: grid; grid-template-columns: minmax(0, 1fr) minmax(250px, 300px); min-width: 0; overflow: hidden; border-radius: 16px; }
+.workflow-palette, .workflow-inspector { display: grid; align-content: start; gap: 14px; padding: 18px; min-width: 0; }
+.workflow-palette { gap: 2px; padding: 16px 10px; }
+.workflow-palette h2 { padding: 0 8px 6px; font-size: .92rem; }
+.workflow-palette h3 { margin: 12px 8px 4px; color: var(--muted); font-size: .72rem; font-weight: 600; }
+.workflow-palette > select { min-height: 34px; height: 34px; margin: 0 6px 4px; width: calc(100% - 12px); padding-block: 4px; font-size: .82rem; }
+.workflow-inspector h2 { font-size: .92rem; }
+.workflow-palette label, .workflow-inspector label { display: grid; min-width: 0; gap: 6px; color: var(--text); font-size: .82rem; font-weight: 600; }
 .workflow-palette select, .workflow-inspector input, .workflow-inspector select, .workflow-inspector textarea {
-  width: 100%; min-width: 0; padding: 7px 8px; border: 1px solid var(--line-strong); border-radius: 7px;
-  background: var(--surface); color: var(--text); font: inherit;
+  width: 100%; min-width: 0; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: 10px;
+  background: var(--surface); color: var(--text); font: inherit; font-size: .84rem; font-weight: 400;
 }
-.workflow-inspector textarea { resize: vertical; }
-.workflow-inspector-fields { display: grid; align-content: start; gap: 10px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.workflow-inspector textarea { resize: vertical; line-height: 1.55; }
+.workflow-inspector-fields { display: grid; align-content: start; gap: 14px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .workflow-inspector-fields > .quiet { justify-self: start; }
 .workflow-members { display: grid; gap: 10px; margin-top: 16px; }
 .workflow-members h3 { margin: 0; }
 .workflow-member-grid { display: grid; grid-template-columns: repeat(var(--member-columns), minmax(0, 1fr)); }
 .workflow-member-editor { grid-column: 1 / -1; min-width: 0; }
 .workflow-members > .notice button { margin-inline-start: 8px; }
-.workflow-inspector p { font-size: .84rem; overflow-wrap: anywhere; }
+.workflow-inspector p { font-size: .82rem; overflow-wrap: anywhere; }
 .workflow-inspector > .quiet { justify-self: start; }
-.workflow-palette .workflow-add { justify-content: flex-start; gap: 6px; padding-inline: 8px; }
-.workflow-add-icon { margin-left: auto; color: var(--muted); }
-.workflow-palette-item { min-width: 0; display: grid; text-align: start; }
-.workflow-palette-item strong { overflow-wrap: anywhere; }
+/* 구성 요소 목록 한 줄: 작은 아이콘 칸 + 이름 + 한 줄 설명 */
+.workflow-palette .workflow-add {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 0; padding: 6px 8px;
+  border: 0; border-radius: 10px; background: transparent; color: var(--text); text-align: start; cursor: grab;
+}
+.workflow-palette .workflow-add:hover:not(:disabled) { background: var(--raised); }
+.workflow-palette .workflow-add:active { cursor: grabbing; }
+.workflow-add-tile, .workflow-node-icon {
+  flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 8px;
+  color: var(--kind, var(--accent-ink)); background: color-mix(in srgb, var(--kind, var(--accent)) 11%, var(--surface));
+}
+.workflow-add-icon { flex: none; margin-left: auto; color: var(--muted); opacity: 0; transition: opacity .15s; }
+.workflow-add:hover .workflow-add-icon, .workflow-add:focus-visible .workflow-add-icon { opacity: 1; }
+.workflow-palette-item { flex: 1; min-width: 0; display: grid; text-align: start; }
+.workflow-palette-item strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .83rem; font-weight: 600; }
+.workflow-palette-item .workflow-item-description { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .workflow-item-description {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
-  color: var(--muted); font-size: .75rem; font-weight: 400; overflow-wrap: anywhere;
+  color: var(--muted); font-size: .72rem; font-weight: 400; overflow-wrap: anywhere;
 }
 .workflow-canvas { height: max(380px, calc(100dvh - 190px)); min-width: 0; border-inline-end: 1px solid var(--line); }
-.workflow-canvas .react-flow { background: var(--bg); --xy-edge-stroke: var(--muted); --xy-handle-background-color: var(--accent-ink); }
-.workflow-canvas .react-flow__edge-path { stroke-width: 1.5; }
-.workflow-canvas .workflow-resource-edge .react-flow__edge-path { stroke-dasharray: 5 4; }
-.workflow-node {
-  position: relative; width: 142px; min-height: 62px; display: grid; gap: 5px; padding: 9px 11px;
-  border: 1px solid var(--line-strong); border-radius: 9px; background: var(--surface); color: var(--text); box-shadow: var(--shadow);
+.workflow-inspector { max-height: max(380px, calc(100dvh - 190px)); overflow-y: auto; }
+.workflow-canvas .react-flow {
+  background: color-mix(in srgb, var(--accent) 4%, var(--bg));
+  --xy-edge-stroke: color-mix(in srgb, var(--accent) 45%, var(--line-strong)); --xy-edge-stroke-selected: var(--accent-ink);
+  --xy-handle-background-color: var(--accent-ink); --xy-background-pattern-dots-color-default: var(--line-strong);
 }
-.workflow-node.selected { border-color: var(--accent); }
-.workflow-node small { display: flex; align-items: center; gap: 5px; color: var(--muted); }
-.workflow-node strong { overflow-wrap: anywhere; font-size: .86rem; }
-.workflow-node-ports { display: flex; justify-content: space-around; color: var(--muted); font-size: .70rem; }
-.workflow-branch-ports { display: grid; gap: 4px; color: var(--muted); font-size: .74rem; }
-.workflow-branch-ports > div { position: relative; text-align: end; padding-inline-end: 6px; }
-.workflow-branch-ports .react-flow__handle-right { right: -12px; }
-.workflow-node .react-flow__handle { width: 11px; height: 11px; border: 2px solid var(--surface); }
-.workflow-node .workflow-resource-handle { background: var(--surface); border-color: var(--accent-ink); }
+.workflow-canvas .react-flow__edge-path { stroke-width: 1.75; }
+.workflow-canvas .react-flow__controls { overflow: hidden; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 24px rgba(16, 24, 40, .06); }
+.workflow-canvas .react-flow__controls-button { width: 30px; height: 30px; border-bottom-color: var(--line); }
+.workflow-canvas .workflow-resource-edge .react-flow__edge-path { stroke-dasharray: 5 4; }
+/* 캔버스 노드 카드: 아이콘 칸 + 이름 + 번호, 아래 한 줄 요약 */
+.workflow-node {
+  position: relative; width: 200px; display: grid; gap: 6px; padding: 11px 12px;
+  border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--text);
+  box-shadow: 0 4px 14px rgba(16, 24, 40, .06); transition: border-color .2s, box-shadow .2s;
+}
+.workflow-node:hover { border-color: var(--line-strong); }
+.workflow-node.selected {
+  border-color: var(--accent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 16%, transparent), 0 8px 20px rgba(16, 24, 40, .08);
+}
+.workflow-node-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.workflow-node-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .84rem; font-weight: 700; }
+.workflow-node-head .workflow-node-id { flex: none; color: var(--muted); font-size: .68rem; }
+.workflow-node-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: .72rem; }
+.workflow-node-status { flex: none; }
+.workflow-node-status.running { color: var(--accent-ink); }
+.workflow-node-status.waiting { color: #d99a1e; }
+.workflow-node-status.done { color: #2f9e6b; }
+.workflow-node-status.denied, .workflow-node-status.error { color: #d64545; }
+.workflow-node-status.spin { animation: workflow-spin 1s linear infinite; }
+.workflow-node-ports { display: flex; justify-content: space-around; color: var(--muted); font-size: .68rem; }
+.workflow-branch-ports { display: grid; gap: 4px; color: var(--muted); font-size: .72rem; font-weight: 600; }
+.workflow-branch-ports > div { position: relative; text-align: end; padding: 3px 8px; border-radius: 8px; background: var(--raised); }
+.workflow-branch-ports .react-flow__handle-right { right: -19px; }
+.workflow-node .react-flow__handle { width: 11px; height: 11px; border: 2px solid var(--surface); background: color-mix(in srgb, var(--accent) 75%, var(--muted)); }
+.workflow-node .workflow-resource-handle { background: var(--surface); border-color: color-mix(in srgb, var(--accent) 75%, var(--muted)); }
+/* 설정 패널 머리: 선택한 노드의 아이콘·종류·번호·삭제 */
+.workflow-inspector-head { display: flex; align-items: center; gap: 10px; }
+.workflow-inspector-head h2 { flex: 1; min-width: 0; font-size: 1.02rem; font-weight: 700; }
+.workflow-inspector-head .workflow-node-icon { width: 34px; height: 34px; border-radius: 10px; }
+.workflow-inspector-head .workflow-node-id { margin: 0; color: var(--muted); font-size: .76rem; }
+.workflow-inspector-delete {
+  display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 8px;
+  background: transparent; color: var(--muted);
+}
+.workflow-inspector-delete:hover { color: var(--danger); background: color-mix(in srgb, var(--danger) 9%, var(--surface)); }
 .workflow-resources { display: grid; gap: 4px; margin: 0; font-size: .80rem; }
 .workflow-resources dt { color: var(--muted); }
 .workflow-resources dd { margin: 0 0 6px; overflow-wrap: anywhere; }
@@ -1140,7 +1201,7 @@ code, pre, .tool code, .catalog-tool code { font-family: Consolas, "D2Coding", u
   .shell.workflow-edit-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .workflow-sidebar { max-height: 36dvh; border-inline-end: 0; border-bottom: 1px solid var(--line); }
   .workflow-palette { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .workflow-palette h2 { grid-column: 1 / -1; }
+  .workflow-palette h2, .workflow-palette h3, .workflow-palette > select { grid-column: 1 / -1; }
   .workflow-canvas { height: 360px; border-inline: 0; border-top: 1px solid var(--line); }
 }
 @media (max-width: 870px) {
@@ -1196,7 +1257,7 @@ code, pre, .tool code, .catalog-tool code { font-family: Consolas, "D2Coding", u
 
 /* 워크플로 실행 패널·노드 실행 상태 (workflow-run.jsx) */
 .workflow-node-id { margin-inline-start: auto; font-variant-numeric: tabular-nums; opacity: .75; }
-.workflow-vars { font-size: .78rem; line-height: 1.5; }
+.workflow-vars { color: var(--muted); font-size: .74rem; line-height: 1.6; }
 .workflow-vars code { font-size: .76rem; }
 .react-flow__node.run-running .workflow-node { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
 .react-flow__node.run-waiting .workflow-node { border-color: #d99a1e; box-shadow: 0 0 0 3px color-mix(in srgb, #d99a1e 25%, transparent); }
@@ -1223,8 +1284,8 @@ code, pre, .tool code, .catalog-tool code { font-family: Consolas, "D2Coding", u
 @keyframes workflow-spin { to { transform: rotate(360deg); } }
 
 /* 시작 노드 입력 항목 (편집기 설정 패널) */
-.workflow-inputs { display: grid; gap: 8px; margin: 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
-.workflow-inputs legend { padding: 0 4px; font-size: .82rem; font-weight: 600; }
+.workflow-inputs { display: grid; gap: 10px; margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: 12px; min-width: 0; }
+.workflow-inputs legend { padding: 0 4px; font-size: .82rem; font-weight: 700; }
 .workflow-inputs > .quiet { justify-self: start; }
 .workflow-input-field { display: grid; gap: 6px; padding: 8px; border-radius: 7px; background: color-mix(in srgb, var(--line) 35%, transparent); min-width: 0; }
 .workflow-input-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; align-items: end; min-width: 0; }
