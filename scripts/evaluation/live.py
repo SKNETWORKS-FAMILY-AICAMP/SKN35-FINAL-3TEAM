@@ -96,7 +96,8 @@ def purpose(system: str) -> str:
 
 
 def build(recorder: Recorder | None = None, temperature: float | None = None):
-    """temperature 를 주면 모든 LLM 호출에 그 값을 넣는다 (앱은 지금 주지 않아 서버 기본값으로 샘플링한다)."""
+    """temperature 를 주면 모든 LLM 호출에 그 값을 넣는다 (앱 기본값을 덮어씀).
+    주지 않으면 앱 기본값: 계획·근거 고르기는 LLM_PLAN_TEMPERATURE(기본 0), 답을 쓰는 호출은 서버 기본값."""
     from services.container import build_from_env
     svc = build_from_env()
     if recorder is not None:
@@ -108,7 +109,7 @@ def build(recorder: Recorder | None = None, temperature: float | None = None):
         create = client.chat.completions.create
 
         async def with_temperature(**kwargs):
-            kwargs.setdefault("temperature", temperature)
+            kwargs["temperature"] = temperature
             return await create(**kwargs)
 
         client.chat.completions.create = with_temperature

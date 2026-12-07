@@ -44,6 +44,22 @@ class ScriptedLLM:
         return LLMResponse(message=msg, finish_reason="tool_calls" if tool_calls else "stop")
 
 
+class OptionLLM:
+    """with_options(temperature 등)를 지원하는 가짜. 같은 ScriptedLLM 으로 답하고, 호출마다 쓴 옵션을 options 에 기록한다."""
+
+    def __init__(self, inner: ScriptedLLM, *, options: dict[str, Any] | None = None,
+                 log: list[dict[str, Any]] | None = None):
+        self.inner, self.extra = inner, dict(options or {})
+        self.options: list[dict[str, Any]] = [] if log is None else log
+
+    def with_options(self, **extra: Any) -> OptionLLM:
+        return OptionLLM(self.inner, options={**self.extra, **extra}, log=self.options)
+
+    async def chat(self, messages: list[Message], tools: list[ToolSpec]) -> LLMResponse:
+        self.options.append(dict(self.extra))
+        return await self.inner.chat(messages, tools)
+
+
 class FakeTool:
     def __init__(
         self, name: str, output: str = "", raises: str | None = None,

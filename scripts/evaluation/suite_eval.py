@@ -152,8 +152,13 @@ async def answers(sets: list[str], reps: int, user: str, candidates: int | None 
     from harness import regulation
     if candidates is not None:
         regulation.MAX_CANDIDATES = candidates
+    if temperature is None:   # 앱 기본값: 계획·근거 고르기만 고정 (harness/llm.planning_llm)
+        plan = os.environ.get("LLM_PLAN_TEMPERATURE", "0").strip() or "서버 기본값"
+        temp = f"계획·근거 고르기 {plan}, 답 쓰기 서버 기본값"
+    else:
+        temp = f"모든 호출 {temperature}"
     setting = (f"[설정] 검색 {os.environ.get('DOC_SEARCH_MODE', 'hybrid')} · 후보 {regulation.MAX_CANDIDATES}개 · "
-               f"temperature {'서버 기본값' if temperature is None else temperature} · 모델 {os.environ.get('LLM_MODEL')}")
+               f"temperature {temp} · 모델 {os.environ.get('LLM_MODEL')}")
     print(setting, flush=True)
     data = load()
     rec = Recorder()
@@ -297,7 +302,7 @@ def main() -> None:
     parser.add_argument("--reps", type=int, default=1)
     parser.add_argument("--user", default="E1001", help="질문하는 직원 (config/dev_users.yaml)")
     parser.add_argument("--candidates", type=int, help="원문을 읽을 검색 후보 수 (기본: harness/regulation.MAX_CANDIDATES)")
-    parser.add_argument("--temperature", type=float, help="모든 LLM 호출의 temperature (기본: 주지 않음)")
+    parser.add_argument("--temperature", type=float, help="모든 LLM 호출의 temperature (기본: 앱 설정 그대로)")
     args = parser.parse_args()
     if args.what == "retrieval":
         from scripts.db._env import load_dotenv
