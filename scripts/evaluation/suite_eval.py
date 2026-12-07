@@ -1,10 +1,11 @@
 """규정 안내 확장 평가: 검색(GPU 없이)과 실제 채팅 흐름의 답(규정 안내 에이전트 + LLM)을 잰다.
 
-    uv run python scripts/evaluation/suite_eval.py retrieval                       # 검색: 새 100문항·말투 변형·두 조항 질문
+    uv run python scripts/evaluation/suite_eval.py retrieval [--sets holdout]      # 검색: 새 100문항·말투 변형·두 조항 질문·새 세트
     LLM_BASE_URL=… LLM_MODEL=… uv run python scripts/evaluation/suite_eval.py answers [--sets base,more] [--reps 3]
         [--candidates 5] [--temperature 0]     # 원문을 읽을 후보 수 · LLM temperature 를 바꿔 실험
 
-질문: data/eval_sets/regulation_questions.json(기본 34+답 없는 4) + regulation_suite.json(확장).
+질문: data/eval_sets/regulation_questions.json(기본 34+답 없는 4) + regulation_suite.json(확장)
+     + regulation_holdout.json(holdout: 기본값을 정할 때 쓰지 않은 조항 37 + 답 없는 12, 2026-12-07).
 답 검사 (사람 없이 자동으로):
 - 근거 일치: 인용한 줄이 모두 '근거:'에 적은 문서·위치의 실제 원문에 있는가 (출처 정확도)
 - 정답 조항: 인용 출처가 정답 조항인가, 정답 낱말(keys)이 인용에 다 있는가
@@ -35,7 +36,7 @@ from live import (
     setup_env,
 )
 
-SETS = ("base", "more", "variants", "multi", "near_miss", "completeness", "followups")
+SETS = ("base", "more", "variants", "multi", "near_miss", "completeness", "followups", "holdout")
 UNAVAILABLE_MARK = "근거를 찾지 못했습니다"
 
 
@@ -45,6 +46,7 @@ def load() -> dict:
     by_id = {q["id"]: q for q in base}
     suite["base"] = base
     suite["variants"] = [{**v, "gold": by_id[v["of"]]["gold"], "keys": by_id[v["of"]]["keys"]} for v in suite["variants"]]
+    suite["holdout"] = json.loads((ROOT / "data/eval_sets/regulation_holdout.json").read_text(encoding="utf-8"))["holdout"]
     return suite
 
 
@@ -59,7 +61,7 @@ def hit(title: str, location: str, gold: dict) -> bool:
 
 # ── 검색 ─────────────────────────────────────────────────────
 
-async def retrieval() -> None:
+async def retrieval(sets: tuple[str, ...] = ("more", "variants", "multi", "holdout")) -> None:
     from knowledge.ingestion.embedders import KureEmbedder
     from regulation_eval import retrieve
     from tools.db_docs import _location
@@ -67,10 +69,10 @@ async def retrieval() -> None:
     data = load()
     embedder = KureEmbedder()
     rows, lines = [], []
-    for name in ("more", "variants", "multi"):
+    for name in sets:
         for mode in ("vector", "hybrid"):
             ranks = []
-            for item in data[name]:
+            for item in [i for i in data[name] if golds(i)]:   # 답 없는 질문은 검색 순위가 없다
                 hits = await retrieve(embedder, item["q"], mode)
                 found = [next((i + 1 for i, h in enumerate(hits) if hit(h["title"], _location(h), g)), None)
                          for g in golds(item)]
@@ -307,7 +309,8 @@ def main() -> None:
     if args.what == "retrieval":
         from scripts.db._env import load_dotenv
         load_dotenv()
-        asyncio.run(retrieval())
+        chosen = tuple(s for s in args.sets.split(",") if s in ("more", "variants", "multi", "holdout"))
+        asyncio.run(retrieval(chosen or ("more", "variants", "multi", "holdout")))
     else:
         asyncio.run(answers([s for s in args.sets.split(",") if s], args.reps, args.user, args.candidates,
                             args.temperature))
