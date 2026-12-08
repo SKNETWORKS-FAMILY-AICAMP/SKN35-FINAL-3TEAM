@@ -119,7 +119,7 @@ def read_hwpx(data: bytes) -> dict:
                     blocks.extend(before)
                     blocks.append(table_block(ch))
                     blocks.extend(after)
-                continue  # 칸 안의 중첩 표 글자는 칸 글자에 이미 들어 있다
+                continue  # 칸 안의 중첩 표 글자는 칸 글자에 이미 들어 있다 (별도 표로 내지 않음 — DOCX office/docx.py 와 같은 기준)
             if t == "p" and where == "body":
                 txt = _para_text(ch)
                 if txt:
