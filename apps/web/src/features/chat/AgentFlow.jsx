@@ -3,7 +3,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { applyNodeChanges, Background, Handle, Position, ReactFlow, useReactFlow, useStore } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { t } from './i18n';
 
 const NODE_INFO = {
   start: { label: '시작', x: 260, y: 0, kind: 'terminal' },
@@ -57,8 +56,8 @@ function StepNode({ data }) {
       <Handle type="target" id={id + '-in'} position={position} isConnectable={false} />
       <Handle type="source" id={id + '-out'} position={position} isConnectable={false} />
     </React.Fragment>)}
-    <div className="flow-node-label">{t(data.label)}</div>
-    {data.sub && <div className="flow-node-sub">{t(data.sub)}</div>}
+    <div className="flow-node-label">{data.label}</div>
+    {data.sub && <div className="flow-node-sub">{data.sub}</div>}
     {data.detail && <div className="flow-node-detail">{data.detail}</div>}
     {data.visits > 1 && <span className="flow-node-count">×{data.visits}</span>}
   </div>;
@@ -91,7 +90,7 @@ export function walk(steps) {
 
 export function summarizeFlow(steps) {
   const { path } = walk(steps);
-  return path.filter(id => id !== 'start').map(id => t(NODE_INFO[id].label)).join(' → ');
+  return path.filter(id => id !== 'start').map(id => NODE_INFO[id].label).join(' → ');
 }
 
 export default function AgentFlow({ steps, finished = false, theme }) {
@@ -132,18 +131,17 @@ export default function AgentFlow({ steps, finished = false, theme }) {
 
   return <div className="flow-wrap" role="img" aria-label={'진행 과정: ' + (summarizeFlow(steps) || '시작')}>
     <ReactFlow nodes={rfNodes} onNodesChange={onNodesChange} edges={edges} nodeTypes={nodeTypes} colorMode={theme}
-
       fitView fitViewOptions={FIT} nodesConnectable={false} elementsSelectable={false}
       zoomOnScroll={false} panOnScroll={false} preventScrolling={false}>
       <Background gap={16} size={1} />
       <FitOnResize />
     </ReactFlow>
     <div className="flow-legend">
-      <span><i className="dot active" /> {t('지금')}</span>
-      <span><i className="dot waiting" /> {t('승인 대기')}</span>
-      <span><i className="dot visited" /> {t('지나감')}</span>
-      <span><i className="dot problem" /> {t('막힘·실패')}</span>
-      <span><i className="line dashed" /> {t('조건부')}</span>
+      <span><i className="dot active" /> 지금</span>
+      <span><i className="dot waiting" /> 승인 대기</span>
+      <span><i className="dot visited" /> 지나감</span>
+      <span><i className="dot problem" /> 막힘·실패</span>
+      <span><i className="line dashed" /> 조건부</span>
     </div>
   </div>;
 }
