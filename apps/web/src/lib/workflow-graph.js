@@ -2,7 +2,7 @@ export function initialWorkflow() {
   return {
     nodes: [
       { id: '1', type: 'workflow', position: { x: 28, y: 120 }, data: { kind: 'start', name: '시작', variable: 'input' } },
-      { id: '2', type: 'workflow', position: { x: 520, y: 120 }, data: { kind: 'end', name: '종료', variable: 'output' } },
+      { id: '2', type: 'workflow', position: { x: 490, y: 120 }, data: { kind: 'end', name: '종료', variable: 'output' } },
     ],
     edges: [],
     nextId: 3,
@@ -19,7 +19,7 @@ export function workflowFromAgent(agent, tools = []) {
   }));
   agent.tools.forEach((toolName, index) => {
     const id = String(index + 4);
-    graph.nodes.push({ id, type: 'workflow', position: { x: 60 + (index % 4) * 210, y: 290 + Math.floor(index / 4) * 90 },
+    graph.nodes.push({ id, type: 'workflow', position: { x: 60 + (index % 4) * 175, y: 290 + Math.floor(index / 4) * 90 },
       data: { kind: 'tool', name: tools.find(tool => tool.name === toolName)?.display_name ?? toolName, toolName } });
     graph.edges.push(workflowEdge({ source: id, target: '3', sourceHandle: 'resource', targetHandle: 'tool' }));
   });
@@ -115,7 +115,7 @@ export function updateWorkflowAgent(graph, agentId, fields, selectedTools, catal
       while (usedIds.has(String(nextId))) nextId++;
       const id = String(nextId);
       const title = catalog.find(tool => tool.name === name)?.display_name ?? name;
-      toolNode = { id, position: { x: 60 + (added % 4) * 210, y: Math.min(1_000_000, toolRow + Math.floor(added / 4) * 90) },
+      toolNode = { id, position: { x: 60 + (added % 4) * 175, y: Math.min(1_000_000, toolRow + Math.floor(added / 4) * 90) },
         data: { kind: 'tool', name: title.slice(0, 100), toolName: name } };
       usedIds.add(id);
       nodes.push(toolNode);
