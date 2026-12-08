@@ -43,7 +43,7 @@ from docling_core.types.doc import (
 )
 from docling_core.types.doc import ContentLayer
 
-MIN_SCORE = 0.9          # 이 신뢰도 이상인 줄만 쓴다
+MIN_SCORE = 0.85         # 이 신뢰도 이상인 줄만 쓴다 (12-07 0.9→0.85: v6 스캔 문단 첫 줄이 0.87~0.90 이라 버려졌다. 0.8 은 카드뉴스 제목 오독이 들어와 0.85)
 SAME_PLACE = 0.3         # 배율끼리 같은 자리로 보는 IoU
 CONTAINED = 0.6          # 한 줄 상자가 다른 줄 상자 안에 이 비율 이상 들어가면 같은 자리 (배율마다 줄을 다르게 끊음)
 SMALLER = 0.8            # 넓이가 상대의 이 비율 미만이면 '더 짧은 조각'
@@ -72,6 +72,7 @@ def make_engine(models_dir: str | Path):
         "Rec.model_path": str(m / "korean_PP-OCRv5_rec_mobile.onnx"),
         "Det.ocr_version": OCRVersion.PPOCRV5, "Rec.ocr_version": OCRVersion.PPOCRV5,
         "Rec.lang_type": LangRec.KOREAN, "Global.log_level": "warning",
+        "Global.use_cls": False,   # 방향 분류 끔 — Docling OCR 설정(pipeline.py use_cls=False)과 같은 이유
     })
 
 

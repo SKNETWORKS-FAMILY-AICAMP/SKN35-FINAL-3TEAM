@@ -38,6 +38,7 @@ from harness.progress import APPROVAL, DONE, OnEvent, Progress, tool_kind
 from harness.answer_check import (WRITE_EFFECTS, check_answer, drop_citation_lines, drop_foreign_sentences,
                                   drop_sentences_with, log_blocked)
 from harness.grounding import LookupRule, RequireSearch
+from harness.llm import planning_llm
 from harness.review_grounding import LOOKUP_TOOL, SUBMISSION_TOOL, ReviewLookupGuard
 from harness.attachment_grounding import compact_system, evidence_problem, extractive_reply, parse_record, read_call
 from harness.market_grounding import CLARIFY_DATE, market_plan
@@ -89,6 +90,8 @@ class AgentRunner:
         on_event: OnEvent | None = None,
     ) -> None:
         self.llm = llm
+        # 계획·규정 근거 고르기용: temperature 를 고정한 같은 LLM (harness/llm.planning_llm, 기본 0)
+        self.plan_llm = planning_llm(llm)
         self.tools = tools
         self.checker = checker
         self.approver = approver
@@ -424,8 +427,8 @@ class AgentRunner:
         request = selection_request(question, records)   # 원문을 번호 붙은 조각으로
         try:
             llm_calls = 1
-            reply = (await self.llm.chat([Message("system", SELECT_PROMPT),
-                                          Message("user", json.dumps(request, ensure_ascii=False))], [])).message
+            reply = (await self.plan_llm.chat([Message("system", SELECT_PROMPT),
+                                               Message("user", json.dumps(request, ensure_ascii=False))], [])).message
             quotes = [] if reply.tool_calls else selected_quotes(reply.content, records, question)
         except Exception:
             log.warning("규정 원문 선택 실패, 추측 답변을 차단합니다 (run %s)", run_id)

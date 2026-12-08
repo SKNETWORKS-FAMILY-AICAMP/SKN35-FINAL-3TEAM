@@ -67,3 +67,22 @@ async def test_bad_or_foreign_ids_are_ignored(db, tmp_path):  # noqa: F811
         assert await store.get_owned(bad, kim) is None
     assert await store.release([a["file_id"], "x"], park) == {"released": 0, "files_deleted": 0}
     assert await store.get_owned(a["file_id"], kim) is not None
+
+
+async def test_original_dropped_after_parse_and_restored_by_upload(db, tmp_path):  # noqa: F811
+    store = DbUploadStore(db["sessions"], tmp_path)
+    kim, park = db["p"]["kim"].user_id, db["p"]["park"].user_id
+    a = await store.create(kim, "규정.md", DATA)
+    _, path = await store.locate(a["file_id"], kim)
+    assert await store.discard_original(path) is False                          # 파싱본이 없으면 안 지운다
+    DbUploadStore.parsed_path(path).parent.mkdir()
+    DbUploadStore.parsed_path(path).write_text("{}", encoding="utf-8")
+    assert await store.discard_original(path) is True and not path.exists()
+    assert await store.get_owned(a["file_id"], kim) is not None                 # 파싱본으로 계속 읽힌다
+
+    def original_deleted(file_id):
+        return db["conn"].execute(text("SELECT original_deleted_at FROM work_file WHERE id = :i"),
+                                  {"i": int(file_id.removesuffix(".md"))})
+    assert (await original_deleted(a["file_id"])).scalar()
+    await store.create(park, "규정.md", DATA)                                   # 같은 파일을 다시 올림 → 원본이 생김
+    assert path.is_file() and (await original_deleted(a["file_id"])).scalar() is None

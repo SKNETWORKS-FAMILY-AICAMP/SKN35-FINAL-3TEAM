@@ -10,8 +10,9 @@ case "${1:-}" in
   raon) M=/workspace/models/raon-1-mini-Q4_K_M.gguf; A=raon-1-mini ;;
   *) echo "사용: bash swap_model.sh qwen | raon"; exit 1 ;;
 esac
+KEY=(); [ -s /workspace/raon_api_key ] && KEY=(--api-key-file /workspace/raon_api_key)   # setup_raon.sh 와 같은 키
 pkill -f "build/bin/llama-server"; sleep 3
 nohup build/bin/llama-server -m "$M" --alias "$A" -c 24576 -np 1 -ngl 99 --jinja --host 0.0.0.0 --port 8080 \
-  --reasoning-effort none --chat-template-kwargs '{"enable_thinking": false}' >"/workspace/server_$1.log" 2>&1 &
+  --reasoning-effort none --chat-template-kwargs '{"enable_thinking": false}' "${KEY[@]}" >"/workspace/server_$1.log" 2>&1 &
 for i in $(seq 120); do curl -sf http://127.0.0.1:8080/health >/dev/null && { echo "SWAP_OK $A"; exit 0; }; sleep 3; done
 echo "SWAP_FAIL"; tail -20 "/workspace/server_$1.log"

@@ -2,6 +2,7 @@
 # Raon-1-mini 서버 준비 (RunPod GPU 파드 안에서 실행): KRAFTON llama.cpp 빌드 + 모델 받기 + 서버 켜기.
 #   bash /workspace/setup_raon.sh   (약 20분. 진행은 /workspace/raon.log, 서버 로그는 /workspace/server.log)
 # 서버: 포트 8080, OpenAI 호환 /v1, 모델 이름 raon-1-mini, 문맥 24,576, 슬롯 1개, 생각(thinking) 끔.
+# API 키: /workspace/raon_api_key 파일이 있으면 그 키를 건다 (앱의 LLM_API_KEY 와 같게). 키는 저장소에 넣지 않는다.
 # 파드를 새로 만드는 방법은 scripts/runpod/README.md
 exec >>/workspace/raon.log 2>&1
 say(){ echo "[$(date +%H:%M:%S)] $*"; }
@@ -26,6 +27,13 @@ EXTRA=()
 grep -q -- "--reasoning-effort" <<<"$H" && EXTRA+=(--reasoning-effort none) || say "주의: --reasoning-effort 옵션 없음"
 grep -q -- "--chat-template-kwargs" <<<"$H" && EXTRA+=(--chat-template-kwargs '{"enable_thinking": false}')
 say "서버 켜기: ${EXTRA[*]}"
+KEY=/workspace/raon_api_key
+if [ -s "$KEY" ]; then
+  grep -q -- "--api-key-file" <<<"$H" && EXTRA+=(--api-key-file "$KEY") || EXTRA+=(--api-key "$(tr -d '\n' <"$KEY")")
+  say "API 키 켬"
+else
+  say "주의: API 키 없음 (주소를 아는 누구나 쓸 수 있음)"
+fi
 nohup build/bin/llama-server -m /workspace/models/raon-1-mini-Q4_K_M.gguf --alias raon-1-mini -c 24576 -np 1 -ngl 99 --jinja --host 0.0.0.0 --port 8080 "${EXTRA[@]}" >/workspace/server.log 2>&1 &
 for i in $(seq 180); do curl -sf http://127.0.0.1:8080/health >/dev/null && { say "서버 준비됨"; exit 0; }; sleep 5; done
 say "서버가 15분 안에 안 켜짐 (server.log)"

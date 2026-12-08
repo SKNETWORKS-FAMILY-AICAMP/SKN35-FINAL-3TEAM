@@ -111,6 +111,8 @@ class AgentOut(BaseModel):
     pending_share_scope: str | None = None  # 승인 대기 중인 공유 요청이 있으면 그 범위
     workflow_id: str | None = None  # 개발자 모드 워크플로로 동작하는 에이전트
     is_workflow: bool = False
+    owner_name: str | None = None
+    owner_dept_name: str | None = None
 
 
 async def edit_lock(a: Agent, svc: AppServices) -> str | None:
@@ -177,6 +179,8 @@ async def to_out(a: Agent, p: Principal, svc: AppServices) -> AgentOut:
         pending_share_scope=pending.requested_scope if pending else None,
         workflow_id=a.workflow_id,
         is_workflow=is_workflow,
+        owner_name=a.owner_name,
+        owner_dept_name=a.owner_dept_name,
     )
 
 
@@ -192,7 +196,8 @@ async def check_tools(svc: AppServices, names: list[str]) -> tuple[str, ...]:
 
 async def load(svc: AppServices, agent_id: str, user: Principal, allowed: Callable[[Principal, Agent], bool]) -> Agent:
     a = await svc.agents.get(agent_id)
-    if a is None or not rules.can_view(user, a):
+    # 부서장은 부서원 개인 에이전트를 목록에서는 못 보지만 부서 에이전트 관리에서 비활성화·활성화는 한다
+    if a is None or not (rules.can_view(user, a) or rules.can_manage_dept(user, a)):
         raise HTTPException(404, "에이전트를 찾을 수 없습니다")
     if not allowed(user, a):
         raise HTTPException(403, "이 에이전트에 대한 권한이 없습니다")
@@ -273,6 +278,16 @@ async def list_agents(
     if mine:
         agents = [a for a in agents if a.owner_user_id == user.user_id]
     return [await to_out(a, user, svc) for a in agents]
+
+
+@router.get("/api/agents/dept", response_model=list[AgentOut])
+async def list_dept_agents(
+    user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
+) -> list[AgentOut]:
+    """부서 에이전트 관리: 부서장에게 자기 부서원이 만든 에이전트 전부 (개인 것 포함, 내 것 제외)."""
+    if rules.DEPT_HEAD not in user.roles:
+        raise HTTPException(403, "부서장만 부서 에이전트를 관리할 수 있습니다.")
+    return [await to_out(a, user, svc) for a in await svc.agents.managed_by(user)]
 
 
 class AdminAgentOut(BaseModel):

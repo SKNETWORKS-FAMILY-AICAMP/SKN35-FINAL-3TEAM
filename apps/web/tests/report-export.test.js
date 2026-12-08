@@ -5,7 +5,8 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 const server = await createServer({ server: { middlewareMode: true }, appType: 'custom' });
-const { savedReports, isReportDocument, ReportContent } = await server.ssrLoadModule('/src/report-export.jsx');
+const { savedReports, isReportDocument } = await server.ssrLoadModule('/src/lib/events.js');
+const { ReportContent } = await server.ssrLoadModule('/src/features/chat/Formatted.jsx');
 await server.close();
 
 const report = { report_id: 'a'.repeat(32), base_date: '2026-11-18', template: { name: '테스트 보고서' },
@@ -31,7 +32,7 @@ test('JSON-only reports render directly without a Markdown intermediate or HTML 
   const jsonReport = { ...report, markdown: undefined, document: structured };
   assert.equal(savedReports([{ ok: true, tool_name: 'save_morning_report', result: JSON.stringify(jsonReport) }]).length, 1);
   const html = renderToStaticMarkup(React.createElement(ReportContent, { document: structured, markdown: '사용하면 안 되는 이전 표시 내용' }));
-  assert.match(html, /<h1>환율 보고서<\/h1>/);
+  assert.match(html, /<h2>환율 보고서<\/h2>/);  // 채팅 안 보고서라 한 단계 낮춘다
   assert.match(html, /<td>1,338.80<\/td>/);
   assert.match(html, /기록 데이터 재생/);
   assert.match(html, /&lt;script&gt;/);

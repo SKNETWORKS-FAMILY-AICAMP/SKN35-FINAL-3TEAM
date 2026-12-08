@@ -275,6 +275,13 @@ def build_units(doc: Doc, pieces: list[Piece]):
 
 
 # ------------------------------------------------------------------ 표 글
+def h_repeat(seg: Seg, r: int, c: int) -> bool:
+    """가로 병합으로 펼쳐진 자리(왼쪽 칸과 같은 원래 칸)인가. 값이 우연히 같은 이웃 칸은 아니다 (5차 실험 12/08).
+    서식 표의 한 줄 제목이 13칸에 반복돼 청크가 상한을 넘던 문제. 세로 병합은 지금처럼 행마다 채운다."""
+    a = seg.anchor
+    return bool(a) and c > 0 and a[r][c] is not None and a[r][c] == a[r][c - 1]
+
+
 def table_rows_md(seg: Seg, rows: list[int], hdr_rows: list[int]) -> str:
     g = seg.grid
     if not g:
@@ -283,7 +290,8 @@ def table_rows_md(seg: Seg, rows: list[int], hdr_rows: list[int]) -> str:
     out = []
     show = hdr_rows + [r for r in rows if r not in hdr_rows]
     for k, r in enumerate(show):
-        out.append("| " + " | ".join((g[r][c] or "").replace("\n", " ").replace("|", "/") for c in range(nc)) + " |")
+        out.append("| " + " | ".join("" if h_repeat(seg, r, c) else (g[r][c] or "").replace("\n", " ").replace("|", "/")
+                                     for c in range(nc)) + " |")
         if k == len(hdr_rows) - 1 or (not hdr_rows and k == 0):
             out.append("|" + "---|" * nc)
     return "\n".join(out)
@@ -298,20 +306,27 @@ def table_rows_kv(seg: Seg, rows: list[int]) -> str:
     H = seg.header_rows
     left_short = nc == 2 and all(len((g[r][0] or "").strip()) <= 15 for r in range(nr))
     if left_short:
-        return "\n".join(f"{(g[r][0] or '').strip()}: {(g[r][1] or '').strip()}" for r in rows if (g[r][0] or g[r][1]))
+        return "\n".join((g[r][0] or "").strip() if h_repeat(seg, r, 1) else f"{(g[r][0] or '').strip()}: {(g[r][1] or '').strip()}"
+                         for r in rows if (g[r][0] or g[r][1]))
+    def full_width(r):            # 한 칸이 가로 전체를 덮은 머리행(서식 맨 위 제목 등): 열 이름이 아니라 제목 한 줄
+        return nc > 1 and all(h_repeat(seg, r, c) for c in range(1, nc))
+
     names = []
     for c in range(nc):
         parts = []
         for r in range(H):
             v = (g[r][c] or "").strip()
-            if v and v not in parts:
+            if v and v not in parts and not full_width(r):
                 parts.append(v)
         names.append(" ".join(parts) or f"열{c + 1}")
     out = []
     for r in rows:
         if r < H:
+            if full_width(r) and (g[r][0] or "").strip():
+                out.append((g[r][0] or "").strip())
             continue
-        cells = [f"{names[c]}: {(g[r][c] or '').strip()}" for c in range(nc) if (g[r][c] or "").strip()]
+        cells = [f"{names[c]}: {(g[r][c] or '').strip()}" for c in range(nc)
+                 if (g[r][c] or "").strip() and not h_repeat(seg, r, c)]
         if cells:
             out.append("; ".join(cells))
     return "\n".join(out)
@@ -630,6 +645,24 @@ def chunk_structure(doc: Doc, max_tokens: int, fallback: bool = True, min_tokens
                               "path": par, "kind": m["kind"] if m["kind"] == c["kind"] else "섞임", "merged": True, "unit": c["unit"]})
                     continue
         merged.append(dict(c))
+    # 5b) 이어진 부칙 묶기 (5차 실험 12/08): 개정마다 "이 규정은 ○부터 시행한다" 한 줄짜리 부칙이 한 청크씩 생겨
+    #     51개 내규에서 638청크(19%)였다. 제목 경로가 '부칙'으로 시작하는 표 아닌 청크가 이어지면 상한 안에서 합친다.
+    #     글은 버리지 않는다(원문 content 를 그대로 잇는다). 합친 청크의 경로는 '부칙', 검색 글은 경로 + 원문.
+    def is_buchik(c):
+        return bool(c["path"]) and c["path"][0].lstrip().startswith("부칙") and c["kind"] != "표" and not c.get("part")
+
+    grouped = []
+    for c in merged:
+        m = grouped[-1] if grouped else None
+        if m is not None and is_buchik(c) and (m.get("buchik") or is_buchik(m)):
+            new_c = m["content"] + "\n" + c["content"]
+            new_e = prefix(["부칙"]) + new_c
+            if count_tokens(new_e) <= max_tokens and count_tokens(new_c) <= max_tokens:
+                m.update({"spans": m["spans"] | c["spans"], "content": new_c, "ebody": new_c, "embed": new_e, "path": ["부칙"],
+                          "kind": m["kind"] if m["kind"] == c["kind"] else "섞임", "hdr": {**m["hdr"], **c["hdr"]}, "buchik": True})
+                continue
+        grouped.append(c)
+    merged = grouped
     out = []
     for k, c in enumerate(merged):
         sp = sorted(c["spans"], key=lambda x: (x[0], x[1]))
@@ -637,4 +670,48 @@ def chunk_structure(doc: Doc, max_tokens: int, fallback: bool = True, min_tokens
         out.append({"chunk_index": k, "content": c["content"], "embed_text": c["embed"], "heading_path": list(c["path"]),
                     "kind": c["kind"], "page": pages[0] if pages else None, "pages": pages, "table_part": c.get("part", ""),
                     "source_spans": [list(x) for x in sp], "header_rows_of": c["hdr"]})
+    out = [part for c in out for part in split_oversized(c, max_tokens)]
+    for k, c in enumerate(out):
+        c["chunk_index"] = k
     return out
+
+
+# ------------------------------------------------------------------ 6) 마지막 안전망: 상한 넘는 청크 줄 단위로 나누기
+def split_oversized(c: dict, max_tokens: int) -> list[dict]:
+    """embed_text 가 상한을 넘는 청크(대부분 한 행이 혼자 상한을 넘는 표·서식)를 줄 단위로 나눈다.
+
+    위 단계는 표를 행 경계에서만 나눠서, 행 하나(서식의 큰 칸 등)가 상한을 넘으면 그대로 남았다
+    (공개 문서 55개에서 512 넘는 청크 60개, 가장 긴 것 17,312토큰 → 임베딩 길이 한도에서 뒤가 잘림).
+    content 의 줄을 앞에서부터 상한 안으로 묶고, 조각마다 embed_text 첫 줄(제목 경로)을 붙인다. 한 줄이 상한보다 길면 글자로 자른다.
+    4차 실험 V 의 W 와 같은 방식 (검색 점수 변화 없음, 1024 넘는 청크 15 → 0).
+    source_spans 는 첫 조각에만 둔다 (글 보존 검사: 빠짐·중복 0 유지). 나머지 조각은 split_part 로 순번만 표시.
+    """
+    if count_tokens(c["embed_text"]) <= max_tokens:
+        return [c]
+    head = c["embed_text"].split("\n")[0]
+    parts: list[str] = []
+    cur: list[str] = []
+
+    def flush():
+        if cur:
+            parts.append("\n".join(cur))
+
+    for line in (x for x in c["content"].split("\n") if x.strip()):
+        while count_tokens(head + "\n" + line) > max_tokens:      # 한 줄이 너무 길면 글자 단위로
+            cut = len(line) // 2
+            while cut > 1 and count_tokens(head + "\n" + line[:cut]) > max_tokens:
+                cut //= 2
+            flush()
+            cur = []
+            parts.append(line[:cut])
+            line = line[cut:]
+        if count_tokens(head + "\n" + "\n".join(cur + [line])) > max_tokens:
+            flush()
+            cur = [line]
+        else:
+            cur.append(line)
+    flush()
+    n = len(parts)   # 1 이어도 다시 만든다: 표 embed_text("열이름: 값")가 길 때 원문 줄로 바꿔 상한 안에 넣는다
+    return [{**c, "content": body, "embed_text": head + "\n" + body,
+             "source_spans": c["source_spans"] if i == 0 else [], "split_part": f"{i + 1}/{n}" if n > 1 else ""}
+            for i, body in enumerate(parts)]
