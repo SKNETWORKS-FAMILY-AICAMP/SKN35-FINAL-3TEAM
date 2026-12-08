@@ -6,7 +6,7 @@
 .list-head .search-input { margin-bottom: 8px; width: 260px; }
 .back-link { justify-self: start; margin-left: -8px; }
 .plain-list { display: grid; gap: 2px; padding-left: 20px; font-size: 13px; }
-.link-button { justify-self: start; padding: 0; border: 0; background: none; color: var(--primary-ink); font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.link-button { justify-self: start; align-self: flex-start; padding: 0; border: 0; background: none; color: var(--primary-ink); font-size: 12.5px; font-weight: 600; cursor: pointer; }
 .link-button:hover { text-decoration: underline; }
 .text-danger { color: var(--danger); }
 .warn-text { display: flex !important; align-items: center; gap: 4px; margin-top: 2px; padding-left: 24px; color: var(--warn) !important; }
@@ -113,37 +113,41 @@
 /* ── 만들기 ── */
 .option-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
 .option-card {
-  display: grid; align-content: start; gap: 10px; padding: 22px; border: 1px solid var(--line); border-radius: var(--radius-lg);
+  display: flex; flex-direction: column; gap: 10px; padding: 22px; border: 1px solid var(--line); border-radius: var(--radius-lg);
   background: var(--surface); color: var(--text); text-align: left; cursor: pointer; transition: border-color .12s, box-shadow .12s, transform .12s;
 }
 .option-card:hover { border-color: var(--primary-line); box-shadow: var(--shadow-md); text-decoration: none; transform: translateY(-1px); }
 .option-card .option-icon { margin-bottom: 4px; }
 .option-title { display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 800; }
 .option-text { color: var(--muted); font-size: 13.5px; line-height: 1.6; min-height: 44px; }
-.option-go { display: inline-flex; align-items: center; gap: 4px; margin-top: 6px; color: var(--primary-ink); font-size: 13px; font-weight: 700; }
+.option-go { display: inline-flex; align-self: flex-start; align-items: center; gap: 4px; margin-top: auto; padding-top: 6px; color: var(--primary-ink); font-size: 13px; font-weight: 700; }
 .option-card:hover .option-go svg { transform: translateX(2px); }
 .option-go svg { transition: transform .12s; }
 .step-no { display: inline-grid; place-items: center; width: 22px; height: 22px; margin-right: 8px; border-radius: 50%; background: var(--primary); color: var(--on-primary); font-size: 12px; font-weight: 800; vertical-align: 1px; }
 
 /* ── 템플릿 ── */
-.template-card { display: grid; align-content: start; gap: 10px; padding: 18px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); }
+/* 카드는 세로 흐름. 설명 2줄·예시 1줄로 높이를 고정하고 바닥 줄은 맨 아래에 붙여, 같은 줄 카드끼리 선·버튼 위치가 맞는다 */
+.template-card { display: flex; flex-direction: column; gap: 10px; padding: 18px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); }
 .template-card.unavailable { background: var(--surface-2); }
-.template-card h3 { font-size: 15px; font-weight: 700; }
+.template-card h3 { font-size: 15px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .template-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.template-desc { color: var(--muted); font-size: 13px; line-height: 1.55; }
-.template-example { padding: 8px 10px; border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-2); font-size: 12.5px; }
+.template-desc { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: calc(2 * 1.55em); color: var(--muted); font-size: 13px; line-height: 1.55; }
+.template-example { padding: 8px 10px; border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-2); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.template-card.open .template-desc { display: block; }
+.template-card.open .template-example { white-space: normal; }
 .tag-row { display: flex; flex-wrap: wrap; gap: 4px; }
 .tool-tag { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border-radius: var(--radius-sm); --hue: var(--primary);
   background: color-mix(in srgb, var(--hue) 10%, var(--surface)); color: color-mix(in srgb, var(--hue) 75%, var(--text)); font-size: 12px; font-weight: 600; }
 .tool-tag.missing { background: var(--surface-3); color: var(--faint); text-decoration: line-through; }
-.template-foot { display: flex; justify-content: flex-end; gap: 6px; margin-top: auto; padding-top: 10px; border-top: 1px solid var(--line); }
+.template-foot { display: flex; align-items: center; gap: 6px; margin-top: auto; padding-top: 10px; border-top: 1px solid var(--line); }
+.template-foot-actions { display: flex; gap: 6px; margin-left: auto; }
 
 /* ── 도구 목록 ── */
 .catalog { display: grid; gap: 14px; }
 .catalog-group { display: grid; gap: 10px; }
 .catalog-group-head { padding: 4px 2px; background: none; }
 .catalog-grid { list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; }
-.tool-card { display: grid; align-content: start; gap: 10px; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); }
+.tool-card { display: flex; flex-direction: column; gap: 10px; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); }
 .tool-card.disabled { background: var(--surface-2); }
 .tool-card.disabled .tool-card-name h3 { color: var(--muted); }
 .tool-card-head { display: flex; align-items: flex-start; gap: 10px; }
@@ -152,7 +156,7 @@
 .tool-card-name code { color: var(--faint); font-family: var(--mono); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tool-card-desc { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; color: var(--muted); font-size: 13px; line-height: 1.55; white-space: pre-line; }
 .tool-card-desc.open { display: block; }
-.tool-card-foot { display: flex; gap: 4px; padding-top: 10px; border-top: 1px solid var(--line); }
+.tool-card-foot { display: flex; gap: 4px; margin-top: auto; padding-top: 10px; border-top: 1px solid var(--line); }
 
 /* ── 문서 DB ── */
 .doc-cards { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
