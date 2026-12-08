@@ -3,12 +3,15 @@ import React from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { isReportDocument } from '../../lib/events';
+import { CiteMark } from './Evidence';
 
-// **굵게**, `코드` 만 표시. \( \* 처럼 역슬래시로 막은 기호는 기호 그대로 (규정 원문 인용)
+// **굵게**, `코드`, 근거 번호 [1] 만 표시. \( \* 처럼 역슬래시로 막은 기호는 기호 그대로 (규정 원문 인용)
 const ESCAPED = /\\([\\`*_{}[\]()<>#|])/g;
 export function RichText({ text }) {
-  return text.split(/(\\[\\`*_{}[\]()<>#|]|\*\*(?:\\.|[^\n])+?\*\*|`[^`]+`)/g).map((part, index) => {
+  return text.split(/(\\[\\`*_{}[\]()<>#|]|\*\*(?:\\.|[^\n])+?\*\*|`[^`]+`|\s?\[\d{1,2}\])/g).map((part, index) => {
     if (part.length === 2 && part[0] === '\\') return part[1];
+    const cite = part.match(/^\s?\[(\d{1,2})\]$/);
+    if (cite) return <CiteMark key={index} n={Number(cite[1])} fallback={part} />;
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) return <strong key={index}>{part.slice(2, -2).replace(ESCAPED, '$1')}</strong>;
     if (part.startsWith('`') && part.endsWith('`') && part.length > 2) return <code key={index}>{part.slice(1, -1)}</code>;
     return part;
@@ -18,7 +21,8 @@ export function RichText({ text }) {
 const tableCells = line => line.replace(/^\|/, '').replace(/\|$/, '').split('|').map(cell => cell.trim());
 
 // 문단·목록·제목(#)·인용(>)·표(| 칸 |)
-export function Formatted({ text }) {
+// hideCitation: 답 아래 근거 목록이 따로 나오면 본문의 "근거:" 줄은 그리지 않는다 (같은 내용이 두 번 나오지 않게)
+export function Formatted({ text, hideCitation = false }) {
   const blocks = [];
   for (const raw of (text ?? '').split('\n')) {
     const line = raw.trim();
@@ -58,7 +62,7 @@ export function Formatted({ text }) {
       </table></div>;
     }
     const [line] = block.items;
-    if (/^\**근거\**\s*[:：]/.test(line)) return <p key={index} className="prose-cite"><RichText text={line} /></p>;
+    if (/^\**근거\**\s*[:：]/.test(line)) return hideCitation ? null : <p key={index} className="prose-cite"><RichText text={line} /></p>;
     return <p key={index}><RichText text={line} /></p>;
   })}</div>;
 }
