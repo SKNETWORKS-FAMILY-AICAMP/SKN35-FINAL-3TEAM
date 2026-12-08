@@ -37,6 +37,7 @@ class Seg:
     rows: list = field(default_factory=list)              # 표: [(행 번호, 정규화 시작, 끝)] (항목 기준 좌표)
     header_rows: int = 0     # 표: 머리행 수 (0행 칸들의 행 병합 최댓값)
     grid: list = field(repr=False, default_factory=list)  # 표: 펼친 격자 [행][열] 글 (병합 칸은 값 반복)
+    anchor: list = field(repr=False, default_factory=list)  # 표: 격자 칸마다 원래 칸 위치 (r, c) — 가로 병합 반복 가리기용
 
     @property
     def nlen(self) -> int:
@@ -47,15 +48,17 @@ def _table_raw(el: dict):
     t = el["table"]
     nr, nc = t["rows"], t["cols"]
     grid = [["" for _ in range(nc)] for _ in range(nr)]
+    origin = [[None for _ in range(nc)] for _ in range(nr)]
     anchors = [[] for _ in range(nr)]
     for c in sorted(t["cells"], key=lambda x: (x["r"], x["c"])):
         anchors[c["r"]].append(c["text"] or "")
         for rr in range(c["r"], min(nr, c["r"] + max(1, c["rs"]))):
             for cc in range(c["c"], min(nc, c["c"] + max(1, c["cs"]))):
                 grid[rr][cc] = c["text"] or ""
+                origin[rr][cc] = (c["r"], c["c"])
     hdr = max([max(1, c["rs"]) for c in t["cells"] if c["r"] == 0] or [1]) if nr > 1 else 1
     row_texts = [" ".join(x for x in a if x) for a in anchors]
-    return row_texts, grid, min(hdr, nr)
+    return row_texts, grid, min(hdr, nr), origin
 
 
 class Doc:
@@ -78,9 +81,9 @@ class Doc:
         for i, el in enumerate(self.elements):
             if el["type"] in SKIP_TYPES:
                 continue
-            rows, grid, hdr = [], [], 0
+            rows, grid, hdr, origin = [], [], 0, []
             if el["type"] == "table" and el.get("table"):
-                row_texts, grid, hdr = _table_raw(el)
+                row_texts, grid, hdr, origin = _table_raw(el)
                 raw = "\n".join(row_texts)
                 p = 0
                 for r, rt in enumerate(row_texts):
@@ -93,7 +96,7 @@ class Doc:
                 raw = f"{mk} {txt}" if mk else txt
             n2r = [k for k, ch in enumerate(raw) if not ch.isspace()]
             n = len(n2r)
-            self.segs.append(Seg(i, el["type"], raw, pos, pos + n, n2r, rows, hdr, grid))
+            self.segs.append(Seg(i, el["type"], raw, pos, pos + n, n2r, rows, hdr, grid, origin))
             g.append(norm(raw))
             pos += n
         self.G = "".join(g)

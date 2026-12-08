@@ -233,3 +233,68 @@ async def test_deleting_a_session_releases_its_attachments(setup):
     assert svc.uploads.get_owned(other["file_id"], "park") is not None   # park 연결은 그대로 → 파일도 남음
     svc.uploads.release([other["file_id"]], "park")
     assert _files(svc.uploads) == []
+
+
+def _parsed(store: UploadStore, data: bytes, ext: str = ".hwpx") -> dict:
+    original = store.directory / "files" / (hashlib.sha256(data).hexdigest() + ext)
+    return json.loads(UploadStore.parsed_path(original).read_text(encoding="utf-8"))
+
+
+async def test_original_is_dropped_after_parse_and_parsed_copy_answers(setup):
+    _, svc, tool = setup
+    data = _hwpx()
+    a = svc.uploads.create("kim", "규정.hwpx", data)
+    first = await tool.run(ToolCall("c1", "parse_doc", {"file_id": a["file_id"]}, KIM, "s1"))
+    assert first.ok and _files(svc.uploads) == []                         # 원본은 지웠다
+    assert "docling_doc" not in _parsed(svc.uploads, data)                 # 파싱본에 Docling 내부 구조 없음
+    assert svc.uploads.get_owned(a["file_id"], "kim") is not None          # 파싱본이 있으니 계속 내 첨부
+    again = json.loads((await tool.run(ToolCall("c2", "parse_doc", {"file_id": a["file_id"]}, KIM, "s1"))).content)
+    assert again["cached"] and "제1장 총칙" in again["text"]
+    assert svc.uploads.release([a["file_id"]], "kim") == {"released": 1, "files_deleted": 1}   # 파싱본도 지운다
+    assert list((svc.uploads.directory / "files" / "parsed").glob("*.json")) == []
+
+
+async def test_new_parser_uses_old_copy_until_the_same_file_comes_back(setup, monkeypatch):
+    _, svc, tool = setup
+    data = _hwpx()
+    a = svc.uploads.create("kim", "규정.hwpx", data)
+    assert (await tool.run(ToolCall("c1", "parse_doc", {"file_id": a["file_id"]}, KIM, "s1"))).ok
+    old = _parsed(svc.uploads, data)["parser_version"]
+    monkeypatch.setattr("tools.parse_doc.PARSER_VERSION", "9.9.9")           # 파서가 업데이트됐다
+    monkeypatch.setattr("knowledge.ingestion.parsers.pipeline.PARSER_VERSION", "9.9.9")
+
+    stale = await tool.run(ToolCall("c2", "parse_doc", {"file_id": a["file_id"]}, KIM, "s1"))
+    assert stale.ok and _parsed(svc.uploads, data)["parser_version"] == old   # 원본이 없어 옛 파싱본으로 답한다
+
+    b = svc.uploads.create("park", "규정.hwpx", data)                        # 같은 파일을 다시 올림 → 원본이 생김
+    assert len(_files(svc.uploads)) == 1
+    fresh = json.loads((await tool.run(ToolCall("c3", "parse_doc", {"file_id": b["file_id"]}, PARK, "s2"))).content)
+    assert not fresh["cached"] and _parsed(svc.uploads, data)["parser_version"] == "9.9.9"
+    assert _files(svc.uploads) == []                                          # 새 파싱본이 생겼으니 원본은 다시 지움
+
+
+async def test_same_file_uploaded_again_is_not_parsed_again(setup):
+    _, svc, tool = setup
+    data = _hwpx()
+    a = svc.uploads.create("kim", "규정.hwpx", data)
+    assert (await tool.run(ToolCall("c1", "parse_doc", {"file_id": a["file_id"]}, KIM, "s1"))).ok
+    b = svc.uploads.create("park", "규정.hwpx", data)                        # 원본이 다시 생기지만
+    second = json.loads((await tool.run(ToolCall("c2", "parse_doc", {"file_id": b["file_id"]}, PARK, "s2"))).content)
+    assert second["cached"] and _files(svc.uploads) == []                     # 파싱본이 최신이면 그대로 쓴다
+
+
+async def test_keep_original_option(tmp_path):
+    uploads = UploadStore(tmp_path / "uploads")
+    tool = ParseDocTool(uploads.directory, uploads=uploads, keep_original=True)
+    a = uploads.create("kim", "규정.hwpx", _hwpx())
+    assert (await tool.run(ToolCall("c1", "parse_doc", {"file_id": a["file_id"]}, KIM, "s1"))).ok
+    assert len(_files(uploads)) == 1
+
+
+def test_link_without_original_or_parsed_copy_is_gone(tmp_path):
+    store = UploadStore(tmp_path)
+    a = store.create("kim", "규정.hwpx", _hwpx())
+    _, path = store.locate(a["file_id"], "kim")
+    assert store.discard_original(path) is False and path.is_file()          # 파싱본이 없으면 원본을 안 지운다
+    path.unlink()
+    assert store.get_owned(a["file_id"], "kim") is None

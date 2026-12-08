@@ -79,7 +79,7 @@ class PlannedRun:
         progress = r.progress
         await progress.step("plan:1", "plan", PLAN, "running")
         if r.max_turns >= 2:
-            self.plan = await make_plan(r.llm, self.question, history, list(self.specs.values()), r.rules,
+            self.plan = await make_plan(r.plan_llm, self.question, history, list(self.specs.values()), r.rules,
                                         limit=limit, files=self.files)
             self.calls += 1
         else:  # 계획에 쓸 호출이 없으면 규칙만으로 계획
@@ -274,8 +274,8 @@ class PlannedRun:
         await progress.step("answer:1", "answer", ANSWER, "running", "인용할 조문 고르기")
         try:
             self.calls += 1
-            reply = (await r.llm.chat([Message("system", SELECT_PROMPT),
-                                       Message("user", json.dumps(request, ensure_ascii=False))], [])).message
+            reply = (await r.plan_llm.chat([Message("system", SELECT_PROMPT),
+                                            Message("user", json.dumps(request, ensure_ascii=False))], [])).message
             quotes = [] if reply.tool_calls else selected_quotes(reply.content, ctx.evidence, self.question)
         except Exception:
             log.warning("규정 원문 선택 실패, 추측 답변을 차단합니다 (run %s)", self.run_id)

@@ -16,7 +16,7 @@ model: sonnet
 - 역할: `admin`(관리자), `dept_head`(부서장), `member`(팀원).
 
 ## 점검 항목
-1. **라우터**: 모든 엔드포인트가 `current_user`를 받는가? 관리자 기능(예약 작업, 템플릿, 사용자·에이전트 관리, 지식 문서 관리 등)이 서버에서 역할을 확인하는가? 프런트의 `adminOnly` 메뉴 숨김(`apps/web/src/main.jsx`)만 믿고 API가 열려 있으면 **심각**으로 보고한다.
+1. **라우터**: 모든 엔드포인트가 `current_user`를 받는가? 관리자 기능(예약 작업, 템플릿, 사용자·에이전트 관리, 지식 문서 관리 등)이 서버에서 역할을 확인하는가? 프런트의 관리자 메뉴 숨김(`apps/web/src/app/routes.js`의 `adminGroups`)만 믿고 API가 열려 있으면 **심각**으로 보고한다.
 2. **소유권/부서 범위**: 세션·문서·보고서를 ID로 조회·삭제할 때 요청자 본인 것(또는 같은 부서·권한)인지 확인하는가? 남의 `session_id`로 접근 가능한지 본다 (IDOR).
 3. **툴**: 새 툴이 `permissions.yaml`에 규칙이 있는가? `effect`가 `write`/`send`인 툴(메일 발송, 등록 요청 등)이 `allow`로 풀려 있으면 경고한다. 외부로 나가는 동작은 `ask`가 기본이어야 한다.
 4. **Principal 위조**: 요청 본문·쿼리·LLM 인자에서 `user_id`, `roles`, `dept_id`, `security_grade`를 받아 그대로 쓰는 곳이 있는지. 개발용 `x-user-id` 헤더(`dev_user_header`)가 운영 설정에서 꺼지는지도 확인한다.

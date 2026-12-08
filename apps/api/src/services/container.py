@@ -14,7 +14,7 @@ from openai import NotFoundError
 from contracts.harness import LLMClient
 from contracts.permission import AuditLogger, Decision, PermissionChecker
 from harness.grounding import DEFAULT_RULES, LookupRule
-from harness.llm import OpenAICompatLLM
+from harness.llm import OpenAICompatLLM, with_options as llm_with_options
 from harness.local_math import LocalMathClient
 from permission import create_checker
 from permission.approval import FutureApprovalHandler
@@ -157,6 +157,12 @@ class FallbackLLM:
         self.primary, self.fallback = primary, fallback
         self._missing = False
 
+    def with_options(self, **extra) -> FallbackLLM:
+        """두 모델 모두 요청 값(temperature 등)만 바꾼 FallbackLLM (harness/llm.planning_llm)."""
+        clone = FallbackLLM(llm_with_options(self.primary, **extra), llm_with_options(self.fallback, **extra))
+        clone._missing = self._missing
+        return clone
+
     async def chat(self, messages, tools):
         if not self._missing:
             try:
@@ -221,7 +227,8 @@ def build_tools(doc_path: str | Path = FIXTURES / "doc_chunks.json", upload_dir:
     providers = {"loans_maturing": lambda principal, params: loan_store.maturing(principal, params["days"])}
     gmail = build_gmail_tools(account_resolver=gmail_account_resolver)
     mailer = next((tool for tool in gmail if tool.spec.name == "send_mail"), None)
-    parse_tool = ParseDocTool(uploads, timeout=parse_timeout, uploads=upload_store)
+    keep_original = os.environ.get("UPLOAD_KEEP_ORIGINAL", "0").lower() in ("1", "true", "on")
+    parse_tool = ParseDocTool(uploads, timeout=parse_timeout, uploads=upload_store, keep_original=keep_original)
     return [
         *arithmetic_tools(), *(doc_tools or [SearchDocsTool(doc), ReadDocTool(doc)]),
         TodayTool(Path(holiday_path) if holiday_path is not None else None),

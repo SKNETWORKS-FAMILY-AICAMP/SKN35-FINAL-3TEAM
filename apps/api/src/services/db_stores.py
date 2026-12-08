@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from contracts.harness import Denial, LLMToolCall, Message, StopReason
 from contracts.permission import Principal
 from db.models import Agent as AgentRow, PrivateWorkflow, PrivateWorkflowRelease
-from services.agents import Agent, SharedScope, ShareRequest, can_copy, can_see_request, can_view, copy_name
+from services.agents import Agent, SharedScope, ShareRequest, can_copy, can_manage_dept, can_see_request, can_view, copy_name
 from services.sessions import ChatSession, SessionSummary, turn_index
 
 log = logging.getLogger("uvicorn.error")
@@ -170,6 +170,11 @@ class DbAgentStore:
         async with self._sessions() as s:
             rows = (await s.execute(text(_AGENT_SQL + _AGENT_GROUP + " ORDER BY a.id"))).all()
         return [a for a in map(_agent, rows) if can_view(p, a)]
+
+    async def managed_by(self, p: Principal) -> list[Agent]:
+        async with self._sessions() as s:
+            rows = (await s.execute(text(_AGENT_SQL + _AGENT_GROUP + " ORDER BY a.id"))).all()
+        return [a for a in map(_agent, rows) if can_manage_dept(p, a)]
 
     async def save(self, agent: Agent) -> Agent:
         pk = _num(agent.agent_id)

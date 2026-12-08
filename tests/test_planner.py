@@ -476,3 +476,32 @@ async def test_unusable_attachment_answer_becomes_real_excerpt(setup):  # noqa: 
     _, body, _ = await ask(setup, [{"content": "계획 없음"}] + [{"content": "보존 기간은 5년입니다."}] * 2,
                            "첨부 문서의 보존 기간은?")
     assert "7년" in body["message"] and "발췌" in body["message"] and "5년" not in body["message"]
+
+
+async def test_plan_and_quote_choice_use_fixed_temperature(monkeypatch):
+    """계획·근거 고르기는 temperature 0 (LLM_PLAN_TEMPERATURE 기본값)."""
+    from tests.fakes import OptionLLM
+    from tests.test_regulation_evidence import ROW, DocTool, selection
+
+    monkeypatch.delenv("LLM_PLAN_TEMPERATURE", raising=False)
+    llm = OptionLLM(ScriptedLLM([plan_reply("search_doc"), selection()]))
+    runner = create_harness(llm=llm, tools=FakeRegistry([DocTool("search_doc", [ROW]), DocTool("get_doc_chunk", [ROW])]),
+                            checker=ScriptedChecker({}), approver=FixedApprover(True), audit=MemoryAudit(), max_turns=6,
+                            lookup_rules=DEFAULT_RULES, planner=True, regulation_mode=True)
+    result = await runner.run("개인신용정보 삭제 규정", KIM, "s")
+    assert result.final_message.content.startswith("접근 가능한 규정에서 확인한 원문입니다.")
+    assert llm.options == [{"temperature": 0.0}, {"temperature": 0.0}]  # 계획 + 인용 선택
+
+
+async def test_answer_writing_keeps_server_temperature(monkeypatch):
+    """답을 쓰는 호출은 temperature 를 주지 않는다 (서버 기본값)."""
+    from tests.fakes import OptionLLM
+
+    monkeypatch.delenv("LLM_PLAN_TEMPERATURE", raising=False)
+    call = {"tool_calls": [{"id": "c1", "name": "lookup", "arguments": {}}]}
+    llm = OptionLLM(ScriptedLLM([plan_reply("lookup"), call, {"content": "조회 결과는 ok 입니다."}]))
+    runner = create_harness(llm=llm, tools=FakeRegistry([tool("lookup")]), checker=ScriptedChecker({}),
+                            approver=FixedApprover(True), audit=MemoryAudit(), max_turns=6,
+                            lookup_rules=DEFAULT_RULES, planner=True)
+    await runner.run("lookup 해줘", KIM, "s")
+    assert llm.options == [{"temperature": 0.0}, {}, {}]  # 계획만 0, 툴 인자 정하기·답 쓰기는 서버 기본값

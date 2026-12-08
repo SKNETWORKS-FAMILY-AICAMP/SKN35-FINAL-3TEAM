@@ -9,6 +9,9 @@
   살아 있는 연결이 0개가 되면 그때 원본과 파싱본을 지운다.
 - 지우는 때: 그 대화를 지울 때 (routers/chat.py), 연결이 30일 동안 안 쓰였을 때 (예약 작업 upload_cleanup).
   "쓰였다" = parse_doc 이 그 파일을 읽었다 (touch). 대화 기록 속 본문은 남긴다.
+- 원본은 파싱본을 만들 때까지만 둔다 (12/07). parse_doc 이 지금 파서 버전의 파싱본을 저장한 뒤
+  discard_original 로 원본만 지운다 → 이후 답은 파싱본으로. 파서 버전이 바뀌면 옛 파싱본을 그대로 쓰고,
+  누가 같은 파일을 다시 올리면 원본이 다시 생겨 새 파서로 다시 파싱한다. (UPLOAD_KEEP_ORIGINAL=1 이면 원본도 둔다)
 - 예전 방식(파일마다 {uuid}{확장자})으로 올린 파일도 그대로 읽히고, 같은 규칙으로 지워진다.
 """
 
@@ -90,6 +93,32 @@ class BlobFiles:
             temporary.unlink(missing_ok=True)
         return True
 
+    def _readable(self, blob: str) -> Path | None:
+        """연결이 가리키는 원본 위치. 원본이나 파싱본 중 하나라도 있으면 읽을 수 있다 (원본은 파싱 뒤 지운다)."""
+        path = self._path(blob)
+        if path is None or not (path.is_file() or self.parsed_path(path).is_file()):
+            return None
+        return path
+
+    def _blob_of(self, original: Path) -> str | None:
+        """원본 위치 → 실제 파일 이름 (업로드 폴더 기준). 폴더 밖이면 None."""
+        path = Path(original).resolve()
+        if not path.is_relative_to(self.directory) or path == self.directory:
+            return None
+        return path.relative_to(self.directory).as_posix()
+
+    def _drop_original(self, blob: str) -> bool:
+        """(잠금 안에서) 파싱본이 있을 때만 원본을 지운다. 지웠으면 True."""
+        path = self._path(blob)
+        if path is None or not path.is_file() or not self.parsed_path(path).is_file():
+            return False
+        try:
+            path.unlink()
+            return True
+        except OSError:
+            log.warning("첨부 원본을 지우지 못했습니다: %s", blob, exc_info=True)
+            return False
+
     def _remove_blob(self, blob: str) -> bool:
         """(잠금 안에서) 원본과 파싱본을 지운다. 지웠으면 True, 잠겨 있어 못 지웠으면 False (기록은 지운 것으로 둔다)."""
         path = self._path(blob)
@@ -167,8 +196,8 @@ class UploadStore(BlobFiles):
             ).fetchone()
         if row is None:
             return None
-        path = self._path(row["blob"])
-        if path is None or not path.is_file():
+        path = self._readable(row["blob"])
+        if path is None:
             return None
         return {"file_id": row["file_id"], "filename": row["filename"], "size_bytes": row["size_bytes"]}, path
 
@@ -181,6 +210,18 @@ class UploadStore(BlobFiles):
         with closing(self._connect()) as connection:
             connection.execute("UPDATE uploads SET last_used_at=? WHERE file_id=? AND owner=? AND deleted_at IS NULL",
                                (time.time() if now is None else now, file_id, owner))
+
+    def discard_original(self, original: Path) -> bool:
+        """파싱본을 만든 뒤 원본만 지운다 (parse_doc). 올리기와 겹치지 않게 잠근다. 지웠으면 True."""
+        blob = self._blob_of(original)
+        if blob is None:
+            return False
+        with closing(self._connect()) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                return self._drop_original(blob)
+            finally:
+                connection.execute("COMMIT")
 
     def release(self, file_ids, owner: str, *, now: float | None = None) -> dict:
         """내 연결을 지운다 (대화 삭제). 아무도 안 가리키게 된 실제 파일·파싱본은 지운다."""
@@ -267,6 +308,9 @@ class DbUploadStore(BlobFiles):
                     VALUES (:u, :n, :m, :b, :h, :p, :pp, 'uploaded', :t, :t, :e) RETURNING id"""),
                     {"u": user, "n": filename, "m": mime[:100], "b": len(data), "h": digest, "p": blob,
                      "pp": f"files/parsed/{Path(blob).name}.json", "t": when, "e": when + timedelta(days=UNUSED_DAYS)})
+                if written:  # 파싱 뒤 지웠던 원본이 다시 생겼다
+                    await s.execute(sql("UPDATE work_file SET original_deleted_at = NULL"
+                                        " WHERE storage_path = :p AND deleted_at IS NULL"), {"p": blob})
                 await s.commit()
             except BaseException:
                 await s.rollback()
@@ -286,8 +330,8 @@ class DbUploadStore(BlobFiles):
                 {"i": parsed[0], "l": owner})).first()
         if row is None or not row.storage_path or not row.storage_path.endswith(parsed[1]):
             return None
-        path = self._path(row.storage_path)
-        if path is None or not path.is_file():
+        path = self._readable(row.storage_path)
+        if path is None:
             return None
         return {"file_id": f"{row.id}{parsed[1]}", "filename": row.file_name, "size_bytes": row.size_bytes}, path
 
@@ -306,6 +350,21 @@ class DbUploadStore(BlobFiles):
                 WHERE id = :i AND deleted_at IS NULL AND user_id = (SELECT id FROM users WHERE login_id = :l)"""),
                 {"t": when, "e": when + timedelta(days=UNUSED_DAYS), "i": parsed[0], "l": owner})
             await s.commit()
+
+    async def discard_original(self, original: Path, *, now: float | None = None) -> bool:
+        """파싱본을 만든 뒤 원본만 지우고 원본 삭제 시각을 남긴다 (parse_doc). 지웠으면 True."""
+        blob = self._blob_of(original)
+        if blob is None:
+            return False
+        async with self._sessions() as s:
+            await self._lock(s, [blob])
+            dropped = await asyncio.to_thread(self._drop_original, blob)
+            if dropped:
+                await s.execute(sql("UPDATE work_file SET original_deleted_at = :t"
+                                    " WHERE storage_path = :p AND deleted_at IS NULL AND original_deleted_at IS NULL"),
+                                {"t": self._when(now), "p": blob})
+            await s.commit()
+        return dropped
 
     async def release(self, file_ids, owner: str, *, now: float | None = None) -> dict:
         ids = sorted({p[0] for p in map(self._id, file_ids) if p})

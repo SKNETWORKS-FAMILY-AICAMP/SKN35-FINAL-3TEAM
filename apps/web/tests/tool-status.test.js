@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { failedToolSummary } from '../src/tool-status.js';
+import { failedToolSummary } from '../src/lib/tool-status.js';
 
 test('approval rejection, approval timeout, and policy denial have distinct summaries', () => {
   const event = { call_id: 'c1', result: 'error: permission denied: reason', ok: false };

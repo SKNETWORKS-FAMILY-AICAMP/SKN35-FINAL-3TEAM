@@ -46,6 +46,12 @@ class DashboardDay(BaseModel):
     runs: int
 
 
+class DashboardDepartment(BaseModel):
+    dept_name: str
+    runs: int
+    agents: list[DashboardLeader]
+
+
 class DashboardSummary(BaseModel):
     member_count: int
     active_members: int
@@ -54,6 +60,9 @@ class DashboardSummary(BaseModel):
     top_agent: DashboardAgent | None
     top_member: DashboardLeader | None
     daily: list[DashboardDay]
+    days: int = 30
+    top_agents: list[DashboardAgent] = []
+    departments: list[DashboardDepartment] = []
 
 
 SUMMARY_SQL = """
@@ -81,6 +90,31 @@ SUMMARY_SQL = """
     ),
     daily AS (
         SELECT day, count(*) AS runs FROM recent GROUP BY day
+    ),
+    agent_counts AS (
+        SELECT agent_id, count(*) AS runs
+        FROM recent
+        WHERE NOT agent_removed
+        GROUP BY agent_id
+        ORDER BY runs DESC, agent_id NULLS LAST
+        LIMIT 5
+    ),
+    dept_agent AS (
+        SELECT u.dept_id,
+               CASE WHEN r.agent_removed THEN '삭제된 에이전트'
+                    ELSE COALESCE(g.name, '기본 에이전트') END AS agent_name,
+               count(*) AS runs
+        FROM recent r
+        LEFT JOIN users u ON u.id = r.user_id
+        LEFT JOIN agent g ON g.id = r.agent_id
+        GROUP BY 1, 2
+    ),
+    dept_total AS (
+        SELECT dept_id, sum(runs)::int AS runs,
+               jsonb_agg(jsonb_build_object('name', agent_name, 'runs', runs)
+                         ORDER BY runs DESC, agent_name) AS agents
+        FROM dept_agent
+        GROUP BY dept_id
     )
     SELECT (SELECT count(*) FROM users) AS member_count,
            (SELECT count(DISTINCT user_id) FROM recent) AS active_members,
@@ -96,23 +130,36 @@ SUMMARY_SQL = """
             FROM member_rank m JOIN users u ON u.id = m.user_id) AS top_member,
            (SELECT jsonb_agg(jsonb_build_object('day', days.day, 'runs', COALESCE(daily.runs, 0))
                              ORDER BY days.day)
-            FROM (SELECT CAST(:first_day AS date) + i AS day FROM generate_series(0, 29) AS series(i)) days
-            LEFT JOIN daily ON daily.day = days.day) AS daily
+            FROM (SELECT CAST(:first_day AS date) + i AS day
+                  FROM generate_series(0, CAST(:last_offset AS int)) AS series(i)) days
+            LEFT JOIN daily ON daily.day = days.day) AS daily,
+           (SELECT COALESCE(jsonb_agg(jsonb_build_object('name', COALESCE(g.name, '기본 에이전트'),
+                                                         'runs', a.runs, 'creator_name', creator.name)
+                                      ORDER BY a.runs DESC, a.agent_id NULLS LAST), '[]'::jsonb)
+            FROM agent_counts a
+            LEFT JOIN agent g ON g.id = a.agent_id
+            LEFT JOIN users creator ON creator.id = g.owner_user_id) AS top_agents,
+           (SELECT COALESCE(jsonb_agg(jsonb_build_object('dept_name', COALESCE(d.name, '부서 없음'),
+                                                         'runs', t.runs, 'agents', t.agents)
+                                      ORDER BY t.runs DESC, d.name), '[]'::jsonb)
+            FROM dept_total t
+            LEFT JOIN dept d ON d.id = t.dept_id) AS departments
 """
 
 
 @router.get("/summary", response_model=DashboardSummary)
-async def activity_summary() -> DashboardSummary:
+async def activity_summary(days: Annotated[int, Query(ge=7, le=90)] = 30) -> DashboardSummary:
     today = datetime.now(KST).date()
-    first_day = today - timedelta(days=29)
+    first_day = today - timedelta(days=days - 1)
     params = {
         "first_day": first_day,
+        "last_offset": days - 1,
         "start": datetime.combine(first_day, time.min, KST),
         "end": datetime.combine(today + timedelta(days=1), time.min, KST),
     }
     async with session_scope() as session:
         row = (await session.execute(text(SUMMARY_SQL), params)).mappings().one()
-    return DashboardSummary.model_validate(dict(row))
+    return DashboardSummary.model_validate({**row, "days": days})
 
 
 LOGS_SQL = """

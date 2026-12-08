@@ -9,7 +9,7 @@
 청크 필드: 팀 DB chunk 표(db/models.py Chunk)와 같은 이름 — doc_version_id, chunk_index, page, content(원문, 표는 마크다운),
 owner_dept_id·scope·security_grade(권한, 문서에서 물려받음), heading_path.
 DB 표에 없는 것(jsonl·디버깅용): embed_text(임베딩에 넣을 글 = 제목 경로 + 본문, 표는 "열이름: 값"), kind(본문/목록/섞임/표),
-pages, table_part("1/3"), source_spans(파서 항목 번호와 공백 뺀 글 위치: 원문 하이라이트·감사용), header_rows_of.
+pages, table_part("1/3"), split_part(상한 넘어 줄 단위로 나눈 순번 "2/3"), source_spans(파서 항목 번호와 공백 뺀 글 위치: 원문 하이라이트·감사용), header_rows_of.
 """
 import json
 from pathlib import Path
@@ -18,7 +18,8 @@ from .doc import Doc
 from .structure import MIN_TOKENS, _COUNT, chunk_structure
 from .tokens import TOKENIZER_ENV, token_counter
 
-CHUNKER_VERSION = "structure-c2/1.0"
+CHUNKER_VERSION = "structure-c2/1.2"   # 1.1: 상한 넘는 청크를 줄 단위로 나누는 안전망 (structure.split_oversized)
+#                                        1.2: 표 가로 병합 반복 가리기(structure.h_repeat), 이어진 부칙 묶기 (5차 실험 12/08)
 DEFAULT_MAX_TOKENS = 512            # 2차 청킹 실험: 512 vs 1024 차이 없음(구조·검색) → 512
 PERMISSION_KEYS = ("owner_dept_id", "scope", "security_grade")     # 팀 DB chunk 표 칸 이름
 
