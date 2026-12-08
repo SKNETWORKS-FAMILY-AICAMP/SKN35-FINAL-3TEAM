@@ -13,12 +13,11 @@ export function eventSummary(event, denial) {
   if (name === 'search_report_templates' && data?.matches) return `${data.matches.length}개 양식 찾음`;
   if (name === 'get_report_template' && data?.template) return `${data.template.name} · 버전 ${data.template.version} · 전체 항목 확인`;
   if (name === 'market_snapshot' && data?.fx) {
-    return `${data.base_date} · ${data.fx.filter(item => !item.missing).length}개 통화${data.mode === 'replay' ? ' · 기록 재생' : ''}`;
+    return `${data.base_date} · ${data.fx.filter(item => !item.missing).length}개 통화`;
   }
   if (name === 'save_morning_report' && data?.report_id) {
-    return `${data.template?.name ? data.template.name + ' · ' : ''}${data.base_date} · 저장 완료${data.check?.passed ? ' · 요약 검사 통과' : ' · 요약 제외'}${data.mode === 'replay' ? ' · 기록 재생' : ''}`;
+    return `${data.template?.name ? data.template.name + ' · ' : ''}${data.base_date} · 저장 완료${data.check?.passed ? ' · 요약 검사 통과' : ' · 요약 제외'}`;
   }
-  if (name === 'get_morning_report' && data?.report_id) return `${data.base_date} · 저장한 리포트 확인`;
   if (name === 'parse_doc' && data?.filename) {
     return `${data.filename} · ${data.read_status?.scope === 'selected_passages' ? '관련 문단 확인' : '읽기 완료'}${data.tables ? ` · 표 ${data.tables}개` : ''}${data.truncated ? ' · 일부만 읽음' : ''}`;
   }
@@ -52,11 +51,11 @@ export function documentsFromEvents(events = []) {
   return found;
 }
 
-// 저장/열람 도구가 돌려준 리포트 원문 (모델 답 대신 이것을 보여 준다)
+// 저장 도구가 돌려준 리포트 원문 (모델 답 대신 이것을 보여 준다)
 export function savedReports(events = []) {
   const reports = new Map();
   for (const event of events ?? []) {
-    if (!event.ok || !['save_morning_report', 'get_morning_report'].includes(event.tool_name)) continue;
+    if (!event.ok || event.tool_name !== 'save_morning_report') continue;
     const data = parseJson(event.result);
     if (data && /^[0-9a-f]{32}$/.test(data.report_id) &&
       (isReportDocument(data.document) || (typeof data.markdown === 'string' && data.markdown.trim()))) {

@@ -46,7 +46,6 @@ export function MarketCard({ snapshot }) {
     <header className="fx-head">
       <span className="fx-title"><TrendingUp size={16} aria-hidden="true" />금리·환율<span className="fx-faint">요청 기준일 {snapshot.base_date}</span></span>
       <span className="fx-meta">
-        {snapshot.mode === 'replay' && <span className="badge warn">기록 재생 · 실시간 아님</span>}
         {time && <span>조회 {time}</span>}
       </span>
     </header>

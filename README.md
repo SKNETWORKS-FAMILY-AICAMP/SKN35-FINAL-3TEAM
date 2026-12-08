@@ -12,7 +12,7 @@
 | 기능 | 무엇을 하나 | 쓰는 도구 |
 |---|---|---|
 | **규정 안내** (UC-01) | 사내 규정을 찾아 **원문 인용**으로만 답한다. 근거가 없으면 "찾지 못했습니다" | `search_doc` · `get_doc_chunk` |
-| **금리·환율 리포트** (UC-02) | 한국은행 ECOS 의 환율·기준금리로 양식에 맞춘 아침 리포트를 만들어 내 문서에 저장 (PDF·DOCX) | 시장 MCP `market_snapshot` · 양식 검색/읽기 · `save_morning_report` |
+| **금리·환율** (UC-02) | 관리자 쪽이 평일 아침 ECOS 환율·기준금리를 시장 DB 에 수집(급변 값은 관리자 확인), 직원은 '금리·환율' 화면에서 조회하거나 채팅으로 양식에 맞춘 리포트를 만들어 내 문서에 저장 (PDF·DOCX) | 시장 MCP `market_snapshot`·`market_history`·수집 · 양식 검색/읽기 · `save_morning_report` |
 | **만기 대출 정리표** (UC-03) | 내 담당 대출 중 만기가 가까운 건을 정리표 문서로 | `fill_document` (`maturity-report` 양식) |
 | **첨부 문서 질의** | 올린 파일(HWP·HWPX·PDF·DOCX·XLSX 등)을 읽고 답한다. 사내 규정과 비교도 가능 | `parse_doc` (+ `search_doc`) |
 | **메일** | 내 메일 검색·읽기, 초안 작성, 직원에게 발송 (승인 후) | Gmail MCP `search_mail` · `read_mail` · `send_mail` |
@@ -78,7 +78,7 @@ apps/
   web/                React + Vite 화면
 contracts/            하네스·권한 계약 (팀 공통 인터페이스)
 mcp-servers/
-  market/             시장 데이터 MCP (8002) — 한국은행 ECOS, 기록 재생(replay) 모드
+  market/             시장 데이터 MCP (8002) — 시장 DB 조회 + 아침 ECOS 수집
   gmail/              Gmail MCP (8001) — 직원 개인 계정, 가상 메일함(fake) 모드
 config/               권한 정책 · 에이전트 템플릿 · 보고서/문서 양식 · 예약 작업 · Ollama 모델
 alembic/              DB 마이그레이션
@@ -117,8 +117,8 @@ uv run python scripts/db/seed_docs.py       # 기업은행 공개 내규 10개 �
 ### 2. 매번 켜기 (터미널 4개, 저장소 맨 위에서)
 
 ```bash
-# 시장 MCP (8002) — 인증키 없이 기록 데이터로
-MARKET_DATA_MODE=replay uv run --no-sync --package market-mcp market-mcp
+# 시장 MCP (8002) — 시장 DB 필요 (mcp-servers/market/.env 에 DATABASE_URL, ECOS_API_KEY)
+uv run --no-sync --env-file mcp-servers/market/.env --package market-mcp market-mcp
 
 # Gmail MCP (8001) — 가상 메일함 (실제 메일이 나가지 않음)
 GMAIL_ADAPTER=fake uv run --no-sync --package gmail-mcp gmail-mcp
@@ -182,7 +182,7 @@ uv run pytest tests/test_planner.py
   문서 검색이 도구 제한 시간(30초)에 걸릴 수 있다. 시연 때는 초안 만들기 뒤 몇 분 기다리거나 초안 모델을 8b 로 둔다.
 - **응답 시간**: 플래너 계획에 요청마다 20~45초가 더 든다 (qwen3:8b, M4 16GB 실측).
 - **Gmail** 은 외부 서비스다 (기획서 NFR-01 기준 예외, 팀에서 임시 사용으로 수용). 가상 메일함 모드로 시연할 수 있다.
-- 시장 데이터 기록 재생(replay) 값은 전달받은 기록 파일의 값이며 현재 수치가 아니다. 화면에 기록 재생이라고 표시된다.
+- 금리·환율은 시장 DB 에 수집된 값만 보인다. 인증키 없이 시연용 기록 파일(`MARKET_COLLECT_MODE=replay`)로 넣은 값은 현재 수치가 아니며, 조회·리포트에 그렇게 표시된다.
 
 ## 문서
 

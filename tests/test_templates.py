@@ -25,7 +25,7 @@ async def test_everyone_lists_and_missing_tools_mark_unavailable(tmp_path):
     report = items["uc02-market-report"]
     # 이 테스트의 가짜 레지스트리에는 계산 도구만 있다.
     assert report["available"] is False and report["missing_tools"] == [
-        "search_report_templates", "get_report_template", "market_snapshot", "save_morning_report", "get_morning_report"]
+        "search_report_templates", "get_report_template", "market_snapshot", "save_morning_report"]
 
 
 async def test_only_admin_manages_templates(tmp_path):

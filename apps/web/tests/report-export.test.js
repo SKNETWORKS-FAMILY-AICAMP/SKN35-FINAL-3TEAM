@@ -14,7 +14,7 @@ const report = { report_id: 'a'.repeat(32), base_date: '2026-11-18', template: {
 
 test('only successful saved report originals are exported, with duplicates removed', () => {
   const saved = { ok: true, tool_name: 'save_morning_report', result: JSON.stringify(report) };
-  assert.deepEqual(savedReports([saved, { ...saved, tool_name: 'get_morning_report' },
+  assert.deepEqual(savedReports([saved, { ...saved },
     { ...saved, ok: false }, { ...saved, tool_name: 'market_snapshot' },
     { ...saved, result: 'invalid JSON' }, { ...saved, result: '{}' }]), [report]);
   assert.deepEqual(savedReports(null), []);

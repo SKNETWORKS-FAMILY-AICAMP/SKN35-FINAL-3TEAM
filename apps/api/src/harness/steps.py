@@ -23,7 +23,7 @@ from typing import Any
 from contracts.harness import LLMClient, Message, ToolSpec
 from harness.attachment_grounding import extractive_reply, parse_record, pick_files, read_call
 from harness.grounding import RequireSearch
-from harness.market_grounding import CLARIFY_DATE, REPORT_ID, base_date_args, template_query
+from harness.market_grounding import CLARIFY_DATE, base_date_args, template_query
 from harness.regulation import UNAVAILABLE, Evidence, candidates, read_evidence
 
 log = logging.getLogger(__name__)
@@ -271,18 +271,6 @@ def after_market_snapshot(ctx: StepContext, ok: bool, content: str, arguments: d
     return None
 
 
-async def bind_get_morning_report(ctx: StepContext):
-    found = REPORT_ID.search(ctx.question)
-    return Args({"report_id": found.group()}) if found else None
-
-
-def after_get_morning_report(ctx: StepContext, ok: bool, content: str, arguments: dict):
-    if not ok:
-        return Finish("저장된 리포트를 열지 못했습니다. " + _error(content))
-    data = load(content)
-    return Finish(data.get("text", data.get("markdown", ""))) if isinstance(data, dict) else None
-
-
 async def bind_save_morning_report(ctx: StepContext):
     data = ctx.results.get("market_snapshot")
     if not isinstance(data, dict):
@@ -401,7 +389,6 @@ BIND = {
     "search_report_templates": bind_search_report_templates,
     "get_report_template": bind_get_report_template,
     "market_snapshot": bind_market_snapshot,
-    "get_morning_report": bind_get_morning_report,
     "save_morning_report": bind_save_morning_report,
 }
 AFTER = {
@@ -413,7 +400,6 @@ AFTER = {
     "search_report_templates": after_search_report_templates,
     "get_report_template": after_get_report_template,
     "market_snapshot": after_market_snapshot,
-    "get_morning_report": after_get_morning_report,
     "save_morning_report": after_save_morning_report,
 }
 
@@ -443,8 +429,7 @@ async def market_summary(llm: LLMClient, data: dict, selection: dict | None, *, 
             if "rates" in used or "data_quality" in used:
                 values["rates"] = data["rates"]
             # 전체 양식은 서버가 보관/렌더링한다. 요약 모델에는 짧은 목차·작성 규칙만 줘 긴 양식도 자르지 않는다.
-            outline = ("\n".join(s["text"] for s in template["sections"] if s["type"] == "heading")
-                       if "sections" in template else "\n".join(line for line in template["body_markdown"].splitlines() if line.startswith("#")))[:600]
+            outline = "\n".join(s["text"] for s in template["sections"] if s["type"] == "heading")[:600]
             body = ("사용할 양식:\n" + template["name"] + "\n" + template["description"][:400]
                     + "\n요약 작성 조건:\n" + template.get("summary_instructions", "")
                     + "\n양식 목차:\n" + outline + "\n확인한 수치:\n" + json.dumps(values, ensure_ascii=False))

@@ -1,10 +1,11 @@
 """금리·환율 리포트(UC-02) 도구. 기존 에이전트 ToolRegistry·권한·감사 경로를 그대로 지난다.
 
-- market_snapshot: 시장 MCP(별도 프로세스, ECOS 인증키 보관)가 조회만 한다. 받은 결과는 플랫폼이 보관한다
-  (리포트 저장 때 표를 이 원본으로 다시 만들기 위해. 모델이 넘긴 수치는 쓰지 않는다).
-- 양식 검색·양식 읽기·리포트 저장·리포트 읽기: 플랫폼 안에서 시장 MCP 패키지의 작성 코드(MarketService)를 라이브러리로
-  쓰고, 저장은 API 문서 저장소(services/documents.py)에 한다. 저장한 리포트는 다른 서류와 같은 내려받기(PDF·DOCX)를 쓴다.
-도구 이름·입력·결과 형식은 이전(모두 MCP)과 같아서 하네스(harness/market_grounding.py, runner._run_market)는 그대로다.
+흐름: (관리자 쪽) 매일 아침 수집 → 시장 DB → (직원) 조회·리포트.
+- market_snapshot: 시장 MCP(별도 프로세스, ECOS 인증키·시장 DB 연결 보관)가 시장 DB 에서 조회만 한다.
+  받은 결과는 플랫폼이 보관한다 (리포트 저장 때 표를 이 원본으로 다시 만들기 위해. 모델이 넘긴 수치는 쓰지 않는다).
+- 양식 검색·양식 읽기·리포트 저장: 플랫폼 안에서 시장 MCP 패키지의 작성 코드(MarketService)를 라이브러리로 쓰고,
+  저장은 API 문서 저장소(services/documents.py)에 한다. 저장한 리포트는 '내 문서'에서 본다 (PDF·DOCX).
+- call_market: 도구가 아닌 화면(직원 '금리·환율', 관리자 '시장 데이터')과 예약 실행이 시장 MCP 를 부를 때 쓴다.
 """
 
 import asyncio
@@ -53,16 +54,11 @@ class GetTemplateInput(Input):
     expected_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$", description="검색 결과의 template_hash. 검색 후 변경 여부 검사")
 
 
-class GetInput(Input):
-    report_id: str = Field(pattern=r"^[0-9a-f]{32}$", description="저장 결과의 리포트 번호")
-
-
 MARKET_TOOLS = {
     "search_report_templates": ("보고서 양식 검색", "업무 목적에 맞는 보고서 양식을 검색합니다. 검색 후보만으로 작성하지 말고 선택한 양식을 get_report_template으로 읽으세요.", SearchTemplateInput, "read"),
     "get_report_template": ("보고서 양식 전체 읽기", "선택한 양식의 전체 항목·필수 입력·버전을 읽습니다. template_selection_id를 저장 도구에 전달하면 읽은 버전으로 작성합니다.", GetTemplateInput, "read"),
-    "market_snapshot": ("금리·환율 조회", "별도 MCP 서버가 한국은행 ECOS에서 USD·JPY(100엔)·EUR·CNY와 기준금리를 조회합니다. 실제 기준일·변동률·출처를 반환하며 replay는 과거 기록 재생입니다.", SnapshotInput, "read"),
+    "market_snapshot": ("금리·환율 조회", "사내 시장 DB(매일 아침 한국은행 ECOS에서 수집)에서 USD·JPY(100엔)·EUR·CNY와 기준금리를 조회합니다. 실제 기준일·변동률·출처를 반환합니다.", SnapshotInput, "read"),
     "save_morning_report": ("아침 리포트 저장", "본인 snapshot_id·template_selection_id와 요약으로 선택한 양식의 보고서를 저장합니다. 표와 필수 항목은 플랫폼이 보관한 조회 결과로 채우며 요약을 검사합니다.", SaveInput, "write"),
-    "get_morning_report": ("저장한 리포트 읽기", "본인이 저장한 리포트 번호로 원문을 다시 읽습니다.", GetInput, "read"),
 }
 
 
@@ -75,15 +71,48 @@ class MarketMCPConnection:
         self.client_factory, self.timeout = client_factory, timeout
 
     @asynccontextmanager
-    async def session(self):
+    async def session(self, timeout: float | None = None):
+        """timeout: 이 연결만 다르게 기다릴 때 (예: 수집·적재는 원격 DB 에 수십 건을 넣어 25초보다 오래 걸린다)."""
+        timeout = timeout or self.timeout
         if self.client_factory:
             async with self.client_factory() as client:
                 yield client
             return
         headers = {"Authorization": "Bearer " + self.token} if self.token else {}
-        async with httpx2.AsyncClient(headers=headers, timeout=httpx2.Timeout(self.timeout, connect=5)) as http:
-            async with Client(streamable_http_client(self.url, http_client=http), read_timeout_seconds=self.timeout) as client:
+        async with httpx2.AsyncClient(headers=headers, timeout=httpx2.Timeout(timeout, connect=5)) as http:
+            async with Client(streamable_http_client(self.url, http_client=http), read_timeout_seconds=timeout) as client:
                 yield client
+
+
+class MarketUnavailable(RuntimeError):
+    """시장 MCP 가 꺼져 있거나 요청을 거부했다 (화면에 보여도 되는 문장)."""
+
+
+async def call_market(connection: MarketMCPConnection, name: str, arguments: dict, *, timeout: float | None = None) -> dict:
+    """시장 MCP 도구 하나를 불러 결과(dict)를 돌려준다. 실패하면 MarketUnavailable."""
+    try:
+        async with connection.session(timeout=timeout) as client:
+            result = await client.call_tool(name, arguments)
+    except Exception as exc:
+        log.warning("시장 MCP 호출 실패 (%s): %s", name, type(exc).__name__)
+        raise MarketUnavailable("시장 데이터 서버에 연결하지 못했습니다. 서버 실행 상태를 확인해 주세요.") from None
+    text = "\n".join(b.text for b in result.content if getattr(b, "type", "") == "text")
+    if result.is_error:
+        raise MarketUnavailable(text or "시장 데이터 서버가 요청을 거부했습니다.")
+    payload = result.structured_content
+    if payload is None:
+        try:
+            payload = json.loads(text)
+        except ValueError:
+            payload = None
+    if not isinstance(payload, dict):
+        raise MarketUnavailable("시장 데이터 서버의 응답 형식을 확인할 수 없습니다.")
+    return payload
+
+
+def market_connection_from_env() -> MarketMCPConnection | None:
+    url = os.environ.get("MARKET_MCP_URL", "http://127.0.0.1:8002/mcp").strip()
+    return MarketMCPConnection(url, token=os.environ.get("MARKET_MCP_TOKEN")) if url else None
 
 
 class MarketTool:
@@ -132,7 +161,7 @@ class MarketTool:
             return ToolResult(call.call_id, False, message)
 
 
-LOCAL_TOOLS = ("search_report_templates", "get_report_template", "save_morning_report", "get_morning_report")
+LOCAL_TOOLS = ("search_report_templates", "get_report_template", "save_morning_report")
 
 
 class LocalReportTool:
@@ -188,10 +217,9 @@ def report_service(documents, templates_dir: Path | None = None) -> MarketServic
 
 def build_market_tools(reports: MarketService | None = None) -> list:
     """MARKET_MCP_URL 을 비우면 시장 도구를 등록하지 않는다. reports 가 없으면 조회 도구만."""
-    url = os.environ.get("MARKET_MCP_URL", "http://127.0.0.1:8002/mcp").strip()
-    if not url:
+    connection = market_connection_from_env()
+    if connection is None:
         return []
-    connection = MarketMCPConnection(url, token=os.environ.get("MARKET_MCP_TOKEN"))
     recorder = reports.store if reports is not None else None
     tools: list = [MarketTool("market_snapshot", connection, recorder)]
     if reports is not None:

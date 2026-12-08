@@ -90,6 +90,7 @@ export function ActivityLogs({ request, loadMembers, loadDepartments, descriptio
 }
 
 const RUN_STATUS = { ok: ['완료', 'ok'], error: ['실패', 'off'] };
+const TRIGGER_LABEL = { schedule: '예약', manual: '지금 실행', catch_up: '늦게 켜져 보충 실행' };
 
 export function SchedulesPage({ user, notify, description }) {
   const confirm = useConfirm();
@@ -115,7 +116,7 @@ export function SchedulesPage({ user, notify, description }) {
       actions={<button type="button" className="btn" onClick={load}><RefreshCw size={15} />새로고침</button>} />
     {error ? <ErrorState message={error} onRetry={load} /> : !data ? <Loading /> : <>
       <p className={'notice ' + (data.running ? 'ok' : 'lock')}><CalendarClock size={15} aria-hidden="true" />
-        <span>{data.running ? '예약 실행이 켜져 있습니다. 평일 정해진 시각에 자동으로 돕니다.' : '예약 실행이 꺼져 있습니다 (SCHEDULER_ENABLED=true 로 켭니다). 지금 실행은 언제든 할 수 있습니다.'}</span></p>
+        <span>{data.running ? '예약 실행이 켜져 있습니다. 평일 정해진 시각에 자동으로 돕니다. 서버가 그 시각 뒤에 켜지면 시장 데이터 수집은 켜질 때 한 번 돕니다.' : '예약 실행이 꺼져 있습니다 (SCHEDULER_ENABLED=true 로 켭니다). 지금 실행은 언제든 할 수 있습니다.'}</span></p>
       {data.jobs.length ? <ul className="job-list">{data.jobs.map(job => {
         const [label, tone] = RUN_STATUS[job.last_run?.status] ?? [job.last_run?.status, ''];
         return <li key={job.id} className="job card">
@@ -124,7 +125,7 @@ export function SchedulesPage({ user, notify, description }) {
             <h3>{job.name}</h3>
             <p className="muted">다음 실행 {job.next_run ? dateTime(job.next_run) : '—'}</p>
             {job.last_run ? <details className="job-last"><summary><Badge tone={tone}>{label}</Badge>
-              <span className="muted">마지막 {dateTime(job.last_run.started_at)} · {job.last_run.trigger === 'schedule' ? '예약' : '지금 실행'}</span></summary>
+              <span className="muted">마지막 {dateTime(job.last_run.started_at)} · {TRIGGER_LABEL[job.last_run.trigger] ?? '지금 실행'}</span></summary>
               <pre>{JSON.stringify(job.last_run.result, null, 1)}</pre></details> : <p className="muted">아직 실행 안 함</p>}
           </div>
           <button type="button" className="btn btn-sm" disabled={busy !== null} onClick={() => run(job)}>

@@ -25,6 +25,7 @@ import { AdminAgents } from '../features/admin/AdminAgents';
 import { MembersPage } from '../features/admin/MembersPage';
 import { PermissionsPage } from '../features/admin/PermissionsPage';
 import { ActivityLogs, SchedulesPage } from '../features/admin/LogsAndSchedules';
+import { AdminMarketPage, MarketPage } from '../features/market/MarketPages';
 import { PageHeader } from '../ui';
 
 const USER_KEY = 'argus-v2.user';
@@ -299,11 +300,13 @@ export default function App({ session, theme, setTheme }) {
         canUse={permissions['templates.use'] && permissions['create.save']} onUse={() => { setCreateMode('natural'); location.hash = 'create'; }} />,
       tools: () => <ToolsPage tools={tools} permissions={permissions} description={description} />,
       knowledge: () => <KnowledgePage key={user} load={loadKnowledge} notify={notify} description={description} />,
+      market: () => <MarketPage key={user} user={user} description={description} />,
       'admin-home': () => <AdminHome key={user} loadSummary={loadDashboard} />,
       'admin-logs': () => <ActivityLogs key={user} request={loadActivity} loadMembers={adminMembers} loadDepartments={loadDepartments} description={description} />,
       'admin-agents': () => <AdminAgents key={user} request={adminAgents} changeStatus={adminAgentStatus} notify={notify} description={description} />,
       'admin-shares': () => <AdminSharesPage key={user} user={user} notify={notify} description={description} />,
       'admin-templates': () => <TemplatesPage key={user} user={user} tools={tools} setDraft={setDraft} notify={notify} admin title="템플릿 관리" description={description} />,
+      'admin-market': () => <AdminMarketPage key={user} user={user} notify={notify} description={description} />,
       'admin-schedules': () => <SchedulesPage key={user} user={user} notify={notify} description={description} />,
       'admin-members': () => <MembersPage key={user} request={adminMembers} loadDepartments={loadDepartments} pages={userPages} notify={notify} description={description} />,
       'admin-permissions': () => <PermissionsPage key={user} pages={userPages} request={adminPermissions} notify={notify} description={description} />,

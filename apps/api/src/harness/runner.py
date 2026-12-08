@@ -41,10 +41,8 @@ from harness.grounding import LookupRule, RequireSearch
 from harness.llm import planning_llm
 from harness.review_grounding import LOOKUP_TOOL, SUBMISSION_TOOL, ReviewLookupGuard
 from harness.attachment_grounding import compact_system, evidence_problem, extractive_reply, parse_record, read_call
-from harness.market_grounding import CLARIFY_DATE, market_plan
 from harness.regulation import (UNAVAILABLE, MIN_SCORE, SELECT_PROMPT, Evidence, candidates,
                                 read_evidence, selected_quotes, render_quotes, selection_request, still_present)
-from harness.steps import market_summary
 from services.tool_access import ToolAccessChecker
 from permission.pii import mask_pii, mask_tool_output
 from tools.today import kst_today
@@ -165,9 +163,6 @@ class AgentRunner:
         if attachments and has_parser:
             return await self._read_attachments(messages, user_input, attachments, principal, session_id,
                                                 agent_id, run_id, attachment_role)
-        market = market_plan(user_input, specs)
-        if market:
-            return await self._run_market(messages, user_input, market, principal, session_id, agent_id, run_id)
         if self.regulation_mode:
             return await self._run_regulation(user_input, messages, principal, session_id, agent_id, run_id)
         review_spec = next((spec for spec in specs if spec.name == LOOKUP_TOOL), None)
@@ -452,71 +447,6 @@ class AgentRunner:
                 checked.append((fresh, quote))
             quotes = checked
         return finish(render_quotes(quotes))
-
-    async def _run_market(self, messages, question, plan, principal, session_id, agent_id, run_id):
-        action, arguments, wants_report = plan
-        done, calls_used = [], 0
-
-        def finish(text):
-            final = Message("assistant", text)
-            messages.append(final)
-            return RunResult(final, messages, calls_used, "completed")
-
-        async def execute(name, args):
-            ident = "market_" + uuid.uuid4().hex
-            messages.append(Message("assistant", "", tool_calls=(LLMToolCall(ident, name, args),)))
-            outcome = await self._handle_tool_call(ToolCall(ident, name, args, principal, session_id,
-                                                            agent_id=agent_id, run_id=run_id))
-            messages.append(outcome.message)
-            if outcome.ok:
-                done.append(DoneTool(outcome.label, outcome.message.content, name))
-            return outcome
-
-        if action == "clarify":
-            return finish(CLARIFY_DATE)
-        selection = None
-        if wants_report and await self.tools.get("search_report_templates") and await self.tools.get("get_report_template"):
-            found = await execute("search_report_templates", {"query": question[:2000]})
-            if found.denial:
-                return await self._stop_denied(messages, found.denial, done, llm_calls=calls_used)
-            if not found.ok:
-                return finish("보고서 양식을 검색하지 못했습니다. " + found.message.content.removeprefix("error: "))
-            candidates = json.loads(found.message.content)
-            matches = candidates.get("matches", [])
-            if not matches:
-                return finish(candidates["markdown"] + "\n\n사용할 양식이 없어 보고서를 저장하지 않았습니다.")
-            if len(matches) > 1 and matches[0]["score"] == matches[1]["score"]:
-                return finish(candidates["markdown"] + "\n\n어느 양식을 사용할지 양식 이름을 알려 주세요.")
-            chosen = matches[0]
-            full = await execute("get_report_template", {"template_id": chosen["template_id"], "expected_hash": chosen["template_hash"]})
-            if full.denial:
-                return await self._stop_denied(messages, full.denial, done, llm_calls=calls_used)
-            if not full.ok:
-                return finish("선택한 보고서 양식을 읽지 못했습니다. " + full.message.content.removeprefix("error: "))
-            selection = json.loads(full.message.content)
-        outcome = await execute(action, arguments)
-        if outcome.denial:
-            return await self._stop_denied(messages, outcome.denial, done, llm_calls=calls_used)
-        if not outcome.ok:
-            return finish("시장 도구 실행을 완료하지 못했습니다.\n\n" + outcome.message.content.removeprefix("error: "))
-        data = json.loads(outcome.message.content)
-        if action in ("get_morning_report", "search_report_templates") or not wants_report:
-            return finish(data.get("text", data.get("markdown", "")))
-        if await self.tools.get("save_morning_report") is None:
-            return finish(data["markdown"] + "\n\n이 에이전트에 리포트 저장 도구가 없어 조회 결과만 표시했습니다.")
-        summary = ""
-        if not re.search(r"표만|요약\s*없이", question) and self.max_turns > 0:
-            summary, calls_used = await market_summary(self.llm, data, selection)
-        save_args = {"snapshot_id": data["snapshot_id"], "summary": summary}
-        if selection:
-            save_args["template_selection_id"] = selection["template_selection_id"]
-        outcome = await execute("save_morning_report", save_args)
-        if outcome.denial:
-            return await self._stop_denied(messages, outcome.denial, done, llm_calls=calls_used)
-        if not outcome.ok:
-            return finish(data["markdown"] + "\n\n리포트 저장 성공을 확인하지 못했습니다. " + outcome.message.content.removeprefix("error: "))
-        saved = json.loads(outcome.message.content)
-        return finish(saved.get("text", saved.get("markdown", "")))
 
     async def _read_attachments(self, messages, question, files, principal, session_id, agent_id, run_id, role):
         """첨부 질의는 서버가 파일·문단을 선택한다. 모든 읽기는 기존 권한/감사 경로를 지난다."""

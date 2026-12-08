@@ -15,7 +15,7 @@ from harness.planner import Plan, PlanStep, check_plan, parse_plan
 from tests.fakes import FakeRegistry, FakeTool, FixedApprover, MemoryAudit, ScriptedChecker, ScriptedLLM
 from tests.test_attachment_grounding import prepare
 from tests.test_uploads import HEADERS, setup  # noqa: F401  (fixture)
-from tests.test_market_tools import KIM as MARKET_KIM, bridge, market_tools, service  # noqa: F401  (fixtures)
+from tests.test_market_tools import KIM as MARKET_KIM, bridge, market_db, market_tools, service  # noqa: F401  (fixtures)
 from tools.registry import SimpleToolRegistry
 
 KIM = Principal("E1001")
