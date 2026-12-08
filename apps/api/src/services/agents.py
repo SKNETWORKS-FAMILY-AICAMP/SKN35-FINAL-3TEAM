@@ -76,6 +76,7 @@ def _is_owner(p: Principal, a: Agent) -> bool:
 
 
 def _heads_owner_dept(p: Principal, a: Agent) -> bool:
+    """부서장이 관리하는 에이전트: 자기 부서원이 만든 것 전부 (개인 것 포함). 관리 화면에서만 다룬다."""
     return DEPT_HEAD in p.roles and _dept(p) is not None and _dept(p) == a.owner_dept_id
 
 
@@ -88,9 +89,16 @@ def _shared_with(p: Principal, a: Agent) -> bool:
 
 
 def can_view(p: Principal, a: Agent) -> bool:
+    """목록·채팅에서 보는가. 부서원 개인 에이전트는 부서장 목록에도 섞지 않는다 (부서 에이전트 관리에서 따로 본다)."""
     if _is_admin(p):
         return True
-    return _is_owner(p, a) or _heads_owner_dept(p, a) or _shared_with(p, a)
+    return _is_owner(p, a) or _shared_with(p, a) or (_heads_owner_dept(p, a) and a.scope != "personal")
+
+
+def can_manage_dept(p: Principal, a: Agent) -> bool:
+    """부서 에이전트 관리 화면에 나오는가: 내 부서원이 혼자 쓰는 개인 에이전트 (내 것은 빼고).
+    부서·전사 공유된 것은 부서장 목록에 이미 나오므로 여기서는 뺀다."""
+    return _heads_owner_dept(p, a) and not _is_owner(p, a) and a.scope == "personal"
 
 
 def can_use(p: Principal, a: Agent) -> bool:
@@ -164,6 +172,9 @@ class InMemoryAgentStore:
 
     async def visible_to(self, p: Principal) -> list[Agent]:
         return [a for a in self._agents.values() if can_view(p, a)]
+
+    async def managed_by(self, p: Principal) -> list[Agent]:
+        return [a for a in self._agents.values() if can_manage_dept(p, a)]
 
     async def save(self, agent: Agent) -> Agent:
         self._agents[agent.agent_id] = agent

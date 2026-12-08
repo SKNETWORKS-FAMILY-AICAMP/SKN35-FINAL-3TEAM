@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { draftFromMessage } from '../src/mail-draft.js';
+import { draftFromMessage } from '../src/lib/mail-draft.js';
 
 test('메일 초안의 제목과 본문을 나눈다', () => {
   assert.deepEqual(draftFromMessage('제목: 업무 안내\n\n안녕하세요.\n검토 부탁드립니다.'),

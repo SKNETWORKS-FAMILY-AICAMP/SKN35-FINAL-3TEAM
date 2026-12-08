@@ -96,7 +96,12 @@ async def test_agent_crud_and_visibility(db):
     again = await DbAgentStore(db["sessions"]).get(a.agent_id)          # 서버를 다시 켠 것처럼 새 저장소로
     assert again.name == "새 이름" and again.tools == ("today",)
 
-    assert a.agent_id in [x.agent_id for x in await agents.visible_to(p["lee"])]   # 같은 부서 부서장
+    assert a.agent_id not in [x.agent_id for x in await agents.visible_to(p["lee"])]  # 부서장 목록엔 부서원 개인 것이 없고
+    assert a.agent_id in [x.agent_id for x in await agents.managed_by(p["lee"])]       # 부서 에이전트 관리에는 있다
+    assert a.agent_id not in [x.agent_id for x in await agents.managed_by(p["park"])]
+    a = await agents.update(a, scope="dept")
+    assert a.agent_id in [x.agent_id for x in await agents.visible_to(p["lee"])]   # 부서 공유가 되면 같은 부서 부서장이 봄
+    assert a.agent_id not in [x.agent_id for x in await agents.managed_by(p["lee"])]  # 그때는 부서 에이전트 관리에서 빠진다
     assert a.agent_id not in [x.agent_id for x in await agents.visible_to(p["park"])]  # 다른 부서 팀원
 
     a = await agents.update(a, status="disabled", disabled_by=p["lee"].user_id)

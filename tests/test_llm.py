@@ -134,3 +134,51 @@ async def test_live_ollama_tool_call():
     assert resp.message.tool_calls, resp
     assert resp.message.tool_calls[0].tool_name == "search"
     assert "q" in resp.message.tool_calls[0].arguments
+
+
+# ── 계획·근거 고르기 temperature (harness/llm.planning_llm) ─────────────────
+
+async def test_with_options_sends_temperature_and_keeps_original():
+    from harness.llm import with_options
+
+    seen: list = []
+    llm = fake_llm({"content": "ok"}, seen)
+    fixed = with_options(llm, temperature=0)
+    await fixed.chat([Message("user", "a")], [])
+    await llm.chat([Message("user", "b")], [])
+    assert seen[0]["temperature"] == 0
+    assert "temperature" not in seen[1]  # 원래 LLM 은 서버 기본값 그대로
+
+
+def test_planning_llm_temperature_from_env(monkeypatch):
+    from harness.llm import planning_llm
+
+    llm = fake_llm({"content": "ok"}, [])
+    monkeypatch.delenv("LLM_PLAN_TEMPERATURE", raising=False)
+    assert planning_llm(llm)._extra == {"temperature": 0.0}  # 기본 0
+    monkeypatch.setenv("LLM_PLAN_TEMPERATURE", "0.2")
+    assert planning_llm(llm)._extra == {"temperature": 0.2}
+    for off in ("", "off", "숫자아님"):  # 비우거나 끄거나 잘못 적으면 서버 기본값 (예전 동작)
+        monkeypatch.setenv("LLM_PLAN_TEMPERATURE", off)
+        assert planning_llm(llm) is llm
+
+
+def test_planning_llm_keeps_clients_that_cannot_change_options():
+    from harness.llm import planning_llm
+    from harness.local_math import LocalMathClient
+
+    plain = LocalMathClient()
+    assert planning_llm(plain) is plain
+
+
+def test_fallback_llm_passes_options_to_both_models():
+    from harness.llm import planning_llm
+    from services.container import FallbackLLM
+
+    primary, fallback = fake_llm({"content": "a"}, []), fake_llm({"content": "b"}, [])
+    llm = FallbackLLM(primary, fallback)
+    llm._missing = True
+    fixed = planning_llm(llm)
+    assert isinstance(fixed, FallbackLLM) and fixed._missing  # 없는 모델을 다시 부르지 않는다
+    assert fixed.primary._extra == fixed.fallback._extra == {"temperature": 0.0}
+    assert primary._extra == {} and fallback._extra == {}

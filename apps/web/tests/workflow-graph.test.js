@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { agentToolNames, autoLayoutWorkflow, canConnectWorkflow, initialWorkflow, insertSavedAgent, restoreWorkflow, serializeWorkflow,
-  updateWorkflowAgent, workflowEdge, workflowFromAgent } from '../src/workflow-graph.js';
+  updateWorkflowAgent, workflowEdge, workflowFromAgent } from '../src/lib/workflow-graph.js';
 
 const graph = () => {
   const draft = initialWorkflow();
@@ -34,7 +34,7 @@ test('placing a saved agent copies its settings and connects only available tool
   const imported = serializeWorkflow(graph).nodes.find(node => node.id === '3');
   assert.equal(imported.data.description, source.description);
   assert.equal(imported.data.systemPrompt, source.system_prompt);
-  assert.equal(imported.data.minGrade, 3);
+  assert.equal(imported.data.minGrade, 1);  // 에이전트 등급은 없다 (고정 문서에서 계산)
   assert.deepEqual(agentToolNames(graph, '3'), ['today']);
   assert.equal(graph.edges.some(edge => edge.targetHandle === 'in'), false);
   assert.deepEqual(source.tools, ['today', 'disabled_tool']);

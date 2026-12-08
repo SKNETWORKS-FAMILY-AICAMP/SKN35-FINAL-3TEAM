@@ -14,7 +14,7 @@ from openai import NotFoundError
 from contracts.harness import LLMClient
 from contracts.permission import AuditLogger, Decision, PermissionChecker
 from harness.grounding import DEFAULT_RULES, LookupRule
-from harness.llm import OpenAICompatLLM
+from harness.llm import OpenAICompatLLM, with_options as llm_with_options
 from harness.local_math import LocalMathClient
 from permission import create_checker
 from permission.approval import FutureApprovalHandler
@@ -156,6 +156,12 @@ class FallbackLLM:
     def __init__(self, primary: LLMClient, fallback: LLMClient) -> None:
         self.primary, self.fallback = primary, fallback
         self._missing = False
+
+    def with_options(self, **extra) -> FallbackLLM:
+        """두 모델 모두 요청 값(temperature 등)만 바꾼 FallbackLLM (harness/llm.planning_llm)."""
+        clone = FallbackLLM(llm_with_options(self.primary, **extra), llm_with_options(self.fallback, **extra))
+        clone._missing = self._missing
+        return clone
 
     async def chat(self, messages, tools):
         if not self._missing:

@@ -41,7 +41,8 @@ def agent(scope="personal", status="active", disabled_by=None) -> Agent:
     (CHOI, "dept", True, False, False),       # 부서 공유면 봄, 관리는 못 함
     (PARK, "dept", False, False, False),      # 다른 부서는 부서 공유를 못 봄
     (PARK, "company", True, False, False),    # 전사 공유는 다 봄
-    (LEE, "personal", True, False, True),     # 부서장: 부서원 것은 보고 비활성화만
+    (LEE, "personal", False, False, True),    # 부서장: 부서원 개인 것은 목록엔 없고 부서 에이전트 관리에서 비활성화만
+    (LEE, "dept", True, False, True),         # 부서장: 부서원이 공유한 것은 보고 비활성화만
     (HAN, "personal", False, False, False),   # 다른 부서 부서장은 못 봄
     (ADMIN, "personal", True, True, True),    # admin: 전부
 ])
@@ -59,7 +60,11 @@ def test_disabled_agent_is_hidden_from_shared_users_and_unusable():
 def test_owner_cannot_reenable_what_dept_head_disabled():
     assert not rules.can_enable(KIM, agent(status="disabled", disabled_by="lee"))
     assert rules.can_enable(KIM, agent(status="disabled", disabled_by="kim"))
-    assert rules.can_enable(LEE, agent(status="disabled", disabled_by="lee"))
+    assert rules.can_enable(LEE, agent("dept", status="disabled", disabled_by="lee"))
+    assert rules.can_enable(LEE, agent(status="disabled", disabled_by="lee"))  # 개인 것도 부서 에이전트 관리에서 다시 켠다
+    assert rules.can_manage_dept(LEE, agent()) and not rules.can_manage_dept(HAN, agent())
+    assert not rules.can_manage_dept(KIM, agent())  # 내 것은 관리 목록에 넣지 않는다
+    assert not rules.can_manage_dept(LEE, agent("dept")) and not rules.can_manage_dept(LEE, agent("company"))  # 공유된 것은 목록에 있다
 
 
 # ── API ────────────────────────────────────────────────────
@@ -94,8 +99,7 @@ async def test_create_and_list(tmp_path):
 
     assert [x["agent_id"] for x in (await client.get("/api/agents?mine=true", headers=h(KIM))).json()] == [a["agent_id"]]
     assert (await client.get("/api/agents", headers=h(CHOI))).json() == []
-    lee_view = (await client.get("/api/agents", headers=h(LEE))).json()
-    assert [(x["can_edit"], x["can_disable"]) for x in lee_view] == [(False, True)]
+    assert (await client.get("/api/agents", headers=h(LEE))).json() == []  # 부서장도 부서원 개인 에이전트는 안 보임
     assert len((await client.get("/api/agents", headers=h(ADMIN))).json()) == 1
 
 
@@ -126,8 +130,19 @@ async def test_update_rules(tmp_path):
 
 
 async def test_dept_head_disables_and_owner_cannot_reenable(tmp_path):
-    client, _ = make(tmp_path=tmp_path)
+    client, svc = make(tmp_path=tmp_path)
     aid = (await client.post("/api/agents", json=BODY, headers=h(KIM))).json()["agent_id"]
+    ids = lambda r: [item["agent_id"] for item in r.json()]
+    # 개인 것은 부서장 목록에 섞이지 않고, 부서 에이전트 관리에만 나온다
+    assert aid not in ids(await client.get("/api/agents", headers=h(LEE)))
+    dept = await client.get("/api/agents/dept", headers=h(LEE))
+    assert ids(dept) == [aid] and dept.json()[0]["can_disable"] and not dept.json()[0]["can_edit"]
+    assert (await client.get("/api/agents/dept", headers=h(HAN))).json() == []
+    assert (await client.get("/api/agents/dept", headers=h(KIM))).status_code == 403  # 부서장만
+    assert (await client.get(f"/api/agents/{aid}", headers=h(LEE))).status_code == 403  # 상세 열람·채팅은 안 됨
+    await svc.agents.update(await svc.agents.get(aid), scope="dept")  # 부서 공유가 되면 목록에도 나온다
+    assert aid in ids(await client.get("/api/agents", headers=h(LEE)))
+    assert ids(await client.get("/api/agents/dept", headers=h(LEE))) == []  # 부서 에이전트 관리에서는 빠진다
     assert (await client.post(f"/api/agents/{aid}/disable", headers=h(HAN))).status_code == 404
     r = await client.post(f"/api/agents/{aid}/disable", headers=h(LEE))
     assert r.json()["status"] == "disabled"
@@ -168,7 +183,7 @@ async def test_chat_rejects_hidden_or_disabled_agent(tmp_path):
     assert r.status_code == 404
 
     sid = (await client.post("/api/chat/messages", json={"content": "x", "agent_id": aid}, headers=h(KIM))).json()["session_id"]
-    await client.post(f"/api/agents/{aid}/disable", headers=h(LEE))
+    await client.post(f"/api/agents/{aid}/disable", headers=h(ADMIN))
     r = await client.post("/api/chat/messages", json={"content": "y", "session_id": sid}, headers=h(KIM))
     assert r.status_code == 409
 
@@ -412,6 +427,7 @@ async def test_share_request_rules(tmp_path):
     aid = await _new_agent(client)
     url = f"/api/agents/{aid}/share-requests"
     assert (await client.post(url, json={"scope": "dept"}, headers=h(LEE))).status_code == 403  # 주인만 요청
+    assert (await client.post(url, json={"scope": "dept"}, headers=h(ADMIN))).status_code == 403
     assert (await client.post(url, json={"scope": "personal"}, headers=h(KIM))).status_code == 422
     await client.post(f"/api/agents/{aid}/disable", headers=h(KIM))
     assert (await client.post(url, json={"scope": "dept"}, headers=h(KIM))).status_code == 409

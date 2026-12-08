@@ -31,7 +31,19 @@
 export POD_JUPYTER=https://<파드ID>-8888.proxy.runpod.net POD_TOKEN=<토큰>
 ```
 
-설치 스크립트를 올린다.
+API 키를 정한다. 키가 없으면 프록시 주소를 아는 누구나 서버를 쓸 수 있다.
+- 처음이면 새로 만든다. 이미 `.env`에 `LLM_API_KEY`가 있으면 그 값을 그대로 쓴다 (팀원에게 이미 전한 키라면 바꾸지 않는다).
+- 키 파일은 내 컴퓨터의 권한 600 파일로만 두고, 저장소·채팅에는 올리지 않는다.
+
+```bash
+(umask 077; .venv/bin/python -c 'import secrets; print(secrets.token_urlsafe(32), end="")' > ~/.raon_api_key)
+```
+
+키와 설치 스크립트를 올린다. 서버는 `/workspace/raon_api_key`가 있으면 그 키를 건다.
+
+```bash
+.venv/bin/python scripts/runpod/pod_run.py upload ~/.raon_api_key workspace/raon_api_key
+```
 
 ```bash
 .venv/bin/python scripts/runpod/pod_run.py upload scripts/runpod/setup_raon.sh workspace/setup_raon.sh
@@ -63,22 +75,29 @@ export POD_JUPYTER=https://<파드ID>-8888.proxy.runpod.net POD_TOKEN=<토큰>
 
 Jupyter Lab 터미널에서 `bash /workspace/setup_raon.sh`를 직접 돌려도 된다.
 
-확인:
+확인 (키 없이 부르면 401, 키를 주면 답이 와야 한다):
 
 ```bash
-curl -s https://<파드ID>-8080.proxy.runpod.net/v1/models
+curl -s -o /dev/null -w '%{http_code}\n' https://<파드ID>-8080.proxy.runpod.net/v1/chat/completions -H 'Content-Type: application/json' -d '{"messages":[{"role":"user","content":"hi"}],"max_tokens":5}'
+```
+
+```bash
+curl -s https://<파드ID>-8080.proxy.runpod.net/v1/chat/completions -H "Authorization: Bearer $(cat ~/.raon_api_key)" -H 'Content-Type: application/json' -d '{"messages":[{"role":"user","content":"안녕"}],"max_tokens":20}'
 ```
 
 ## 3. 앱·평가에서 쓰기
 
-내 셸에서 설정한다. `.env`의 팀 기본값은 건드리지 않는다.
+앱은 `.env`의 값을 쓴다 (`.env.example`의 LLM 부분이 Raon 기준이다). 파드를 새로 만들면 파드 ID가 바뀌므로 `LLM_BASE_URL`을 고친다.
 
-```bash
-export LLM_BASE_URL=https://<파드ID>-8080.proxy.runpod.net/v1 LLM_MODEL=raon-1-mini LLM_API_KEY=none LLM_CONTEXT_TOKENS=24576 LLM_TIMEOUT_SECONDS=120
+```
+LLM_BASE_URL=https://<파드ID>-8080.proxy.runpod.net/v1
+LLM_MODEL=raon-1-mini
+LLM_API_KEY=<~/.raon_api_key 의 값>
+LLM_CONTEXT_TOKENS=24576
 ```
 
 - `LLM_CONTEXT_TOKENS`: llama-server에는 문맥 길이를 물어볼 수 없어 직접 준다.
-- 평가 실행 방법과 결과: `docs/evaluation/2026-12-04-규정안내-RAG-평가.md`의 "다시 재는 방법".
+- 평가 스크립트는 `.env`로 잘못 재지 않도록 `LLM_BASE_URL`·`LLM_MODEL`을 셸에서 따로 줘야 한다. 실행 방법과 결과는 `docs/evaluation/2026-12-04-규정안내-RAG-평가.md`의 "다시 재는 방법".
 
 ## 4. 모델 바꾸기 (같은 파드, 포트 8080)
 
@@ -104,6 +123,7 @@ Qwen으로 쓸 때는 `LLM_MODEL=qwen3-8b`로 바꾼다.
 
 ## 주의
 
-- 프록시 주소(`https://<파드ID>-8080.proxy.runpod.net`)는 인터넷에 공개돼 있다. 서버는 `--api-key` 없이 켜진다. 주소를 아는 사람은 누구나 쓸 수 있으니 공유하지 않는다.
-- 오래 켜 둘 거라면 `setup_raon.sh`의 서버 명령에 `--api-key <값>`을 넣고, `LLM_API_KEY`에 같은 값을 준다.
+- 프록시 주소(`https://<파드ID>-8080.proxy.runpod.net`)는 인터넷에 공개돼 있다. 그래서 API 키를 건다 (2번). 키 파일 없이 설치하면 키 없이 켜지고, `raon.log`에 "API 키 없음"이 남는다.
+- 팀원이 같은 서버를 쓰려면 주소와 키를 저장소·채팅이 아닌 곳으로 따로 전한다.
+- Jupyter 토큰(8888 포트)도 파드 전체를 다룰 수 있는 값이다. 셸에만 두고 공유하지 않는다.
 - 실제 고객 정보가 든 질문은 보내지 않는다. 앱이 주민·카드·계좌번호를 가리기는 하지만, 외부 GPU 서버다.

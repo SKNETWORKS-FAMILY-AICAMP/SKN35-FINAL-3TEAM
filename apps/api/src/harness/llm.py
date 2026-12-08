@@ -7,6 +7,7 @@ qwen3 가 내보내는 <think>...</think> 추론 블록은 최종 답변에서 �
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -66,6 +67,33 @@ def strip_thinking(text: str | None) -> str:
     return _OPEN_THINK.sub("", _THINK.sub("", text or "")).strip()
 
 
+def with_options(llm, **extra: Any):
+    """LLM 의 요청 값(temperature 등)만 바꾼 LLM. 바꿀 수 없는 클라이언트(LLM 없는 계산기, 테스트 가짜)는 그대로 돌려준다."""
+    method = getattr(llm, "with_options", None)
+    return method(**extra) if callable(method) else llm
+
+
+PLAN_TEMPERATURE = "0"  # LLM_PLAN_TEMPERATURE 기본값
+
+
+def planning_llm(llm):
+    """계획·규정 근거 고르기에 쓰는 LLM: temperature 를 LLM_PLAN_TEMPERATURE(기본 0)로 고정한다.
+
+    2026-12-04 평가(Raon, docs/evaluation/2026-12-04-규정안내-RAG-평가.md 0-1): 0 이면 같은 질문을 3번 물어도 답이
+    글자까지 같았다 (서버 기본값 0.8 에서는 71%). 정답률은 같은 수준. 답을 쓰는 호출은 서버 기본값 그대로 둔다.
+    LLM_PLAN_TEMPERATURE 를 비우거나 off 로 두면 서버 기본값을 쓴다 (예전 동작).
+    """
+    raw = os.environ.get("LLM_PLAN_TEMPERATURE", PLAN_TEMPERATURE).strip().lower()
+    if raw in ("", "off", "none"):
+        return llm
+    try:
+        temperature = float(raw)
+    except ValueError:
+        log.warning("LLM_PLAN_TEMPERATURE=%r 를 숫자로 읽을 수 없어 서버 기본값을 씁니다", raw)
+        return llm
+    return with_options(llm, temperature=temperature)
+
+
 class OpenAICompatLLM:
     def __init__(
         self,
@@ -96,6 +124,12 @@ class OpenAICompatLLM:
             context_tokens=int(os.environ["LLM_CONTEXT_TOKENS"]) if os.environ.get("LLM_CONTEXT_TOKENS") else None,
             **extra,
         )
+
+    def with_options(self, **extra: Any) -> OpenAICompatLLM:
+        """같은 서버·모델·연결에 요청 값(temperature 등)만 바꾼 LLM. 원래 LLM 은 그대로다."""
+        clone = copy.copy(self)
+        clone._extra = {**self._extra, **extra}
+        return clone
 
     async def context_limit(self) -> int:
         """모델의 컨텍스트 한도. Ollama /api/show 의 num_ctx (Modelfile 설정) 를 읽고, 없으면 Ollama 기본값."""

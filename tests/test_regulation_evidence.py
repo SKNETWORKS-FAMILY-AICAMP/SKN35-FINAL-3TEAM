@@ -303,3 +303,22 @@ def test_picking_the_body_under_an_item_shows_that_item_not_the_next_one():
     # 2호 제목을 고르면 2호 본문과 머리말만 (1호는 다른 경우라 넣지 않음)
     [(_, quote)] = selected_quotes(selection("937#5")["content"], [record], "사고 수표를 소지인에게 줄 수 있어?")
     assert quote.splitlines() == [units[1], units[4], units[5]]
+
+
+async def test_quote_choice_uses_fixed_temperature_and_reads_up_to_five_candidates(monkeypatch):
+    """근거 고르기는 temperature 0, 원문은 검색 상위 5개까지 읽는다 (2026-12-04 평가로 3 → 5)."""
+    from tests.fakes import OptionLLM
+
+    monkeypatch.delenv("LLM_PLAN_TEMPERATURE", raising=False)
+    rows = [{**ROW, "chunk_id": str(100 + i)} for i in range(1, 8)]
+    search = DocTool("search_doc", rows)
+    reader = DocTool("get_doc_chunk", rows)
+    llm = OptionLLM(ScriptedLLM([selection("105#1")]))
+    h = create_harness(llm=llm, tools=FakeRegistry([search, reader]), checker=ScriptedChecker({}),
+                       approver=FixedApprover(False), audit=MemoryAudit(), max_turns=6,
+                       lookup_rules=DEFAULT_RULES, regulation_mode=True)
+    result = await h.run("개인신용정보 삭제 규정", USER, "test")
+    assert TEXT in result.final_message.content  # 5위 후보의 원문을 인용할 수 있다
+    opened = [c.arguments["chunk_id"] for c in reader.calls]
+    assert opened[:5] == ["101", "102", "103", "104", "105"] and "106" not in opened
+    assert llm.options == [{"temperature": 0.0}]
