@@ -42,7 +42,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-PARSER_VERSION = "parsers 0.4.0 (표 층 구조 정리: 읽기·후보·고르기·반영 2026-12-01)"
+# 파서 코드를 고치면 이 이름도 꼭 올린다: 저장된 파싱본은 이름이 같으면 다시 파싱하지 않고 그대로 쓴다 (tools/parse_doc.load_cache).
+PARSER_VERSION = "parsers 0.4.1 (DOCX 표 안의 표·XLSX 표 영역·스캔 OCR 수정 2026-12-07)"
 SCHEMA = "parse_result/1"
 MODELS_ENV = "PARSER_MODELS_DIR"   # 모델 폴더 (heron 배치, TableFormer, RapidOcr) — 용량이 커서 git 에 넣지 않는다
 
