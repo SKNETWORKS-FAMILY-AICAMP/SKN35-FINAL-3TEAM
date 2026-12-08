@@ -2,8 +2,8 @@
 
 1. ECOS 에서 USD·JPY·EUR·CNY 환율과 기준금리를 받는다 (계열은 ecos.SERIES 로 고정).
 2. 받은 값을 바로 시장 DB 에 넣는다.
-   - 직전 관측값보다 환율이 3% 넘게, 기준금리가 0.5%p 넘게 움직이면 보류(held)한다 (EXT-1).
-     보류 값은 관리자가 화면에서 확인해 쓰기(승인) 또는 버리기를 고른다 (review_held).
+   - 직전 관측값보다 환율이 3% 넘게, 기준금리가 0.5%p 넘게 움직이면 값은 그대로 쓰고 메모(급변)를 남긴다.
+     (관리자는 수집만 한다. ECOS 공식 값이라 사람이 승인하는 단계를 두지 않는다.)
    - 같은 날짜에 이미 다른 값이 있으면 고치지 않고, 이전 값에 정정 표시(superseded)를 하고 새 값을 넣는다.
 받은 기록(성공·빈 응답·오류)은 모두 market_fetch 에 남는다. 직원의 조회·리포트는 accepted 값만 쓴다.
 
@@ -79,7 +79,7 @@ async def load_delivery(delivery: dict, store) -> dict:
     try:
         for item in delivery["series"]:
             spec = next(s for s in SERIES if s.code == item["code"] and s.kind == item["kind"])
-            counts = {"status": item["status"], "accepted": 0, "held": 0, "corrected": 0, "unchanged": 0}
+            counts = {"status": item["status"], "accepted": 0, "jump": 0, "corrected": 0, "unchanged": 0}
             if item["status"] == "error":
                 counts["message"] = item.get("message", "")
             for when, value in _parse(item["rows"]) if item["status"] == "ok" else []:
@@ -88,18 +88,18 @@ async def load_delivery(delivery: dict, store) -> dict:
                     counts["unchanged"] += 1
                     continue
                 previous = await store.previous(spec.code, when)
+                notes = []
+                if current is not None:
+                    notes.append(f"정정: 이전 값 {current}")
                 if previous is not None and excessive(spec, previous, value):
-                    await store.insert(spec.code, when, value, "held", fetch_id,
-                                       f"직전 관측값 {previous} 대비 급변 (보류)")
-                    counts["held"] += 1
-                    continue
+                    notes.append(f"직전 관측값 {previous} 대비 급변")
+                    counts["jump"] += 1
                 if current is not None:
                     await store.supersede(spec.code, when)
-                    await store.insert(spec.code, when, value, "accepted", fetch_id, f"정정: 이전 값 {current}")
                     counts["corrected"] += 1
                 else:
-                    await store.insert(spec.code, when, value, "accepted", fetch_id, None)
                     counts["accepted"] += 1
+                await store.insert(spec.code, when, value, "accepted", fetch_id, " · ".join(notes) or None)
             detail[spec.code] = counts
     except Exception as error:
         await store.finish_fetch(fetch_id, "error", detail, type(error).__name__)
@@ -154,33 +154,6 @@ class MemoryMarketStore:
     async def sources(self, start, end) -> set[str]:
         ids = {v["fetch_id"] for v in self.values if v["status"] == "accepted" and start <= v["date"] <= end}
         return {f["source"] for f in self.fetches if f["id"] in ids}
-
-    async def recent_fetches(self, limit: int) -> list[dict]:
-        return [{"id": f["id"], "source": f["source"], "requested_start": f["requested"][0],
-                 "requested_end": f["requested"][1], "status": f["status"], "detail": f["detail"],
-                 "error": f["error"], "fetched_at": f["fetched_at"]} for f in reversed(self.fetches)][:limit]
-
-    async def held_values(self) -> list[dict]:
-        held = sorted((v for v in self.values if v["status"] == "held"), key=lambda v: (v["date"], v["code"]))
-        return [self._held_row(v) for v in held]
-
-    def _held_row(self, v: dict) -> dict:
-        before = [o for o in self.values if o["code"] == v["code"] and o["date"] < v["date"] and o["status"] == "accepted"]
-        current = next((o["value"] for o in self.values if o["code"] == v["code"] and o["date"] == v["date"]
-                        and o["status"] == "accepted"), None)
-        return {"id": v["id"], "series_code": v["code"], "obs_date": v["date"], "value": v["value"], "note": v["note"],
-                "fetch_id": v["fetch_id"], "created_at": v["created_at"], "current": current,
-                "previous": max(before, key=lambda o: o["date"])["value"] if before else None}
-
-    async def review_held(self, value_id: int, approve: bool, note: str) -> dict | None:
-        row = next((v for v in self.values if v["id"] == value_id and v["status"] == "held"), None)
-        if row is None:
-            return None
-        if approve:
-            await self.supersede(row["code"], row["date"])
-        row.update(status="accepted" if approve else "superseded", note=note)
-        return {"id": row["id"], "series_code": row["code"], "obs_date": row["date"], "status": row["status"]}
-
 
 class PgMarketStore:
     """PostgreSQL 시장 DB (마이그레이션 0014). sessions 는 비동기 SQLAlchemy 세션을 여는 함수."""
@@ -244,38 +217,6 @@ class PgMarketStore:
         result = await self._all("""SELECT DISTINCT f.source FROM market_value v JOIN market_fetch f ON f.id = v.fetch_id
             WHERE v.status = 'accepted' AND v.obs_date BETWEEN :a AND :b""", {"a": start, "b": end})
         return {r["source"] for r in result}
-
-    async def recent_fetches(self, limit: int) -> list[dict]:
-        return await self._all("""SELECT id, source, requested_start, requested_end, status, detail, error, fetched_at
-            FROM market_fetch ORDER BY id DESC LIMIT :n""", {"n": limit})
-
-    async def held_values(self) -> list[dict]:
-        return await self._all("""SELECT v.id, v.series_code, v.obs_date, v.value, v.note, v.fetch_id, v.created_at,
-            (SELECT a.value FROM market_value a WHERE a.series_code = v.series_code AND a.obs_date = v.obs_date
-               AND a.status = 'accepted') AS current,
-            (SELECT p.value FROM market_value p WHERE p.series_code = v.series_code AND p.obs_date < v.obs_date
-               AND p.status = 'accepted' ORDER BY p.obs_date DESC LIMIT 1) AS previous
-            FROM market_value v WHERE v.status = 'held' ORDER BY v.obs_date, v.series_code""", {})
-
-    async def review_held(self, value_id: int, approve: bool, note: str) -> dict | None:
-        """보류 값 확인. 승인 = 그날 기존 값을 정정 표시하고 이 값을 씀, 버림 = 정정 표시(쓰지 않음)로 남김. 한 트랜잭션."""
-        from sqlalchemy import text
-
-        async with self._sessions() as s:
-            row = (await s.execute(text("""SELECT id, series_code, obs_date FROM market_value
-                WHERE id = :i AND status = 'held' FOR UPDATE"""), {"i": value_id})).first()
-            if row is None:
-                return None
-            if approve:
-                await s.execute(text("""UPDATE market_value SET status = 'superseded', superseded_at = now()
-                    WHERE series_code = :c AND obs_date = :d AND status = 'accepted'"""),
-                                {"c": row.series_code, "d": row.obs_date})
-            status = "accepted" if approve else "superseded"
-            await s.execute(text(f"""UPDATE market_value SET status = :s, note = :n,
-                superseded_at = {"NULL" if approve else "now()"} WHERE id = :i"""),
-                            {"s": status, "n": note, "i": value_id})
-            await s.commit()
-        return {"id": row.id, "series_code": row.series_code, "obs_date": row.obs_date, "status": status}
 
 
 class DbProvider:

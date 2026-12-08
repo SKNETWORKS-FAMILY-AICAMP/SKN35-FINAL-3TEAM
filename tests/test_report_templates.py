@@ -47,7 +47,7 @@ async def test_full_template_is_read_and_saved_with_the_report(service):  # noqa
     assert report["template"]["id"] == "fx-brief"
     assert "환율 간단 브리핑" in report["text"] and "주요 환율" in report["text"]
     assert "### 기준금리" not in report["text"] and "## 3. 한국은행 기준금리" not in report["text"]
-    assert "테스트용 합성 양식" in report["text"] and "시연용" in report["text"]
+    assert "테스트용 합성 양식" not in report["text"] and "시연용" in report["text"]
     assert "{{" not in report["text"]
 
 

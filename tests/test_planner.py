@@ -308,6 +308,31 @@ async def test_market_lookup_only_shows_server_table_after_plan(service, bridge)
     assert "1,338.80" in result.final_message.content and len(llm.calls) == 1
 
 
+@pytest.mark.parametrize("question,expected", [
+    ("12월 5일 금리 환율 리포트 만들어서 보여줘", {"base_date": "2026-12-05"}),  # 연도 없으면 올해 (12/08 사용자 신고)
+    ("12/5 환율 조회", {"base_date": "2026-12-05"}),
+    ("2026년 12월 5일 리포트", {"base_date": "2026-12-05"}),
+    ("2026.12.05 리포트", {"base_date": "2026-12-05"}),
+    ("12월 25일 환율", {"base_date": "2025-12-25"}),  # 올해로 치면 미래 → 작년
+    ("어제 환율", {"base_date": "2026-12-07"}),
+    ("2월 30일 환율", None),  # 없는 날짜는 되묻는다
+    ("지난주 금요일 리포트", None),
+    ("금리·환율 리포트 만들어줘", {}),  # 날짜 없음 → 오늘
+    ("USD 1/100엔 단위 설명", {}),
+])
+def test_market_date_is_read_from_question(question, expected):
+    from datetime import date
+    from harness.market_grounding import base_date_args
+    assert base_date_args(question, date(2026, 12, 8)) == expected
+
+
+async def test_market_month_day_report_uses_that_date(service, bridge):  # noqa: F811
+    runner, _ = market_harness([plan_reply("market_snapshot", "save_morning_report"), {"content": ""}], service, bridge)
+    result = await runner.run("11월 18일 금리 환율 리포트 만들어서 보여줘", MARKET_KIM, "s")
+    snapshot = json.loads(next(m.content for m in result.messages if m.role == "tool" and '"snapshot_id"' in m.content))
+    assert snapshot["base_date"] == "2026-11-18"
+
+
 async def test_market_relative_date_is_asked_not_guessed(service, bridge):  # noqa: F811
     runner, _ = market_harness([plan_reply("market_snapshot", "save_morning_report")], service, bridge)
     result = await runner.run("지난주 금요일 금리·환율 리포트 만들어줘", MARKET_KIM, "s")

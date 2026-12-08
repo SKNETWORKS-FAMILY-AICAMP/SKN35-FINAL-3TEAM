@@ -4,11 +4,10 @@
 
 1. **관리자 쪽(아침 수집)**: 평일 09:10 예약 작업이 이 MCP 의 `collect_market_data` 를 불러
    한국은행 ECOS 에서 USD·JPY(100엔)·EUR·CNY 환율과 기준금리를 받아 **시장 DB** 에 넣는다.
-   서버가 09:10 뒤에 켜지면 그날 수집은 켜질 때 한 번 보충한다. 관리자는 '시장 데이터' 화면에서 지금 수집할 수 있다.
-2. **검사**: 직전 관측값보다 환율이 3% 넘게, 기준금리가 0.5%p 넘게 움직이면 바로 쓰지 않고 보류(`held`)한다.
-   관리자가 '시장 데이터' 화면에서 승인(그 값을 씀) 또는 버리기(쓰지 않음)를 고른다. 둘 다 기록이 남는다.
-3. **직원**: 시장 DB 의 확인된 값만 쓴다.
-   - '금리·환율' 화면: 기간을 골라 날짜별 표·추이를 보고 CSV 로 받는다.
+   서버가 09:10 뒤에 켜지면 그날 수집은 켜질 때 한 번 보충한다. 관리자는 '예약 작업' 화면에서 지금 실행할 수 있다.
+   관리자 일은 수집뿐이다 (승인·확인 단계 없음).
+2. **기록**: 직전 관측값보다 환율이 3% 넘게, 기준금리가 0.5%p 넘게 움직인 값도 그대로 쓰고 메모(급변)만 남긴다.
+3. **직원**: 시장 DB 에 수집된 값만 쓴다. 별도 조회 화면은 없다.
    - 채팅: "2026-12-08 금리·환율 리포트 만들어줘" → 양식 검색·읽기 → 시장 DB 조회 → 요약 → 저장. 저장한 리포트는 **내 문서**(만든 사람만)에서 PDF·DOCX 로 받는다.
 
 에이전트가 URL·인증키·통계 코드를 만들거나 입력하지 않는다. ECOS 인증키는 이 MCP 프로세스에만 둔다.
@@ -18,13 +17,10 @@
 | 도구 | 쓰는 곳 | 역할 |
 |---|---|---|
 | `market_snapshot` | 채팅 (에이전트 도구) | 기준일의 환율·기준금리. 실제 관측일·직전 값 대비를 코드로 계산 |
-| `market_history` | 직원 '금리·환율' 화면 (`GET /api/market/history`) | 기간(최대 400일)의 날짜별 값 |
-| `collect_market_data` | 예약 작업 `market_collect`, 관리자 '지금 수집' | ECOS 에서 받아 시장 DB 에 적재 |
-| `market_fetches` | 관리자 '시장 데이터' 화면 | 최근 수집 기록 (성공·오류, 계열별 새 값·정정·보류 수) |
-| `market_held_values` | 관리자 '시장 데이터' 화면 | 보류 값과 그날 쓰는 값·직전 값 |
-| `review_market_value` | 관리자 '시장 데이터' 화면 | 보류 값 승인(`approve`)·버리기(`discard`) |
+| `market_history` | 지금 부르는 곳 없음 | 기간(최대 400일)의 날짜별 값 |
+| `collect_market_data` | 예약 작업 `market_collect` (관리자 '예약 작업' 지금 실행) | ECOS 에서 받아 시장 DB 에 적재 |
 
-관리자 도구는 플랫폼이 관리자인지 확인한 뒤에만 부른다 (`apps/api/src/routers/market.py`). 에이전트 도구 목록에는 `market_snapshot` 만 들어간다.
+에이전트 도구 목록에는 `market_snapshot` 만 들어간다. 직원 '금리·환율' 화면과 `GET /api/market/history` 는 2026-12-08 에 뺐다.
 양식 검색·읽기(`search_report_templates`, `get_report_template`)와 저장(`save_morning_report`)은 플랫폼 안에서 돈다
 (`apps/api/src/tools/market.py`, 작성 코드는 이 패키지의 `MarketService`·`report_templates.py`·`report_documents.py`).
 
@@ -32,11 +28,10 @@
 
 ## 시장 DB
 
-마이그레이션 0014: `market_fetch`(수집 기록), `market_value`(값, 상태 `accepted`·`held`·`superseded`).
+마이그레이션 0014: `market_fetch`(수집 기록), `market_value`(값, 상태 `accepted`·`superseded`. `held` 는 예전 흐름용으로 표에만 남아 있다).
 
 - 받은 기록은 성공·빈 응답·오류 모두 `market_fetch` 에 남는다.
 - 같은 날짜에 다른 값이 오면 이전 값은 지우지 않고 정정 표시(`superseded`)만 하고 새 값을 쓴다. 같은 값은 다시 넣지 않는다.
-- 보류 값 승인: 그날 쓰던 값이 있으면 정정 표시하고 보류 값을 `accepted` 로. 버리기: 보류 값을 `superseded` 로 (메모에 관리자 ID).
 - 직원 조회·리포트는 `accepted` 값만 읽는다.
 
 ## 실행 · 저장소 최상위
@@ -76,7 +71,7 @@ ECOS 의 제공·갱신 시각은 확인하지 않았다(미확인). 해당 날�
 
 ## 설정
 
-- 플랫폼 `.env`: `MARKET_MCP_URL`(기본 `http://127.0.0.1:8002/mcp`, 비우면 시장 도구·화면 끔), `MARKET_MCP_TOKEN`, `SCHEDULER_ENABLED`.
+- 플랫폼 `.env`: `MARKET_MCP_URL`(기본 `http://127.0.0.1:8002/mcp`, 비우면 시장 도구 끔), `MARKET_MCP_TOKEN`, `SCHEDULER_ENABLED`.
 - MCP `.env`: `DATABASE_URL`(필수), `ECOS_API_KEY`, `MARKET_COLLECT_MODE`(`live` 기본 / `replay`), `MARKET_REPLAY_FILE`,
   `MARKET_MCP_HOST`·`MARKET_MCP_PORT`, `MARKET_MCP_TOKEN`(플랫폼과 같은 값).
 - 양식: `REPORT_TEMPLATES_DIR`(기본 `config/report_templates`), `REPORT_DEFAULT_TEMPLATE`(기본 `market-daily`).

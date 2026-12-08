@@ -12,7 +12,7 @@
 | 기능 | 무엇을 하나 | 쓰는 도구 |
 |---|---|---|
 | **규정 안내** (UC-01) | 사내 규정을 찾아 **원문 인용**으로만 답한다. 근거가 없으면 "찾지 못했습니다" | `search_doc` · `get_doc_chunk` |
-| **금리·환율** (UC-02) | 관리자 쪽이 평일 아침 ECOS 환율·기준금리를 시장 DB 에 수집(급변 값은 관리자 확인), 직원은 '금리·환율' 화면에서 조회하거나 채팅으로 양식에 맞춘 리포트를 만들어 내 문서에 저장 (PDF·DOCX) | 시장 MCP `market_snapshot`·`market_history`·수집 · 양식 검색/읽기 · `save_morning_report` |
+| **금리·환율** (UC-02) | 관리자 쪽이 평일 아침 ECOS 환율·기준금리를 시장 DB 에 수집, 직원은 채팅으로 조회하거나 양식에 맞춘 리포트를 만들어 내 문서에 저장 (PDF·DOCX) | 시장 MCP `market_snapshot`·수집 · 양식 검색/읽기 · `save_morning_report` |
 | **만기 대출 정리표** (UC-03) | 내 담당 대출 중 만기가 가까운 건을 정리표 문서로 | `fill_document` (`maturity-report` 양식) |
 | **첨부 문서 질의** | 올린 파일(HWP·HWPX·PDF·DOCX·XLSX 등)을 읽고 답한다. 사내 규정과 비교도 가능 | `parse_doc` (+ `search_doc`) |
 | **메일** | 내 메일 검색·읽기, 초안 작성, 직원에게 발송 (승인 후) | Gmail MCP `search_mail` · `read_mail` · `send_mail` |

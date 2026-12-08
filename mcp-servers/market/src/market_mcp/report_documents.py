@@ -40,8 +40,6 @@ def fill_document(template, values, available):
     if missing:
         raise MarketError("보고서 양식의 필수 자료가 부족합니다: " + ", ".join(sorted(missing)))
     blocks = []
-    if template["demo"]:
-        blocks.append({"type": "notice", "text": "테스트용 합성 양식입니다. 실제 은행 공식 서식이 아닙니다."})
     for section in template["sections"]:
         kind = section["type"]
         if kind in ("heading", "paragraph"):

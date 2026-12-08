@@ -101,7 +101,7 @@ async def test_market_collect_goes_through_the_market_mcp_into_market_db(tmp_pat
         return await collect_and_load(ReplayProvider(sample), store, days=days, today=date(2026, 11, 18))
 
     service = MarketService(DbProvider(store), today=lambda: date(2026, 11, 18))
-    server = build_server(service, store, collector)
+    server = build_server(service, collector)
     connection = MarketMCPConnection("http://127.0.0.1:8002/mcp", client_factory=lambda: Client(server))
     svc = services(tmp_path)
     svc.tools = SimpleToolRegistry([MarketTool("market_snapshot", connection)])

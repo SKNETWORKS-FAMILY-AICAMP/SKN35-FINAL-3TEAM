@@ -12,7 +12,7 @@ from db.engine import session_scope
 from routers.deps import current_user
 
 router = APIRouter(tags=["workspace permissions"])
-PAGES = ("chat", "create", "agents", "inbox", "documents", "shares", "templates", "tools", "knowledge", "market")
+PAGES = ("chat", "create", "agents", "inbox", "documents", "shares", "templates", "tools", "knowledge")
 ALL_GRADES = (1, 2, 3, 4, 5)
 DEFAULTS = {page: ALL_GRADES for page in PAGES}
 DEFAULTS.update({f"{page}.{feature}": grades

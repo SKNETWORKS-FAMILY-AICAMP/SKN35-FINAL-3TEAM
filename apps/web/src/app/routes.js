@@ -1,7 +1,7 @@
 // 화면 목록. id 는 주소(#chat)이자 권한 키(permissions.chat)다 — 서버의 페이지 권한과 같은 이름을 쓴다.
 import {
   Bell, BookOpen, Bot, CalendarClock, FolderOpen, LayoutDashboard, LayoutTemplate, ListChecks, MessageSquare,
-  Share2, ShieldCheck, Sparkles, TrendingUp, UserRound, Workflow, Wrench, Inbox,
+  Share2, ShieldCheck, Sparkles, UserRound, Workflow, Wrench, Inbox,
 } from 'lucide-react';
 
 export const userGroups = [
@@ -19,7 +19,6 @@ export const userGroups = [
   { title: '자료', items: [
     { id: 'tools', name: '도구 목록', icon: Wrench, description: '관리자가 등록한 도구입니다. 에이전트를 만들 때 이 중에서 고릅니다.' },
     { id: 'knowledge', name: '사내 문서', icon: BookOpen, description: '에이전트가 검색해서 답할 수 있는 사내 문서입니다.' },
-    { id: 'market', name: '금리·환율', icon: TrendingUp, description: '관리자 쪽이 평일 아침 수집해 사내 시장 DB에 넣은 환율·기준금리입니다. 기간을 골라 보고 CSV로 받습니다.' },
   ] },
 ];
 
@@ -33,7 +32,6 @@ export const adminGroups = [
     { id: 'admin-knowledge', name: '사내 문서 관리', icon: BookOpen, description: '에이전트가 검색하는 사내 문서를 올리고, 검색 가능 상태와 공개 범위를 확인합니다.' },
     { id: 'admin-shares', name: '공유 요청 승인', icon: Inbox, description: '부서·전사 공유 요청을 승인하거나 반려하고 처리 이력을 봅니다.' },
     { id: 'admin-templates', name: '템플릿 관리', icon: LayoutTemplate, description: '사용자가 에이전트를 시작할 때 고르는 시나리오 템플릿을 만들고 고칩니다.' },
-    { id: 'admin-market', name: '시장 데이터', icon: TrendingUp, description: '금리·환율 수집 기록과 급변으로 보류된 값을 확인합니다. 지금 바로 수집할 수도 있습니다.' },
     { id: 'admin-schedules', name: '예약 작업', icon: CalendarClock, description: '평일 정해진 시각에 도는 작업입니다. 기다리지 않고 바로 실행할 수도 있습니다.' },
   ] },
   { title: '조직·권한', items: [

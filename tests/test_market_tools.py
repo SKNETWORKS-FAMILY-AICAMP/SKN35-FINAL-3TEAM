@@ -171,15 +171,14 @@ async def test_bridge_tools_and_identity_cannot_be_spoofed(service, bridge):
         assert not (await tools["market_snapshot"].run(call("market_snapshot", extra))).ok
 
 
-async def test_mcp_only_looks_up_and_stores_nothing(service, market_db):
+async def test_mcp_only_looks_up_and_stores_nothing(service):
     server = build_server(MarketService(service.provider, today=service.today))
     async with Client(server) as client:
         assert {tool.name for tool in (await client.list_tools()).tools} == {"market_snapshot", "market_history"}
-    admin = build_server(MarketService(service.provider, today=service.today), market_db, collector=lambda days: {})
-    async with Client(admin) as client:
+    collecting = build_server(MarketService(service.provider, today=service.today), collector=lambda days: {})
+    async with Client(collecting) as client:
         assert {tool.name for tool in (await client.list_tools()).tools} == {
-            "market_snapshot", "market_history", "collect_market_data", "market_fetches", "market_held_values",
-            "review_market_value"}
+            "market_snapshot", "market_history", "collect_market_data"}
     stateless = MarketService(service.provider, today=service.today)
     result = await stateless.market_snapshot("kim", "2026-11-18")
     assert result["snapshot_id"] and stateless.store is None
