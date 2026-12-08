@@ -88,9 +88,12 @@ export function walk(steps) {
   return { path, visits: Object.fromEntries(Object.entries(visits).map(([k, ids]) => [k, ids.size])) };
 }
 
+// 한 줄 요약: 처음 지나간 순서대로 한 번씩만 (검증 중 원문 재확인 같은 되돌아감은 그래프에서만 보인다)
 export function summarizeFlow(steps) {
   const { path } = walk(steps);
-  return path.filter(id => id !== 'start').map(id => NODE_INFO[id].label).join(' → ');
+  const seen = [...new Set(path.filter(id => id !== 'start' && id !== 'done'))];
+  if (path.includes('done')) seen.push('done');
+  return seen.map(id => NODE_INFO[id].label).join(' → ');
 }
 
 export default function AgentFlow({ steps, finished = false, theme }) {

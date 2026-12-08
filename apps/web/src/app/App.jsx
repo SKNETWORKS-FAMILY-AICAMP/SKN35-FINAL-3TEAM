@@ -274,7 +274,7 @@ export default function App({ session, theme, setTheme }) {
     body = <div className="chat-layout">
       <ConversationList history={chatHistory} agents={agents} currentId={currentThreadId} busy={chatBusy} deleting={deletingThread}
         canDelete={permissions['chat.history_delete']} onOpen={openSavedConversation} onDelete={deleteConversation} onNew={() => newConversation(activeId)} />
-      {viewing ? <ReadOnlyConversation thread={viewing} theme={theme} agentName={viewingAgent?.name ?? '사용할 수 없는 에이전트'}
+      {viewing ? <ReadOnlyConversation thread={viewing} theme={theme} user={user} agentName={viewingAgent?.name ?? '사용할 수 없는 에이전트'}
         reason={viewingAgent ? '이 대화의 에이전트가 비활성화되었습니다.' : '이 대화의 에이전트가 삭제되었거나 사용 권한이 없습니다.'}
         onLeave={() => newConversation(activeId)} />
         : <ChatPage key={`${user}:${chatView}`} user={user} tools={tools} agents={agents} activeId={activeId} setActiveId={setActiveId}
@@ -298,7 +298,7 @@ export default function App({ session, theme, setTheme }) {
       templates: () => <TemplatesPage user={user} tools={tools} setDraft={setDraft} notify={notify} title="시나리오 템플릿" description={description}
         canUse={permissions['templates.use'] && permissions['create.save']} onUse={() => { setCreateMode('natural'); location.hash = 'create'; }} />,
       tools: () => <ToolsPage tools={tools} permissions={permissions} description={description} />,
-      knowledge: () => <KnowledgePage key={user} load={loadKnowledge} notify={notify} description={description} />,
+      knowledge: () => <KnowledgePage key={user} user={user} load={loadKnowledge} notify={notify} description={description} />,
       'admin-home': () => <AdminHome key={user} loadSummary={loadDashboard} />,
       'admin-logs': () => <ActivityLogs key={user} request={loadActivity} loadMembers={adminMembers} loadDepartments={loadDepartments} description={description} />,
       'admin-agents': () => <AdminAgents key={user} request={adminAgents} changeStatus={adminAgentStatus} notify={notify} description={description} />,

@@ -141,18 +141,20 @@
 .progress-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
 .rot { transform: rotate(180deg); }
 
-.tool-events { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); font-size: 12.5px; }
-.tool-events summary { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding: 8px 12px; cursor: pointer; list-style: none; }
+/* 작업 한 줄: 테두리 없는 글자 버튼. 펼치면 단계별 내용 */
+.tool-events { font-size: 12.5px; }
+.tool-events summary { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 2px 0; color: var(--muted); cursor: pointer; list-style: none; }
 .tool-events summary::-webkit-details-marker { display: none; }
-.tool-events-title { font-weight: 600; color: var(--text-2); }
-.tool-events-chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
-.tool-chip { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 500; }
-.tool-chip.ok { background: var(--ok-soft); color: var(--ok); }
-.tool-chip.fail { background: var(--danger-soft); color: var(--danger); }
-.tool-events-more { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; color: var(--muted); }
-.tool-events[open] .tool-events-more svg { transform: rotate(180deg); }
+.tool-events summary:hover { color: var(--text-2); }
+.tool-events summary > svg { flex: none; }
+.tool-events.has-problem summary { color: var(--warn); }
+.tool-events-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool-events[open] .tool-events-chev { transform: rotate(180deg); }
+.tool-events-panel { display: grid; gap: 10px; margin-top: 8px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
+.tool-events-flow { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
+.tool-events-flow .link-button { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; }
 /* 자세히: 단계별 한 줄 + 찾은 조항·읽은 원문 (원본 JSON 은 보이지 않는다) */
-.tool-steps { list-style: none; display: grid; gap: 12px; padding: 12px 12px 14px; border-top: 1px solid var(--line); background: var(--surface); border-radius: 0 0 var(--radius) var(--radius); }
+.tool-steps { list-style: none; display: grid; gap: 12px; }
 .tool-steps > li { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 10px; align-items: start; }
 .tool-step-icon { width: 24px; height: 24px; border-radius: 7px; display: grid; place-items: center; background: var(--primary-soft); color: var(--primary); }
 .tool-steps > li.fail .tool-step-icon { background: var(--danger-soft); color: var(--danger); }
@@ -180,13 +182,51 @@
 .passage .link-button:hover { text-decoration: underline; }
 
 /* 참고 문서 */
-.sources { display: grid; gap: 8px; }
-.sources-title { color: var(--muted); font-size: 12.5px; font-weight: 600; }
-.sources-list { list-style: none; display: grid; gap: 4px; }
-.sources-list li { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 13px; color: var(--text-2); }
-.sources-list li > svg { color: var(--primary); flex: none; }
-.sources-list li.dim { color: var(--muted); }
-.sources-list li.dim > svg { color: var(--faint); }
+/* 근거: 답 아래 번호 목록 (번호 = 본문의 [n]). 인용 원문은 3줄까지, 원문 보기는 오른쪽 */
+.evidence { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+.evidence-title { color: var(--muted); font-size: 12.5px; font-weight: 700; }
+.evidence-list { list-style: none; display: grid; gap: 10px; }
+.evidence-list > li { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 10px; align-items: start; }
+.evidence-no { display: grid; place-items: center; width: 20px; height: 20px; margin-top: 1px; border-radius: 6px; background: var(--primary-soft); color: var(--primary-ink); font-size: 11.5px; font-weight: 800; }
+.evidence-main { min-width: 0; display: grid; gap: 4px; }
+.evidence-doc { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; font-size: 13px; color: var(--text-2); }
+.evidence-doc strong { color: var(--text); font-weight: 700; }
+.evidence-quote { margin: 0; padding: 2px 0 2px 10px; border-left: 2px solid var(--line-strong); color: var(--text-2); font-size: 13px; line-height: 1.65; white-space: pre-line; overflow-wrap: anywhere; }
+.evidence-quote.clamped { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.evidence-open { gap: 4px; color: var(--primary-ink); }
+
+/* 본문의 근거 번호: 작은 번호 칩. 올리면 근거 미리보기 */
+.cite { position: relative; display: inline-block; margin-left: 2px; vertical-align: 1px; }
+.cite-mark { display: inline-grid; place-items: center; min-width: 17px; height: 17px; padding: 0 4px; border: 0; border-radius: 5px;
+  background: var(--primary-soft); color: var(--primary-ink); font-size: 11px; font-weight: 800; line-height: 1; cursor: pointer; }
+.cite-mark:hover, .cite-mark:focus-visible { background: var(--primary); color: var(--on-primary); }
+.cite-mark:disabled { cursor: default; }
+.cite-pop { position: absolute; left: 50%; bottom: calc(100% + 8px); z-index: 30; display: none; width: 340px; max-width: 70vw; padding: 10px 12px; gap: 6px;
+  transform: translateX(-50%); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-lg, var(--shadow-md));
+  color: var(--text); font-size: 12.5px; font-weight: 400; line-height: 1.55; text-align: left; white-space: normal; }
+.cite:hover .cite-pop, .cite-mark:focus-visible + .cite-pop { display: grid; }
+.cite-pop-title { display: flex; align-items: center; gap: 5px; font-weight: 700; }
+.cite-pop-title svg { color: var(--primary); flex: none; }
+.cite-pop-quote { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; color: var(--text-2); white-space: pre-line; }
+.cite-pop-hint { color: var(--primary-ink); font-size: 11.5px; font-weight: 600; }
+
+/* 원문 보기 (오른쪽 창): 문서 전체, 근거 문단 강조 */
+.doc-view { display: grid; gap: 6px; font-size: 14px; line-height: 1.75; color: var(--text); }
+.doc-h { color: var(--text); font-weight: 800; line-height: 1.5; }
+.doc-h-title { margin: 4px 0 6px; font-size: 18px; text-align: center; }
+.doc-h-part { margin: 22px 0 4px; padding-bottom: 6px; border-bottom: 1px solid var(--line); font-size: 16px; }
+.doc-h-article { margin: 14px 0 0; font-size: 14.5px; }
+.doc-p { overflow-wrap: anywhere; }
+.doc-p.marked { background: color-mix(in srgb, var(--warn-soft) 80%, transparent); border-radius: 3px; }
+.doc-table-wrap { margin: 8px 0; overflow-x: auto; }
+.doc-table { width: 100%; border-collapse: collapse; font-size: 13px; line-height: 1.6; }
+.doc-table th, .doc-table td { padding: 6px 9px; border: 1px solid var(--line-strong, var(--line)); vertical-align: top; text-align: left; white-space: pre-line; overflow-wrap: anywhere; }
+.doc-table th { background: var(--surface-2); font-weight: 700; }
+.doc-view-section { display: grid; gap: 6px; padding: 2px 0; scroll-margin-top: 12px; }
+.doc-view-section.cited { position: relative; margin: 10px 0; padding: 12px 14px; border-radius: var(--radius); background: var(--primary-soft); box-shadow: inset 3px 0 0 var(--primary); }
+.doc-view-section.cited .doc-h-article { margin-top: 0; }
+.doc-view-badge { justify-self: start; margin-bottom: 4px; padding: 1px 7px; border-radius: 999px; background: var(--primary); color: var(--on-primary); font-size: 11px; font-weight: 700; }
+.doc-view-note { margin-right: auto; color: var(--muted); font-size: 12px; }
 .source-loc { color: var(--faint); font-size: 12px; }
 .saved-report { padding: 16px 18px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); }
 

@@ -80,6 +80,29 @@ export function locationParts(location) {
   return String(location ?? '').split(/\s*>\s*/).map(part => part.trim()).filter(Boolean);
 }
 
+// 서버의 고정 문구: 볼 수 있는 문서에서 근거를 찾지 못함 (harness/regulation.py UNAVAILABLE)
+export const NO_EVIDENCE = /^현재 접근 가능한 사내 문서에서 해당 질문의 근거를 찾지 못했습니다/;
+
+// 답 위에 한 줄로 보이는 작업 요약 (도구 이름 칩 대신). 예: "사내 문서 검색 · 조항 5곳 확인 · 날짜 확인"
+export function workSummary(events = [], denial = null) {
+  const parts = [];
+  const searched = events.some(event => event.tool_name === 'search_doc' && event.ok);
+  const read = new Set(events.filter(event => event.tool_name === 'get_doc_chunk' && event.ok).map(event => String(event.arguments?.chunk_id)));
+  if (searched || read.size) parts.push(['사내 문서 검색', read.size && `조항 ${read.size}곳 확인`].filter(Boolean).join(' · '));
+  for (const event of events) {
+    if (['search_doc', 'get_doc_chunk'].includes(event.tool_name) || !event.ok) continue;
+    if (!parts.includes(event.display_name)) parts.push(event.display_name);
+  }
+  const failed = events.filter(event => !event.ok).length + (denial ? 1 : 0);
+  if (failed) parts.push(`문제 ${failed}건`);
+  return parts.join(' · ') || `도구 ${events.length}건 실행`;
+}
+
+// 답에 쓴 원문 조각의 줄들 (원문 보기에서 이 줄만 칠한다)
+export function citedLines(quote) {
+  return new Set(String(quote ?? '').split('\n').map(line => line.trim()).filter(Boolean));
+}
+
 const ASK_WORDS = new Set(['알려줘', '알려주세요', '알려', '뭐야', '무엇', '어떻게', '얼마나', '어디', '언제', '정리해줘', '설명해줘']);
 
 // 원문에서 강조할 검색어 낱말. 조사(은·는·이·가…)를 떼고 두 글자 이상만

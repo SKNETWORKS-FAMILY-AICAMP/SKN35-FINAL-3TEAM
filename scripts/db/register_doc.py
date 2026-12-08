@@ -48,6 +48,7 @@ def _files(paths: list[Path]) -> list[Path]:
 async def register(path: Path, args, *, parser, embedder, storage, tokenizer: str | None) -> str:
     from db.engine import session_scope
     from db.models import Doc, DocVersion, User
+    from knowledge.doc_files import save_doc_files
     from knowledge.ingestion.indexer import index_doc_version
 
     data = path.read_bytes()
@@ -85,6 +86,8 @@ async def register(path: Path, args, *, parser, embedder, storage, tokenizer: st
         parsed_file = result.save_beside(local, dv.id, include_docling=False)
         dv.parsed_path = Path(parsed_file).relative_to(storage.root).as_posix()
         parsed = result.to_dict(dv.id, include_docling=False)
+        await save_doc_files(s, dv.id, file_name=path.name, mime_type=mime, original=data,   # 팀원 누구나 원문 보기 (0027)
+                             parsed=parsed if result.status == "ok" else None)
         n = await index_doc_version(s, dv.id, parsed, embedder=embedder, tokenizer_path=tokenizer)
         if dv.status == "ready":
             await s.execute(update(DocVersion).where(DocVersion.doc_id == doc.id, DocVersion.id != dv.id)

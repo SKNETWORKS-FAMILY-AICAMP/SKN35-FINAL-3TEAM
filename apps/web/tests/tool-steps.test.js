@@ -4,7 +4,8 @@ import { createServer } from 'vite';
 
 // events.js 는 확장자 없이 import 해서 Vite 로 불러온다
 const server = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' });
-const { locationParts, queryTerms, toolSteps } = await server.ssrLoadModule('/src/lib/events.js');
+const events = await server.ssrLoadModule('/src/lib/events.js');
+const { locationParts, queryTerms, toolSteps } = events;
 await server.close();
 
 const search = { call_id: 's', tool_name: 'search_doc', ok: true, arguments: { query: '신용정보는 얼마나 오래 보관해야 하나요?' },
@@ -37,4 +38,12 @@ test('조항 경로와 강조할 검색어', () => {
   assert.deepEqual(locationParts(''), []);
   assert.deepEqual(queryTerms('여비 규정에서 숙박비 기준 알려줘'), ['여비', '규정', '숙박비', '기준']);
   assert.deepEqual(queryTerms('신용정보는 얼마나 오래 보관해야 하나요?'), ['신용정보', '오래', '보관']);
+});
+
+test('workSummary: 도구 칩 대신 한 줄 요약', () => {
+  const ev = (tool_name, args, ok = true, display_name = tool_name) => ({ tool_name, display_name, arguments: args, ok, result: '' });
+  assert.equal(events.workSummary([ev('search_doc', { query: 'q' }), ev('get_doc_chunk', { chunk_id: 1 }), ev('get_doc_chunk', { chunk_id: 2 }),
+    ev('get_doc_chunk', { chunk_id: 1 })]), '사내 문서 검색 · 조항 2곳 확인');
+  assert.equal(events.workSummary([ev('today', {}, true, '날짜 확인'), ev('multiply', {}, false, '곱셈')]), '날짜 확인 · 문제 1건');
+  assert.equal(events.citedLines('① 첫 줄\n  ② 둘째 줄 \n').has('② 둘째 줄'), true);
 });

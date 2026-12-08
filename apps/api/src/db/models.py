@@ -12,8 +12,8 @@ import uuid
 from datetime import date, datetime
 
 from pgvector.sqlalchemy import HALFVEC
-from sqlalchemy import (CHAR, BigInteger, Boolean, CheckConstraint, Date, DateTime, Float, ForeignKey, Identity, Index, Integer, Numeric, String,
-                        Text, text)
+from sqlalchemy import (CHAR, BigInteger, Boolean, CheckConstraint, Date, DateTime, Float, ForeignKey, Identity, Index, Integer, LargeBinary,
+                        Numeric, String, Text, text)
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -344,6 +344,19 @@ class DocVersion(Base):
     parse_profile: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'accurate'"))
     parsed_path: Mapped[str | None] = mapped_column(String(500))
     registered_at: Mapped[datetime] = _now()
+
+
+class DocFile(Base):
+    """[0027] 문서 버전의 원본(original)·파싱본(parsed JSON). 팀원 누구나 원문 보기·원본 받기를 할 수 있게 DB 에 둔다."""
+    __tablename__ = "doc_file"
+    doc_version_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("doc_version.id", ondelete="CASCADE"), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(10), primary_key=True)  # original | parsed
+    file_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    mime_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    sha256: Mapped[str] = mapped_column(CHAR(64), nullable=False)
+    content: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = _now()
 
 
 class Chunk(Base):
