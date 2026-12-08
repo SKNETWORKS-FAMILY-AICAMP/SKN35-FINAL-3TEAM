@@ -185,6 +185,29 @@ def test_c2_unbreakable_blob_is_split_under_cap():
     assert_no_loss(p, c)
 
 
+# ---------------------------------------------------------------- 6) 안전망: 행 하나가 상한을 넘는 표(서식의 큰 칸)
+def test_one_huge_table_row_is_split_into_lines_under_cap():
+    big = "\n".join(f"{k}. 신청인은 다음 사항을 확인하고 서명한다. " + LONG for k in range(1, 40))   # 한 칸에 긴 여러 줄
+    cells = [(0, 0, 1, 1, "항목"), (0, 1, 1, 1, "내용"), (1, 0, 1, 1, "확인사항"), (1, 1, 1, 1, big)]
+    p = parsed("t_row", [el("title", "가상 채권관리규정"), el("section_header", "[별지서식 제11호]"), tbl(cells, 2, 2),
+                         el("section_header", "제2조(다음)"), el("text", LONG)])
+    c = run(p)
+    split = [ch for ch in c if ch.get("split_part")]
+    assert len(split) >= 2, [ch.get("split_part") for ch in c]
+    assert all(COUNT(ch["embed_text"]) <= CAP for ch in c)                          # 상한 넘는 청크 없음
+    assert all(ch["embed_text"].split("\n")[0] == split[0]["embed_text"].split("\n")[0] for ch in split)   # 제목 경로 줄 유지
+    assert [ch["split_part"] for ch in split] == [f"{i}/{len(split)}" for i in range(1, len(split) + 1)]
+    assert "39. 신청인은" in "\n".join(ch["content"] for ch in split)               # 뒷부분이 잘려 없어지지 않음
+    assert [ch["chunk_index"] for ch in c] == list(range(len(c)))
+    assert_no_loss(p, c)
+
+
+def test_chunks_under_cap_are_untouched_by_the_safety_net():
+    p = parsed("t_ok", law_base())
+    c = run(p)
+    assert c and not any(ch.get("split_part") for ch in c)
+
+
 # ---------------------------------------------------------------- 상자 제목 형제 규칙 (C1 dev 수정 회귀)
 def test_box_title_sibling_rule():
     p = parsed("c2_box", [el("title", "가상 공문"), el("section_header", "□ 추진 배경"), el("text", "1. 현황"), el("text", LONG * 2),
@@ -209,3 +232,31 @@ def test_output_fields_and_permissions():
 
 def test_not_ok_parse_gives_no_chunks():
     assert chunk_doc({"status": "failed", "elements": []}, count_tokens=COUNT) == []
+
+
+def test_horizontal_merge_is_not_repeated_but_equal_neighbors_stay():
+    """5차 실험(12/08): 가로 병합 칸은 한 번만 (서식 제목이 13칸에 반복되던 문제). 병합 아닌 같은 값 이웃 칸은 그대로."""
+    p = parsed("서식.hwp", law_base() + [
+        el("section_header", "[별지 제1호 서식] 신고서"),
+        tbl([(0, 0, 1, 4, "■ 가상 규정 신고서"), (1, 0, 1, 1, "구분"), (1, 1, 1, 1, "금리"), (1, 2, 1, 1, "금리2"), (1, 3, 1, 1, "비고"),
+             (2, 0, 1, 1, "가"), (2, 1, 1, 1, "1.0%"), (2, 2, 1, 1, "1.0%"), (2, 3, 1, 2, "없음")], 3, 4)])
+    ch = run(p)
+    t = next(c for c in ch if c["kind"] == "표")
+    assert t["content"].count("■ 가상 규정 신고서") == 1
+    assert t["embed_text"].count("■ 가상 규정 신고서") <= 1
+    assert t["content"].count("1.0%") == 2 and t["embed_text"].count("1.0%") == 2     # 병합 아닌 같은 값은 둘 다
+    assert_no_loss(p, ch)
+
+
+def test_consecutive_buchik_are_grouped_without_loss():
+    """5차 실험(12/08): 한 줄짜리 부칙이 이어지면 상한 안에서 한 청크로 (글 보존)."""
+    p = parsed("부칙.hwp", law_base() + [
+        el("section_header", "부칙 <2020.1.1.>"), el("text", "이 규정은 2020년 1월 1일부터 시행한다."),
+        el("section_header", "부칙 <2021.2.2.>"), el("text", "이 규정은 2021년 2월 2일부터 시행한다."),
+        el("section_header", "부칙 <2022.3.3.>"), el("text", "이 규정은 2022년 3월 3일부터 시행한다.")])
+    ch = run(p)
+    b = [c for c in ch if c["heading_path"] and c["heading_path"][0].startswith("부칙")]
+    assert len(b) == 1 and b[0]["heading_path"] == ["부칙"]
+    for d in ("2020년 1월 1일", "2021년 2월 2일", "2022년 3월 3일", "부칙 <2021.2.2.>"):
+        assert d in b[0]["content"] and d in b[0]["embed_text"]
+    assert_no_loss(p, ch)
