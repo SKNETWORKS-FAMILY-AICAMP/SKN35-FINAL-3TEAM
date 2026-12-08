@@ -19,3 +19,45 @@ docs:
   - {file: ibk/자금세탁방지업무취급규정_2025-05-22.hwp, title: 기업은행 자금세탁방지업무취급규정, domain: 준법}
   - {file: ibk/적립식예금규정_2023-03-31.hwp, title: 기업은행 적립식예금규정, domain: 수신}
 
+  # 12/08 추가 41개 (알리오, 각 규정의 최신 개정본). 목록: 2_내가_만든것/벡터DB/기업은행_내규목록_알리오_1208.tsv
+  - {file: ibk/대손충당금 적립기준_2026-10-27.hwp, title: 기업은행 대손충당금 적립기준, domain: 여신}
+  - {file: ibk/자산건전성 분류기준_2026-10-27.hwp, title: 기업은행 자산건전성 분류기준, domain: 여신}
+  - {file: ibk/AI 위험관리규정_2026-10-23.hwp, title: 기업은행 AI 위험관리규정, domain: 준법}
+  - {file: ibk/IBK AI 윤리원칙_2026-10-23.hwp, title: IBK AI 윤리원칙, domain: 준법}
+  - {file: ibk/휴가규정_2026-10-23.hwp, title: 기업은행 휴가규정, domain: 경영지원}
+  - {file: ibk/직장 내 괴롭힘 예방 및 대응지침_2026-10-01.hwp, title: 기업은행 직장 내 괴롭힘 예방 및 대응지침, domain: 경영지원}
+  - {file: ibk/보수규정_2026-09-18.hwp, title: 기업은행 보수규정, domain: 경영지원}
+  - {file: ibk/복무규정_2026-09-18.hwp, title: 기업은행 복무규정, domain: 경영지원}
+  - {file: ibk/육아휴직 운용기준_2026-09-18.hwp, title: 기업은행 육아휴직 운용기준, domain: 경영지원}
+  - {file: ibk/비대면 금융사고 책임분담 배상협의체 운영기준_2026-08-18.hwp, title: 기업은행 비대면 금융사고 책임분담 배상협의체 운영기준, domain: 준법}
+  - {file: ibk/광고 및 상품공시에 관한 업무지침_2026-07-14.hwp, title: 기업은행 광고 및 상품공시에 관한 업무지침, domain: 준법}
+  - {file: ibk/보안업무규정_2026-07-14.hwp, title: 기업은행 보안업무규정, domain: 경영지원}
+  - {file: ibk/고난도 금융투자상품 영업행위준칙_2026-07-14.hwp, title: 기업은행 고난도 금융투자상품 영업행위준칙, domain: 준법}
+  - {file: ibk/시간외근무 운용기준_2026-07-16.hwp, title: 기업은행 시간외근무 운용기준, domain: 경영지원}
+  - {file: ibk/여비지급운용기준_2026-07-13.hwp, title: 기업은행 여비지급운용기준, domain: 경영지원}
+  - {file: ibk/정보보호규정_2026-06-25.hwp, title: 기업은행 정보보호규정, domain: 경영지원}
+  - {file: ibk/임직원에대한대출규정_2026-06-25.hwp, title: 기업은행 임직원에대한대출규정, domain: 여신}
+  - {file: ibk/녹색여신 취급세칙_2026-06-25.hwp, title: 기업은행 녹색여신 취급세칙, domain: 여신}
+  - {file: ibk/기업은행임직원행동강령_2026-06-25.hwp, title: 기업은행임직원행동강령, domain: 경영지원}
+  - {file: ibk/기업은행 이해상충 방지 지침_2026-06-25.hwp, title: 기업은행 이해상충 방지 지침, domain: 경영지원}
+  - {file: ibk/기업은행 이해충돌 방지 지침_2026-06-25.hwp, title: 기업은행 이해충돌 방지 지침, domain: 경영지원}
+  - {file: ibk/자금세탁방지업무 취급지침_2026-01-16.hwp, title: 기업은행 자금세탁방지업무 취급지침, domain: 준법}
+  - {file: ibk/금융소비자보호에 관한 내부통제규정_2025-12-30.hwp, title: 기업은행 금융소비자보호에 관한 내부통제규정, domain: 준법}
+  - {file: ibk/불건전 영업행위 방지규정_2025-12-16.hwp, title: 기업은행 불건전 영업행위 방지규정, domain: 준법}
+  - {file: ibk/외화예금규정_2025-11-25.hwp, title: 기업은행 외화예금규정, domain: 외환}
+  - {file: ibk/내부통제규정_2025-10-21.hwp, title: 기업은행 내부통제규정, domain: 준법}
+  - {file: ibk/복지규정_2025-07-11.hwp, title: 기업은행 복지규정, domain: 경영지원}
+  - {file: ibk/개인채무자보호에 관한 채권양도 및 추심규정_2025-05-08.hwp, title: 기업은행 개인채무자보호에 관한 채권양도 및 추심규정, domain: 여신}
+  - {file: ibk/개인금융채권 채무조정규정_2025-03-04.hwp, title: 기업은행 개인금융채권 채무조정규정, domain: 여신}
+  - {file: ibk/책무구조도에 대한 관리규정_2025-01-16.hwp, title: 기업은행 책무구조도에 대한 관리규정, domain: 준법}
+  - {file: ibk/여비지급규정_2024-07-12.hwp, title: 기업은행 여비지급규정, domain: 경영지원}
+  - {file: ibk/준법지원규정_2024-07-11.hwp, title: 기업은행 준법지원규정, domain: 준법}
+  - {file: ibk/기업개선업무규정_2023-03-09.hwp, title: 기업은행 기업개선업무규정, domain: 여신}
+  - {file: ibk/내국환규정_2023-11-03.hwp, title: 기업은행 내국환규정, domain: 수신}
+  - {file: ibk/금융소비자보호에 관한 민원 예방 및 사후구제규정_2023-04-21.hwp, title: 기업은행 금융소비자보호에 관한 민원 예방 및 사후구제규정, domain: 준법}
+  - {file: ibk/사고금처리규정_2022-11-11.hwp, title: 기업은행 사고금처리규정, domain: 준법}
+  - {file: ibk/취업규칙_2022-06-02.hwp, title: 기업은행 취업규칙, domain: 경영지원}
+  - {file: ibk/계산업무규정_2018-12-21.hwp, title: 기업은행 계산업무규정, domain: 경영지원}
+  - {file: ibk/비거주자자유원예금규정_2006-05-22.hwp, title: 기업은행 비거주자자유원예금규정, domain: 외환}
+  - {file: ibk/신용관리규정_2010-05-07.pdf, title: 기업은행 신용관리규정, domain: 여신}
+  - {file: ibk/신탁규정_2011-10-04.pdf, title: 기업은행 신탁규정, domain: 수신}
