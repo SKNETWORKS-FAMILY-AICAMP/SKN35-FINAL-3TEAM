@@ -41,6 +41,56 @@ export function eventSummary(event, denial) {
 
 export const DENIAL = { deny: '권한 없음', rejected: '승인 거절', timeout: '승인 시간 초과' };
 
+// '자세히'에 보일 단계들. 원본 JSON 대신 사람이 확인할 수 있는 것만 뽑는다:
+// 문서 검색은 찾은 문서·조항, 원문 열람은 실제 문단 글. 검색 결과 중 원문까지 연 것은 opened 로 표시한다.
+export function toolSteps(events = []) {
+  const opened = new Set();
+  for (const event of events ?? []) {
+    if (event.ok && event.tool_name === 'get_doc_chunk') {
+      const id = parseJson(event.result)?.chunk_id ?? event.arguments?.chunk_id;
+      if (id != null) opened.add(String(id));
+    }
+  }
+  const shown = new Set();  // 같은 문단을 두 번 열었으면 원문은 한 번만
+  return (events ?? []).flatMap(event => {
+    const data = event.ok ? parseJson(event.result) : null;
+    if (event.tool_name === 'search_doc' && Array.isArray(data?.matches)) {
+      return [{ kind: 'search', event, query: event.arguments?.query ?? data.query ?? '',
+        matches: data.matches.map(match => ({ title: match.title, location: match.location, doc_id: match.doc_id,
+          chunk_id: match.chunk_id, opened: opened.has(String(match.chunk_id)) })) }];
+    }
+    if (event.tool_name === 'get_doc_chunk' && typeof data?.text === 'string') {
+      if (shown.has(String(data.chunk_id))) return [];
+      shown.add(String(data.chunk_id));
+      return [{ kind: 'passage', event, title: data.title, location: data.location, text: passageBody(data.text, data.location),
+        doc_id: data.doc_id, chunk_id: data.chunk_id }];
+    }
+    return [{ kind: 'other', event }];
+  });
+}
+
+// 문단 첫 줄이 조항 제목(경로 마지막)과 같으면 위 제목줄과 겹치므로 뺀다
+function passageBody(text, location) {
+  const heading = locationParts(location).pop();
+  const [first, ...rest] = text.split('\n');
+  return heading && first.trim() === heading && rest.length ? rest.join('\n').trim() : text;
+}
+
+// 조항 경로 "제1장 총칙 > 제3조(용어의 정의)" → ['제1장 총칙', '제3조(용어의 정의)']
+export function locationParts(location) {
+  return String(location ?? '').split(/\s*>\s*/).map(part => part.trim()).filter(Boolean);
+}
+
+const ASK_WORDS = new Set(['알려줘', '알려주세요', '알려', '뭐야', '무엇', '어떻게', '얼마나', '어디', '언제', '정리해줘', '설명해줘']);
+
+// 원문에서 강조할 검색어 낱말. 조사(은·는·이·가…)를 떼고 두 글자 이상만
+export function queryTerms(query) {
+  const words = String(query ?? '').replace(/[?？!.,·'"“”‘’()]/g, ' ').split(/\s+/)
+    .map(word => word.replace(/(은|는|이|가|을|를|의|에|에서|에게|으로|로|와|과|도|만|이란|란|하나요|인가요|해야|되나요)$/, ''))
+    .filter(word => word.length >= 2 && !ASK_WORDS.has(word));
+  return [...new Set(words)];
+}
+
 // 문서가 만들어진 도구 결과 (document_id 가 있으면 PDF·DOCX 버튼)
 export function documentsFromEvents(events = []) {
   const found = [];

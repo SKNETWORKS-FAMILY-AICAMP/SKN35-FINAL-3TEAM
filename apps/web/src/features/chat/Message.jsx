@@ -1,7 +1,7 @@
 // 대화 메시지 한 건과 거기 딸린 것들 (도구 실행 내역, 참고 문서, 승인 카드)
 import React, { useState } from 'react';
-import { Bot, Check, ChevronDown, CircleAlert, FileText, ShieldCheck, Workflow, X } from 'lucide-react';
-import { CITED, DENIAL, eventSummary, marketSnapshot, savedReports, textAfterSnapshot } from '../../lib/events';
+import { BookOpen, Bot, Check, ChevronDown, ChevronRight, CircleAlert, FileText, Search, ShieldCheck, Workflow, X } from 'lucide-react';
+import { CITED, DENIAL, eventSummary, locationParts, marketSnapshot, queryTerms, savedReports, textAfterSnapshot, toolSteps } from '../../lib/events';
 import { formatSeconds } from '../../lib/format';
 import { Formatted, ReportContent } from './Formatted';
 import { MarketCard } from './MarketCard';
@@ -35,11 +35,71 @@ export function ToolEvents({ events, denial }) {
       </span>
       <span className="tool-events-more">자세히<ChevronDown size={13} aria-hidden="true" /></span>
     </summary>
-    <div className="tool-events-raw">{events?.map(event => <div key={event.call_id}>
-      <p><strong>{event.display_name}</strong> <code>{event.tool_name}</code></p>
-      <pre>{JSON.stringify(event.arguments, null, 2)}{'\n→ '}{event.result}</pre>
-    </div>)}</div>
+    <ToolSteps events={events} denial={denial} />
   </details>;
+}
+
+// '자세히': 원본 JSON 대신 단계별 한 줄 + 문서 검색이면 찾은 조항, 원문 열람이면 실제 문단 글
+function ToolSteps({ events, denial }) {
+  const steps = toolSteps(events);
+  const query = steps.find(step => step.kind === 'search')?.query;
+  return <ol className="tool-steps">{steps.map(step => <li key={step.event.call_id} className={step.event.ok ? '' : 'fail'}>
+    <span className="tool-step-icon" aria-hidden="true">{stepIcon(step)}</span>
+    <div className="tool-step-main">
+      <p className="tool-step-line">{stepLine(step, denial)}</p>
+      {step.kind === 'search' && !!step.matches.length && <ul className="tool-step-docs">
+        {step.matches.map(match => <li key={match.chunk_id}>
+          <span className="tool-step-doc">{match.title}</span>
+          <DocPath location={match.location} />
+          {match.opened && <span className="badge ok sm">원문 확인</span>}
+        </li>)}
+      </ul>}
+      {step.kind === 'passage' && <Passage step={step} query={query} />}
+    </div>
+  </li>)}</ol>;
+}
+
+function stepIcon(step) {
+  if (!step.event.ok) return <X size={14} />;
+  if (step.kind === 'search') return <Search size={14} />;
+  if (step.kind === 'passage') return <BookOpen size={14} />;
+  return <Check size={14} />;
+}
+
+function stepLine(step, denial) {
+  const name = step.event.display_name;
+  if (!step.event.ok) return <><strong>{name}</strong> · {eventSummary(step.event, denial)}</>;
+  if (step.kind === 'search') return <>사내 문서에서 <q>{step.query}</q> 검색 · {step.matches.length ? `${step.matches.length}건 찾음` : '찾지 못함'}</>;
+  if (step.kind === 'passage') return <>원문을 열어 읽음 · <strong>{step.title}</strong></>;
+  return <><strong>{name}</strong> · {eventSummary(step.event, denial)}</>;
+}
+
+function DocPath({ location }) {
+  const parts = locationParts(location);
+  if (!parts.length) return null;
+  return <span className="doc-path">{parts.map((part, index) => <span key={index}>{index > 0 && <ChevronRight size={11} aria-hidden="true" />}{part}</span>)}</span>;
+}
+
+// 실제로 열어 읽은 문단. 문서 이름·조항 경로·문서 번호를 함께 보여 사내 문서에 있는 글임을 확인하게 한다
+function Passage({ step, query }) {
+  const [full, setFull] = useState(false);
+  const long = step.text.length > 280;
+  return <figure className="passage">
+    <figcaption>
+      <FileText size={14} aria-hidden="true" /><strong>{step.title}</strong><DocPath location={step.location} />
+    </figcaption>
+    <blockquote className={long && !full ? 'clamped' : ''}><Highlight text={step.text} terms={queryTerms(query)} /></blockquote>
+    <footer>
+      <span><ShieldCheck size={13} aria-hidden="true" />사내 문서에 등록된 원문 · 문서 {step.doc_id} · 문단 {step.chunk_id}</span>
+      {long && <button type="button" className="link-button" onClick={() => setFull(!full)}>{full ? '접기' : '전체 보기'}</button>}
+    </footer>
+  </figure>;
+}
+
+function Highlight({ text, terms }) {
+  if (!terms.length) return text;
+  const pattern = new RegExp('(' + terms.map(term => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')', 'g');
+  return text.split(pattern).map((part, index) => index % 2 ? <mark key={index}>{part}</mark> : part);
 }
 
 // 문서를 검색했거나 "근거:"를 달았는데 원문을 하나도 열지 않았으면 지어낸 내용일 수 있다고 알린다
@@ -107,13 +167,24 @@ export function Message({ message, theme, extras }) {
   </article>;
 }
 
+// 승인할 도구 입력값: JSON 대신 "이름 값" 줄로. 긴 글은 앞부분만
+function ArgList({ args }) {
+  const entries = Object.entries(args ?? {});
+  if (!entries.length) return null;
+  const show = value => {
+    const text = typeof value === 'string' ? value : Array.isArray(value) ? value.join(', ') : JSON.stringify(value);
+    return text.length > 160 ? text.slice(0, 160) + '…' : text;
+  };
+  return <dl className="arg-list">{entries.map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{show(value)}</dd></div>)}</dl>;
+}
+
 export function ApprovalCard({ item, busy, onAnswer }) {
   return <div className="approval-card" role="group" aria-label={'승인 요청: ' + item.display_name}>
     <span className="approval-icon"><ShieldCheck size={18} aria-hidden="true" /></span>
     <div className="approval-body">
       <strong>승인이 필요합니다 · {item.display_name}</strong>
       {item.reason && <p className="muted">{item.reason}</p>}
-      <code>{JSON.stringify(item.arguments)}</code>
+      <ArgList args={item.arguments} />
     </div>
     <div className="btn-row">
       <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onAnswer(item.call_id, false)}><X size={14} />거절</button>
