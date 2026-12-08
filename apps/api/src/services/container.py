@@ -48,6 +48,7 @@ from tools.drive import build_drive_tools
 from tools.fill_document import FillDocumentTool
 from tools.loans import LoanStore, LoansMaturingTool
 from tools.market import build_market_tools, report_service
+from tools.extra_mcp import build_extra_mcp_tools  # 외부 MCP 범용 연결 (EXTRA_MCP_URLS, 로컬 시험용)
 from tools.maturity_alert import SendMaturityAlertTool
 from tools.maturity_notice import PrepareMaturityNoticesTool, SendMaturityNoticeTool
 
@@ -240,6 +241,7 @@ def build_tools(doc_path: str | Path = FIXTURES / "doc_chunks.json", upload_dir:
         *gmail,
         *build_drive_tools(parse=parse_tool.parse_bytes),  # Drive 의 PDF·DOCX 등도 첨부와 같은 파서로 읽는다
         *build_market_tools(report_service(documents, Path(os.environ.get("REPORT_TEMPLATES_DIR", str(REPORT_TEMPLATES))))),
+        *build_extra_mcp_tools(),  # EXTRA_MCP_URLS 가 비어 있으면 아무것도 등록하지 않는다
     ]
 
 
