@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   emptyChatHistory, currentConversation, updateConversation, startNewConversation,
   openConversation, conversationTitle, recentConversations,
-} from '../src/chat-history.js';
+} from '../src/lib/chat-history.js';
 
 const userMessage = content => ({ role: 'user', content });
 const addMessage = content => current => ({ ...current, messages: [...current.messages, userMessage(content)] });
@@ -49,7 +49,7 @@ test('recent list uses updated messages without duplicates and orders by latest 
 });
 
 test('removed conversation leaves the list and its agent starts a new one', async () => {
-  const { removeConversation } = await import('../src/chat-history.js');
+  const { removeConversation } = await import('../src/lib/chat-history.js');
   let state = updateConversation(emptyChatHistory(), 'agent-a', addMessage('지울 대화'));
   const id = currentConversation(state, 'agent-a').id;
   state = removeConversation(state, id);
