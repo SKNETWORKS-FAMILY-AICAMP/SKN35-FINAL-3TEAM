@@ -72,6 +72,10 @@ class SourceOut(BaseModel):
     opened: bool  # 원문을 열어 읽었는지
     previewed: bool = False
     partial: bool = False
+    n: int | None = None  # 답 본문의 근거 번호 [n] (근거 번호를 단 규정 답일 때)
+    doc_id: str = ""  # 원문 보기 (/api/knowledge/docs/{doc_id}/view) — 사내 문서일 때
+    chunk_id: str = ""  # 원문에서 강조할 문단
+    quote: str = ""  # 답에 쓴 원문 (근거 번호를 단 규정 답일 때)
 
 
 class ChatResponse(BaseModel):

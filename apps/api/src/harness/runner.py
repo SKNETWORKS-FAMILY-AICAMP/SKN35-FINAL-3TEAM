@@ -42,8 +42,8 @@ from harness.llm import planning_llm
 from harness.review_grounding import LOOKUP_TOOL, SUBMISSION_TOOL, ReviewLookupGuard
 from harness.attachment_grounding import compact_system, evidence_problem, extractive_reply, parse_record, read_call
 from harness.market_grounding import CLARIFY_DATE, market_plan
-from harness.regulation import (UNAVAILABLE, MIN_SCORE, SELECT_PROMPT, Evidence, candidates,
-                                read_evidence, selected_quotes, render_quotes, selection_request, still_present)
+from harness.regulation import (UNAVAILABLE, MIN_SCORE, SELECT_PROMPT, Evidence, candidates, compose_answer,
+                                read_evidence, selected_quotes, selection_request, still_present)
 from harness.steps import market_summary
 from services.tool_access import ToolAccessChecker
 from permission.pii import mask_pii, mask_tool_output
@@ -238,6 +238,15 @@ class AgentRunner:
             else:
                 reply = (await self.llm.chat(list(messages), specs)).message
 
+            # 모델이 다른 일 없이 사내 문서부터 찾으면 문서 질문이다: 규정 모드처럼 근거 번호를 단 답으로 답한다
+            # (2026-12-08: '당좌예금 개설 서류'처럼 '규정'이 없는 질문은 자유 답으로 나가 근거 원문을 보여 줄 수 없었다)
+            if (review is None and not succeeded and reply.tool_calls and {"search_doc", "get_doc_chunk"} <= by_name.keys()
+                    and all(call.tool_name == "search_doc" for call in reply.tool_calls)):
+                queries = [call.arguments.get("query") for call in reply.tool_calls]
+                return await self._run_regulation(user_input, messages, principal, session_id, agent_id, run_id,
+                                                  model_queries=[q for q in queries if isinstance(q, str) and q.strip()],
+                                                  followup=any(m.role == "user" for m in (history or [])))
+
             if not reply.tool_calls:
                 if review:
                     if review.missing:
@@ -370,9 +379,16 @@ class AgentRunner:
 
         return RunResult(None, messages, self.max_turns, "max_turns")
 
-    async def _run_regulation(self, question, messages, principal, session_id, agent_id, run_id):
-        """규정 모드: 권한을 통과한 원문 인용만 반환하며 무근거 자유 답변은 차단한다."""
-        done, llm_calls = [], 0
+    async def _run_regulation(self, question, messages, principal, session_id, agent_id, run_id, *,
+                              model_queries=(), followup=False):
+        """규정 모드: 권한을 통과한 원문 인용만 반환하며 무근거 자유 답변은 차단한다.
+        model_queries: 모델이 고른 검색어 (일반 흐름에서 넘어올 때). 이어지는 질문이면 앞 대화를 반영한 이 검색어를 먼저 쓰고,
+        근거를 고르고 답을 쓸 때도 질문 옆에 붙여 준다 ('그럼 해외 출장은?'만으로는 무엇을 묻는지 알 수 없다)."""
+        done, llm_calls = [], (1 if model_queries else 0)
+        model_queries = [q.strip()[:500] for q in model_queries]
+        focus = question
+        if followup and model_queries and model_queries[0] != question.strip():
+            focus = f"{question.strip()}\n(앞 대화를 반영한 검색어: {model_queries[0]})"
 
         def finish(text):
             final = Message("assistant", text)
@@ -394,7 +410,8 @@ class AgentRunner:
         if self.max_turns <= 0:
             return finish(UNAVAILABLE)
         rule = RequireSearch()
-        queries = list(dict.fromkeys([question.strip()[:2000], rule.arguments(question)[rule.query_arg]]))
+        first = [*model_queries, question.strip()[:2000]] if followup else [question.strip()[:2000], *model_queries]
+        queries = list(dict.fromkeys([*first, rule.arguments(question)[rule.query_arg]]))
         matches = []
         for query in queries:
             outcome = await execute("search_doc", {"query": query})
@@ -402,7 +419,7 @@ class AgentRunner:
                 return await self._stop_denied(messages, outcome.denial, done, llm_calls)
             if not outcome.ok:
                 return finish("문서 검색을 완료하지 못해 규정의 근거를 확인할 수 없습니다. 잠시 뒤 다시 시도해 주세요.")
-            matches = candidates(outcome.message.content, question, self.regulation_min_score)
+            matches = candidates(outcome.message.content, focus, self.regulation_min_score)
             if matches:
                 break
         if not matches:
@@ -424,12 +441,12 @@ class AgentRunner:
         if not records:
             return finish(UNAVAILABLE)
         # 예전 대화·사용자 인용·개인 역할 프롬프트는 검증 가능한 규정 원문이 아니다.
-        request = selection_request(question, records)   # 원문을 번호 붙은 조각으로
+        request = selection_request(focus, records)   # 원문을 번호 붙은 조각으로
         try:
-            llm_calls = 1
+            llm_calls += 1
             reply = (await self.plan_llm.chat([Message("system", SELECT_PROMPT),
                                                Message("user", json.dumps(request, ensure_ascii=False))], [])).message
-            quotes = [] if reply.tool_calls else selected_quotes(reply.content, records, question)
+            quotes = [] if reply.tool_calls else selected_quotes(reply.content, records, focus)
         except Exception:
             log.warning("규정 원문 선택 실패, 추측 답변을 차단합니다 (run %s)", run_id)
             return finish(UNAVAILABLE)
@@ -451,7 +468,10 @@ class AgentRunner:
                     return finish(UNAVAILABLE)
                 checked.append((fresh, quote))
             quotes = checked
-        return finish(render_quotes(quotes))
+        # 고른 원문만 보고 짧은 답을 쓰게 한다. 숫자·근거 번호 검사를 통과하지 못하면 원문 근거만 보여 준다
+        llm_calls += 1
+        text, _ = await compose_answer(self.plan_llm, focus, quotes)
+        return finish(text)
 
     async def _run_market(self, messages, question, plan, principal, session_id, agent_id, run_id):
         action, arguments, wants_report = plan

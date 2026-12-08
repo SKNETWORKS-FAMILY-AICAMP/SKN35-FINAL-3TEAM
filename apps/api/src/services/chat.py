@@ -15,7 +15,7 @@ from contracts.harness import Denial, Message, RunResult, ToolSpec
 from contracts.permission import Principal
 from harness import create_harness
 from harness.grounding import strip_empty_citation
-from harness.regulation import UNAVAILABLE, regulation_request
+from harness.regulation import UNAVAILABLE, regulation_request, split_citations
 from harness.attachment_grounding import attachment_request
 from permission.pii import mask_pii
 from tools.today import kst_today
@@ -46,6 +46,10 @@ class Source:
     opened: bool  # True = 원문을 열어 읽음, False = 검색 결과에만 나옴
     previewed: bool = False
     partial: bool = False
+    n: int | None = None  # 답 본문의 근거 번호 [n]
+    doc_id: str = ""  # 사내 문서면 원문 보기에 쓴다 (첨부 파일은 빈 값)
+    chunk_id: str = ""
+    quote: str = ""  # 답에 쓴 원문 조각
 
 
 MAX_SOURCES = 5
@@ -62,7 +66,13 @@ def tool_names_to_labels(text: str, labels: dict[str, str]) -> str:
 
 
 def sources(new_messages: list[Message], *, answer: str | None = None) -> list[Source]:
-    """문서 툴 결과(JSON)에서 문서명·위치를 모은다. 원문을 연 문서가 앞에 온다."""
+    """문서 툴 결과(JSON)에서 문서명·위치를 모은다. 원문을 연 문서가 앞에 온다.
+    규정 답에 근거 각주([1] …)가 있으면 그 근거만, 번호 순서대로 돌려준다."""
+    if answer == UNAVAILABLE:
+        return []
+    _, cited = split_citations(answer or "")
+    if cited:
+        return [Source(c.title, c.location, True, n=c.n, doc_id=c.doc_id, chunk_id=c.chunk_id, quote=c.quote) for c in cited]
     opened: dict[tuple[str, str], Source] = {}
     found: dict[tuple[str, str], Source] = {}
     for m in new_messages:
@@ -85,13 +95,15 @@ def sources(new_messages: list[Message], *, answer: str | None = None) -> list[S
             title, location = str(item.get("title") or ""), str(item.get("location") or "")
             if title:
                 (opened if was_opened else found)[(title, location)] = Source(
-                    title, location, was_opened, bool(item.get("preview")), bool(item.get("partial")))
+                    title, location, was_opened, bool(item.get("preview")), bool(item.get("partial")),
+                    doc_id=str(item.get("doc_id") or ""), chunk_id=str(item.get("chunk_id") or ""))
     merged = list(opened.values()) + [s for k, s in found.items() if k not in opened]
-    if answer == UNAVAILABLE:
-        return []
-    if answer and answer.startswith("접근 가능한 규정에서 확인한 원문입니다."):
-        merged = [s for s in merged if f"근거: {s.title} · {s.location}" in answer]
     return merged[:MAX_SOURCES]
+
+
+def answer_body(text: str) -> str:
+    """화면에 보여 줄 답 본문 (근거 각주는 떼어 근거 목록으로 보낸다)."""
+    return split_citations(text)[0]
 
 
 @dataclass(frozen=True)
@@ -147,7 +159,7 @@ def past_turns(messages: list[Message], labels: dict[str, str],
         denial = denials.get(index)
         if denial is not None and not denial.display_name:
             denial = Denial(denial.call_id, denial.tool_name, denial.kind, denial.reason, labels.get(denial.tool_name, ""))
-        turns.append(PastTurn(question, files, strip_empty_citation(answer) if answer else "",
+        turns.append(PastTurn(question, files, answer_body(strip_empty_citation(answer)) if answer else "",
                               tool_events(rest, labels), sources(rest, answer=answer), denial))
     return turns
 
@@ -293,7 +305,7 @@ async def send_message(
     labels = {s.name: s.label for s in specs}
     references = sources(new, answer=result.final_message.content if result.final_message else None)
     if result.final_message is not None:
-        text = mask_pii(tool_names_to_labels(strip_empty_citation(result.final_message.content), labels))
+        text = mask_pii(tool_names_to_labels(answer_body(strip_empty_citation(result.final_message.content)), labels))
     else:
         text = "요청을 처리하는 데 단계가 너무 많아 중단했습니다. 요청을 나눠서 다시 시도해 주세요."
     return ChatTurn(
