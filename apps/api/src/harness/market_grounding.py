@@ -1,25 +1,36 @@
-"""시장 전용 에이전트의 조회/저장 순서를 코드에서 보장한다 (플래너를 쓰지 않는 기존 흐름).
-
-날짜·리포트 요청 판별 함수는 플래너 흐름(harness/steps.py)도 같이 쓴다.
-"""
+"""금리·환율 요청 판별 (플래너 흐름 harness/steps.py·planner.py 가 쓴다): 기준일 뽑기, 리포트 요청인지, 양식 검색어."""
 
 import re
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-MARKET_NAMES = {"market_snapshot", "save_morning_report", "get_morning_report", "today",
-                "search_report_templates", "get_report_template"}
-CLARIFY_DATE = "조회할 기준일을 YYYY-MM-DD로 알려 주세요. 날짜를 추측해서 리포트를 만들지 않습니다."
-REPORT_ID = re.compile(r"\b[0-9a-f]{32}\b")
+CLARIFY_DATE = "조회할 기준일을 날짜로 알려 주세요 (예: 12월 5일, 2026-12-05). 날짜를 추측해서 리포트를 만들지 않습니다."
 
 
-def base_date_args(question: str) -> dict | None:
-    """질문에서 기준일 인자를 뽑는다. 날짜를 정할 수 없는 상대 표현(지난주 등)이면 None (되물어야 함)."""
-    when = re.search(r"(\d{4})[-년]\s*(\d{1,2})[-월]\s*(\d{1,2})", question)
-    if when:
-        return {"base_date": f"{when[1]}-{int(when[2]):02d}-{int(when[3]):02d}"}
+def base_date_args(question: str, today: date | None = None) -> dict | None:
+    """질문에서 기준일 인자를 뽑는다. 날짜를 정할 수 없는 상대 표현(지난주 등)이면 None (되물어야 함).
+
+    "2026-12-05"·"2026년 12월 5일" 은 그대로, "12월 5일"·"12/5" 처럼 연도가 없으면 올해
+    (올해로 치면 미래이면 작년). 날짜가 없으면 {} (서버가 오늘로 정함).
+    """
+    today = today or datetime.now(ZoneInfo("Asia/Seoul")).date()
+    full = re.search(r"(\d{4})\s*[-년./]\s*(\d{1,2})\s*[-월./]\s*(\d{1,2})", question)
+    short = re.search(r"(?<![\d.])(\d{1,2})\s*월\s*(\d{1,2})\s*일", question) or \
+        re.search(r"(?<![\d./])(\d{1,2})/(\d{1,2})(?![\d/])", question)
+    try:
+        if full:
+            return {"base_date": date(int(full[1]), int(full[2]), int(full[3])).isoformat()}
+        if short:
+            when = date(today.year, int(short[1]), int(short[2]))
+            if when > today:  # 1월에 "12월 5일" 이면 작년 12월
+                when = date(today.year - 1, when.month, when.day)
+            return {"base_date": when.isoformat()}
+    except ValueError:
+        return None  # 2월 30일처럼 없는 날짜: 되묻는다
+    if "그저께" in question or "그제" in question:
+        return {"base_date": (today - timedelta(days=2)).isoformat()}
     if "어제" in question:
-        return {"base_date": (datetime.now(ZoneInfo("Asia/Seoul")).date() - timedelta(days=1)).isoformat()}
+        return {"base_date": (today - timedelta(days=1)).isoformat()}
     if re.search(r"지난|저번|월요일|화요일|수요일|목요일|금요일|토요일|일요일", question):
         return None
     return {}
@@ -32,24 +43,3 @@ def wants_report(question: str) -> bool:
 
 def template_query(question: str) -> str:
     return "" if re.search(r"목록|종류|어떤.*있", question) else question[:2000]
-
-
-def market_plan(question: str, specs):
-    names = {s.name for s in specs}
-    if not names or not names <= MARKET_NAMES:
-        return None  # 메일 등 복합 업무의 기존 하네스 흐름은 유지한다.
-    ident = REPORT_ID.search(question)
-    if ident and "get_morning_report" in names:
-        return "get_morning_report", {"report_id": ident.group()}, False
-    if ("search_report_templates" in names and re.search(r"양식|서식|템플릿", question)
-            and re.search(r"찾|검색|목록|종류|보여|알려", question) and not re.search(r"만들|작성|생성|저장", question)):
-        return "search_report_templates", {"query": template_query(question)}, False
-    if ("market_snapshot" not in names or not (re.search(r"금리|환율|시장.*(?:조회|리포트|보고서)", question)
-            or ("search_report_templates" in names and re.search(r"양식|서식|템플릿|브리핑", question)))):
-        return None
-    if re.search(r"이란|리포트란|무슨\s*뜻|개념|의미", question) and not re.search(r"조회|만들|작성|생성|저장", question):
-        return None
-    args = base_date_args(question)
-    if args is None:
-        return "clarify", {}, False
-    return "market_snapshot", args, wants_report(question)

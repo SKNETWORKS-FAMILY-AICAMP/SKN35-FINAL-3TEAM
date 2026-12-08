@@ -6,7 +6,7 @@ import {
 import { api, streamChat } from '../../lib/api';
 import { conversationTitle, currentConversation, recentConversations } from '../../lib/chat-history';
 import { DEFAULT_AGENT, relative } from '../../lib/format';
-import { documentsFromEvents } from '../../lib/events';
+import { NO_EVIDENCE, documentsFromEvents } from '../../lib/events';
 import { EmptyState, SearchInput, Spinner } from '../../ui';
 import AgentSelect from './AgentSelect';
 import AgentFlow, { summarizeFlow } from './AgentFlow';
@@ -14,11 +14,12 @@ import { ApprovalCard, AttachmentChips, Message } from './Message';
 import { MailComposer } from './MailComposer';
 import { DocumentDownloads } from '../documents/DocumentDownloads';
 import { HiddenDocsNotice } from '../agents/DocPicker';
+import { DocViewerHost } from './Evidence';
 
 // 첫 화면 추천 질문. 지금 고른 에이전트가 필요한 도구를 못 쓰면 그 카드는 숨긴다. 누르면 입력창에 채운다
 const SUGGESTIONS = [
   { name: '사내 규정 묻기', description: '규정 원문을 찾아 근거와 함께 답합니다.', needs: ['search_doc'], icon: ScrollText,
-    example: '신용정보는 얼마나 오래 보관해야 하나요?' },
+    example: '당좌예금 개설할 때 필요한 서류는?' },
   { name: '오늘 금리·환율', description: '주요 통화 환율과 기준금리를 기준일과 함께 봅니다.', needs: ['market_snapshot'], icon: TrendingUp,
     example: '오늘 기준 주요 통화 환율과 기준금리 알려줘' },
   { name: '만기 다가오는 대출', description: '내 담당 대출 중 만기가 가까운 건을 찾습니다.', needs: ['loans_maturing'], icon: CalendarClock,
@@ -77,8 +78,8 @@ export function ConversationList({ history, agents, currentId, busy, deleting, c
 }
 
 // 에이전트가 삭제·비활성화된 지난 대화: 기록만 보여 준다
-export function ReadOnlyConversation({ thread, agentName, reason, onLeave, theme }) {
-  return <section className="chat-main">
+export function ReadOnlyConversation({ thread, agentName, reason, onLeave, theme, user }) {
+  return <DocViewerHost user={user}><section className="chat-main">
     <div className="chat-toolbar">
       <span className="agent-select-button static"><span className="avatar agent sm"><Bot size={15} aria-hidden="true" /></span>
         <span className="agent-select-name">{agentName}</span></span>
@@ -90,7 +91,7 @@ export function ReadOnlyConversation({ thread, agentName, reason, onLeave, theme
     </div></div>
     <div className="composer-wrap"><p className="notice lock readonly-note"><CircleAlert size={15} aria-hidden="true" />
       <span>{reason} 기록만 볼 수 있고, 이어서 대화할 수는 없습니다.</span></p></div>
-  </section>;
+  </section></DocViewerHost>;
 }
 
 export function ChatPage({ user, tools, agents, activeId, setActiveId, chatHistory, changeConversation, newConversation, notify, onBusyChange, permissions, theme }) {
@@ -223,7 +224,8 @@ export function ChatPage({ user, tools, agents, activeId, setActiveId, chatHisto
   function extras(message, index) {
     if (message.role !== 'agent') return null;
     const documents = permissions['documents.download'] ? documentsFromEvents(message.events) : [];
-    const mail = canMail && conversation.sessionId && message.content && !message.events?.some(event => event.tool_name === 'send_mail');
+    const mail = canMail && conversation.sessionId && message.content && !NO_EVIDENCE.test(message.content)
+      && !message.events?.some(event => event.tool_name === 'send_mail');
     if (!documents.length && !mail) return null;
     return <div className="msg-extras">
       <DocumentDownloads user={user} documents={documents} notify={notify} />
@@ -233,7 +235,7 @@ export function ChatPage({ user, tools, agents, activeId, setActiveId, chatHisto
   }
 
   const ActiveIcon = Bot;
-  return <section className="chat-main">
+  return <DocViewerHost user={user}><section className="chat-main">
     <div className="chat-toolbar">
       <AgentSelect agents={usable} value={active.agent_id} user={user} disabled={busy} showCatalog={permissions.agents}
         recentIds={recentConversations(chatHistory).map(thread => thread.agentId)}
@@ -296,5 +298,5 @@ export function ChatPage({ user, tools, agents, activeId, setActiveId, chatHisto
         </div>
       </form> : <p className="notice lock readonly-note"><CircleAlert size={15} aria-hidden="true" /><span>메시지를 보낼 권한이 없습니다. 관리자에게 문의하세요.</span></p>}
     </div>
-  </section>;
+  </section></DocViewerHost>;
 }

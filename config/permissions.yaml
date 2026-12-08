@@ -17,9 +17,6 @@ rules:
   - id: market-report-save
     tool: save_morning_report
     decision: allow
-  - id: market-report-read
-    tool: get_morning_report
-    decision: allow
 
   # 메일 발송은 관리자도 요청 내용을 확인하고 승인한다.
   - id: gmail-send-confirm

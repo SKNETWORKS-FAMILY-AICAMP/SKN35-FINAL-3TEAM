@@ -23,8 +23,7 @@ def report_values(snapshot, *, summary, prepared_by, report_id):
     quality = [[row["code"], snapshot["base_date"], row.get("actual_date", "—"),
                 "자료 없음" if row.get("missing") else "요청일과 관측일 다름" if row.get("stale") else "요청일 자료 확인"]
                for row in snapshot["fx"] + snapshot["rates"]]
-    notes = ["기록 데이터 재생 — 실시간 조회가 아닙니다."] if snapshot["mode"] == "replay" else []
-    notes += snapshot["warnings"] + ["출처: 한국은행 경제통계시스템(ECOS)",
+    notes = snapshot["warnings"] + ["출처: 한국은행 경제통계시스템(ECOS) · 사내 시장 DB에 아침마다 수집한 값",
              "조회 시각(UTC): " + snapshot["fetched_at"], "시장 기준 통계이며 개별 은행이 고시하는 고객 환율·금리와 다릅니다."]
     return {
         "base_date": snapshot["base_date"], "prepared_by": prepared_by, "report_id": report_id,
@@ -41,8 +40,6 @@ def fill_document(template, values, available):
     if missing:
         raise MarketError("보고서 양식의 필수 자료가 부족합니다: " + ", ".join(sorted(missing)))
     blocks = []
-    if template["demo"]:
-        blocks.append({"type": "notice", "text": "테스트용 합성 양식입니다. 실제 은행 공식 서식이 아닙니다."})
     for section in template["sections"]:
         kind = section["type"]
         if kind in ("heading", "paragraph"):

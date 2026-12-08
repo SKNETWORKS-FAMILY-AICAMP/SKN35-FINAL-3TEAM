@@ -230,7 +230,7 @@ class MarketLookup(LookupRule):
 
     tool: str = "market_snapshot"
     grounded_tools: frozenset[str] = field(default_factory=lambda: frozenset(
-        {"market_snapshot", "save_morning_report", "get_morning_report"}))
+        {"market_snapshot", "save_morning_report"}))
     unavailable: str = "금리·환율을 조회하지 못해 수치를 안내할 수 없습니다. 잠시 뒤 다시 요청해 주세요."
 
     def needed(self, question: str, answer: str, used_other_tools: bool = False) -> bool:

@@ -67,6 +67,7 @@ def test_server_enables_mode_for_existing_regulation_agents_and_frequency_questi
 
 
 INSUFFICIENT = {"content": '{"status":"insufficient_evidence","evidence":[]}'}
+WRITTEN = {"content": "보유기간이 지난 개인신용정보는 지체 없이 삭제해야 합니다. [1]"}   # 근거로 쓴 답
 
 
 async def test_uc01_5_cannot_answer_contact_frequency_without_accessible_evidence():
@@ -185,7 +186,7 @@ async def test_api_automatically_enables_regulation_mode_for_custom_agents():
     from services.users import UserDirectory
     from tools.registry import SimpleToolRegistry
     search, read = DocTool("search_doc", [ROW]), DocTool("get_doc_chunk", [ROW])
-    svc = AppServices(llm=ScriptedLLM([selection()]), tools=SimpleToolRegistry([search, read]),
+    svc = AppServices(llm=ScriptedLLM([selection(), WRITTEN]), tools=SimpleToolRegistry([search, read]),
                       checker=ScriptedChecker({}), approvals=FixedApprover(True), audit=MemoryAudit(),
                       users=UserDirectory({USER.user_id: USER}))
     app = create_app(build=lambda: svc)
@@ -198,7 +199,9 @@ async def test_api_automatically_enables_regulation_mode_for_custom_agents():
             "content": "개인신용정보 삭제 규정", "agent_id": made.json()["agent_id"]})
         assert response.status_code == 200
         data = response.json()
-        assert TEXT in data["message"] and len(data["sources"]) == 1
+        assert data["message"] == WRITTEN["content"] and len(data["sources"]) == 1   # 각주는 본문에서 떼어 근거로
+        source = data["sources"][0]
+        assert source["n"] == 1 and source["quote"] == TEXT and (source["doc_id"], source["chunk_id"]) == ("1", "101")
         assert data["tool_events"][0]["tool_name"] == "search_doc"
         reopened = await client.get(f"/api/chat/sessions/{data['session_id']}/turns", headers=headers)
         assert reopened.status_code == 200
@@ -313,7 +316,7 @@ async def test_quote_choice_uses_fixed_temperature_and_reads_up_to_five_candidat
     rows = [{**ROW, "chunk_id": str(100 + i)} for i in range(1, 8)]
     search = DocTool("search_doc", rows)
     reader = DocTool("get_doc_chunk", rows)
-    llm = OptionLLM(ScriptedLLM([selection("105#1")]))
+    llm = OptionLLM(ScriptedLLM([selection("105#1"), WRITTEN]))
     h = create_harness(llm=llm, tools=FakeRegistry([search, reader]), checker=ScriptedChecker({}),
                        approver=FixedApprover(False), audit=MemoryAudit(), max_turns=6,
                        lookup_rules=DEFAULT_RULES, regulation_mode=True)
@@ -321,4 +324,96 @@ async def test_quote_choice_uses_fixed_temperature_and_reads_up_to_five_candidat
     assert TEXT in result.final_message.content  # 5위 후보의 원문을 인용할 수 있다
     opened = [c.arguments["chunk_id"] for c in reader.calls]
     assert opened[:5] == ["101", "102", "103", "104", "105"] and "106" not in opened
-    assert llm.options == [{"temperature": 0.0}]
+    assert llm.options == [{"temperature": 0.0}] * 2   # 근거 고르기 + 근거로 답 쓰기
+
+
+# ── 근거로 답 쓰기 (2026-12-08) ─────────────────────────────
+
+def quotes_of(*texts):
+    return [(Evidence(str(100 + i), "여비지급규정", f"제{12 + i}조", t, "616"), t) for i, t in enumerate(texts)]
+
+
+@pytest.mark.parametrize("reply,ok", [
+    ("숙박료는 별표 제1호에 따라 지급하고, 상한을 넘으면 10분의 3까지 더 줄 수 있습니다. [1]", True),
+    ("숙박료는 숙박한 밤의 수만큼 지급합니다. [1][2]", True),
+    ("숙박료는 밤마다 지급합니다. [1, 2]", True),                           # [1, 2] → [1][2]
+    ("숙박료는 1박에 7만원입니다. [1]", False),                              # 근거에 없는 숫자
+    ("숙박료는 밤마다 지급합니다. [3]", False),                              # 없는 근거 번호
+    ("숙박료는 밤마다 지급합니다.", False),                                  # 근거 번호 없음
+    ("NO_ANSWER", False),
+    ('{"answer": "지급합니다"} [1]', False),                                  # 내부 값
+])
+def test_written_answer_needs_real_markers_and_numbers_from_sources(reply, ok):
+    from harness.regulation import written_answer
+    quotes = quotes_of("① 숙박료는 별표 제1호에 의하여 지급한다. 상한액의 10분의 3을 넘지 아니하는 범위에서 추가로 지급할 수 있다.",
+                       "② 숙박료는 숙박한 밤의 수에 따라 지급한다.")
+    assert (written_answer(reply, quotes) is not None) == ok
+
+
+def test_written_answer_drops_citation_line_and_keeps_answer():
+    from harness.regulation import written_answer
+    text = written_answer("숙박료는 밤 수만큼 지급합니다. [1]\n근거: 여비지급규정 제12조", quotes_of("숙박료는 숙박한 밤의 수에 따라 지급한다."))
+    assert text == "숙박료는 밤 수만큼 지급합니다. [1]"
+
+
+def test_footnotes_round_trip_and_fallback_lists_every_source():
+    from harness.regulation import FALLBACK_LEAD, render_answer, split_citations
+    quotes = quotes_of("① 첫째 줄\n② 둘째 줄", "다른 조문")
+    body, cited = split_citations(render_answer("답입니다. [2]", quotes))
+    assert body == "답입니다. [2]"
+    assert [(c.n, c.title, c.location, c.doc_id, c.chunk_id, c.quote) for c in cited] == [
+        (1, "여비지급규정", "제12조", "616", "100", "① 첫째 줄\n② 둘째 줄"), (2, "여비지급규정", "제13조", "616", "101", "다른 조문")]
+    body, cited = split_citations(render_answer(None, quotes))
+    assert body == FALLBACK_LEAD + " [1][2]" and len(cited) == 2
+    assert split_citations("각주 없는 답") == ("각주 없는 답", [])
+
+
+async def test_bad_written_answer_falls_back_to_quotes_only():
+    from harness.regulation import FALLBACK_LEAD, split_citations
+    h, llm, _, _, _ = runner([selection(), {"content": "보유기간은 5년입니다. [1]"}])   # 근거에 없는 숫자
+    result = await h.run("개인신용정보 삭제 규정", USER, "test")
+    body, cited = split_citations(result.final_message.content)
+    assert body.startswith(FALLBACK_LEAD) and "5년" not in result.final_message.content
+    assert cited[0].quote == TEXT and len(llm.calls) == 2
+
+
+def loop_runner(script, rows=None):
+    """규정 모드가 아닌 일반 흐름 (기본 에이전트). 모델이 문서 검색부터 하면 근거 답으로 넘어가야 한다."""
+    search = DocTool("search_doc", [ROW] if rows is None else rows)
+    reader = DocTool("get_doc_chunk", [ROW] if rows is None else rows)
+    llm = ScriptedLLM(list(script))
+    harness = create_harness(llm=llm, tools=FakeRegistry([search, reader]), checker=ScriptedChecker({}),
+                             approver=FixedApprover(False), audit=MemoryAudit(), max_turns=6, lookup_rules=DEFAULT_RULES)
+    return harness, llm, search
+
+
+def search_call(query):
+    return {"tool_calls": [{"id": "c1", "name": "search_doc", "arguments": {"query": query}}]}
+
+
+async def test_model_doc_search_in_normal_flow_becomes_cited_answer():
+    from harness.regulation import split_citations
+    h, llm, search = loop_runner([search_call("신용정보 삭제"), selection(), WRITTEN])
+    result = await h.run("보유기간 지난 신용정보는 어떻게 처리해?", USER, "test")
+    body, cited = split_citations(result.final_message.content)
+    assert body == WRITTEN["content"] and cited[0].quote == TEXT
+    assert search.calls[0].arguments["query"] == "보유기간 지난 신용정보는 어떻게 처리해?"   # 질문 그대로 먼저
+    assert llm.calls[1][0][0].content.startswith("사내 규정 원문 조각")                    # 근거 고르기 프롬프트
+    assert result.llm_calls == 3
+
+
+async def test_followup_uses_model_query_with_conversation_context_first():
+    history = [Message("user", "개인신용정보 삭제 규정 알려줘"), Message("assistant", "보유기간이 지나면 삭제합니다. [1]")]
+    h, llm, search = loop_runner([search_call("개인신용정보 삭제 예외"), selection(), WRITTEN])
+    result = await h.run("그럼 예외는?", USER, "test", history)
+    assert search.calls[0].arguments["query"] == "개인신용정보 삭제 예외"
+    assert "앞 대화를 반영한 검색어: 개인신용정보 삭제 예외" in llm.calls[2][0][1].content   # 답 쓰기에도 붙인다
+    assert result.final_message.content.startswith(WRITTEN["content"])
+
+
+def test_same_mark_on_every_list_item_moves_to_the_lead_sentence():
+    from harness.regulation import merge_list_marks
+    text = "필요한 서류는 다음과 같습니다.\n\n- 거래신청서 3부 [1]\n- 법인등기부등본 [1]."
+    assert merge_list_marks(text) == "필요한 서류는 다음과 같습니다. [1]\n\n- 거래신청서 3부\n- 법인등기부등본."
+    mixed = "다음과 같습니다.\n- 가 [1]\n- 나 [2]"
+    assert merge_list_marks(mixed) == mixed          # 항목마다 근거가 다르면 그대로

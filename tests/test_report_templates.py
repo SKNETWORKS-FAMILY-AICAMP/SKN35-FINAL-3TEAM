@@ -8,9 +8,9 @@ import pytest
 
 from harness import create_harness
 from market_mcp.ecos import MarketError
-from market_mcp.report_templates import ReportTemplateCatalog, render_template, validate_template
+from market_mcp.report_templates import ReportTemplateCatalog, validate_template
 from tests.fakes import FixedApprover, MemoryAudit, ScriptedChecker, ScriptedLLM
-from tests.test_market_tools import KIM, bridge, market_tools, service  # noqa: F401
+from tests.test_market_tools import KIM, bridge, market_db, market_tools, saved_reports, service  # noqa: F401
 from tools.registry import SimpleToolRegistry
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,7 +47,7 @@ async def test_full_template_is_read_and_saved_with_the_report(service):  # noqa
     assert report["template"]["id"] == "fx-brief"
     assert "환율 간단 브리핑" in report["text"] and "주요 환율" in report["text"]
     assert "### 기준금리" not in report["text"] and "## 3. 한국은행 기준금리" not in report["text"]
-    assert "테스트용 합성 양식" in report["text"] and "실시간 조회가 아닙니다" in report["text"]
+    assert "테스트용 합성 양식" not in report["text"] and "시연용" in report["text"]
     assert "{{" not in report["text"]
 
 
@@ -67,7 +67,7 @@ async def test_file_edits_apply_to_next_report_but_not_old_report(service, templ
     assert old["template"]["version"] == 2 and "회사용 검토 메모" not in old["text"]
     assert new["template"]["version"] == 3 and "회사용 검토 메모" in new["text"]
     assert new["template"]["hash"] != old["template"]["hash"]
-    assert (await service.get_morning_report("kim", old["report_id"]))["text"] == old["text"]
+    assert (await service.store.read("reports", old["report_id"], "kim"))["document"] == old["document"]
 
 
 async def test_changed_search_result_is_not_silently_replaced(service, templates):  # noqa: F811
@@ -96,12 +96,12 @@ async def test_disabled_template_cannot_create_new_report_even_if_already_read(s
     path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
     with pytest.raises(MarketError, match="찾을 수 없습니다"):
         await service.save_morning_report("kim", snapshot["snapshot_id"], "", selected["template_selection_id"])
-    assert (await service.get_morning_report("kim", old["report_id"]))["text"] == old["text"]
+    assert (await service.store.read("reports", old["report_id"], "kim"))["document"] == old["document"]
 
 
 @pytest.mark.parametrize("change", [
-    {"body_markdown": "{{base_date}} {{source_notes}} {{api_key}}"},
-    {"body_markdown": "출처 없는 보고서 {{base_date}}"},
+    {"sections": [{"type": "binding", "binding": "api_key"}]},
+    {"sections": [{"type": "heading", "text": "출처 없는 보고서"}, {"type": "binding", "binding": "base_date"}]},
     {"required_bindings": ["unsupported_field"]},
     {"version": 0},
 ])
@@ -119,12 +119,21 @@ async def test_required_summary_is_not_silently_replaced(service, templates):  #
     snapshot = await service.market_snapshot("kim", "2026-11-18")
     with pytest.raises(MarketError, match="필수 자료"):
         await service.save_morning_report("kim", snapshot["snapshot_id"], "")
-    assert not (service.root / "reports").exists()
+    assert await saved_reports(service) == []
 
 
-def runner_for(service, connection, script=()):  # noqa: F811
-    return create_harness(llm=ScriptedLLM(list(script)), tools=SimpleToolRegistry(market_tools(service, connection)),
-        checker=ScriptedChecker({}), approver=FixedApprover(True), audit=MemoryAudit(), max_turns=3)
+REPORT = ("search_report_templates", "get_report_template", "market_snapshot", "save_morning_report")
+
+
+def plan_reply(*tools):
+    return {"content": json.dumps({"steps": [{"tool": t, "goal": f"{t} 단계"} for t in tools]})}
+
+
+def runner_for(service, connection, script=(), plan=REPORT):  # noqa: F811
+    """운영과 같은 플래너 흐름: 계획 1회 + (리포트면) 요약 1회. 인자는 코드가 앞 단계 결과로 채운다."""
+    return create_harness(llm=ScriptedLLM([plan_reply(*plan), *script]),
+        tools=SimpleToolRegistry(market_tools(service, connection)),
+        checker=ScriptedChecker({}), approver=FixedApprover(True), audit=MemoryAudit(), max_turns=6, planner=True)
 
 
 @pytest.mark.parametrize("question,title", [
@@ -143,7 +152,7 @@ async def test_agent_uses_search_read_data_save_order(service, bridge, question,
 async def test_missing_template_does_not_fabricate_report(bridge, service):  # noqa: F811
     result = await runner_for(service, bridge).run("회의록 양식으로 작성해줘", KIM, "s")
     assert "양식을 찾지 못했습니다" in result.final_message.content
-    assert not (service.root / "reports").exists() and not (service.root / "snapshots").exists()
+    assert await saved_reports(service) == [] and service.provider.calls == 0
 
 
 async def test_ambiguous_template_asks_before_fetching_data(bridge, service, templates):  # noqa: F811
@@ -152,13 +161,13 @@ async def test_ambiguous_template_asks_before_fetching_data(bridge, service, tem
     path.write_text(json.dumps(changed, ensure_ascii=False), encoding="utf-8")
     result = await runner_for(service, bridge).run("금리·환율 리포트 만들어줘", KIM, "s")
     assert "어느 양식을 사용할지" in result.final_message.content
-    assert not (service.root / "snapshots").exists()
+    assert service.provider.calls == 0
 
 
 async def test_template_listing_does_not_fetch_market_data(bridge, service):  # noqa: F811
-    result = await runner_for(service, bridge).run("보고서 양식 목록 보여줘", KIM, "s")
+    result = await runner_for(service, bridge, plan=("search_report_templates",)).run("보고서 양식 목록 보여줘", KIM, "s")
     assert "일일 금리·환율 보고서" in result.final_message.content and "간단 환율 브리핑" in result.final_message.content
-    assert not (service.root / "snapshots").exists()
+    assert service.provider.calls == 0
 
 
 async def test_long_template_is_kept_in_full_without_overloading_summary_context(bridge, service, templates):  # noqa: F811
@@ -174,21 +183,10 @@ async def test_long_template_is_kept_in_full_without_overloading_summary_context
     assert len(model_input) < 5000 and padding[:300] not in model_input
 
 
-def test_placeholder_values_are_not_executed_or_recursively_substituted():
-    raw = json.loads((ROOT / "config/report_templates/fx-brief.json").read_text(encoding="utf-8"))
-    raw.pop("sections")
-    raw["body_markdown"] = "{{base_date}} {{summary}} {{fx_table}} {{source_notes}} {{report_id}}"
-    template = validate_template(raw)
-    bindings = {key: "값" for key in template["bindings"]}
-    bindings["summary"] = "{{prepared_by}}"
-    result = render_template(template, bindings, set(bindings))
-    assert "{{prepared_by}}" in result
-
-
-async def test_new_report_stores_structured_json_without_markdown_and_roundtrips(service):
+async def test_new_report_stores_structured_json_without_markdown_and_roundtrips(service):  # noqa: F811
     snapshot = await service.market_snapshot("kim", "2026-11-18")
     saved = await service.save_morning_report("kim", snapshot["snapshot_id"], "USD는 1,338.80원입니다.")
-    stored = json.loads((service.root / "reports" / (saved["report_id"] + ".json")).read_text(encoding="utf-8"))
+    stored = await service.store.read("reports", saved["report_id"], "kim")
     assert "document" in stored and "markdown" not in stored and "markdown" not in saved
     assert "markdown" not in stored["snapshot"] and "body_markdown" not in stored["template"]
     document = stored["document"]
@@ -196,15 +194,4 @@ async def test_new_report_stores_structured_json_without_markdown_and_roundtrips
     table = next(block for block in document["blocks"] if block["type"] == "table")
     assert table["columns"][0] == "통화" and table["rows"][0][1] == "1,338.80"
     assert stored["snapshot"]["fx"][0]["value"] == 1338.8
-    loaded = await service.get_morning_report("kim", saved["report_id"])
-    assert loaded["document"] == document == saved["document"]
-
-
-async def test_legacy_saved_report_is_not_rewritten(service):
-    ident = "b" * 32
-    legacy = {"id": ident, "owner_user_id": "kim", "base_date": "2026-11-18", "mode": "replay",
-              "check": {"passed": True}, "markdown": "# 이전 보고서\n\n보존할 원문"}
-    await service._write("reports", legacy)
-    loaded = await service.get_morning_report("kim", ident)
-    assert loaded["markdown"] == legacy["markdown"] and "document" not in loaded
-    assert await service._read("reports", ident, "kim") == legacy
+    assert document == saved["document"]

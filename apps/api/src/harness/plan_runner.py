@@ -31,7 +31,7 @@ from harness.denial import DoneTool
 from harness.grounding import RequireSearch
 from harness.planner import Plan, PlanStep, make_plan, require_regulation_steps
 from harness.progress import ANSWER, CHECK, PLAN, tool_kind
-from harness.regulation import (SELECT_PROMPT, UNAVAILABLE, read_evidence, render_quotes, selected_quotes,
+from harness.regulation import (SELECT_PROMPT, UNAVAILABLE, compose_answer, read_evidence, selected_quotes,
                                 selection_request, still_present)
 from harness.steps import AFTER, BIND, Args, Calls, Finish, Skip, StepContext, load
 
@@ -41,6 +41,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 MAX_STEPS = 6
+DOC_ONLY = frozenset({"search_doc", "get_doc_chunk"})
 MAX_CALLS_PER_STEP = 10  # 한 단계에서 같은 툴을 여러 번 부를 수 있다 (예: 고객마다 안내 메일)
 SKIPPED_CONTENT = "error: not executed: 앞선 도구 호출이 중단되어 실행하지 않았습니다"
 STEP_PROMPT = ("[계획 {index}/{total}단계] {goal}\n지금은 {tool} 도구만 호출한다. 인자는 직원 요청과 앞 단계 도구 결과에 있는 값만 쓰고 "
@@ -68,6 +69,7 @@ class PlannedRun:
         self.wrote = False
         self.evidence_sources: list[str] = []  # 답 검사의 근거: 이번 요청에서 성공한 도구 결과 (+ 검증된 인자)
         self.plan: Plan | None = None
+        self.focus = self.question  # 문서 검색·근거 고르기·답 쓰기에 쓰는 질문 (이어지는 질문이면 앞 대화 반영)
         self.notes: list[str] = []  # 건너뛴 단계의 이유 (최종 답 끝에 붙인다)
 
     # ── 진행 ──────────────────────────────────────────────
@@ -92,6 +94,15 @@ class PlannedRun:
                                                 self.plan.describe(), "; ".join(self.plan.notes))
 
         regulation = r.regulation_mode and "parse_doc" not in self.plan.tools  # 첨부를 읽는 계획은 첨부 답으로
+        # 사내 문서만 찾는 계획 = 문서 질문: 규정 모드처럼 근거 번호를 단 답으로 답한다 (2026-12-08: '당좌예금 개설 서류'처럼
+        # '규정'이 없는 질문은 자유 답으로 나가 근거 원문을 보여 줄 수 없었다)
+        if (not regulation and not self.files and self.plan.tools and set(self.plan.tools) <= DOC_ONLY
+                and DOC_ONLY <= self.specs.keys()):
+            regulation = True
+            if any(m.role == "user" for m in history):  # 이어지는 질문: 앞 대화를 반영한 계획의 목표를 질문 옆에 붙인다
+                goal = next((s.goal for s in self.plan.steps if s.tool == "search_doc" and s.goal.strip()), "")
+                if goal:
+                    self.focus = f"{self.question.strip()}\n(앞 대화를 반영한 검색 목표: {goal.strip()[:300]})"
         if regulation:
             if "search_doc" not in self.specs:
                 await progress.step("plan:1", "plan", PLAN, "error", "필요한 도구 없음")
@@ -100,7 +111,7 @@ class PlannedRun:
         # 계획 요약: 단계마다 툴의 화면 이름만 (LLM 이 쓴 목표 문장은 질문 내용을 담을 수 있어 보내지 않는다)
         labels = [self.specs[t].label for t in self.plan.tools if t in self.specs]
         await progress.step("plan:1", "plan", PLAN, "done", " → ".join(labels) if labels else "도구 없이 답하기")
-        ctx = StepContext(self.question, r.llm, self.specs, later=[], files=self.files,
+        ctx = StepContext(self.focus, r.llm, self.specs, later=[], files=self.files,
                           regulation=regulation, min_score=r.regulation_min_score, history=history)
         if r.mail_recipients is not None:
             ctx.recipients = lambda: r.mail_recipients(self.principal)
@@ -269,14 +280,14 @@ class PlannedRun:
         if not ctx.evidence or self.calls >= r.max_turns:
             return self._finish(UNAVAILABLE)
         # 예전 대화·사용자 인용·개인 역할 프롬프트는 검증 가능한 규정 원문이 아니다
-        request = selection_request(self.question, ctx.evidence)   # 원문을 번호 붙은 조각으로
+        request = selection_request(self.focus, ctx.evidence)   # 원문을 번호 붙은 조각으로
         progress = r.progress
         await progress.step("answer:1", "answer", ANSWER, "running", "인용할 조문 고르기")
         try:
             self.calls += 1
             reply = (await r.plan_llm.chat([Message("system", SELECT_PROMPT),
                                             Message("user", json.dumps(request, ensure_ascii=False))], [])).message
-            quotes = [] if reply.tool_calls else selected_quotes(reply.content, ctx.evidence, self.question)
+            quotes = [] if reply.tool_calls else selected_quotes(reply.content, ctx.evidence, self.focus)
         except Exception:
             log.warning("규정 원문 선택 실패, 추측 답변을 차단합니다 (run %s)", self.run_id)
             await progress.step("answer:1", "answer", ANSWER, "error", "조문 고르기 실패")
@@ -302,7 +313,11 @@ class PlannedRun:
                 checked.append((fresh, quote))
             quotes = checked
         await progress.step("check:1", "check", CHECK, "done", "통과")
-        return self._finish(render_quotes(quotes))
+        await progress.step("answer:2", "answer", ANSWER, "running", "근거로 답 쓰기")
+        self.calls += 1
+        text, written = await compose_answer(r.plan_llm, self.focus, quotes)
+        await progress.step("answer:2", "answer", ANSWER, "done", "근거로 답 쓰기" if written else "원문 근거만 보여 주기")
+        return self._finish(text)
 
     async def _answer_from_attachments(self, ctx: StepContext) -> RunResult:
         """첨부를 읽은 계획의 답. 긴 대화 기록 대신 질문과 이번 run 의 도구 결과만 보여 준다 (원문이 잘리지 않게).

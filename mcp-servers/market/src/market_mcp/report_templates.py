@@ -1,4 +1,4 @@
-"""양식 검색/전체 읽기/안전한 슬롯 채우기. 검색 저장소를 바꿔도 도구 계약은 유지한다."""
+"""양식 검색/전체 읽기. 양식은 sections(제목·문단·입력 항목)로만 정의한다. 검색 저장소를 바꿔도 도구 계약은 유지한다."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from .ecos import MarketError
 
 SLOTS = {"base_date", "summary", "fx_table", "rates", "data_quality", "source_notes", "prepared_by", "report_id"}
-PLACEHOLDER = re.compile(r"\{\{\s*([a-z_]+)\s*\}\}")
 
 
 class ReportSection(BaseModel):
@@ -33,9 +32,7 @@ class ReportTemplate(BaseModel):
     description: str = Field(min_length=1, max_length=1000)
     summary_instructions: str = Field(default="확인한 자료의 핵심만 요약합니다.", max_length=600)
     keywords: list[str] = Field(min_length=1, max_length=30)
-    # 이전 사용자 정의 양식의 호환 읽기에만 사용한다. 새 양식은 sections로 정의한다.
-    body_markdown: str | None = Field(default=None, min_length=1, max_length=20000)
-    sections: list[ReportSection] | None = Field(default=None, min_length=1, max_length=100)
+    sections: list[ReportSection] = Field(min_length=1, max_length=100)
     required_bindings: list[str] = Field(default_factory=lambda: ["base_date", "source_notes"])
     demo: bool = True
     enabled: bool = True
@@ -47,30 +44,22 @@ def validate_template(raw: dict) -> dict:
         value = ReportTemplate.model_validate(raw).model_dump(exclude_none=True)
     except ValidationError:
         raise MarketError("보고서 양식의 ID·버전·항목 형식을 확인해 주세요.") from None
-    if ("sections" in value) == ("body_markdown" in value):
-        raise MarketError("양식은 sections 또는 이전 body_markdown 중 하나로 정의해 주세요.")
-    if "sections" in value:
-        slots = set()
-        for section in value["sections"]:
-            if section["type"] in ("binding", "field"):
-                if section.get("binding") not in SLOTS:
-                    raise MarketError("양식에 지원하지 않는 입력 항목이 있습니다.")
-                slots.add(section["binding"])
-            elif not section["text"].strip() or section.get("binding"):
-                raise MarketError("고정 제목·문단은 text로 작성해 주세요.")
-        if sum(len(s["text"]) for s in value["sections"]) > 20000:
-            raise MarketError("양식의 고정 문구는 총 20,000자 이내로 작성해 주세요.")
-    else:
-        slots = set(PLACEHOLDER.findall(value["body_markdown"]))
+    slots = set()
+    for section in value["sections"]:
+        if section["type"] in ("binding", "field"):
+            if section.get("binding") not in SLOTS:
+                raise MarketError("양식에 지원하지 않는 입력 항목이 있습니다.")
+            slots.add(section["binding"])
+        elif not section["text"].strip() or section.get("binding"):
+            raise MarketError("고정 제목·문단은 text로 작성해 주세요.")
+    if sum(len(s["text"]) for s in value["sections"]) > 20000:
+        raise MarketError("양식의 고정 문구는 총 20,000자 이내로 작성해 주세요.")
     if any(not word.strip() or len(word) > 100 for word in value["keywords"]):
         raise MarketError("양식 검색 키워드는 비어 있지 않은 100자 이내 문자열이어야 합니다.")
     if slots - SLOTS or set(value["required_bindings"]) - slots:
         raise MarketError("양식에 지원하지 않는 입력 항목이 있거나 필수 항목이 본문에 없습니다.")
     if not {"base_date", "source_notes"} <= slots:
         raise MarketError("보고서 양식에는 기준일과 출처 항목이 있어야 합니다.")
-    leftover = PLACEHOLDER.sub("", value.get("body_markdown", ""))
-    if "{{" in leftover or "}}" in leftover:
-        raise MarketError("양식의 입력 위치는 {{base_date}}와 같은 형식이어야 합니다.")
     value["bindings"] = sorted(slots)
     value["hash"] = hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     return value
@@ -121,17 +110,3 @@ class ReportTemplateCatalog:
                                "description": value["description"], "template_hash": value["hash"], "score": score,
                                "matched_keywords": hits, "demo": value["demo"]})
         return sorted(result, key=lambda value: (-value["score"], value["template_id"]))
-
-
-def render_template(template: dict, bindings: dict[str, str], available: set[str]) -> str:
-    missing = set(template["required_bindings"]) - available
-    if missing:
-        raise MarketError("보고서 양식의 필수 자료가 부족합니다: " + ", ".join(sorted(missing)))
-    # 한 번만 치환한다. 본문/요약에 들어 있는 {{...}}를 다시 명령처럼 해석하지 않는다.
-    rendered = PLACEHOLDER.sub(lambda match: bindings[match[1]], template["body_markdown"])
-    if template["demo"]:
-        rendered = "> 테스트용 합성 양식입니다. 실제 은행 공식 서식이 아닙니다.\n\n" + rendered
-    rendered += f"\n\n사용 양식: {template['name']} · 버전 {template['version']}"
-    if "report_id" not in template["bindings"]:
-        rendered += "\n리포트 번호: " + bindings["report_id"]
-    return rendered
