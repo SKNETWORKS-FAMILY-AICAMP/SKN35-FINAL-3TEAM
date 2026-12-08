@@ -16,10 +16,10 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from contracts.permission import Principal
-from db.models import Doc, DocVersion
+from db.models import Chunk, Doc, DocVersion
 from knowledge.catalog import list_company_docs
 from knowledge.retrieval import principal_access
 from routers.deps import current_user
@@ -86,19 +86,27 @@ class AdminDocOut(BaseModel):
     status: str
     file_name: str | None
     ready: bool
+    domain: str | None = None
+    version: int | None = None
+    registered_at: datetime | None = None
+    chunks: int = 0
 
 
 @router.get(ADMIN_DOCS, response_model=list[AdminDocOut], dependencies=[Depends(admin_doc_user)])
 async def admin_docs():
+    chunk_count = (select(func.count(Chunk.id)).where(Chunk.doc_version_id == DocVersion.id)
+                   .correlate(DocVersion).scalar_subquery())
     async with _session_factory() as session:
         rows = (await session.execute(
             select(Doc.id.label("doc_id"), Doc.title, Doc.category, Doc.scope, Doc.security_grade,
-                   Doc.status, DocVersion.file_name, DocVersion.status.label("version_status"))
+                   Doc.status, Doc.domain, DocVersion.file_name, DocVersion.version, DocVersion.registered_at,
+                   DocVersion.status.label("version_status"), func.coalesce(chunk_count, 0).label("chunks"))
             .outerjoin(DocVersion, (DocVersion.doc_id == Doc.id) & DocVersion.is_current.is_(True))
             .where(Doc.deleted_at.is_(None))
             .order_by(Doc.title, Doc.id)
         )).mappings().all()
-    return [AdminDocOut(**row, ready=row["version_status"] == "ready") for row in rows]
+    return [AdminDocOut(**{key: value for key, value in row.items() if key != "version_status"},
+                        ready=row["version_status"] == "ready") for row in rows]
 
 
 @router.post(ADMIN_DOCS, status_code=201)
