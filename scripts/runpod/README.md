@@ -56,7 +56,7 @@ API 키를 정한다. 키가 없으면 프록시 주소를 아는 누구나 서�
 설치를 백그라운드로 시작한다.
 
 ```bash
-.venv/bin/python scripts/runpod/pod_run.py run "nohup bash /workspace/setup_raon.sh >/dev/null 2>&1 &" 10
+.venv/bin/python scripts/runpod/pod_run.py run "(nohup bash /workspace/setup_raon.sh >/dev/null 2>&1 &)" 10
 ```
 
 진행 상황을 본다. "서버 준비됨"이 나오면 끝이다.

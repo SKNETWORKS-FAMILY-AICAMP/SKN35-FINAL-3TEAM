@@ -16,7 +16,7 @@ from sqlalchemy import func, select, update
 from contracts.permission import Principal
 from db.engine import session_scope
 from db.models import Agent as AgentRow, AgentShareRequest, AgentTool, PrivateWorkflow, PrivateWorkflowRelease, WorkflowRun
-from harness.workflow_runner import RECOVERABLE, WorkflowError
+from harness.workflow_runner import RECOVERABLE, WorkflowError, role_problem
 from routers.deps import current_user, get_services
 from routers.page_permissions import require_features
 from services.container import AppServices
@@ -60,7 +60,9 @@ class NodeData(BaseModel):
     kind: Literal["start", "end", "llm", "agent", "tool", "condition", "router", "human_approval", "rag_search"]
     name: str = Field(max_length=100)
     description: str | None = Field(default=None, max_length=1000)
-    minGrade: int | None = Field(default=None, ge=1, le=5)
+    minGrade: int | None = Field(default=None, ge=1, le=5)  # 옛 그래프 호환. 실행에서 읽지 않는다 (에이전트 등급 없음)
+    # 결재선 역할 (에이전트 요소만): 조회·작성·검증·실행. harness/workflow_runner.py ROLE_EFFECTS
+    role: Literal["lookup", "maker", "checker", "executor"] | None = None
     variable: str | None = Field(default=None, max_length=100)
     systemPrompt: Text | None = None
     prompt: Text | None = None
@@ -221,9 +223,15 @@ async def _save_agent_workflow(body: AgentWorkflowIn, owner: int, svc: AppServic
     if not any(node.data.kind == "end" and node.id in reachable for node in body.graph.nodes):
         raise HTTPException(422, "시작에서 종료까지 실행 경로를 연결해 주세요.")
     tools = graph_tools(graph)
+    effects = {}
     for name in tools:
-        if await svc.tools.get(name) is None:
+        tool = await svc.tools.get(name)
+        if tool is None:
             raise HTTPException(422, f"등록되지 않은 도구입니다: {name}")
+        effects[name] = tool.spec.effect
+    problem = role_problem(graph, effects)
+    if problem:
+        raise HTTPException(422, problem)
     async with session_scope() as session:
         existing_tools = set()
         if agent_id is None:

@@ -506,3 +506,129 @@ async def test_chat_asks_for_missing_inputs_then_runs_with_earlier_message(tmp_p
 
 def tool_call_reply(name, **args):
     return {"tool_calls": [{"id": "a1", "name": name, "arguments": args}]}
+
+
+# ── 결재선 역할 (조회·작성·검증·실행) ─────────────────────────
+
+from pathlib import Path as _Path
+
+from harness.workflow_runner import role_problem
+from permission import create_checker
+from permission.policy import load_policy
+
+POLICY = _Path(__file__).parent.parent / "config/permissions.yaml"
+NOTICE = "send_maturity_notice"
+
+
+def policy_checker():
+    rules, default = load_policy(POLICY)
+    return create_checker(rules=rules, default=default)
+
+
+def effect_tool(name, effect, output="ok"):
+    tool = FakeTool(name, output)
+    tool.spec = ToolSpec(name=name, description=name, display_name=name, effect=effect,
+                         parameters={"type": "object", "properties": {}})
+    return tool
+
+
+def graded_search(doc_id="D3"):
+    return effect_tool("search_doc", "read", json.dumps({"matches": [{"doc_id": doc_id, "preview": "내부 기준"}]}))
+
+
+def team(*roles):
+    """시작 → 역할 에이전트들 → 종료. 마지막 역할에 발송 도구, 그 앞 역할들에 문서 검색을 붙인다."""
+    nodes, edges = [node("1", "start")], []
+    previous = "1"
+    for index, role in enumerate(roles):
+        nid = str(10 + index)
+        nodes.append(node(nid, "agent", role=role, name=role))
+        edges.append(edge(previous, nid))
+        previous = nid
+    nodes += [node("2", "end"), node("8", "tool", toolName="search_doc"), node("9", "tool", toolName=NOTICE)]
+    edges.append(edge(previous, "2"))
+    edges += [edge("8", str(10 + i), "resource", "tool") for i in range(len(roles) - 1)]
+    edges.append(edge("9", str(10 + len(roles) - 1), "resource", "tool"))
+    return {"nodes": nodes, "edges": edges}
+
+
+def team_runner(script, tools, *, grades=None):
+    runner, events, llm, audit = build(script, tools, checker=policy_checker())
+
+    async def doc_grades(ids):
+        return {i: (grades or {}).get(i, 1) for i in ids}
+
+    runner.executor = create_harness(llm=llm, tools=runner.tools, checker=policy_checker(), approver=runner.approver,
+                                     audit=audit, max_turns=4, on_event=runner.tool_progress, doc_grades=doc_grades)
+    return runner, events, audit
+
+
+SEND = {"tool_calls": [{"id": "s1", "name": NOTICE, "arguments": {}}]}
+SEARCH_CALL = {"tool_calls": [{"id": "q1", "name": "search_doc", "arguments": {}}]}
+
+
+async def test_lookup_role_cannot_send():
+    runner, _, audit = team_runner([SEND, {"content": "못 보냈습니다"}], [graded_search(), effect_tool(NOTICE, "send")])
+    result = await runner.run(team("lookup"), "안내 보내", KIM)
+    assert audit.records[0].result.rule_id == "role-effect" and audit.records[0].executed is False
+    assert audit.records[0].call.context["agent"]["role"] == "lookup"  # 위임 체인: 어느 역할이 불렀는지
+    assert result.status == "denied" and "역할" in result.detail  # 권한 거부는 실행을 멈추고 이유를 보인다
+
+
+async def test_executor_without_checker_cannot_send():
+    runner, _, audit = team_runner([{"content": "초안"}, SEND, {"content": "끝"}],
+                                   [graded_search(), effect_tool(NOTICE, "send")])
+    await runner.run(team("maker", "executor"), "안내 보내", KIM)
+    assert [r.result.rule_id for r in audit.records] == ["unchecked-send"]
+
+
+async def test_checked_team_sends_after_approval():
+    runner, _, audit = team_runner([{"content": "통과"}, SEND, {"content": "보냈습니다"}],
+                                   [graded_search(), effect_tool(NOTICE, "send")])
+    result = await runner.run(team("checker", "executor"), "안내 보내", KIM)
+    record = audit.records[-1]
+    assert result.status == "completed"
+    assert (record.call.tool_name, record.result.rule_id, record.executed) == (NOTICE, "maturity-notice-confirm", True)
+    assert record.call.context["envelope"]["checked"] is True
+    assert record.call.context["recipient"] == {"external": True, "clearance": 1}
+
+
+async def test_internal_document_blocks_customer_send():
+    script = [SEARCH_CALL, {"content": "통과"}, SEND, {"content": "끝"}]
+    runner, _, audit = team_runner(script, [graded_search("D3"), effect_tool(NOTICE, "send")], grades={"D3": 3})
+    await runner.run(team("checker", "executor"), "안내 보내", KIM)
+    sent = [r for r in audit.records if r.call.tool_name == NOTICE]
+    assert sent[0].result.rule_id == "label-external" and sent[0].executed is False
+    assert sent[0].call.context["envelope"]["label"] == 3 and sent[0].call.context["envelope"]["sources"] == ["D3"]
+
+
+def test_role_problem_checks_send_tools_and_checker_order():
+    effects = {"search_doc": "read", NOTICE: "send"}
+    assert role_problem(team("checker", "executor"), effects) is None
+    assert "실행" in role_problem(team("checker", "maker"), effects)  # 발송 도구가 실행 역할이 아닌 곳에
+    assert "검증" in role_problem(team("maker", "executor"), effects)  # 실행 앞에 검증이 없다
+    lookup_with_send = team("checker", "executor")
+    lookup_with_send["nodes"][1]["data"]["role"] = "lookup"
+    lookup_with_send["edges"].append(edge("9", "10", "resource", "tool"))
+    assert "실행" in role_problem(lookup_with_send, effects)
+
+
+async def test_tool_node_and_roleless_agent_cannot_send():
+    graph = {"nodes": [node("1", "start"), node("3", "tool", toolName=NOTICE), node("2", "end")],
+             "edges": [edge("1", "3"), edge("3", "2")]}
+    runner, _, audit = team_runner([], [effect_tool(NOTICE, "send")])
+    result = await runner.run(graph, "보내", KIM)
+    assert result.status == "denied" and audit.records[0].result.rule_id == "role-effect"
+    assert "실행 흐름에 바로" in role_problem(graph, {NOTICE: "send"})
+    roleless = team("checker", "executor")
+    roleless["nodes"][2]["data"].pop("role")
+    runner, _, audit = team_runner([{"content": "통과"}, SEND, {"content": "끝"}], [graded_search(), effect_tool(NOTICE, "send")])
+    await runner.run(roleless, "보내", KIM)
+    assert audit.records[-1].result.rule_id == "role-effect"
+
+
+async def test_checker_must_say_pass_before_executor_sends():
+    runner, _, audit = team_runner([{"content": "보류: 금리가 근거와 다릅니다"}, SEND, {"content": "끝"}],
+                                   [graded_search(), effect_tool(NOTICE, "send")])
+    await runner.run(team("checker", "executor"), "보내", KIM)
+    assert [r.result.rule_id for r in audit.records] == ["unchecked-send"]

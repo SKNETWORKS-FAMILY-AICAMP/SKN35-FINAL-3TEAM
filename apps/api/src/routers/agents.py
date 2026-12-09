@@ -239,6 +239,7 @@ class DraftOut(BaseModel):
     dropped_tools: list[str]  # LLM 이 골랐지만 등록되지 않아 뺀 툴
     suggested_tools: list[str]  # LLM 이 고른 등록·발송 툴. 체크하지 않고 추천으로만 보여 준다
     missing: list[str]  # 필요하지만 등록된 툴로는 못 하는 일 (관리자에게 툴 요청할 때 근거)
+    team_suggested: bool = False  # 발송 툴 추천 → 결재선 팀(워크플로)으로 만들기를 권한다
 
 
 @router.post("/api/agents/draft", response_model=DraftOut, dependencies=[Depends(require_features("create.draft"))])

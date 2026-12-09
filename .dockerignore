@@ -11,3 +11,7 @@ data/storage
 data/uploads
 data/market_inbox
 **/*.sqlite3*
+**/.secrets
+/models/
+/storage/
+/uploads/

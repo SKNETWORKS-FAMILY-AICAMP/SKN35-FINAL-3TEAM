@@ -44,6 +44,8 @@ from harness.attachment_grounding import compact_system, evidence_problem, extra
 from harness.regulation import (UNAVAILABLE, MIN_SCORE, SELECT_PROMPT, Evidence, candidates, compose_answer,
                                 followup_query, read_evidence, selected_quotes, selection_request, still_present)
 from services.tool_access import ToolAccessChecker
+from harness.label import DocGrades, RunLabel
+from permission.context import Clearance, build_context
 from permission.pii import mask_pii, mask_tool_output
 from tools.today import kst_today
 
@@ -86,6 +88,9 @@ class AgentRunner:
         regulation_min_score: float = MIN_SCORE,
         mail_recipients=None,
         on_event: OnEvent | None = None,
+        doc_grades: DocGrades | None = None,
+        run_label: RunLabel | None = None,
+        clearance: Clearance | None = None,
     ) -> None:
         self.llm = llm
         # 계획·규정 근거 고르기용: temperature 를 고정한 같은 LLM (harness/llm.planning_llm, 기본 0)
@@ -114,6 +119,10 @@ class AgentRunner:
         self.mail_recipients = mail_recipients
         # 진행 이벤트 (harness/progress.py). 없으면 아무것도 보내지 않는다 — 기존 동작 그대로
         self.progress = Progress(on_event)
+        # 실행 단위 라벨 (harness/label.py). 채팅은 대화마다 하나를 넘겨 받아 턴이 바뀌어도 이어진다
+        self.label = run_label if run_label is not None else RunLabel(doc_grades)
+        # 메일 받는 사람의 보안등급 (permission/context.py). 없으면 받는 사람을 모두 외부로 본다
+        self.clearance = clearance
 
     async def run(
         self,
@@ -602,8 +611,11 @@ class AgentRunner:
         if tool is None:
             return _Outcome(tool_msg(f"error: unknown tool '{call.tool_name}'"))
 
-        result = await self.checker.check(call)
         spec = tool.spec
+        # 정책이 볼 툴 효과·라벨·받는 사람·환경을 서버가 채운다 (permission/context.py)
+        call = replace(call, context=await build_context(call, spec, label=self.label.level, sources=self.label.sources,
+                                                         clearance=self.clearance))
+        result = await self.checker.check(call)
         # 진행 이벤트에는 툴의 화면 이름만 싣는다 (인자 원문은 싣지 않는다)
         step_id, kind = f"tool:{call.call_id}", tool_kind(spec)
         await self.progress.step(step_id, kind, spec.label, "running")
@@ -611,9 +623,17 @@ class AgentRunner:
         approval: ApprovalOutcome | None = None
         if result.decision is Decision.ASK:
             approval_id = f"approval:{call.call_id}"
-            await self.progress.step(approval_id, "approval", APPROVAL, "waiting", spec.label)
+            route = getattr(self.approver, "approver_for", None)
+            approver = route(call) if route is not None else None
+            name = (approver.attributes.get("name") or approver.user_id) if approver is not None else None
+            await self.progress.step(approval_id, "approval", APPROVAL, "waiting",
+                                     f"{spec.label} · {name}님 승인 대기" if name else spec.label, approver_name=name)
             approval = await self.approver.request_approval(call, result)
             allowed = approval == "approved"
+            decider = getattr(self.approver, "pop_decider", None)
+            by = decider(call.call_id) if decider is not None else None
+            if by is not None:  # 누가 승인·반려했는지 감사 기록에 남긴다 (위임 체인)
+                call = replace(call, context={**call.context, "approval": {"by": by}})
             await self.progress.step(approval_id, "approval", APPROVAL, "done" if allowed else "denied",
                                      {"approved": "승인됨", "rejected": "반려됨", "timeout": "시간 초과"}.get(approval))
             if allowed:  # 승인 뒤 실제 실행으로 돌아간다
@@ -661,6 +681,8 @@ class AgentRunner:
         except Exception as e:  # 툴이 죽어도 루프는 계속 돈다 (CancelledError 는 BaseException 이라 그대로 전파)
             content = f"error: tool '{call.tool_name}' raised {type(e).__name__}: {e}"
 
+        if ok:
+            await self.label.observe(content)
         await self.audit.log(AuditRecord(call, result, approval=approval, executed=True, tool_ok=ok))
         await self.progress.step(step_id, kind, spec.label, "done" if ok else "error", None if ok else "실행 실패")
         return _Outcome(tool_msg(content or "(empty result)"), ok=ok, label=spec.label)
@@ -720,6 +742,9 @@ def create_harness(
     regulation_min_score: float = MIN_SCORE,
     mail_recipients=None,
     on_event: OnEvent | None = None,
+    doc_grades: DocGrades | None = None,
+    run_label: RunLabel | None = None,
+    clearance: Clearance | None = None,
 ) -> AgentRunner:
     return AgentRunner(
         llm=llm, tools=tools, checker=checker,
@@ -728,6 +753,7 @@ def create_harness(
         lookup_rules=lookup_rules, check_answers=check_answers, planner=planner,
         regulation_mode=regulation_mode, regulation_min_score=regulation_min_score,
         mail_recipients=mail_recipients, on_event=on_event,
+        doc_grades=doc_grades, run_label=run_label, clearance=clearance,
     )
 
 

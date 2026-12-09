@@ -26,7 +26,7 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
-from contracts.permission import AuditRecord, Decision, Principal, ToolCall
+from contracts.permission import AuditRecord, Decision, PermissionResult, Principal, ToolCall
 
 log = logging.getLogger("uvicorn.error")
 
@@ -142,6 +142,15 @@ class Scheduler:
         """권한 검사 → (ALLOW 일 때만) 실행 → 감사 기록. 채팅 하네스와 같은 순서 (SYS-07)."""
         call = ToolCall(f"schedule_{uuid.uuid4().hex[:12]}", tool.spec.name, arguments, principal,
                         f"schedule-{job_id}", None, None)
+        from dataclasses import replace
+
+        from permission.context import build_context
+
+        call = replace(call, context=await build_context(call, tool.spec))  # 채팅과 같은 판정 속성 (툴 효과·환경)
+        if tool.spec.effect == "send":  # 예약 실행은 사람 승인을 받을 수 없어 발송하지 않는다 (라벨·받는 사람도 모른다)
+            verdict = PermissionResult(Decision.DENY, "예약 실행에서는 발송 도구를 쓸 수 없습니다.", "schedule-no-send")
+            await self.svc.audit.log(AuditRecord(call, verdict, executed=False))
+            return {"error": f"권한 판정 {verdict.decision.value}: {verdict.reason}"}
         verdict = await self.svc.checker.check(call)
         if verdict.decision is not Decision.ALLOW:
             await self.svc.audit.log(AuditRecord(call, verdict, executed=False))

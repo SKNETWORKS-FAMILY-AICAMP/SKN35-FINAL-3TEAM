@@ -37,3 +37,6 @@ fi
 nohup build/bin/llama-server -m /workspace/models/raon-1-mini-Q4_K_M.gguf --alias raon-1-mini -c 24576 -np 1 -ngl 99 --jinja --host 0.0.0.0 --port 8080 "${EXTRA[@]}" >/workspace/server.log 2>&1 &
 for i in $(seq 180); do curl -sf http://127.0.0.1:8080/health >/dev/null && { say "서버 준비됨"; exit 0; }; sleep 5; done
 say "서버가 15분 안에 안 켜짐 (server.log)"
+$scriptPath = 'C:\Users\rlaeh\OneDrive\바탕 화면\SKN35-FINAL-3TEAM\scripts\runpod\setup_raon.sh'
+$encodedScript = [Convert]::ToBase64String([IO.File]::ReadAllBytes($scriptPath))
+Set-Clipboard -Value "printf '%s' '$encodedScript' | base64 -d > /workspace/setup_raon.sh"

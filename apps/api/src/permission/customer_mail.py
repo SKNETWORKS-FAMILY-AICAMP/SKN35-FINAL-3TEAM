@@ -56,6 +56,10 @@ class CustomerMailRule:
                 state = f"{when}에 이미 보냈습니다" if record["status"] == "sent" else "보내는 중이거나 결과를 확인하지 못했습니다 (보낸편지함을 확인해 주세요)"
                 return PermissionResult(Decision.DENY, f"{item['customer']} 고객({item['loan_id']})의 이 만기일 안내는 {state}. 같은 안내는 한 번만 보냅니다.",
                                         "maturity-notice-once")
+        # 결재선 정책 (역할·검증·라벨·업무시간, config/permissions.yaml) 이 막으면 승인 카드 없이 거부한다
+        verdict = await self.inner.check(call)
+        if verdict.decision is Decision.DENY:
+            return verdict
         notice = render_notice(item)
         reason = (f"고객에게 만기 안내 메일이 본인 메일 계정으로 발송됩니다. 내용을 확인해 주세요.\n"
                   f"받는 사람: {notice['to'][0]} ({item['customer']})\n제목: {notice['subject']}\n\n{notice['body']}")

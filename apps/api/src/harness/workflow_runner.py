@@ -65,7 +65,61 @@ _VAR = re.compile(r"\{\{\s*([^{}]+?)\s*\}\}")
 _FIELD_REF = re.compile(r"(last|[1-9][0-9]*)([.\[].*)")
 _FIELD_PART = re.compile(r"\.([A-Za-z_][A-Za-z0-9_-]*)|\[([0-9]+)\]")
 _FLOW_HANDLES = {"out", "true", "false", "case_1", "case_2", "default", "approved", "rejected", "error"}
-RECOVERABLE = {"llm", "rag_search", "tool", "agent"}  # 실패 처리(재시도·제한 시간·대체값)를 둘 수 있는 노드
+RECOVERABLE = {"llm", "rag_search", "tool", "agent"}
+# 결재선 역할 (에이전트 노드 data.role). 역할마다 쓸 수 있는 툴 효과. 판정은 정책 role-effect 규칙이 한다
+ROLE_EFFECTS = {"lookup": ["read"], "maker": ["read", "write"], "checker": ["read"], "executor": ["read", "write", "send"]}
+ROLE_LABELS = {"lookup": "조회", "maker": "작성", "checker": "검증", "executor": "실행"}
+# 역할을 정하지 않은 에이전트·도구 요소: 조회·작성만 (발송은 실행 역할 에이전트만 한다, 정책 role-effect)
+NO_ROLE_EFFECTS = ["read", "write"]
+# 검증 역할의 답이 '통과'로 시작해야 검증을 거친 것으로 본다 ('통과하지 못' 같은 답은 아니다)
+_PASSED = re.compile(r"^[\W_]*통과(?!\s*(?:하지|못|불가|실패))")
+
+
+def role_problem(graph: dict, effects: dict[str, str]) -> str | None:
+    """저장 전 결재선 검사. effects: 툴 이름 → 효과. 문제가 없으면 None.
+    - 발송 툴이 연결된 에이전트는 실행(executor) 역할이어야 한다
+    - 실행 역할 에이전트 앞(실행 흐름 위쪽)에 검증(checker) 역할 에이전트가 있어야 한다
+    실행 때도 정책(role-effect, unchecked-send)이 같은 것을 막는다. 저장 때 미리 알려 주려는 것이다."""
+    nodes = {n["id"]: n for n in graph.get("nodes") or []}
+    edges = graph.get("edges") or []
+    parents: dict[str, set[str]] = {}
+    for e in edges:
+        if e.get("targetHandle") == "in":
+            parents.setdefault(e["target"], set()).add(e["source"])
+
+    def upstream(node_id: str) -> set[str]:
+        seen: set[str] = set()
+        todo = list(parents.get(node_id, ()))
+        while todo:
+            current = todo.pop()
+            if current not in seen:
+                seen.add(current)
+                todo.extend(parents.get(current, ()))
+        return seen
+
+    for node_id, node in nodes.items():
+        data = node.get("data") or {}
+        if data.get("kind") == "tool" and effects.get(data.get("toolName") or "") == "send" and node_id in parents:
+            return (f"'{data.get('name') or node_id}' 발송 도구는 실행 흐름에 바로 둘 수 없습니다. "
+                    "실행 역할 에이전트에 연결하고 그 앞에 검증 역할 에이전트를 두어 주세요.")
+        if data.get("kind") != "agent":
+            continue
+        name = data.get("name") or node_id
+        role = data.get("role")
+        tools = [nodes[e["source"]]["data"].get("toolName") for e in edges
+                 if e.get("target") == node_id and e.get("targetHandle") == "tool" and e.get("source") in nodes]
+        sends = [t for t in tools if effects.get(t or "") == "send"]
+        if sends and role != "executor":
+            return f"'{name}' 에 발송 도구({', '.join(sends)})가 연결돼 있어 역할을 '실행'으로 정해야 합니다."
+        if role in ROLE_EFFECTS:
+            allowed = set(ROLE_EFFECTS[role])
+            wrong = [t for t in tools if effects.get(t or "") and effects[t] not in allowed]
+            if wrong:
+                return f"'{name}' 은 {ROLE_LABELS[role]} 역할이라 {', '.join(wrong)} 도구를 쓸 수 없습니다."
+        if role == "executor" and not any((nodes[u].get("data") or {}).get("role") == "checker"
+                                          for u in upstream(node_id) if u in nodes):
+            return f"'{name}' (실행) 앞에 검증 역할 에이전트를 두어야 합니다."
+    return None  # 실패 처리(재시도·제한 시간·대체값)를 둘 수 있는 노드
 MAX_RETRIES = 3
 
 
@@ -150,6 +204,7 @@ class _Run:
     rejected: bool = False  # 사람 승인 노드에서 반려·시간 초과가 있었는가
     waiting_since: float | None = None  # 도구 승인 대기 시작 (노드 제한 시간에서 뺀다)
     waited: float = 0.0  # 지금 노드에서 승인을 기다린 시간 합
+    checked: bool = False  # 검증(checker) 역할 에이전트를 거쳤는가 (실행 역할은 이것이 참일 때만 보낸다)
 
 
 class WorkflowRunner:
@@ -197,7 +252,9 @@ class WorkflowRunner:
         call_id = str(event.get("id", "")).removeprefix("approval:")
         if event.get("status") == "waiting":
             run.waiting_since = time.monotonic()
-            await self._emit(node, "waiting", detail="승인 대기", call_id=call_id)
+            approver = event.get("approver_name")  # 상급자 승인: 실행한 사람은 버튼 없이 기다린다
+            await self._emit(node, "waiting", detail=f"{approver}님 승인 대기" if approver else "승인 대기", call_id=call_id,
+                             routed=True if approver else None)
         else:
             if run.waiting_since is not None:
                 run.waited += time.monotonic() - run.waiting_since
@@ -507,17 +564,25 @@ class WorkflowRunner:
             return (await self.llm.chat_required_tool(messages, required)).message
         return (await self.llm.chat(messages, tools)).message
 
-    def _call(self, name: str, arguments: dict) -> ToolCall:
+    def _call(self, name: str, arguments: dict, *, agent: dict | None = None) -> ToolCall:
+        """agent: 결재선 역할 {id, role, effects}. 정책이 envelope.checked 와 함께 본다 (permission/context.py)."""
         run = self._run
+        # 역할 없는 요소(도구 요소 등)도 에이전트 속성을 싣는다: 발송은 실행 역할만 (정책 role-effect)
+        agent = agent or {"id": f"workflow:{run.workflow_id}", "role": None, "effects": NO_ROLE_EFFECTS}
+        context: dict = {"envelope": {"checked": run.checked}, "agent": agent}
         return ToolCall(call_id=f"wf-{uuid.uuid4().hex[:12]}", tool_name=name, arguments=arguments,
                         principal=run.principal, session_id=run.session_id,
-                        agent_id=f"workflow:{run.workflow_id}", run_id=run.run_id)
+                        agent_id=f"workflow:{run.workflow_id}", run_id=run.run_id, context=context)
 
     async def _execute(self, call: ToolCall) -> str:
         outcome = await self.executor.execute_tool(call)
         if outcome.denial is not None:
             words = {"deny": "권한 정책으로 막혔습니다", "rejected": "승인이 반려됐습니다", "timeout": "승인 시간이 지났습니다"}
-            raise _Stop("denied", f"{outcome.label or call.tool_name}: {words.get(outcome.denial.kind, '실행하지 않았습니다')}")
+            why = words.get(outcome.denial.kind, '실행하지 않았습니다')
+            reason = (getattr(outcome.denial, "reason", "") or "").strip()
+            if outcome.denial.kind == "deny" and reason:  # 정책 문구 (예: 결재선 규칙의 이유)를 그대로 보인다
+                why = f"{why}. {reason}"
+            raise _Stop("denied", f"{outcome.label or call.tool_name}: {why}")
         content = outcome.message.content
         if not outcome.ok:
             raise _Stop("error", content.removeprefix("error: ")[:300])
@@ -550,9 +615,10 @@ class WorkflowRunner:
 
     async def _agent(self, node: dict, last: str, resources: list[dict]) -> str:
         data = node["data"]
-        principal = self._run.principal
-        if "admin" not in principal.roles and (principal.attributes.get("security_grade") or 1) < (data.get("minGrade") or 1):
-            raise _Stop("denied", "구성 에이전트의 최소 권한 등급을 충족하지 않습니다.")
+        # 에이전트 등급은 없다 (2026-12-03 결정). 옛 그래프의 minGrade 는 읽지 않는다.
+        role = data.get("role") if data.get("role") in ROLE_EFFECTS else None
+        agent = {"id": f"workflow:{self._run.workflow_id}/node:{node['id']}", "role": role,
+                 "effects": ROLE_EFFECTS[role] if role else NO_ROLE_EFFECTS}
         names = [self._nodes[e["source"]]["data"].get("toolName") for e in resources
                  if e["target"] == node["id"] and e.get("targetHandle") == "tool" and e["source"] in self._nodes]
         specs = []
@@ -561,18 +627,25 @@ class WorkflowRunner:
             if tool is not None:
                 specs.append(tool.spec)
         system = LLM_SYSTEM + ("\n\n[역할]\n" + data["systemPrompt"].strip() if (data.get("systemPrompt") or "").strip() else "")
+        if role:
+            system += f"\n\n[결재선 역할] {ROLE_LABELS[role]}" + (
+                ": 앞 단계 결과를 근거와 대조하세요. 문제가 없으면 첫 줄을 '통과'로 시작하고, 문제가 있으면 '보류'로 시작해 틀린 곳을 짚으세요. "
+                "도구로 무엇을 바꾸거나 보내지 않습니다."
+                if role == "checker" else "")
         messages = [Message("system", system), Message("user", self._render(data.get("prompt"), last))]
         for _ in range(self.max_turns):
             reply = await self._chat(messages, specs)
             messages.append(reply)
             if not reply.tool_calls:
+                if role == "checker" and _PASSED.match(reply.content.strip()):
+                    self._run.checked = True  # 검증 역할이 '통과'라고 답했다 → 뒤의 실행 역할이 보낼 수 있다
                 return reply.content.strip()
             for call in reply.tool_calls:
                 allowed = {s.name for s in specs}
                 if call.tool_name not in allowed:
                     content = f"error: 이 에이전트에 연결되지 않은 도구입니다: {call.tool_name}"
                 else:
-                    content = await self._execute(self._call(call.tool_name, call.arguments))
+                    content = await self._execute(self._call(call.tool_name, call.arguments, agent=agent))
                 messages.append(Message("tool", content, tool_call_id=call.call_id))
         raise _Stop("error", f"에이전트가 {self.max_turns}번 안에 답을 마치지 못했습니다.")
 
