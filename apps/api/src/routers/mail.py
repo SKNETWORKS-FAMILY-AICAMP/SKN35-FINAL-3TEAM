@@ -92,8 +92,19 @@ async def send_draft(req: SendDraft, user: Principal = Depends(current_user), sv
         raise
     run_id = str(uuid.uuid4())
     call = ToolCall(key, "send_mail", arguments, user, session.session_id, session.agent_id, run_id)
+    from harness.label import RunLabel
+    from services.chat import doc_grades, mail_clearance
+
+    if session.label is None:
+        session.label = await RunLabel.restore(doc_grades(svc), session.messages)
+
+    async def staff(_principal):
+        return list(directory.values())
+
+    # 이 대화에서 읽은 문서 등급(라벨)과 받는 직원의 등급으로 판정한다 (채팅 발송과 같은 규칙)
     runner = create_harness(llm=svc.llm, tools=svc.tools.only(["send_mail"]), checker=svc.checker,
-                            approver=svc.approvals, audit=svc.audit, max_turns=1, tool_timeout=svc.tool_timeout)
+                            approver=svc.approvals, audit=svc.audit, max_turns=1, tool_timeout=svc.tool_timeout,
+                            run_label=session.label, clearance=mail_clearance(svc, staff))
     async with session.lock:
         outcome = await runner.execute_tool(call)
         payload = {}

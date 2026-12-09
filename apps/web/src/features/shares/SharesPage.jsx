@@ -1,5 +1,5 @@
 // 에이전트 공유 요청. 사용자: 받은 요청(승인·반려)·보낸 요청 / 관리자: 승인 대기·처리 이력.
-// surface 는 같은 요청을 어느 화면(공유 요청·알림함)에서 보는지 — 서버가 화면별 기능 권한으로 검사한다.
+// surface 는 요청을 보는 화면 이름 — 지금은 '공유 요청' 화면(shares) 하나 (알림함의 공유 요청은 12/09 삭제).
 import React, { useCallback, useEffect, useState } from 'react';
 import { ArrowRight, Check, Share2, X } from 'lucide-react';
 import { api } from '../../lib/api';
@@ -94,8 +94,8 @@ export function SharesPage({ user, notify, refreshAgents, permissions, descripti
   </div>;
 }
 
-export function AdminSharesPage({ user, notify, description }) {
-  const state = useShareRequests({ user, notify, admin: true });
+export function AdminSharesPage({ user, notify, onDecided, description }) {
+  const state = useShareRequests({ user, notify, admin: true, onDecided });
   const [tab, setTab] = useState('pending');
   const [filter, setFilter] = useState('');
   const items = state.items ?? [];

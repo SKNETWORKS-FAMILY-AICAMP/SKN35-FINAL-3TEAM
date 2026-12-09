@@ -24,7 +24,8 @@ export function Trace({ steps, answering, onAnswer }) {
         {step.elapsed_ms != null && <small className="muted">{(step.elapsed_ms / 1000).toFixed(1)}초</small>}
       </div>
       {step.detail && <p className="muted">{step.detail}</p>}
-      {onAnswer && step.status === 'waiting' && step.call_id && <div className="btn-row">
+      {step.status === 'waiting' && step.routed && <p className="muted">상급자가 알림함에서 승인하면 이어서 실행됩니다.</p>}
+      {onAnswer && step.status === 'waiting' && step.call_id && !step.routed && <div className="btn-row">
         <button type="button" className="btn btn-sm btn-primary" disabled={!!answering} onClick={() => onAnswer(step.call_id, true)}>승인</button>
         <button type="button" className="btn btn-sm" disabled={!!answering} onClick={() => onAnswer(step.call_id, false)}>반려</button>
       </div>}
@@ -112,7 +113,10 @@ export function WorkflowRunPanel({ user, graph, workflowId, onSteps, onFinished,
       const res = await fetch('/api/approvals/' + encodeURIComponent(callId), {
         method: 'POST', headers: { 'X-User-Id': user, 'Content-Type': 'application/json' }, body: JSON.stringify({ approved }),
       });
-      if (!res.ok) setError('승인 요청이 이미 끝났거나 찾을 수 없습니다.');
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        setError(typeof body.detail === 'string' ? body.detail : '승인 요청이 이미 끝났거나 찾을 수 없습니다.');
+      }
     } finally {
       setAnswering('');
     }

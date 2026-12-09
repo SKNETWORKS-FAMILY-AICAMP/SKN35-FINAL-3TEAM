@@ -20,7 +20,7 @@ from permission import create_checker
 from permission.approval import FutureApprovalHandler
 from permission.audit import JsonlAuditLogger
 from permission.customer_mail import CustomerMailRule
-from permission.policy import load_policy
+from permission.policy import load_approvers, load_policy
 from services.agents import InMemoryAgentStore, InMemoryShareRequestStore
 from services.tool_access import DbToolAccess, InMemoryToolAccess, ToolAccess, ToolAccessChecker
 from services.customer_notices import DbNoticeLog, NoticeLog
@@ -341,12 +341,21 @@ def output_stores_from_env(forms: dict) -> tuple:
             NoticeLog(Path(env("NOTICE_DB_PATH", str(REPO_ROOT / "data" / "customer_notices.sqlite3")))))
 
 
+def approval_route(approvers: dict[str, str], users):
+    """정책의 approvers 대로 승인할 사람을 고른다. superior = 요청자의 상급자 (services/users.py superior_of)."""
+    def route(call):
+        if approvers.get(call.tool_name) == "superior":
+            return users.superior_of(call.principal)
+        return None
+
+    return route
+
+
 def build_from_env(*, gmail_account_resolver: GmailAccountResolver | None = None) -> AppServices:
     env = os.environ.get
-    rules, default = load_policy(
-        env("PERMISSION_POLICY_PATH", "config/permissions.yaml"),
-        default=Decision(env("PERMISSION_DEFAULT_DECISION", "ask")),
-    )
+    policy_path = env("PERMISSION_POLICY_PATH", "config/permissions.yaml")
+    rules, default = load_policy(policy_path, default=Decision(env("PERMISSION_DEFAULT_DECISION", "ask")))
+    approvers = load_approvers(policy_path)
     doc_path = env("DOC_CHUNKS_PATH", str(REPO_ROOT / "data/fixtures/doc_chunks.json"))
     holiday_path = Path(env("BUSINESS_HOLIDAYS_PATH", str(FIXTURES / "business_holidays_demo.json")))
     uploads = uploads_from_env(Path(env("UPLOAD_DIR", str(REPO_ROOT / "data/uploads"))))
@@ -380,7 +389,11 @@ def build_from_env(*, gmail_account_resolver: GmailAccountResolver | None = None
         uploads=uploads,
         mail_dispatches=mail_dispatches_from_env(),
         checker=CustomerMailRule(create_checker(rules=rules, default=default), loan_store, notices),
-        approvals=FutureApprovalHandler(float(env("PERMISSION_APPROVAL_TIMEOUT_SECONDS", "120"))),
+        approvals=FutureApprovalHandler(
+            float(env("PERMISSION_APPROVAL_TIMEOUT_SECONDS", "120")),
+            route=approval_route(approvers, users),
+            routed_timeout_seconds=float(env("PERMISSION_SUPERIOR_APPROVAL_TIMEOUT_SECONDS", "1800")),
+        ),
         audit=JsonlAuditLogger(env("PERMISSION_AUDIT_LOG_PATH", "logs/permission_audit.jsonl")),
         users=users,
         auth=auth,

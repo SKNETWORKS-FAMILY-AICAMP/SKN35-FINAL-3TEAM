@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { agentToolNames, autoLayoutWorkflow, canConnectWorkflow, initialWorkflow, insertSavedAgent, restoreWorkflow, serializeWorkflow,
-  updateWorkflowAgent, workflowEdge, workflowFromAgent } from '../src/lib/workflow-graph.js';
+  teamGraph, updateWorkflowAgent, workflowEdge, workflowFromAgent } from '../src/lib/workflow-graph.js';
 
 const graph = () => {
   const draft = initialWorkflow();
@@ -34,7 +34,7 @@ test('placing a saved agent copies its settings and connects only available tool
   const imported = serializeWorkflow(graph).nodes.find(node => node.id === '3');
   assert.equal(imported.data.description, source.description);
   assert.equal(imported.data.systemPrompt, source.system_prompt);
-  assert.equal(imported.data.minGrade, 1);  // 에이전트 등급은 없다 (고정 문서에서 계산)
+  assert.equal(imported.data.minGrade, undefined);  // 에이전트 등급은 없다 (고정 문서에서 계산)
   assert.deepEqual(agentToolNames(graph, '3'), ['today']);
   assert.equal(graph.edges.some(edge => edge.targetHandle === 'in'), false);
   assert.deepEqual(source.tools, ['today', 'disabled_tool']);
@@ -105,4 +105,29 @@ test('branch ports accept one edge per outcome and reject cycles across branches
   assert.equal(canConnectWorkflow(draft, connect('7', '2', 'false')), true);
   assert.equal(canConnectWorkflow(draft, connect('8', '7', 'approved')), false);
   assert.equal(canConnectWorkflow(draft, connect('8', '2', 'rejected')), true);
+});
+
+test('team graph splits tools by effect into lookup, maker, checker and executor roles', () => {
+  const catalog = [{ name: 'search_doc', effect: 'read' }, { name: 'fill_document', effect: 'write' },
+    { name: 'send_maturity_notice', effect: 'send', display_name: '만기 안내 발송' }];
+  const graph = teamGraph({ name: '만기 안내', system_prompt: '만기 고객을 안내합니다',
+    tools: ['search_doc', 'fill_document', 'send_maturity_notice'] }, catalog);
+  const saved = serializeWorkflow(graph);
+  const agents = saved.nodes.filter(node => node.data.kind === 'agent');
+  assert.deepEqual(agents.map(node => node.data.role), ['lookup', 'maker', 'checker', 'executor']);
+  const toolsOf = id => saved.edges.filter(edge => edge.target === id && edge.targetHandle === 'tool')
+    .map(edge => saved.nodes.find(node => node.id === edge.source).data.toolName);
+  assert.deepEqual(agents.map(node => toolsOf(node.id)),
+    [['search_doc'], ['fill_document'], ['search_doc'], ['send_maturity_notice']]);
+  // 실행 흐름: 시작 → 조회 → 작성 → 검증 → 실행 → 종료 (한 줄)
+  const flow = saved.edges.filter(edge => edge.targetHandle === 'in');
+  assert.equal(flow.length, 5);
+  assert.ok(agents.every(node => node.data.systemPrompt.startsWith('만기 고객을 안내합니다')));
+  // 실행 역할은 요청과 앞 역할 결과를 모두 받는다
+  assert.equal(agents[3].data.prompt, `[요청]\n{{1}}\n\n[조회 결과]\n{{${agents[0].id}}}\n\n[작성 결과]\n{{${agents[1].id}}}\n\n[검증 결과]\n{{${agents[2].id}}}`);
+});
+
+test('team graph without send tools has no executor', () => {
+  const graph = teamGraph({ name: '조회', tools: ['search_doc'] }, [{ name: 'search_doc', effect: 'read' }]);
+  assert.deepEqual(graph.nodes.filter(node => node.data.kind === 'agent').map(node => node.data.role), ['lookup', 'checker']);
 });

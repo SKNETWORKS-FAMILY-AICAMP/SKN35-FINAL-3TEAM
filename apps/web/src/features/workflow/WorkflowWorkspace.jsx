@@ -11,9 +11,10 @@ import { WorkflowHistory } from './WorkflowHistory';
 const PALETTE_KEY = 'argus-v2.workflowPalette';
 const snapshot = (name, graph) => JSON.stringify({ name: name.trim(), graph: serializeWorkflow(graph) });
 
-export function makeWorkflowDraft(graph, settings = {}) {
+// unsaved: 초안·팀 구성처럼 내용을 채워 연 새 워크플로. 서버에 저장된 적이 없으므로 처음부터 '저장 안 됨'이다
+export function makeWorkflowDraft(graph, { unsaved = false, ...settings } = {}) {
   const draft = { graph, id: null, name: '', version: null, published: null, targetAgent: null, readOnly: false, ...settings };
-  return { ...draft, saved: snapshot(draft.name, graph) };
+  return { ...draft, saved: unsaved ? null : snapshot(draft.name, graph) };
 }
 
 export function WorkflowWorkspace({ user, draft, setDraft, request, tools, agents, theme, onBack, onSaved, notify }) {
@@ -76,7 +77,8 @@ export function WorkflowWorkspace({ user, draft, setDraft, request, tools, agent
       <input className="wf-name" required maxLength={100} value={draft.name} disabled={!editable} placeholder="에이전트 이름"
         aria-label="에이전트 이름" onChange={event => { const name = event.target.value; setDraft(previous => ({ ...previous, name })); }} />
       {draft.readOnly ? <span className="badge outline"><Lock size={12} aria-hidden="true" />읽기 전용</span>
-        : dirty ? <span className="badge warn dot">저장 안 됨</span> : <span className="badge ok dot">저장됨</span>}
+        : dirty ? <span className="badge warn dot">저장 안 됨</span>
+          : draft.targetAgent ? <span className="badge ok dot">저장됨</span> : <span className="badge outline">저장 전</span>}
       <span className="spacer" />
       {!draft.readOnly && <button className="btn btn-primary btn-sm" disabled={busy || !draft.name.trim()}>
         {busy ? <Spinner size={14} /> : <Save size={14} />}{busy ? '저장 중…' : '저장'}</button>}

@@ -370,11 +370,12 @@ def test_footnotes_round_trip_and_fallback_lists_every_source():
 
 async def test_bad_written_answer_falls_back_to_quotes_only():
     from harness.regulation import FALLBACK_LEAD, split_citations
-    h, llm, _, _, _ = runner([selection(), {"content": "보유기간은 5년입니다. [1]"}])   # 근거에 없는 숫자
+    h, llm, _, _, _ = runner([selection(), {"content": "보유기간은 5년입니다. [1]"},   # 근거에 없는 숫자
+                              {"content": "보유기간은 5년입니다. [1]"}])            # 고쳐 쓰라고 해도 같은 답
     result = await h.run("개인신용정보 삭제 규정", USER, "test")
     body, cited = split_citations(result.final_message.content)
     assert body.startswith(FALLBACK_LEAD) and "5년" not in result.final_message.content
-    assert cited[0].quote == TEXT and len(llm.calls) == 2
+    assert cited[0].quote == TEXT and len(llm.calls) == 3   # 근거 고르기 + 답 쓰기 + 한 번 더 쓰기
 
 
 def loop_runner(script, rows=None):
@@ -417,3 +418,68 @@ def test_same_mark_on_every_list_item_moves_to_the_lead_sentence():
     assert merge_list_marks(text) == "필요한 서류는 다음과 같습니다. [1]\n\n- 거래신청서 3부\n- 법인등기부등본."
     mixed = "다음과 같습니다.\n- 가 [1]\n- 나 [2]"
     assert merge_list_marks(mixed) == mixed          # 항목마다 근거가 다르면 그대로
+
+
+# ── 답 쓰기 실패 줄이기 (2026-12-09): 없는 근거 번호 고치기 · 한 번 더 쓰기 ─────
+
+@pytest.mark.parametrize("count,text,fixed", [
+    (1, "보고합니다. [1]\n\n통지합니다. [2]", "보고합니다. [1]\n\n통지합니다. [1]"),   # 근거 1개: 모든 번호 → [1]
+    (1, "보고합니다 [4].", "보고합니다 [1]."),
+    (1, "보고합니다. [1][2]", "보고합니다. [1]"),                                     # [1][1] → [1]
+    (2, "보고합니다 [1]. 통지합니다 [4].", "보고합니다 [1]. 통지합니다."),             # 맞는 번호가 있으면 없는 번호만 지움
+    (2, "보고합니다. [3]", "보고합니다. [3]"),                                       # 맞는 번호가 하나도 없으면 그대로 (검사에서 떨어짐)
+])
+def test_fix_marks_repairs_out_of_range_markers(count, text, fixed):
+    from harness.regulation import fix_marks
+    assert fix_marks(text, count) == fixed
+
+
+def test_written_answer_accepts_renumbered_single_source():
+    from harness.regulation import written_answer
+    quotes = quotes_of("고객정보보호팀으로 즉시 보고하고, 정보주체에게 지체 없이 통지한다.")
+    assert written_answer("고객정보보호팀으로 보고합니다. [1]\n\n정보주체에게 통지합니다. [2]", quotes) == \
+        "고객정보보호팀으로 보고합니다. [1]\n\n정보주체에게 통지합니다. [1]"
+    assert written_answer("1박에 7만원입니다. [2]", quotes) is None   # 번호는 고쳐도 근거에 없는 숫자는 그대로 막는다
+
+
+async def test_compose_answer_retries_once_with_correction():
+    from harness.regulation import compose_answer
+    quotes = quotes_of("① 숙박료는 숙박한 밤의 수에 따라 지급한다.", "② 일비는 여행일수에 따라 지급한다.")
+    llm = ScriptedLLM([{"content": "숙박료는 1박에 7만원입니다. [1]"},           # 근거에 없는 숫자 → 떨어짐
+                       {"content": "숙박료는 숙박한 밤의 수만큼 지급합니다. [1]"}])
+    text, written = await compose_answer(llm, "숙박료는?", quotes)
+    assert written and text.startswith("숙박료는 숙박한 밤의 수만큼 지급합니다. [1]")
+    retry = llm.calls[1][0]
+    assert retry[-2].role == "assistant" and "[1]부터 [2]까지만" in retry[-1].content
+
+
+# ── 숫자 검사 (2026-12-09 holdout H17·H30): 질문의 숫자는 허용 · 다시 쓰게 할 때 걸린 숫자를 짚는다 ─────
+
+def test_written_answer_allows_numbers_from_question_only():
+    from harness.regulation import written_answer
+    quotes = quotes_of("수표금액이 100만원미만인 소액 일반자기앞수표는 발행할 수 없다.")
+    reply = "50만원짜리 자기앞수표는 발행할 수 없습니다. 100만원 미만은 발행하지 않습니다. [1]"
+    assert written_answer(reply, quotes) is None                                     # 질문을 모르면 50 은 지어낸 숫자
+    assert written_answer(reply, quotes, "자기앞수표 50만원짜리로 끊어줄 수 있어?") == reply
+    assert written_answer("70만원은 됩니다. [1]", quotes, "자기앞수표 50만원짜리 돼?") is None   # 질문에도 없는 숫자는 여전히 막는다
+
+
+async def test_compose_answer_retry_names_the_unsupported_numbers():
+    from harness.regulation import compose_answer
+    quotes = quotes_of("최종월에 응당일이 없을 때에는 그 월의 말일을 만기일로 한다.")
+    llm = ScriptedLLM([{"content": "만기일은 2월 28일입니다. [1]"},                    # 계산한 날짜 → 떨어짐
+                       {"content": "2월에는 31일이 없으므로 그 월의 말일이 만기일입니다. [1]"}])
+    text, written = await compose_answer(llm, "1월 31일에 1개월짜리 예금을 들면 만기가 언제야? 2월엔 31일이 없잖아", quotes)
+    assert written and text.startswith("2월에는 31일이 없으므로")
+    assert "숫자(28)" in llm.calls[1][0][-1].content                                   # 2·31 은 질문에 있어서 짚지 않는다
+
+
+async def test_compose_answer_does_not_retry_no_answer_and_falls_back_after_two():
+    from harness.regulation import FALLBACK_LEAD, compose_answer
+    quotes = quotes_of("① 숙박료는 숙박한 밤의 수에 따라 지급한다.")
+    llm = ScriptedLLM([{"content": "NO_ANSWER"}])
+    text, written = await compose_answer(llm, "출장비 정산 기한은?", quotes)
+    assert not written and text.startswith(FALLBACK_LEAD) and len(llm.calls) == 1
+    llm = ScriptedLLM([{"content": "7만원입니다. [1]"}, {"content": "8만원입니다. [1]"}])
+    text, written = await compose_answer(llm, "숙박료는?", quotes)
+    assert not written and text.startswith(FALLBACK_LEAD) and len(llm.calls) == 2

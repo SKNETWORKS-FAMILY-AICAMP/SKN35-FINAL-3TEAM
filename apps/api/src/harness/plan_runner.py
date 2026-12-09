@@ -31,8 +31,8 @@ from harness.denial import DoneTool
 from harness.grounding import RequireSearch
 from harness.planner import Plan, PlanStep, make_plan, require_regulation_steps
 from harness.progress import ANSWER, CHECK, PLAN, tool_kind
-from harness.regulation import (SELECT_PROMPT, UNAVAILABLE, compose_answer, read_evidence, selected_quotes,
-                                selection_request, still_present)
+from harness.regulation import (SELECT_PROMPT, UNAVAILABLE, compose_answer, followup_query, read_evidence,
+                                selected_quotes, selection_request, still_present)
 from harness.steps import AFTER, BIND, Args, Calls, Finish, Skip, StepContext, load
 
 if TYPE_CHECKING:
@@ -99,10 +99,17 @@ class PlannedRun:
         if (not regulation and not self.files and self.plan.tools and set(self.plan.tools) <= DOC_ONLY
                 and DOC_ONLY <= self.specs.keys()):
             regulation = True
-            if any(m.role == "user" for m in history):  # 이어지는 질문: 앞 대화를 반영한 계획의 목표를 질문 옆에 붙인다
-                goal = next((s.goal for s in self.plan.steps if s.tool == "search_doc" and s.goal.strip()), "")
-                if goal:
-                    self.focus = f"{self.question.strip()}\n(앞 대화를 반영한 검색 목표: {goal.strip()[:300]})"
+        search_queries: list[str] = []
+        if regulation and any(m.role == "user" for m in history):
+            # 이어지는 질문 (2026-12-09): 처음부터 규정 모드인 에이전트도 포함. 앞 대화를 반영한 질문으로 먼저 검색하고
+            # (못 찾으면 원문으로), 근거 고르기·답 쓰기에도 질문 옆에 붙인다. 이유·순서는 regulation.followup_query.
+            goal = next((s.goal for s in self.plan.steps
+                         if s.tool == "search_doc" and s.added_by == "planner" and s.goal.strip()), "")
+            standalone = followup_query(self.question, history, self.plan.question, goal)
+            if standalone != self.question.strip():
+                self.focus = f"{self.question.strip()}\n(앞 대화를 반영한 질문: {standalone})"
+                search_queries = [standalone, self.question.strip()[:2000]]
+                logging.getLogger("uvicorn.error").info("이어지는 질문 (run %s): %s", self.run_id, standalone)
         if regulation:
             if "search_doc" not in self.specs:
                 await progress.step("plan:1", "plan", PLAN, "error", "필요한 도구 없음")
@@ -112,7 +119,8 @@ class PlannedRun:
         labels = [self.specs[t].label for t in self.plan.tools if t in self.specs]
         await progress.step("plan:1", "plan", PLAN, "done", " → ".join(labels) if labels else "도구 없이 답하기")
         ctx = StepContext(self.focus, r.llm, self.specs, later=[], files=self.files,
-                          regulation=regulation, min_score=r.regulation_min_score, history=history)
+                          regulation=regulation, min_score=r.regulation_min_score, history=history,
+                          search_queries=search_queries)
         if r.mail_recipients is not None:
             ctx.recipients = lambda: r.mail_recipients(self.principal)
         steps = self.plan.steps

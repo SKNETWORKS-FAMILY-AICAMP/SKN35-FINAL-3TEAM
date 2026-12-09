@@ -55,6 +55,43 @@ def regulation_request(question: str, *, names: set[str], role: str = "", custom
     return RequireSearch().needed(question, "")
 
 
+# 앞 대화에 기대는 질문의 표시: 지시어로 시작한다 ("그럼 예외는?", "그건 누가 승인해?")
+_REFERS_BACK = re.compile(r"^(?:그럼|그러면|그건|그거|그게|그때|거기|이건|이거|저건|아까|또|그리고)(?:\s|$|[?.!,])")
+_BACK_WORDS = {"그럼", "그러면", "그건", "그거", "그게", "그때", "거기", "이건", "이거", "저건", "아까", "그리고", "경우"}
+
+
+def followup_query(question: str, history: list, rewritten: str = "", goal: str = "") -> str:
+    """이어지는 질문을 앞 대화 없이도 읽히는 질문으로 바꾼다 (2026-12-09). 검색어와 근거 고르기·답 쓰기에 같이 쓴다.
+
+    왜: 규정 모드는 질문 원문만으로 검색하고 근거를 골랐다. 후속 질문 10쌍을 검색만 재 보니(상위 5개 안)
+    원문 8/10 · 앞 질문 이어 붙이기 8/10 · 다시 쓴 질문 10/10. 원문으로도 정답이 후보에는 들지만,
+    근거를 고르는 LLM 이 '가계당좌는?'만 보고는 개설 서류를 묻는지 해지 사유를 묻는지 몰라 못 고른다.
+    앞 대화를 통째로 넘기지 않는 이유: 예전 답·붙여 넣은 글을 규정 원문처럼 인용할 수 있다. 다시 쓴 한 줄만 넘긴다.
+
+    앞 대화(사용자 질문)가 없으면 질문 그대로. 있으면 아래 순서로 처음 쓸 수 있는 것을 쓴다.
+      1. rewritten: 플래너가 앞 대화를 반영해 다시 쓴 요청 (추가 LLM 호출 없음, planner.parse_question)
+      2. goal: 플래너가 쓴 검색 단계의 목표 문장
+      3. 앞 사용자 질문 + 지금 질문 (LLM 없이). 짧거나 지시어로 시작하는 질문일 때만.
+    1·2 를 쓸 때 지금 질문의 핵심 낱말이 빠졌으면 뒤에 붙인다 (모델이 앞 질문만 다시 쓰는 경우를 막는다).
+    """
+    q = question.strip()
+    prev = next((m.content for m in reversed(history) if m.role == "user" and (m.content or "").strip()), "")
+    if not prev:
+        return q
+    prev = prev.split("[사용자 첨부 파일 목록]", 1)[0].strip()[:300]
+    leans_back = len(re.sub(r"\s", "", q)) <= 12 or bool(_REFERS_BACK.match(q))  # 앞 대화 없이는 뜻이 모자란 질문
+    from harness.grounding import keyword_query
+
+    for candidate in (rewritten, goal):
+        text = re.sub(r"\s+", " ", candidate or "").strip()[:300]
+        if not text or (text == q and leans_back):   # 짧은 질문을 그대로 베꼈다면 다시 쓴 것이 아니다
+            continue
+        missing = [w for w in keyword_query(q, limit=5).split()
+                   if re.fullmatch(r"[가-힣A-Za-z0-9]{2,}", w) and w not in _BACK_WORDS and w not in text]
+        return " ".join([text, *missing])
+    return f"{prev} {q}" if leans_back else q
+
+
 def compact(text: str) -> str:
     return re.sub(r"\s+", "", text).casefold()
 
@@ -299,7 +336,8 @@ ANSWER_PROMPT = """은행 직원이 사내 규정을 물었다. 아래 [근거]�
 - 첫 문장에서 질문에 바로 답한다. 결론부터 쓰고, 전체는 1~4문장으로 짧게 쓴다.
 - 조건·서류·절차처럼 여러 가지를 나열해야 하면 첫 문장 다음에 "- " 목록으로 쓴다.
 - 문장이나 목록 항목마다 끝에 그 내용이 나온 근거 번호를 [1] 처럼 붙인다. 두 근거면 [1][2].
-- 숫자·금액·기간·비율·날짜는 근거에 적힌 그대로 옮긴다. 근거에 없는 숫자는 쓰지 않는다.
+- 숫자·금액·기간·비율·날짜는 근거에 적힌 그대로 옮긴다. 근거나 질문에 없는 숫자는 쓰지 않는다.
+- 날짜·금액을 새로 계산하지 않는다. 계산이 필요하면 근거의 표현(예: "그 월의 말일")으로 답한다.
 - 근거가 답의 일부만 담고 있으면 아는 만큼만 답하고, 나머지는 근거가 가리키는 곳(예: 별표 제1호)을 알려 준다.
 - 존댓말(~입니다, ~합니다)로 쓴다.
 - 쓰지 않는 것: 인사, "규정에 따르면 다음과 같습니다" 같은 머리말, 맺음말, "근거:" 줄, 문서 번호, 근거에 없는 내용과 추측.
@@ -351,10 +389,36 @@ def merge_list_marks(text: str) -> str:
     return "\n".join(lines)
 
 
-def written_answer(reply: str, quotes: list[tuple[Evidence, str]]) -> str | None:
+def fix_marks(text: str, count: int) -> str:
+    """없는 근거 번호를 고친다 (모델이 문단마다 [2]·[4] 처럼 번호를 새로 매기는 실수).
+    - 근거가 1개면 모든 번호를 [1] 로 (내용은 어차피 그 근거 하나에서 나왔다)
+    - 여러 개면 맞는 번호가 하나라도 있을 때만 없는 번호를 지운다 (하나도 없으면 그대로 두어 검사에서 떨어뜨린다)
+    숫자·내용 검사는 그대로라서, 근거에 없는 내용을 막는 장치는 약해지지 않는다."""
+    marks = [int(n) for n in _MARKER.findall(text)]
+    if not marks or count < 1:
+        return text
+    if count == 1:
+        text = _MARKER.sub("[1]", text)
+    elif any(1 <= n <= count for n in marks):
+        text = _MARKER.sub(lambda m: m[0] if 1 <= int(m[1]) <= count else "", text)
+    else:
+        return text
+    text = re.sub(r"(\[\d{1,2}\])(?:\s*\1)+", r"\1", text)   # [1][1] → [1]
+    return re.sub(r"[ \t]+([.,。])", r"\1", text)   # 번호를 지워 생긴 "다 ." → "다."
+
+
+def unsupported_numbers(text: str, quotes: list[tuple[Evidence, str]], question: str = "") -> list[str]:
+    """답에 있는데 근거 원문(문서명·위치 포함)과 질문 어디에도 없는 숫자 (근거 번호 [n] 은 빼고 본다).
+    질문의 숫자를 허용하는 이유 (2026-12-09 holdout): '50만원짜리 자기앞수표 돼?'에 근거(100만원 미만 발행 불가)를
+    맞게 골라도 답에 '50만원'을 쓰면 떨어져 근거만 보여 줬다. 질문의 숫자는 사용자가 말한 것이라 지어낸 숫자가 아니다."""
+    allowed = _numbers(" ".join(f"{r.title} {r.location} {q}" for r, q in quotes) + " " + question)
+    return sorted(_numbers(_MARKER.sub(" ", text)) - allowed)
+
+
+def written_answer(reply: str, quotes: list[tuple[Evidence, str]], question: str = "") -> str | None:
     """모델이 쓴 답을 검사한다. 통과하면 다듬은 답, 아니면 None.
     - 근거 번호가 하나 이상 있고 모두 실제 근거를 가리킨다
-    - 숫자는 모두 근거 원문(문서명·위치 포함)에 있다 (근거 번호 [n] 은 빼고 본다)
+    - 숫자는 모두 근거 원문(문서명·위치 포함)이나 질문에 있다 (unsupported_numbers)
     - 내부 값(JSON·문단 번호)이 없다"""
     text = re.sub(r"^```\w*\s*|\s*```$", "", (reply or "").strip())
     text = re.sub(r"\[(\d{1,2})\s*[,，]\s*(\d{1,2})\]", r"[\1][\2]", text)   # [1, 2] → [1][2]
@@ -363,11 +427,11 @@ def written_answer(reply: str, quotes: list[tuple[Evidence, str]]) -> str | None
         return None
     if re.search(r"[{}]|chunk|doc_id|\d+#\d+", text, re.I):
         return None
+    text = fix_marks(text, len(quotes))
     cited = {int(n) for n in _MARKER.findall(text)}
     if not cited or not cited <= set(range(1, len(quotes) + 1)):
         return None
-    source = " ".join(f"{r.title} {r.location} {q}" for r, q in quotes)
-    if not _numbers(_MARKER.sub(" ", text)) <= _numbers(source):
+    if unsupported_numbers(text, quotes, question):
         return None
     return merge_list_marks(text)
 
@@ -382,14 +446,35 @@ def render_answer(answer: str | None, quotes: list[tuple[Evidence, str]]) -> str
     return body + "\n\n" + "\n\n".join(notes)
 
 
+def retry_request(count: int, numbers: list[str] | None = None) -> str:
+    """검사에 떨어진 답을 한 번 더 쓰게 할 때 붙이는 말 (같은 글을 다시 보내면 temperature 0 이라 같은 답이 나온다).
+    numbers: 검사에 걸린 숫자. 어느 숫자가 문제인지 알려 줘야 모델이 그 숫자만 고친다
+    (2026-12-09 holdout: '1월 31일 1개월 예금 만기'에 '2월 28일'처럼 계산한 날짜를 써서 두 번 다 떨어졌다)."""
+    number_rule = (f"- 근거와 질문에 없는 숫자({', '.join(numbers)})를 지웁니다. 계산한 날짜·금액이면 근거의 표현으로 바꿉니다.\n"
+                   if numbers else "- 숫자는 근거 원문이나 질문에 있는 것만 씁니다.\n")
+    return (f"위 답은 검사를 통과하지 못했습니다. 다시 쓰세요.\n"
+            f"- 근거 번호는 [1]부터 [{count}]까지만 씁니다. 문단이나 항목마다 번호를 새로 매기지 않습니다.\n"
+            + number_rule +
+            f"- 답만 씁니다 ({MAX_ANSWER}자 이내). 근거로 답할 수 없으면 NO_ANSWER 만 씁니다.")
+
+
 async def compose_answer(llm, question: str, quotes: list[tuple[Evidence, str]]) -> tuple[str, bool]:
-    """근거로 답을 쓰고 검사한다. (저장할 답, 모델이 쓴 답이 통과했는지)."""
+    """근거로 답을 쓰고 검사한다. 떨어지면 고쳐 쓰라는 말을 붙여 한 번 더 쓴다. (저장할 답, 모델이 쓴 답이 통과했는지)."""
     from contracts.harness import Message
-    try:
-        reply = (await llm.chat([Message("system", ANSWER_PROMPT), Message("user", answer_request(question, quotes))], [])).message
-        answer = None if reply.tool_calls else written_answer(reply.content, quotes)
-    except Exception:
-        answer = None
+    messages = [Message("system", ANSWER_PROMPT), Message("user", answer_request(question, quotes))]
+    answer = None
+    for attempt in range(2):
+        try:
+            reply = (await llm.chat(messages, [])).message
+        except Exception:
+            break
+        if reply.tool_calls:
+            break
+        answer = written_answer(reply.content, quotes, question)
+        if answer is not None or "NO_ANSWER" in (reply.content or ""):   # 모델이 답할 수 없다고 한 것은 다시 묻지 않는다
+            break
+        bad = unsupported_numbers(reply.content or "", quotes, question)   # 걸린 숫자를 짚어 준다 (없으면 일반 안내)
+        messages += [Message("assistant", reply.content or ""), Message("user", retry_request(len(quotes), bad))]
     return render_answer(answer, quotes), answer is not None
 
 

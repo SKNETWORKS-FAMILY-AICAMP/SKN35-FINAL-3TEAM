@@ -1,6 +1,6 @@
 // 에이전트 만들기: 방식 고르기(자연어 / 템플릿 / D&D) → 자연어면 설명으로 초안을 만들고 다듬어 저장한다.
 import React, { useState } from 'react';
-import { ArrowLeft, ArrowRight, CircleAlert, LayoutTemplate, PenLine, Sparkles, Workflow } from 'lucide-react';
+import { ArrowLeft, ArrowRight, CircleAlert, LayoutTemplate, PenLine, Sparkles, Users, Workflow } from 'lucide-react';
 import { api } from '../../lib/api';
 import { Field, Notice, PageHeader, Spinner } from '../../ui';
 import { AgentEditor } from './AgentEditor';
@@ -28,7 +28,7 @@ export function CreateOptions({ permissions, onNatural, onWorkflow }) {
   })}</div>;
 }
 
-export function CreatePage({ user, tools, docs, draft, setDraft, onCreated, notify, permissions, onBack }) {
+export function CreatePage({ user, tools, docs, draft, setDraft, onCreated, notify, permissions, onBack, onTeam, onFlow }) {
   const [brief, setBrief] = useState('');
   const [drafting, setDrafting] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -41,7 +41,7 @@ export function CreatePage({ user, tools, docs, draft, setDraft, onCreated, noti
     setDrafting(true); setInfo(''); setMissing([]);
     try {
       const d = await api(user, '/api/agents/draft', { method: 'POST', body: { description: brief.trim() } });
-      setDraft({ value: { name: d.name, description: d.description, system_prompt: d.system_prompt, tools: d.tools }, suggested: d.suggested_tools || [], version: Date.now() });
+      setDraft({ value: { name: d.name, description: d.description, system_prompt: d.system_prompt, tools: d.tools }, suggested: d.suggested_tools || [], team: Boolean(d.team_suggested), version: Date.now() });
       const notes = [];
       if (d.source === 'fallback') notes.push('LLM 답을 쓸 수 없어 기본 초안을 만들었습니다. 내용을 직접 다듬어 주세요.');
       if (d.dropped_tools?.length) notes.push('등록되지 않은 도구는 뺐습니다: ' + d.dropped_tools.join(', '));
@@ -90,12 +90,18 @@ export function CreatePage({ user, tools, docs, draft, setDraft, onCreated, noti
       <ul className="plain-list">{missing.map(item => <li key={item}>{item}</li>)}</ul>
       <p>이 일은 에이전트가 할 수 없다고 안내합니다. 필요하면 관리자에게 도구 등록을 요청하세요.</p>
     </Notice>}
+    {draft?.team && permissions['create.save'] && onTeam && <Notice tone="info" icon={Users}>
+      <strong>발송 도구가 있어 팀 에이전트를 권합니다</strong>
+      <p>한 에이전트가 찾고 쓰고 보내는 대신 조회 → 작성 → 검증 → 실행 역할로 나눕니다. 실행 역할은 검증을 거친 내용만 보내고, 고객 발송은 상급자 승인을 받습니다.</p>
+      <button type="button" className="btn btn-sm" onClick={() => onTeam({ ...draft.value, tools: [...new Set([...(draft.value.tools || []), ...(draft.suggested || [])])] })}>
+        <Users size={15} />팀 에이전트로 만들기</button>
+    </Notice>}
     {draft && permissions['create.save'] && <section className="card">
       <div className="card-header"><div><h2><span className="step-no">2</span>에이전트 설정</h2>
         <p>저장하면 개인용으로 만들어집니다. 부서·전사 공유는 저장 후 상사 승인을 받아야 합니다.</p></div></div>
       <div className="card-body">
         <AgentEditor key={draft.version} framed={false} draft={draft.value} suggested={draft.suggested || []} tools={tools} docs={docs}
-          onSave={save} submitLabel="에이전트 저장" busy={saving} />
+          onSave={save} submitLabel="에이전트 저장" busy={saving} onFlow={onFlow} />
       </div>
     </section>}
   </div>;

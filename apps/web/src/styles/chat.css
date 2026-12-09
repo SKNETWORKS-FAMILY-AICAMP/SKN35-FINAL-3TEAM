@@ -19,6 +19,7 @@
 .convo-row.selected .convo-open strong { color: var(--primary-ink); }
 .convo-open small { display: flex; gap: 6px; min-width: 0; color: var(--faint); font-size: 12px; }
 .convo-open small span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.convo-open small span + span { flex: none; white-space: nowrap; }  /* 시간은 한 줄 (12/09 QA: '27분 전'이 두 줄로 깨짐) */
 .convo-open small span + span::before { content: '·'; margin-right: 6px; }
 .convo-delete { position: absolute; right: 6px; display: grid; place-items: center; width: 26px; height: 26px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--faint); cursor: pointer; opacity: 0; }
 .convo-row:hover .convo-delete:not(:disabled), .convo-delete:focus-visible, .convo-delete:has(.spin) { opacity: 1; }
@@ -240,6 +241,10 @@
 .arg-list dt { color: var(--muted); }
 .arg-list dd { margin: 0; color: var(--text-2); overflow-wrap: anywhere; white-space: pre-wrap; }
 .approval-card .btn-row { flex: none; align-self: center; }
+.approval-card.waiting { border-color: var(--line); background: var(--surface-2); }
+.approval-card.waiting .approval-icon { color: var(--muted); }
+.approval-context { margin: 0; color: var(--text-2); font-size: 12.5px; }
+.approval-list { display: grid; gap: 10px; margin-bottom: 16px; }
 
 /* 문서 받기 · 메일 */
 .doc-downloads { display: grid; gap: 6px; width: 100%; max-width: 640px; }

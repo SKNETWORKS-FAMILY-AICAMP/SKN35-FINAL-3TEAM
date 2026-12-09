@@ -1,6 +1,6 @@
 // 대화 메시지 한 건과 거기 딸린 것들 (도구 실행 내역, 참고 문서, 승인 카드)
 import React, { useState } from 'react';
-import { BookOpen, Bot, Check, ChevronDown, ChevronRight, CircleAlert, FileText, Search, ShieldCheck, Workflow, X } from 'lucide-react';
+import { BookOpen, Bot, Check, ChevronDown, ChevronRight, CircleAlert, FileText, Hourglass, Search, ShieldCheck, Workflow, X } from 'lucide-react';
 import { CITED, DENIAL, NO_EVIDENCE, eventSummary, locationParts, marketSnapshot, queryTerms, savedReports, textAfterSnapshot, toolSteps, workSummary } from '../../lib/events';
 import { formatSeconds } from '../../lib/format';
 import { Formatted, ReportContent } from './Formatted';
@@ -179,17 +179,29 @@ function ArgList({ args }) {
   return <dl className="arg-list">{entries.map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{show(value)}</dd></div>)}</dl>;
 }
 
+const ROLE_NAME = { lookup: '조회', maker: '작성', checker: '검증', executor: '실행' };
+
+// 승인 카드. 결재선(routed)이면 정해진 승인자만 버튼을 본다: 요청자는 "OOO님 승인 대기", 승인자는 "OOO님 요청"
 export function ApprovalCard({ item, busy, onAnswer }) {
-  return <div className="approval-card" role="group" aria-label={'승인 요청: ' + item.display_name}>
-    <span className="approval-icon"><ShieldCheck size={18} aria-hidden="true" /></span>
+  const waiting = item.can_answer === false;
+  const context = [
+    item.routed && !waiting && `${item.requester_name}님 요청`,
+    item.agent_role && `${ROLE_NAME[item.agent_role] ?? item.agent_role} 역할 에이전트`,
+    item.label > 1 && `읽은 문서 최고 ${item.label}등급`,
+    item.sources?.length > 0 && `근거 문서 ${item.sources.length}건`,
+  ].filter(Boolean);
+  return <div className={'approval-card' + (waiting ? ' waiting' : '')} role="group" aria-label={'승인 요청: ' + item.display_name}>
+    <span className="approval-icon">{waiting ? <Hourglass size={18} aria-hidden="true" /> : <ShieldCheck size={18} aria-hidden="true" />}</span>
     <div className="approval-body">
-      <strong>승인이 필요합니다 · {item.display_name}</strong>
+      <strong>{waiting ? `${item.approver_name}님 승인 대기` : '승인이 필요합니다'} · {item.display_name}</strong>
       {item.reason && <p className="muted">{item.reason}</p>}
+      {context.length > 0 && <p className="approval-context">{context.join(' · ')}</p>}
       <ArgList args={item.arguments} />
+      {waiting && <p className="muted">승인되면 이어서 실행됩니다. 이 화면을 떠나도 결과는 대화에 남습니다.</p>}
     </div>
-    <div className="btn-row">
-      <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onAnswer(item.call_id, false)}><X size={14} />거절</button>
+    {!waiting && <div className="btn-row">
+      <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onAnswer(item.call_id, false)}><X size={14} />{item.routed ? '반려' : '거절'}</button>
       <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => onAnswer(item.call_id, true)}><Check size={14} />승인</button>
-    </div>
+    </div>}
   </div>;
 }

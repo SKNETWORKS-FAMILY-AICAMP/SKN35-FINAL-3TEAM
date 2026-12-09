@@ -1,7 +1,6 @@
 // 앱 틀: 왼쪽 묶음 메뉴 + 위쪽 경로·계정 줄. 메뉴는 접어서 아이콘만 남길 수 있다 (이 브라우저에만 기억).
 import React, { useState } from 'react';
 import { Bell, ChevronRight, ChevronsUpDown, LogOut, Moon, PanelLeftClose, PanelLeftOpen, Sun } from 'lucide-react';
-import Logo from './Logo';
 import { roleText } from '../lib/format';
 import { PageBoundary } from '../ui';
 
@@ -33,7 +32,9 @@ function Account({ me, session, user, users, setUser, busy }) {
   </label>;
 }
 
-export default function Shell({ groups, route, page, isAdmin, unread, showInbox, theme, setTheme, me, session, user, users, setUser, busy, extra, children, contentClass = '' }) {
+const COUNT_LABEL = { inbox: '안 읽은 알림', shares: '처리할 공유 요청', 'admin-shares': '처리할 공유 요청' };
+
+export default function Shell({ groups, route, page, isAdmin, unread, shareTodo = 0, showInbox, theme, setTheme, me, session, user, users, setUser, busy, extra, children, contentClass = '' }) {
   const [collapsed, setCollapsed] = useState(readCollapsed);
   function toggle() {
     setCollapsed(previous => {
@@ -42,12 +43,13 @@ export default function Shell({ groups, route, page, isAdmin, unread, showInbox,
     });
   }
   const dark = theme === 'dark';
+  // 메뉴 옆 숫자: 안 읽은 알림, 내가 처리할 공유 요청
+  const counts = { inbox: showInbox ? unread : 0, shares: shareTodo, 'admin-shares': shareTodo };
 
   return <div className={'app' + (collapsed ? ' nav-collapsed' : '')}>
     <aside className="sidebar">
       <div className="sidebar-brand">
         <a href={isAdmin ? '#admin-home' : '#chat'} className="brand" aria-label="Agent Argus 처음 화면">
-          <Logo size={26} dark={dark} />
           <span className="brand-text"><strong>Agent Argus</strong><small>{isAdmin ? '관리자 콘솔' : '사내 업무 에이전트'}</small></span>
         </a>
         <button type="button" className="btn btn-icon btn-ghost btn-sm sidebar-toggle" onClick={toggle} aria-expanded={!collapsed}
@@ -61,7 +63,7 @@ export default function Shell({ groups, route, page, isAdmin, unread, showInbox,
           {group.items.map(({ id, name, icon: Icon }) => <a key={id} href={'#' + id} className="nav-item"
             aria-current={page === id ? 'page' : undefined} title={collapsed ? name : undefined}>
             <Icon size={18} aria-hidden="true" /><span className="nav-label">{name}</span>
-            {id === 'inbox' && showInbox && unread > 0 && <span className="nav-count" aria-label={`안 읽은 알림 ${unread}개`}>{unread > 99 ? '99+' : unread}</span>}
+            {(counts[id] ?? 0) > 0 && <span className="nav-count" aria-label={`${COUNT_LABEL[id]} ${counts[id]}개`}>{counts[id] > 99 ? '99+' : counts[id]}</span>}
           </a>)}
         </div>)}
       </nav>

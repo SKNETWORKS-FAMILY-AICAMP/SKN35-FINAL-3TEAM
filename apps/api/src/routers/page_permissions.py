@@ -16,7 +16,7 @@ PAGES = ("chat", "create", "agents", "inbox", "documents", "shares", "templates"
 ALL_GRADES = (1, 2, 3, 4, 5)
 DEFAULTS = {page: ALL_GRADES for page in PAGES}
 DEFAULTS.update({f"{page}.{feature}": grades
-                 for page in ("inbox", "shares")
+                 for page in ("shares",)  # 공유 요청은 이 화면 한 곳 (알림함 중복은 12/09 삭제)
                  for feature, grades in {"sent": (1, 2), "received": (3, 4, 5),
                                          "approve": (3, 4, 5), "reject": (3, 4, 5)}.items()})
 DEFAULTS.update({"inbox.alerts": ALL_GRADES, "inbox.delete": ALL_GRADES})
@@ -65,7 +65,7 @@ def can_access(user: Principal, rules: dict, key: str) -> bool:
     if grade is None and user.attributes.get("user_pk") is None:
         grade = 3 if "dept_head" in user.roles else 2
     page, _, feature = key.partition(".")
-    if feature in ("approve", "reject") and page in ("inbox", "shares") and grade not in rules[f"{page}.received"]:
+    if feature in ("approve", "reject") and page == "shares" and grade not in rules[f"{page}.received"]:
         return False
     return grade in rules[page] and grade in rules[key]
 

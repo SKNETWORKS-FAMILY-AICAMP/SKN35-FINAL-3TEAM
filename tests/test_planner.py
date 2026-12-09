@@ -562,4 +562,89 @@ async def test_doc_only_followup_adds_plan_goal_to_the_question():
     history = [Message("user", "개인신용정보 삭제 규정 알려줘"), Message("assistant", "보유기간이 지나면 삭제합니다. [1]")]
     await runner.run("그럼 예외는?", KIM, "s", history)
     assert "개인신용정보 삭제 예외 규정 찾기" in search.calls[0].arguments["query"]
-    assert "앞 대화를 반영한 검색 목표" in llm.calls[2][0][1].content
+    assert "앞 대화를 반영한 질문: 개인신용정보 삭제 예외 규정 찾기" in llm.calls[2][0][1].content
+
+
+# ── 이어지는 질문 (2026-12-09): 처음부터 규정 모드인 에이전트도 앞 대화를 반영한 질문으로 찾고 고른다 ──
+
+FOLLOW_HISTORY = [Message("user", "당좌예금 개설할 때 어떤 서류 받아?"), Message("assistant", "실명확인증표를 받습니다. [1]")]
+
+
+def regulation_harness(script, rows=None):
+    from tests.test_regulation_evidence import ROW, DocTool
+
+    search, reader = DocTool("search_doc", [ROW] if rows is None else rows), DocTool("get_doc_chunk", [ROW])
+    llm = ScriptedLLM(script)
+    runner = create_harness(llm=llm, tools=FakeRegistry([search, reader]), checker=ScriptedChecker({}),
+                            approver=FixedApprover(True), audit=MemoryAudit(), max_turns=6, lookup_rules=DEFAULT_RULES,
+                            planner=True, regulation_mode=True)
+    return runner, llm, search
+
+
+def plan_with_question(question):
+    return {"content": json.dumps({"question": question, "steps": [{"tool": "search_doc", "goal": "규정 찾기"}]},
+                                  ensure_ascii=False)}
+
+
+async def test_regulation_followup_searches_and_selects_with_rewritten_question():
+    from tests.test_regulation_evidence import WRITTEN, selection
+
+    runner, llm, search = regulation_harness([plan_with_question("가계당좌예금 개설할 때 받는 서류"), selection(), WRITTEN])
+    await runner.run("가계당좌는?", KIM, "s", FOLLOW_HISTORY)
+    assert search.calls[0].arguments == {"query": "가계당좌예금 개설할 때 받는 서류"}   # 원문이 아니라 다시 쓴 질문으로
+    assert "앞 대화를 반영한 질문: 가계당좌예금 개설할 때 받는 서류" in llm.calls[1][0][1].content   # 근거 고르기
+    assert "앞 대화를 반영한 질문" in llm.calls[2][0][1].content                                   # 답 쓰기
+
+
+async def test_regulation_first_question_still_searches_with_the_question_itself():
+    from tests.test_regulation_evidence import WRITTEN, selection
+
+    runner, llm, search = regulation_harness([plan_with_question("다른 말로 바꾼 질문"), selection(), WRITTEN])
+    await runner.run("당좌예금 개설할 때 어떤 서류 받아?", KIM, "s")
+    assert search.calls[0].arguments == {"query": "당좌예금 개설할 때 어떤 서류 받아?"}   # 앞 대화가 없으면 그대로
+    assert "앞 대화를 반영한" not in llm.calls[1][0][1].content
+
+
+async def test_regulation_followup_retries_with_original_question_when_nothing_found():
+    from tests.test_regulation_evidence import ROW, DocTool, WRITTEN, selection
+
+    class EmptyFirst(DocTool):
+        async def run(self, call):
+            rows, self.rows = self.rows, ([] if not self.calls else self.rows)
+            try:
+                return await super().run(call)
+            finally:
+                self.rows = rows
+
+    runner, llm, _ = regulation_harness([plan_with_question("가계당좌예금 개설할 때 받는 서류"), selection(), WRITTEN])
+    search = EmptyFirst("search_doc", [ROW])
+    runner.tools = FakeRegistry([search, DocTool("get_doc_chunk", [ROW])])
+    await runner.run("가계당좌는?", KIM, "s", FOLLOW_HISTORY)
+    assert [c.arguments["query"] for c in search.calls] == ["가계당좌예금 개설할 때 받는 서류", "가계당좌는?"]
+
+
+async def test_regulation_followup_without_planner_joins_previous_question():
+    from tests.test_regulation_evidence import ROW, DocTool, WRITTEN, selection
+
+    search, reader = DocTool("search_doc", [ROW]), DocTool("get_doc_chunk", [ROW])
+    llm = ScriptedLLM([selection(), WRITTEN])
+    runner = create_harness(llm=llm, tools=FakeRegistry([search, reader]), checker=ScriptedChecker({}),
+                            approver=FixedApprover(True), audit=MemoryAudit(), max_turns=6, lookup_rules=DEFAULT_RULES,
+                            planner=False, regulation_mode=True)
+    result = await runner.run("가계당좌는?", KIM, "s", FOLLOW_HISTORY)
+    assert search.calls[0].arguments == {"query": "당좌예금 개설할 때 어떤 서류 받아? 가계당좌는?"}
+    assert result.llm_calls == 2   # 이어 붙이기는 LLM 을 쓰지 않는다 (근거 고르기 + 답 쓰기)
+
+
+def test_followup_query_rules():
+    from harness.regulation import followup_query
+
+    prev = [Message("system", "역할"), *FOLLOW_HISTORY]
+    assert followup_query("가계당좌는?", []) == "가계당좌는?"                                         # 앞 대화 없음
+    assert followup_query("가계당좌는?", prev, "가계당좌예금 개설 서류") == "가계당좌예금 개설 서류"
+    assert followup_query("가계당좌는?", prev, "가계당좌는?") == "당좌예금 개설할 때 어떤 서류 받아? 가계당좌는?"  # 베낌
+    assert followup_query("가계당좌는?", prev, "당좌예금 개설 서류") == "당좌예금 개설 서류 가계당좌"   # 빠진 낱말 붙임
+    assert followup_query("그럼 예외는?", prev, "", "당좌예금 개설 서류 예외 찾기") == "당좌예금 개설 서류 예외 찾기"
+    long_new = "외화예금 해지할 때 환율은 어느 시점 기준으로 적용해?"
+    assert followup_query(long_new, prev) == long_new          # 길고 지시어 없는 새 질문은 이어 붙이지 않는다
+    assert followup_query(long_new, prev, long_new) == long_new  # 플래너가 그대로 두면 그대로

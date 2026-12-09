@@ -20,7 +20,7 @@ class ReviewSubmissionInput(ReviewLookupInput):
 SUBMIT_REVIEW_REQUEST_SPEC = ToolSpec(
     name="submit_review_request",
     display_name="심사 요청 등록",
-    effect="write",
+    effect="send",  # 심사부로 나가는 제출이라 발송으로 본다 (실행 역할만, 상급자 승인)
     domain="심사",
     description=(
         "기존 심사 건을 로컬 가상 심사시스템에 등록합니다. 먼저 get_review_case로 상태와 누락 서류를 확인하고 "

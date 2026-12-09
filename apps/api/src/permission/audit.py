@@ -42,6 +42,8 @@ def to_dict(record: AuditRecord) -> dict[str, Any]:
         "tool_name": call.tool_name,
         "arguments": clip(call.arguments),
         "principal_snapshot": {"user_id": p.user_id, "roles": list(p.roles), **p.attributes},
+        # 판정에 쓴 속성: 툴 효과, 에이전트 역할, 라벨·근거, 받는 사람, 승인자 (위임 체인)
+        "context": clip(call.context),
         "decision": record.result.decision.value,
         "reason": record.result.reason,
         "rule_id": record.result.rule_id,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import asyncio
+import logging
 import re
 import os
 import uuid
@@ -15,6 +16,7 @@ from contracts.harness import Denial, Message, RunResult, ToolSpec
 from contracts.permission import Principal
 from harness import create_harness
 from harness.grounding import strip_empty_citation
+from harness.label import RunLabel
 from harness.regulation import UNAVAILABLE, regulation_request, split_citations
 from harness.attachment_grounding import attachment_request
 from permission.pii import mask_pii
@@ -23,6 +25,8 @@ from services.agents import Agent
 from services.container import AppServices
 from services.sessions import ChatSession
 from services.uploads import split_attachment_context, store_call
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -242,6 +246,35 @@ async def mail_recipient_lookup(svc: AppServices, tools):
     return lambda principal: mail_recipients(svc.users, principal, tool)
 
 
+def doc_grades(svc: AppServices):
+    """문서 id → 보안등급 조회 (실행 라벨용). 카탈로그가 없으면 None (라벨은 공개로 남는다)."""
+    catalog = svc.doc_catalog
+    return catalog.grades if catalog is not None and hasattr(catalog, "grades") else None
+
+
+def mail_clearance(svc: AppServices, recipients):
+    """메일 주소 → 그 직원의 보안등급. 직원 목록(서버 확인)에 없으면 None (외부로 본다)."""
+    if recipients is None:
+        return None
+    cache: dict[str, int | None] = {}
+
+    async def clearance(address: str, principal: Principal) -> int | None:
+        if not cache:
+            try:
+                directory = await recipients(principal)
+            except Exception:
+                log.warning("메일 받는 사람 목록 조회 실패 (외부로 본다)", exc_info=True)
+                directory = []
+            for person in directory:
+                user = svc.users.get(person["user_id"])
+                grade = user.attributes.get("security_grade") if user is not None else None
+                cache[person["email"].casefold()] = int(grade) if grade is not None else None
+            cache.setdefault("", None)
+        return cache.get(address.casefold())
+
+    return clearance
+
+
 async def send_message(
     svc: AppServices, principal: Principal, session: ChatSession, content: str, agent: Agent | None = None,
     *, attachments: list[dict] | None = None, on_event=None,
@@ -253,6 +286,9 @@ async def send_message(
         return await workflow_turn(svc, principal, session, content, agent, on_event)
     tools = await agent_tools(svc, agent)
     specs = await tools.specs()
+    recipients = await mail_recipient_lookup(svc, tools)
+    if session.label is None:
+        session.label = await RunLabel.restore(doc_grades(svc), session.messages)
     harness = create_harness(
         llm=svc.llm, tools=tools, checker=svc.checker, approver=svc.approvals,
         audit=svc.audit, max_turns=svc.max_turns, tool_timeout=svc.tool_timeout,
@@ -261,8 +297,10 @@ async def send_message(
         regulation_mode=regulation_request(content, names={s.name for s in specs}, custom=agent is not None,
                                            role=(agent.name + " " + agent.system_prompt) if agent else ""),
         regulation_min_score=float(os.environ.get("DOC_EVIDENCE_MIN_SCORE", "0")),
-        mail_recipients=await mail_recipient_lookup(svc, tools),
+        mail_recipients=recipients,
         on_event=on_event,
+        run_label=session.label,
+        clearance=mail_clearance(svc, recipients),
     )
     run_id = str(uuid.uuid4())
     async with session.lock:

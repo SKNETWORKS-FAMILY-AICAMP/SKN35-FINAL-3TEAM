@@ -27,12 +27,67 @@ export function workflowFromAgent(agent, tools = []) {
   return graph;
 }
 
+// 결재선 역할 (서버 harness/workflow_runner.py ROLE_EFFECTS 와 같은 값). 역할마다 쓸 수 있는 도구 효과
+export const ROLES = [
+  { id: 'lookup', label: '조회', effects: ['read'], hint: '자료를 찾아 정리합니다. 아무것도 바꾸지 않습니다.' },
+  { id: 'maker', label: '작성', effects: ['read', 'write'], hint: '문서·초안을 만듭니다. 밖으로 보내지 않습니다.' },
+  { id: 'checker', label: '검증', effects: ['read'], hint: '앞 단계 결과를 근거와 대조합니다. 실행 역할은 이 단계를 거쳐야 보냅니다.' },
+  { id: 'executor', label: '실행', effects: ['read', 'write', 'send'], hint: '메일 발송·심사 제출을 합니다. 상급자 승인을 거칩니다.' },
+];
+export const roleLabel = role => ROLES.find(item => item.id === role)?.label;
+
+// 발송·작성 도구가 있는 에이전트를 결재선 팀으로 나눈다: 시작 → 조회 → 작성 → 검증 → 실행 → 종료.
+// 도구는 효과에 맞는 역할에 붙는다 (조회 도구는 조회, 작성 도구는 작성, 발송 도구는 실행). 없는 역할은 건너뛴다.
+export function teamGraph(agent, catalog = []) {
+  const effectOf = name => catalog.find(tool => tool.name === name)?.effect ?? 'read';
+  const tools = agent.tools ?? [];
+  const byEffect = effect => tools.filter(name => effectOf(name) === effect);
+  const base = (agent.system_prompt ?? '').trim();
+  const steps = [
+    { role: 'lookup', name: '조회', tools: byEffect('read'),
+      prompt: '요청에 필요한 자료(규정·고객 건·금리 등)를 도구로 찾아 근거와 함께 정리하세요.' },
+    { role: 'maker', name: '작성', tools: byEffect('write'), skip: byEffect('write').length === 0 && byEffect('send').length === 0,
+      prompt: '앞 단계 자료로 보낼 내용·문서 초안을 작성하세요. 자료에 없는 내용은 쓰지 않습니다.' },
+    { role: 'checker', name: '검증', tools: byEffect('read'),
+      prompt: '앞 단계 초안을 근거와 대조하세요. 문제가 없으면 첫 줄을 "통과"로 시작하고, 틀린 숫자·빠진 조건이 있으면 "보류"로 시작해 짚으세요.' },
+    { role: 'executor', name: '실행', tools: byEffect('send'), skip: byEffect('send').length === 0,
+      prompt: '검증이 "통과"인 내용만 도구로 실행하세요. 검증이 "보류"면 실행하지 말고 이유를 답하세요.' },
+  ].filter(step => !step.skip);
+  const nodes = [
+    { id: '1', type: 'workflow', position: { x: 28, y: 120 }, data: { kind: 'start', name: '시작', variable: 'input' } },
+  ];
+  const edges = [];
+  let previous = '1';
+  let next = 2;
+  const done = [];  // 앞 역할들의 결과를 다음 역할 입력에 모두 넣는다 (실행 역할이 검증 답만 보지 않게)
+  steps.forEach((step, index) => {
+    const id = String(next++);
+    const prompt = ['[요청]\n{{1}}', ...done.map(([label, ref]) => `[${label} 결과]\n{{${ref}}}`)].join('\n\n');
+    nodes.push({ id, type: 'workflow', position: { x: 240 + index * 230, y: 120 },
+      data: { kind: 'agent', name: `${agent.name} · ${step.name}`.slice(0, 100), role: step.role,
+        systemPrompt: [base, step.prompt].filter(Boolean).join('\n\n'), prompt } });
+    done.push([step.name, id]);
+    edges.push(workflowEdge({ source: previous, target: id, sourceHandle: 'out', targetHandle: 'in' }));
+    step.tools.forEach((toolName, toolIndex) => {
+      const toolId = String(next++);
+      nodes.push({ id: toolId, type: 'workflow', position: { x: 240 + index * 230, y: 290 + toolIndex * 90 },
+        data: { kind: 'tool', name: (catalog.find(tool => tool.name === toolName)?.display_name ?? toolName).slice(0, 100), toolName } });
+      edges.push(workflowEdge({ source: toolId, target: id, sourceHandle: 'resource', targetHandle: 'tool' }));
+    });
+    previous = id;
+  });
+  const end = String(next++);
+  nodes.push({ id: end, type: 'workflow', position: { x: 240 + steps.length * 230, y: 120 }, data: { kind: 'end', name: '종료', variable: 'output' } });
+  edges.push(workflowEdge({ source: previous, target: end, sourceHandle: 'out', targetHandle: 'in' }));
+  return { nodes, edges, nextId: next };
+}
+
 export function insertSavedAgent(graph, agent, position, catalog) {
   const id = String(graph.nextId);
   const node = {
     id, type: 'workflow', position, selected: true,
     data: { kind: 'agent', name: agent.name, description: agent.description,
-      systemPrompt: agent.system_prompt, minGrade: 1 },  // 에이전트 등급은 없다 (고정 문서에서 계산)
+      systemPrompt: agent.system_prompt },  // 에이전트 등급은 없다 (고정 문서에서 계산). 결재선 역할은 패널에서 고른다
   };
   const allowedTools = new Set(catalog.map(tool => tool.name));
   const updated = updateWorkflowAgent({
@@ -68,7 +123,7 @@ export function serializeWorkflow(graph) {
   return {
     nodes: graph.nodes.map(({ id, position, data }) => ({
       id, position: { x: position.x, y: position.y },
-      data: Object.fromEntries(['kind', 'name', 'description', 'minGrade', 'variable', 'systemPrompt', 'prompt', 'argumentsTemplate', 'toolName', 'expression', 'operator', 'compareValue', 'case1', 'case2', 'approvalMessage', 'query', 'inputs',
+      data: Object.fromEntries(['kind', 'name', 'description', 'role', 'variable', 'systemPrompt', 'prompt', 'argumentsTemplate', 'toolName', 'expression', 'operator', 'compareValue', 'case1', 'case2', 'approvalMessage', 'query', 'inputs',
         'retries', 'timeoutSec', 'onError', 'fallback']
         .filter(key => data[key] != null).map(key => [key, data[key]])),
     })),
