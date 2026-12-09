@@ -69,6 +69,10 @@ RECOVERABLE = {"llm", "rag_search", "tool", "agent"}
 # 결재선 역할 (에이전트 노드 data.role). 역할마다 쓸 수 있는 툴 효과. 판정은 정책 role-effect 규칙이 한다
 ROLE_EFFECTS = {"lookup": ["read"], "maker": ["read", "write"], "checker": ["read"], "executor": ["read", "write", "send"]}
 ROLE_LABELS = {"lookup": "조회", "maker": "작성", "checker": "검증", "executor": "실행"}
+# 역할을 정하지 않은 에이전트·도구 요소: 조회·작성만 (발송은 실행 역할 에이전트만 한다, 정책 role-effect)
+NO_ROLE_EFFECTS = ["read", "write"]
+# 검증 역할의 답이 '통과'로 시작해야 검증을 거친 것으로 본다 ('통과하지 못' 같은 답은 아니다)
+_PASSED = re.compile(r"^[\W_]*통과(?!\s*(?:하지|못|불가|실패))")
 
 
 def role_problem(graph: dict, effects: dict[str, str]) -> str | None:
@@ -95,6 +99,9 @@ def role_problem(graph: dict, effects: dict[str, str]) -> str | None:
 
     for node_id, node in nodes.items():
         data = node.get("data") or {}
+        if data.get("kind") == "tool" and effects.get(data.get("toolName") or "") == "send" and node_id in parents:
+            return (f"'{data.get('name') or node_id}' 발송 도구는 실행 흐름에 바로 둘 수 없습니다. "
+                    "실행 역할 에이전트에 연결하고 그 앞에 검증 역할 에이전트를 두어 주세요.")
         if data.get("kind") != "agent":
             continue
         name = data.get("name") or node_id
@@ -560,9 +567,9 @@ class WorkflowRunner:
     def _call(self, name: str, arguments: dict, *, agent: dict | None = None) -> ToolCall:
         """agent: 결재선 역할 {id, role, effects}. 정책이 envelope.checked 와 함께 본다 (permission/context.py)."""
         run = self._run
-        context: dict = {"envelope": {"checked": run.checked}}
-        if agent is not None:
-            context["agent"] = agent
+        # 역할 없는 요소(도구 요소 등)도 에이전트 속성을 싣는다: 발송은 실행 역할만 (정책 role-effect)
+        agent = agent or {"id": f"workflow:{run.workflow_id}", "role": None, "effects": NO_ROLE_EFFECTS}
+        context: dict = {"envelope": {"checked": run.checked}, "agent": agent}
         return ToolCall(call_id=f"wf-{uuid.uuid4().hex[:12]}", tool_name=name, arguments=arguments,
                         principal=run.principal, session_id=run.session_id,
                         agent_id=f"workflow:{run.workflow_id}", run_id=run.run_id, context=context)
@@ -610,8 +617,8 @@ class WorkflowRunner:
         data = node["data"]
         # 에이전트 등급은 없다 (2026-12-03 결정). 옛 그래프의 minGrade 는 읽지 않는다.
         role = data.get("role") if data.get("role") in ROLE_EFFECTS else None
-        agent = ({"id": f"workflow:{self._run.workflow_id}/node:{node['id']}", "role": role, "effects": ROLE_EFFECTS[role]}
-                 if role else None)
+        agent = {"id": f"workflow:{self._run.workflow_id}/node:{node['id']}", "role": role,
+                 "effects": ROLE_EFFECTS[role] if role else NO_ROLE_EFFECTS}
         names = [self._nodes[e["source"]]["data"].get("toolName") for e in resources
                  if e["target"] == node["id"] and e.get("targetHandle") == "tool" and e["source"] in self._nodes]
         specs = []
@@ -622,15 +629,16 @@ class WorkflowRunner:
         system = LLM_SYSTEM + ("\n\n[역할]\n" + data["systemPrompt"].strip() if (data.get("systemPrompt") or "").strip() else "")
         if role:
             system += f"\n\n[결재선 역할] {ROLE_LABELS[role]}" + (
-                ": 앞 단계 결과를 근거와 대조해 틀린 곳을 짚고, 문제가 없으면 통과라고 답하세요. 도구로 무엇을 바꾸거나 보내지 않습니다."
+                ": 앞 단계 결과를 근거와 대조하세요. 문제가 없으면 첫 줄을 '통과'로 시작하고, 문제가 있으면 '보류'로 시작해 틀린 곳을 짚으세요. "
+                "도구로 무엇을 바꾸거나 보내지 않습니다."
                 if role == "checker" else "")
         messages = [Message("system", system), Message("user", self._render(data.get("prompt"), last))]
         for _ in range(self.max_turns):
             reply = await self._chat(messages, specs)
             messages.append(reply)
             if not reply.tool_calls:
-                if role == "checker":
-                    self._run.checked = True  # 검증 역할이 끝까지 답했다 → 뒤의 실행 역할이 보낼 수 있다
+                if role == "checker" and _PASSED.match(reply.content.strip()):
+                    self._run.checked = True  # 검증 역할이 '통과'라고 답했다 → 뒤의 실행 역할이 보낼 수 있다
                 return reply.content.strip()
             for call in reply.tool_calls:
                 allowed = {s.name for s in specs}

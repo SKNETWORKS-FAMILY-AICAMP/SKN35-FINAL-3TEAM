@@ -49,9 +49,9 @@ export function teamGraph(agent, catalog = []) {
     { role: 'maker', name: '작성', tools: byEffect('write'), skip: byEffect('write').length === 0 && byEffect('send').length === 0,
       prompt: '앞 단계 자료로 보낼 내용·문서 초안을 작성하세요. 자료에 없는 내용은 쓰지 않습니다.' },
     { role: 'checker', name: '검증', tools: byEffect('read'),
-      prompt: '앞 단계 초안을 근거와 대조해 틀린 숫자·빠진 조건을 짚으세요. 문제가 없으면 "통과"라고 답하세요.' },
+      prompt: '앞 단계 초안을 근거와 대조하세요. 문제가 없으면 첫 줄을 "통과"로 시작하고, 틀린 숫자·빠진 조건이 있으면 "보류"로 시작해 짚으세요.' },
     { role: 'executor', name: '실행', tools: byEffect('send'), skip: byEffect('send').length === 0,
-      prompt: '검증을 통과한 내용만 도구로 실행하세요. 검증에서 문제를 짚었으면 실행하지 말고 이유를 답하세요.' },
+      prompt: '검증이 "통과"인 내용만 도구로 실행하세요. 검증이 "보류"면 실행하지 말고 이유를 답하세요.' },
   ].filter(step => !step.skip);
   const nodes = [
     { id: '1', type: 'workflow', position: { x: 28, y: 120 }, data: { kind: 'start', name: '시작', variable: 'input' } },

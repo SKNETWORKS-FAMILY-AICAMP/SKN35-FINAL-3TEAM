@@ -288,7 +288,7 @@ async def send_message(
     specs = await tools.specs()
     recipients = await mail_recipient_lookup(svc, tools)
     if session.label is None:
-        session.label = RunLabel(doc_grades(svc))
+        session.label = await RunLabel.restore(doc_grades(svc), session.messages)
     harness = create_harness(
         llm=svc.llm, tools=tools, checker=svc.checker, approver=svc.approvals,
         audit=svc.audit, max_turns=svc.max_turns, tool_timeout=svc.tool_timeout,

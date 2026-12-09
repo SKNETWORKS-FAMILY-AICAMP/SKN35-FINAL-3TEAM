@@ -6,7 +6,8 @@
   recipient {external, clearance}        발송 툴만. 받는 사람이 외부인지, 볼 수 있는 최고 등급
   env       {business_hours}             BUSINESS_HOURS=09-18 을 줄 때만 계산. 없으면 늘 true
   agent     {id, role, effects}          워크플로 역할 노드가 넣어 준다 (여기서 만들지 않는다)
-호출자가 넣은 값(call.context)이 있으면 같은 키는 합친다. 호출자 값이 이긴다.
+호출자(워크플로)는 agent, envelope.checked, approval 만 넣을 수 있다. 서버가 계산하는 값(tool·envelope.label·
+envelope.sources·recipient·env)은 호출자 값으로 바뀌지 않는다.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from contracts.permission import Principal, ToolCall
 PUBLIC = 1  # 외부 사람이 볼 수 있는 등급 (공개)
 CUSTOMER_TOOLS = {"send_maturity_notice"}  # 받는 사람이 늘 고객 (외부)
 MAIL_TOOLS = {"send_mail"}
+CALLER_KEYS = ("agent", "approval")  # 호출자가 넣는 키 (envelope 는 checked 만 받는다)
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _HOURS = re.compile(r"^\s*(\d{1,2})\s*-\s*(\d{1,2})\s*$")
 
@@ -59,8 +61,8 @@ async def recipient(call: ToolCall, clearance: Clearance | None) -> dict | None:
         return None
     args = call.arguments or {}
     found = addresses([args.get(k) for k in ("to", "cc", "bcc")])
-    if not found:
-        return None
+    if not found:  # 받는 사람을 모르면 외부로 본다 (막는 쪽)
+        return {"external": True, "clearance": PUBLIC}
     grades: list[int] = []
     for address in found:
         grade = await clearance(address, call.principal) if clearance is not None else None
@@ -73,16 +75,17 @@ async def recipient(call: ToolCall, clearance: Clearance | None) -> dict | None:
 async def build_context(call: ToolCall, spec: ToolSpec, *, label: int = PUBLIC, sources: Iterable[str] = (),
                         clearance: Clearance | None = None) -> dict[str, Any]:
     given = dict(call.context or {})
-    envelope = {"label": label, "sources": sorted(set(sources)), "checked": False}
+    checked = (given.get("envelope") or {}).get("checked") is True
     context: dict[str, Any] = {
         "tool": {"effect": spec.effect},
-        "envelope": {**envelope, **(given.pop("envelope", None) or {})},
+        "envelope": {"label": label, "sources": sorted(set(sources)), "checked": checked},
         "env": {"business_hours": business_hours()},
     }
     if spec.effect == "send":
         who = await recipient(call, clearance)
         if who is not None:
             context["recipient"] = who
-    for key, value in given.items():
-        context[key] = {**context[key], **value} if isinstance(context.get(key), dict) and isinstance(value, dict) else value
+    for key in CALLER_KEYS:
+        if isinstance(given.get(key), dict):
+            context[key] = given[key]
     return context

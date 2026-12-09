@@ -611,3 +611,24 @@ def test_role_problem_checks_send_tools_and_checker_order():
     lookup_with_send["nodes"][1]["data"]["role"] = "lookup"
     lookup_with_send["edges"].append(edge("9", "10", "resource", "tool"))
     assert "실행" in role_problem(lookup_with_send, effects)
+
+
+async def test_tool_node_and_roleless_agent_cannot_send():
+    graph = {"nodes": [node("1", "start"), node("3", "tool", toolName=NOTICE), node("2", "end")],
+             "edges": [edge("1", "3"), edge("3", "2")]}
+    runner, _, audit = team_runner([], [effect_tool(NOTICE, "send")])
+    result = await runner.run(graph, "보내", KIM)
+    assert result.status == "denied" and audit.records[0].result.rule_id == "role-effect"
+    assert "실행 흐름에 바로" in role_problem(graph, {NOTICE: "send"})
+    roleless = team("checker", "executor")
+    roleless["nodes"][2]["data"].pop("role")
+    runner, _, audit = team_runner([{"content": "통과"}, SEND, {"content": "끝"}], [graded_search(), effect_tool(NOTICE, "send")])
+    await runner.run(roleless, "보내", KIM)
+    assert audit.records[-1].result.rule_id == "role-effect"
+
+
+async def test_checker_must_say_pass_before_executor_sends():
+    runner, _, audit = team_runner([{"content": "보류: 금리가 근거와 다릅니다"}, SEND, {"content": "끝"}],
+                                   [graded_search(), effect_tool(NOTICE, "send")])
+    await runner.run(team("checker", "executor"), "보내", KIM)
+    assert [r.result.rule_id for r in audit.records] == ["unchecked-send"]

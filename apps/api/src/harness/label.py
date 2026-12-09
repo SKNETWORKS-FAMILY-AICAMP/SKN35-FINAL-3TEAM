@@ -16,6 +16,7 @@ from typing import Any
 log = logging.getLogger(__name__)
 
 PUBLIC = 1
+UNKNOWN = 5  # 등급 조회 실패: 최고 등급으로 본다
 DocGrades = Callable[[list[str]], Awaitable[dict[str, int]]]
 
 
@@ -40,6 +41,15 @@ class RunLabel:
         self.level = PUBLIC
         self.sources: set[str] = set()
 
+    @classmethod
+    async def restore(cls, grades: DocGrades | None, messages) -> "RunLabel":
+        """저장된 대화를 다시 열 때: 지난 툴 결과에서 라벨을 다시 만든다 (서버를 다시 켜도 라벨이 이어진다)."""
+        label = cls(grades)
+        for message in messages:
+            if getattr(message, "role", None) == "tool" and message.content.startswith(("{", "[")):
+                await label.observe(message.content)
+        return label
+
     async def observe(self, content: str) -> None:
         """성공한 툴 결과 하나를 본다. JSON 이 아니면 넘어간다."""
         try:
@@ -54,8 +64,9 @@ class RunLabel:
             return
         try:
             grades = await self._grades(sorted(new))
-        except Exception:
-            log.warning("문서 등급 조회 실패 (라벨은 그대로 둔다)", exc_info=True)
+        except Exception:  # 등급을 모르면 가장 높은 등급으로 본다 (밖으로 보내지 못하게)
+            log.warning("문서 등급 조회 실패 (라벨을 최고 등급으로 올린다)", exc_info=True)
+            self.level = UNKNOWN
             return
         if grades:
             self.level = max(self.level, *(int(g) for g in grades.values()))

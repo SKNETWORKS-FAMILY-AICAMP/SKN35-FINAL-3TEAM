@@ -304,3 +304,22 @@ def test_answer_always_states_the_base_date(as_of, expected):
     # 답에 이미 기준일을 밝혔으면 붙이지 않는다
     said = Message("assistant", f"{as_of} 기준 6건입니다.")
     assert stamp_base_date(RunResult(said, [tool, said], 1, "completed"), 0, date(2026, 12, 3)).final_message is said
+
+
+async def test_notice_card_follows_approval_chain_rules(mail_checker):
+    """고객 안내 승인 카드보다 결재선 규칙(라벨·역할·업무시간)이 먼저다 (2026-12-09 권한 점검)."""
+    from dataclasses import replace
+
+    base = call("send_maturity_notice", {"loan_id": "L-1001"})
+    customer = {"tool": {"effect": "send"}, "recipient": {"external": True, "clearance": 1},
+                "env": {"business_hours": True}}
+    ok = await mail_checker.check(replace(base, context={**customer, "envelope": {"label": 1}}))
+    assert ok.decision is Decision.ASK and ok.rule_id == "maturity-notice-confirm" and "받는 사람" in ok.reason
+    cases = {
+        "label-external": {**customer, "envelope": {"label": 3}},
+        "after-hours-external": {**customer, "envelope": {"label": 1}, "env": {"business_hours": False}},
+        "role-effect": {**customer, "envelope": {"label": 1}, "agent": {"role": "lookup", "effects": ["read"]}},
+    }
+    for rule_id, context in cases.items():
+        verdict = await mail_checker.check(replace(base, context=context))
+        assert (verdict.decision, verdict.rule_id) == (Decision.DENY, rule_id)

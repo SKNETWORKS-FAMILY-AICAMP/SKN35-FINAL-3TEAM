@@ -202,3 +202,36 @@ async def test_run_label_takes_highest_grade_of_documents_read():
 
 async def _grades(table, ids):
     return {i: table[i] for i in ids if i in table}
+
+
+async def test_caller_cannot_override_server_context():
+    """워크플로가 넣는 값은 agent·envelope.checked 뿐이다. 라벨·받는 사람·업무시간은 서버 값이 이긴다."""
+    from contracts.harness import ToolSpec
+    from permission.context import build_context
+
+    forged = ToolCall("c", "send_mail", {"to": "x@gmail.com"}, Principal("u", (), {}), "s",
+                      context={"envelope": {"label": 1, "checked": True}, "recipient": {"external": False, "clearance": 5},
+                               "env": {"business_hours": True}, "agent": {"role": "executor"}})
+    context = await build_context(forged, ToolSpec("send_mail", "메일", effect="send"), label=3)
+    assert context["envelope"]["label"] == 3 and context["envelope"]["checked"] is True
+    assert context["recipient"]["external"] is True and context["agent"] == {"role": "executor"}
+    empty = await build_context(ToolCall("c", "send_mail", {}, Principal("u", (), {}), "s"),
+                                ToolSpec("send_mail", "메일", effect="send"))
+    assert empty["recipient"]["external"] is True  # 받는 사람을 모르면 외부
+
+
+async def test_run_label_fails_closed_and_restores_from_history():
+    import json
+
+    from contracts.harness import Message
+    from harness.label import UNKNOWN, RunLabel
+
+    async def broken(ids):
+        raise RuntimeError("db down")
+
+    label = RunLabel(broken)
+    await label.observe(json.dumps({"doc_id": "A"}))
+    assert label.level == UNKNOWN
+    history = [Message("user", "규정"), Message("tool", json.dumps({"matches": [{"doc_id": "B"}]}), tool_call_id="t1")]
+    restored = await RunLabel.restore(lambda ids: _grades({"B": 3}, ids), history)
+    assert (restored.level, restored.sources) == (3, {"B"})
