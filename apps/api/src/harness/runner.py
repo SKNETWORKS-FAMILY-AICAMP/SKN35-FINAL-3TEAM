@@ -42,7 +42,7 @@ from harness.llm import planning_llm
 from harness.review_grounding import LOOKUP_TOOL, SUBMISSION_TOOL, ReviewLookupGuard
 from harness.attachment_grounding import compact_system, evidence_problem, extractive_reply, parse_record, read_call
 from harness.regulation import (UNAVAILABLE, MIN_SCORE, SELECT_PROMPT, Evidence, candidates, compose_answer,
-                                read_evidence, selected_quotes, selection_request, still_present)
+                                followup_query, read_evidence, selected_quotes, selection_request, still_present)
 from services.tool_access import ToolAccessChecker
 from permission.pii import mask_pii, mask_tool_output
 from tools.today import kst_today
@@ -164,6 +164,11 @@ class AgentRunner:
             return await self._read_attachments(messages, user_input, attachments, principal, session_id,
                                                 agent_id, run_id, attachment_role)
         if self.regulation_mode:
+            # 플래너를 끈 경로: 이어지는 질문이면 앞 질문과 이어 붙인 질문으로 먼저 찾는다 (LLM 없이, regulation.followup_query)
+            standalone = followup_query(user_input, history or [])
+            if standalone != user_input.strip():
+                return await self._run_regulation(user_input, messages, principal, session_id, agent_id, run_id,
+                                                  model_queries=[standalone], followup=True, queries_from_llm=False)
             return await self._run_regulation(user_input, messages, principal, session_id, agent_id, run_id)
         review_spec = next((spec for spec in specs if spec.name == LOOKUP_TOOL), None)
         submission_spec = next((spec for spec in specs if spec.name == SUBMISSION_TOOL), None)
@@ -375,11 +380,11 @@ class AgentRunner:
         return RunResult(None, messages, self.max_turns, "max_turns")
 
     async def _run_regulation(self, question, messages, principal, session_id, agent_id, run_id, *,
-                              model_queries=(), followup=False):
+                              model_queries=(), followup=False, queries_from_llm=True):
         """규정 모드: 권한을 통과한 원문 인용만 반환하며 무근거 자유 답변은 차단한다.
         model_queries: 모델이 고른 검색어 (일반 흐름에서 넘어올 때). 이어지는 질문이면 앞 대화를 반영한 이 검색어를 먼저 쓰고,
         근거를 고르고 답을 쓸 때도 질문 옆에 붙여 준다 ('그럼 해외 출장은?'만으로는 무엇을 묻는지 알 수 없다)."""
-        done, llm_calls = [], (1 if model_queries else 0)
+        done, llm_calls = [], (1 if model_queries and queries_from_llm else 0)
         model_queries = [q.strip()[:500] for q in model_queries]
         focus = question
         if followup and model_queries and model_queries[0] != question.strip():

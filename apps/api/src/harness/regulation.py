@@ -55,6 +55,43 @@ def regulation_request(question: str, *, names: set[str], role: str = "", custom
     return RequireSearch().needed(question, "")
 
 
+# 앞 대화에 기대는 질문의 표시: 지시어로 시작한다 ("그럼 예외는?", "그건 누가 승인해?")
+_REFERS_BACK = re.compile(r"^(?:그럼|그러면|그건|그거|그게|그때|거기|이건|이거|저건|아까|또|그리고)(?:\s|$|[?.!,])")
+_BACK_WORDS = {"그럼", "그러면", "그건", "그거", "그게", "그때", "거기", "이건", "이거", "저건", "아까", "그리고", "경우"}
+
+
+def followup_query(question: str, history: list, rewritten: str = "", goal: str = "") -> str:
+    """이어지는 질문을 앞 대화 없이도 읽히는 질문으로 바꾼다 (2026-12-09). 검색어와 근거 고르기·답 쓰기에 같이 쓴다.
+
+    왜: 규정 모드는 질문 원문만으로 검색하고 근거를 골랐다. 후속 질문 10쌍을 검색만 재 보니(상위 5개 안)
+    원문 8/10 · 앞 질문 이어 붙이기 8/10 · 다시 쓴 질문 10/10. 원문으로도 정답이 후보에는 들지만,
+    근거를 고르는 LLM 이 '가계당좌는?'만 보고는 개설 서류를 묻는지 해지 사유를 묻는지 몰라 못 고른다.
+    앞 대화를 통째로 넘기지 않는 이유: 예전 답·붙여 넣은 글을 규정 원문처럼 인용할 수 있다. 다시 쓴 한 줄만 넘긴다.
+
+    앞 대화(사용자 질문)가 없으면 질문 그대로. 있으면 아래 순서로 처음 쓸 수 있는 것을 쓴다.
+      1. rewritten: 플래너가 앞 대화를 반영해 다시 쓴 요청 (추가 LLM 호출 없음, planner.parse_question)
+      2. goal: 플래너가 쓴 검색 단계의 목표 문장
+      3. 앞 사용자 질문 + 지금 질문 (LLM 없이). 짧거나 지시어로 시작하는 질문일 때만.
+    1·2 를 쓸 때 지금 질문의 핵심 낱말이 빠졌으면 뒤에 붙인다 (모델이 앞 질문만 다시 쓰는 경우를 막는다).
+    """
+    q = question.strip()
+    prev = next((m.content for m in reversed(history) if m.role == "user" and (m.content or "").strip()), "")
+    if not prev:
+        return q
+    prev = prev.split("[사용자 첨부 파일 목록]", 1)[0].strip()[:300]
+    leans_back = len(re.sub(r"\s", "", q)) <= 12 or bool(_REFERS_BACK.match(q))  # 앞 대화 없이는 뜻이 모자란 질문
+    from harness.grounding import keyword_query
+
+    for candidate in (rewritten, goal):
+        text = re.sub(r"\s+", " ", candidate or "").strip()[:300]
+        if not text or (text == q and leans_back):   # 짧은 질문을 그대로 베꼈다면 다시 쓴 것이 아니다
+            continue
+        missing = [w for w in keyword_query(q, limit=5).split()
+                   if re.fullmatch(r"[가-힣A-Za-z0-9]{2,}", w) and w not in _BACK_WORDS and w not in text]
+        return " ".join([text, *missing])
+    return f"{prev} {q}" if leans_back else q
+
+
 def compact(text: str) -> str:
     return re.sub(r"\s+", "", text).casefold()
 

@@ -73,6 +73,7 @@ class StepContext:
     min_score: float = 0.0  # 규정 모드 검색 점수 하한 (harness/regulation.py MIN_SCORE, 기본 0 = 거르지 않음)
     candidates: list[dict] = field(default_factory=list)
     evidence: list[Evidence] = field(default_factory=list)
+    search_queries: list[str] = field(default_factory=list)  # 이어지는 질문: [앞 대화를 반영한 질문, 원문] 순서로 찾는다
     # 메일 보내기: 받는 사람 목록 조회 함수 (harness 가 principal 을 묶어 넘김), 코드가 고정하는 인자, LLM 에게 줄 안내
     recipients: Any = None
     forced: dict[str, dict] = field(default_factory=dict)  # 툴 → LLM 인자 위에 덮어쓸 값
@@ -103,8 +104,9 @@ def _hit_count(data: Any) -> int:
 
 
 async def bind_search_doc(ctx: StepContext):
-    if ctx.regulation:  # 규정 모드: 질문 원문으로 먼저 찾는다 (없으면 핵심 단어로 한 번 더)
-        return Args({_DOC_RULE.query_arg: ctx.question.strip()[:2000]})
+    if ctx.regulation:  # 규정 모드: 질문 원문으로 먼저 찾는다 (이어지는 질문이면 앞 대화를 반영한 질문으로. 없으면 한 번 더)
+        query = ctx.search_queries[0] if ctx.search_queries else ctx.question.strip()
+        return Args({_DOC_RULE.query_arg: query[:2000]})
     return None  # 검색어는 LLM 이 정한다. 못 정하면 plan_runner 가 규칙의 인자(질문 핵심 단어)를 쓴다
 
 
@@ -113,7 +115,9 @@ def _after_regulation_search(ctx: StepContext, ok: bool, content: str):
         return Finish("문서 검색을 완료하지 못해 규정의 근거를 확인할 수 없습니다. 잠시 뒤 다시 시도해 주세요.")
     ctx.candidates = candidates(content, ctx.question, ctx.min_score)
     if not ctx.candidates:
-        retry = _DOC_RULE.arguments(ctx.question)
+        # 한 번 더: 이어지는 질문이면 아직 안 쓴 검색어(질문 원문), 아니면 질문의 핵심 단어
+        retry = next(({_DOC_RULE.query_arg: q[:2000]} for q in ctx.search_queries if q[:2000] not in ctx.tried_queries),
+                     None) or _DOC_RULE.arguments(ctx.question)
         if "search_doc" not in ctx.retried and retry[_DOC_RULE.query_arg] not in ctx.tried_queries:
             ctx.retried.add("search_doc")
             return Args(retry)
