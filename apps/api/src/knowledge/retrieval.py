@@ -117,10 +117,13 @@ async def search_chunks(session: AsyncSession, query: str | list[float], *, dept
 
 VECTOR_POOL = 50    # 합치기 전 벡터 후보 수
 KEYWORD_POOL = 50   # 합치기 전 낱말 후보 수 (권한 거르기 전이라 넉넉히)
-# 낱말 순위의 무게 (벡터 = 1). 2026-12-04 평가(data/eval_sets, 34문항, 붙은 글 전체도 낱말로 넣은 뒤):
-# 0.5·0.7·1.0 모두 3위 안 적중(규정 모드 후보 수) 100%, 1등 적중은 1.0 이 가장 높았다 (서식·조 번호 질문 67% → 75%).
-# 1보다 낮추면 낱말에만 걸린 청크(벡터 50위 밖)는 5위 안에 못 든다 — 문서가 늘면 그런 경우가 생기므로 1.0.
-KEYWORD_WEIGHT = 1.0
+# 낱말 순위의 무게 (벡터 = 1). 2026-12-04(문서 10개, 34문항)에는 1.0 이 1등 적중이 가장 높았다.
+# 2026-12-09 문서 51개로 늘어난 뒤 다시 잼 (검색만, 정답이 상위 5개 안 / 1위, 1.0 → 0):
+#   holdout 39: 37/28 → 39/35 · more 100: 100/84 → 100/90 · variants 28: 25/19 → 27/19 · 바꿔 쓴 base 23: 23/18 → 23/21.
+#   낱말 순위가 "서류를 받는다" 같은 흔한 말이 겹치는 다른 조항을 올려 정답을 밀어냈다 (H06 양도 서류 → 외화예금 개설 서류).
+#   0.5·0.3 은 그 사이. 0 에서 잃은 것은 "예금규정 제37조가 뭐야?" 같은 조 번호 질문 2개뿐이라,
+#   그 경우와 드문 낱말은 순위와 따로 후보에 꼭 넣는다 (아래 guaranteed). 낱말 색인은 그 두 가지에만 쓴다.
+KEYWORD_WEIGHT = 0.0
 
 
 class _KeywordCache:
@@ -143,7 +146,8 @@ class _KeywordCache:
         async with self._lock:
             if self.index is None or key != self.key:
                 rows = (await session.execute(_base_select().where(*_live()))).mappings().all()
-                self.index = KeywordIndex((r["id"], r["doc_id"], index_text(r)) for r in rows)
+                self.index = KeywordIndex((r["id"], r["doc_id"], index_text(r), r["title"] or "", r["heading_path"] or [])
+                                          for r in rows)
                 self.key = key
         return self.index
 
@@ -164,7 +168,14 @@ async def hybrid_search(session: AsyncSession, query: str, qvec: list[float], *,
     vector_rows = await search_chunks(session, qvec, dept_id=dept_id, security_grade=security_grade,
                                       k=max(k, VECTOR_POOL), iterative_scan=iterative_scan, job=job, doc_ids=doc_ids)
     index = await keyword_cache.get(session)
-    keyword_ids = [chunk_id for chunk_id, _ in index.search(query, KEYWORD_POOL, doc_ids=doc_ids)]
+    # 무게가 0 이면 낱말 순위는 합쳐도 영향이 없으니 찾지 않는다 (낱말로만 찾은 청크를 DB 에서 다시 읽는 일도 줄어든다)
+    keyword_ids = ([chunk_id for chunk_id, _ in index.search(query, KEYWORD_POOL, doc_ids=doc_ids)]
+                   if KEYWORD_WEIGHT else [])
+    # 순위와 따로 다루는 청크: 문서 이름 + 조 번호로 콕 집어 물은 그 조(맨 앞에 둔다), 드문 낱말이 글자 그대로 든 청크(상위 k 안에 넣는다)
+    article_ids = index.article_exact(query, doc_ids=doc_ids)
+    rare_ids = index.rare_exact(query, doc_ids=doc_ids)
+    guaranteed = list(dict.fromkeys(article_ids + rare_ids))
+    keyword_ids += [c for c in guaranteed if c not in keyword_ids]
     by_id = {r["chunk_id"]: r for r in vector_rows}
     missing = [c for c in keyword_ids if c not in by_id]
     if missing:   # 낱말로만 찾은 청크: 같은 권한 조건으로 다시 읽고 코사인 점수도 붙인다
@@ -175,7 +186,16 @@ async def hybrid_search(session: AsyncSession, query: str, qvec: list[float], *,
             by_id[r["id"]] = _row(r, 1.0 - float(r["distance"]) if r["distance"] is not None else 0.0)
     readable_keywords = [c for c in keyword_ids if c in by_id]
     fused = rrf([r["chunk_id"] for r in vector_rows], readable_keywords, weights=[1.0, KEYWORD_WEIGHT])
-    return [by_id[c] for c in fused[:k]]
+    # 조 번호로 콕 집은 조는 맨 앞에 둔다 (2026-12-09 E06 "예금규정 제37조가 뭐야?": 후보 5위에 넣기만 했더니
+    # 근거를 고르는 LLM 이 2위의 「입출금이자유로운예금규정」 제37조(삭제)를 골랐다). 사용자가 조항을 직접 말한 경우라 1위가 맞다.
+    lead = [c for c in article_ids if c in by_id][:k]   # 권한으로 못 보는 청크는 빼고
+    top = (lead + [c for c in fused if c not in lead])[:k]
+    # 드문 낱말 청크가 상위 k 밖이면 뒤에서부터 자리를 내준다 (순위는 그대로 두고 후보에 드는 것만 보장).
+    # 맨 앞에 올리면 그 낱말이 든 다른 조항이 정답을 밀어내 1등 적중이 떨어졌다 (2026-12-09 more 84% → 74%)
+    outside = [c for c in rare_ids if c in by_id and c not in top][: max(k - len(lead) - 1, 0)]
+    if outside:
+        top = top[: k - len(outside)] + outside
+    return [by_id[c] for c in top]
 
 
 async def search_for_principal(session: AsyncSession, query: str, principal, **kw) -> list[dict]:

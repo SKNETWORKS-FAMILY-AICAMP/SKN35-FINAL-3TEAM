@@ -49,3 +49,47 @@ def test_rrf_adds_reciprocal_ranks_with_weights():
     assert rrf([1, 2, 3], [9], weights=[1.0, 0.5]) == [1, 2, 3, 9]   # 낱말에만 있는 것은 벡터 후보를 못 넘는다
     with pytest.raises(ValueError):
         rrf([1], [2], weights=[1.0])
+
+
+# ── 드문 낱말 (2026-12-09): 글자 그대로 든 청크가 몇 개뿐이면 후보에 꼭 넣는다 ─────
+
+def test_rare_terms_keeps_long_words_and_strips_particles():
+    from knowledge.keyword import rare_terms
+    assert rare_terms("금융거래목적확인서 받으면 거래 풀어줘?") == ["금융거래목적확인서"]
+    assert "취하증명서" in rare_terms("취하증명서를 내면 돌려줘?")
+    assert rare_terms("고객정보 유출되면?") == []   # 5글자 미만은 보지 않는다
+
+
+def test_rare_exact_finds_only_rare_exact_matches():
+    from knowledge.keyword import KeywordIndex
+    common = [(i, 1, f"거래중지 계좌 안내 {i}") for i in range(10)]
+    index = KeywordIndex(common + [(100, 2, "금융거래목적확인서 를 받은 경우 해제한다"), (101, 3, "다른 조문")])
+    assert index.rare_exact("금융거래목적확인서 받으면 풀어줘?") == [100]       # 띄어쓰기는 무시하고 찾는다
+    assert index.rare_exact("금융거래목적확인서 받으면?", doc_ids=[1]) == []    # 볼 수 있는 문서 안에서만
+    assert index.rare_exact("거래중지계좌는?") == []                            # 10개에 든 흔한 말은 넣지 않는다
+
+
+# ── 문서 이름 + 조 번호 (2026-12-09): "예금규정 제37조가 뭐야?" 는 그 문서의 그 조를 후보에 꼭 넣는다 ─────
+
+ARTICLE_ENTRIES = [
+    (1, 10, "사고신고를 철회할 때는 …", "기업은행 예금규정", ["제5장 제신고", "제37조(사고신고의 철회)"]),
+    (2, 10, "… 제37조에 따라 처리한다", "기업은행 예금규정", ["제5장 제신고", "제38조(명의변경절차)"]),   # 본문에서 부른 것은 아니다
+    (3, 20, "외화예금의 사고신고 …", "기업은행 외화예금규정", ["제1장 총칙", "제37조(사고신고)"]),
+    (4, 30, "다른 규정의 제37조", "기업은행 여신관리규정", ["제37조(기타)"]),
+]
+
+
+def test_article_exact_needs_doc_name_and_article():
+    from knowledge.keyword import KeywordIndex
+    index = KeywordIndex(ARTICLE_ENTRIES)
+    assert index.article_exact("예금규정 제37조가 뭐야?") == [1]          # 외화예금규정은 "예금규정"보다 길게 맞지 않는다
+    assert index.article_exact("예금규정 37조 뭐임") == [1]               # "제" 없이도
+    assert index.article_exact("외화예금규정 제37조") == [3]              # 가장 길게 맞은 문서만
+    assert index.article_exact("제37조가 뭐야?") == []                     # 문서 이름이 없으면 고르지 않는다
+    assert index.article_exact("예금규정 사고신고") == []                  # 조 번호가 없으면 없다
+    assert index.article_exact("예금규정 제37조", doc_ids=[20]) == []      # 볼 수 있는 문서 안에서만
+
+
+def test_article_exact_is_empty_without_titles():
+    from knowledge.keyword import KeywordIndex
+    assert KeywordIndex(ENTRIES).article_exact("예금규정 제38조") == []   # 제목·조 경로 없이 만든 색인 (예전 모양)

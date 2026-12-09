@@ -13,6 +13,12 @@
 - 거절: 답이 없는 질문에 "근거를 찾지 못했습니다"로 끝나는가
 - 시간·토큰: 단계별(계획·검색·원문 읽기·근거 고르기) 시간과 LLM 토큰
 결과: data/eval_results/suite_<종류>_<시각>.jsonl (+ 화면 요약)
+
+답 형식 (2026-12-09): 규정 답은 본문의 [n] 번호 + 따로 돌려주는 sources(n·문서·위치·인용)다.
+  예전 형식("> 인용" 줄 + "근거: 문서 · 위치")도 그대로 읽는다.
+  정답 조항에 "alt" 가 있으면 그 조항(같은 내용의 다른 문서, 예: 규정 ↔ 지침)을 인용해도 맞음으로 센다.
+다시 채점 (LLM 없이, 저장해 둔 결과를 지금 채점 방식으로):
+    uv run python scripts/evaluation/suite_eval.py rejudge data/eval_results/suite_answers_….jsonl
 """
 from __future__ import annotations
 
@@ -20,6 +26,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import statistics
 from datetime import datetime
 
@@ -38,6 +45,8 @@ from live import (
 
 SETS = ("base", "more", "variants", "multi", "near_miss", "completeness", "followups", "holdout")
 UNAVAILABLE_MARK = "근거를 찾지 못했습니다"
+FALLBACK_MARK = "질문과 관련된 규정 원문을 찾았습니다"   # 답 쓰기가 검사에 떨어져 근거만 보여 준 답 (harness/regulation.FALLBACK_LEAD)
+_REF = re.compile(r"\[(\d+)\]")
 
 
 def load() -> dict:
@@ -56,6 +65,13 @@ def golds(item: dict) -> list[dict]:
 
 
 def hit(title: str, location: str, gold: dict) -> bool:
+    """정답 조항(또는 같은 내용으로 인정한 alt 조항)인가."""
+    if any(_hit_one(title, location, a) for a in gold.get("alt", [])):
+        return True
+    return _hit_one(title, location, gold)
+
+
+def _hit_one(title: str, location: str, gold: dict) -> bool:
     return title == gold["doc"] and gold["article"] in location
 
 
@@ -125,12 +141,26 @@ class Chunks:
         return [q for q in block["quotes"] if compact(q) not in source]
 
 
+def cited_blocks(result: dict) -> list[dict]:
+    """답이 인용한 근거 묶음 (제목, 위치, 인용 줄들).
+    새 형식: 본문의 [n] 과 sources 의 n 을 맞춘다. 예전 형식: "> 인용" + "근거:" 줄."""
+    old = blocks(result["answer"])
+    if old:
+        return old
+    refs = {int(n) for n in _REF.findall(result["answer"])}
+    return [{"title": s["title"], "location": s["location"], "quotes": [s.get("quote") or ""]}
+            for s in result.get("sources", []) if s.get("n") in refs]
+
+
 def judge(result: dict, item: dict, chunks: Chunks) -> dict:
     answer = result["answer"]
-    bl = blocks(answer)
+    bl = cited_blocks(result)
     quoted = compact(" ".join(q for b in bl for q in b["quotes"]))
     if result["stop"] == "error":
         status = "error"
+    elif FALLBACK_MARK in answer:
+        status = "fallback"   # 답을 못 쓰고 근거만 보임 → 정답으로 세지 않는다
+        bl = []
     elif not bl:
         status = "refused" if UNAVAILABLE_MARK in answer else "free_text"
     else:
@@ -142,7 +172,13 @@ def judge(result: dict, item: dict, chunks: Chunks) -> dict:
     if gs:
         out["gold_cited"] = [any(hit(b["title"], b["location"], g) for b in bl) for g in gs]
     if item.get("keys"):
-        out["keys_ok"] = status == "quoted" and all(compact(k) in quoted for k in item["keys"])
+        keys = item["keys"]
+        for g in gs:   # 원래 정답은 못 인용하고 alt 조항으로 맞았으면, 그 alt 에 적어 둔 낱말로 본다
+            if not any(_hit_one(b["title"], b["location"], g) for b in bl):
+                alt = next((a for a in g.get("alt", []) if any(_hit_one(b["title"], b["location"], a) for b in bl)), None)
+                if alt and "keys" in alt:
+                    keys = alt["keys"]
+        out["keys_ok"] = status == "quoted" and all(compact(k) in quoted for k in keys)
     if item.get("points"):
         out["points_hit"] = [p for p in item["points"] if compact(p) in quoted]
     return out
@@ -221,6 +257,9 @@ def summarize(rows: list[dict]) -> list[str]:
     bad_ground = [r for r in quoted if r["judge"]["ungrounded"] or r["judge"]["unknown_source"]]
     lines.append(f"  출처 정확도: 인용한 답 {len(quoted)}개 중 인용 줄이 모두 적힌 출처 원문에 있음 "
                  f"{1 - len(bad_ground) / max(len(quoted), 1):.1%} (불일치 {len(bad_ground)}개)")
+    fallback = [r for r in ok if r["judge"]["status"] == "fallback"]
+    if fallback:
+        lines.append(f"  답을 못 쓰고 근거만 보인 답: {len(fallback)}개 ({', '.join(sorted({r['id'] for r in fallback}))})")
     free = [r for r in ok if r["judge"]["status"] == "free_text"]
     if free:
         lines.append(f"  인용 없이 자유롭게 쓴 답: {len(free)}개 ({', '.join(sorted({r['id'] for r in free}))})")
@@ -297,16 +336,42 @@ def save(kind: str, rows: list[dict], lines: list[str]) -> None:
     print(f"\n기록: {out.relative_to(ROOT)}")
 
 
+async def rejudge(path: str) -> None:
+    """저장해 둔 answers 결과를 지금 채점 방식(새 답 형식·alt·고친 평가 세트)으로 다시 채점한다. LLM 없음."""
+    data = load()
+    items = {(name, i["id"]): i for name in SETS for i in data.get(name, [])}
+    chunks = Chunks()
+    await chunks.load()
+    rows = []
+    for line in open(path, encoding="utf-8"):
+        r = json.loads(line)
+        if "set" not in r:
+            continue
+        item = items.get((r["set"], r["id"]))
+        if item is None:   # 평가 세트에서 빠진 문항
+            continue
+        r["judge"] = judge(r, item, chunks)
+        rows.append(r)
+    lines = [f"[다시 채점] {path}", *summarize(rows)]
+    print("\n".join(lines))
+    save("rejudge", rows, lines)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("what", choices=("retrieval", "answers"))
+    parser.add_argument("what", choices=("retrieval", "answers", "rejudge"))
+    parser.add_argument("path", nargs="?", help="rejudge: 다시 채점할 suite_answers_….jsonl")
     parser.add_argument("--sets", default=",".join(SETS))
     parser.add_argument("--reps", type=int, default=1)
     parser.add_argument("--user", default="E1001", help="질문하는 직원 (config/dev_users.yaml)")
     parser.add_argument("--candidates", type=int, help="원문을 읽을 검색 후보 수 (기본: harness/regulation.MAX_CANDIDATES)")
     parser.add_argument("--temperature", type=float, help="모든 LLM 호출의 temperature (기본: 앱 설정 그대로)")
     args = parser.parse_args()
-    if args.what == "retrieval":
+    if args.what == "rejudge":
+        from scripts.db._env import load_dotenv
+        load_dotenv()
+        asyncio.run(rejudge(args.path))
+    elif args.what == "retrieval":
         from scripts.db._env import load_dotenv
         load_dotenv()
         chosen = tuple(s for s in args.sets.split(",") if s in ("more", "variants", "multi", "holdout"))
