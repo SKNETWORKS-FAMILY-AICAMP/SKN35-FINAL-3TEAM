@@ -37,13 +37,18 @@ GONE = "이 에이전트에 연결된 워크플로가 삭제됐거나 게시된 
 
 
 async def workflow_runner(svc: AppServices, on_event: OnEvent | None = None) -> WorkflowRunner:
+    from services.chat import mail_clearance, mail_recipient_lookup
+
     tools = await svc.available_tools()
     runner = WorkflowRunner(llm=svc.llm, tools=tools, executor=None, approver=svc.approvals,
                             audit=svc.audit, max_turns=svc.max_turns, on_event=on_event)
     # 도구 실행은 채팅 하네스의 execute_tool 그대로 (권한·승인·감사). 승인 대기 이벤트만 실행기로 넘겨받는다
     runner.executor = create_harness(llm=svc.llm, tools=tools, checker=svc.checker, approver=svc.approvals,
                                      audit=svc.audit, max_turns=svc.max_turns, tool_timeout=svc.tool_timeout,
-                                     on_event=runner.tool_progress if on_event else None)
+                                     on_event=runner.tool_progress if on_event else None,
+                                     # 실행 하나 = 하네스 하나라서 라벨(읽은 문서 최고 등급)이 실행 전체에 이어진다
+                                     doc_grades=getattr(svc.doc_catalog, "grades", None),
+                                     clearance=mail_clearance(svc, await mail_recipient_lookup(svc, tools)))
     return runner
 
 

@@ -29,12 +29,37 @@ def test_repo_policy_file_loads_and_works():
 
 
 async def test_policy_yaml_drives_checker():
+    """저장소 정책의 결재선 규칙: 역할 효과·검증 여부·라벨·업무시간을 ToolCall.context 로 판정한다."""
     rules, default = load_policy(ROOT / "config/permissions.yaml")
     checker = create_checker(rules=rules, default=default)
-    own = await checker.check(call(args={"dept_id": 7}, attrs={"dept_id": 7}))
-    other = await checker.check(call(args={"dept_id": 8}, attrs={"dept_id": 7}))
-    assert (own.decision, own.rule_id) == (Decision.ALLOW, "db-own-dept")
-    assert (other.decision, other.rule_id) == (Decision.DENY, "db-others")
+
+    def ctx(**context):
+        return ToolCall("c1", "send_maturity_notice", {}, Principal("u1", ("member",), {"security_grade": 3}), "s1",
+                        context=context)
+
+    lookup = {"role": "lookup", "effects": ["read"]}
+    executor = {"role": "executor", "effects": ["read", "write", "send"]}
+    customer = {"external": True, "clearance": 1}
+    cases = [
+        (ctx(tool={"effect": "send"}, agent=lookup), Decision.DENY, "role-effect"),
+        (ctx(tool={"effect": "send"}, agent=executor, envelope={"label": 1, "checked": False}), Decision.DENY,
+         "unchecked-send"),
+        (ctx(tool={"effect": "send"}, envelope={"label": 3}, recipient=customer), Decision.DENY, "label-external"),
+        (ctx(tool={"effect": "send"}, envelope={"label": 1}, recipient=customer, env={"business_hours": False}),
+         Decision.DENY, "after-hours-external"),
+        (ctx(tool={"effect": "send"}, agent=executor, envelope={"label": 1, "checked": True}, recipient=customer,
+             env={"business_hours": True}), Decision.ASK, "maturity-notice-confirm"),
+    ]
+    for c, decision, rule_id in cases:
+        result = await checker.check(c)
+        assert (result.decision, result.rule_id) == (decision, rule_id), rule_id
+    mail = ToolCall("c2", "send_mail", {}, Principal("u1", ("member",), {}), "s1",
+                    context={"tool": {"effect": "send"}, "envelope": {"label": 3},
+                             "recipient": {"external": False, "clearance": 2}})
+    assert (await checker.check(mail)).rule_id == "label-internal"
+    admin = ToolCall("c3", "send_maturity_notice", {}, Principal("a", ("admin",), {}), "s1",
+                     context={"tool": {"effect": "send"}, "agent": lookup})
+    assert (await checker.check(admin)).rule_id == "role-effect"  # 관리자도 결재선 규칙을 따른다
 
 
 @pytest.mark.parametrize(
@@ -130,3 +155,50 @@ def test_audit_clips_long_arguments():
     assert row["arguments"]["nested"]["x"].endswith("…(+1 chars)") and row["arguments"]["to"] == ["a@b.c"]
     assert row["tool_ok"] is True
     assert len(rec.call.arguments["body"]) == 600  # 원본은 그대로
+
+
+# ── 판정 속성 (permission/context.py) · 실행 라벨 (harness/label.py) ─────────
+
+async def test_context_marks_unknown_mail_recipient_external_and_staff_by_lowest_grade():
+    from datetime import datetime
+
+    from contracts.harness import ToolSpec
+    from permission.context import build_context, business_hours
+
+    staff = {"lee@bank.kr": 3, "kang@bank.kr": 2}
+
+    async def clearance(address, _principal):
+        return staff.get(address)
+
+    spec = ToolSpec("send_mail", "메일", effect="send")
+    internal = await build_context(call("send_mail", {"to": ["lee@bank.kr"], "cc": "kang@bank.kr"}), spec,
+                                   label=3, sources=["D1"], clearance=clearance)
+    assert internal["recipient"] == {"external": False, "clearance": 2}
+    assert internal["envelope"] == {"label": 3, "sources": ["D1"], "checked": False}
+    outside = await build_context(call("send_mail", {"to": "x@gmail.com"}), spec, clearance=clearance)
+    assert outside["recipient"]["external"] is True
+    # 호출자(워크플로)가 넣은 값과 합친다
+    given = ToolCall("c", "send_mail", {}, Principal("u", (), {}), "s", context={"envelope": {"checked": True}})
+    assert (await build_context(given, spec, label=2))["envelope"]["checked"] is True
+    # 업무시간: 설정이 없으면 막지 않는다
+    assert business_hours(datetime(2026, 12, 12, 23), "") is True
+    assert business_hours(datetime(2026, 12, 9, 23), "09-18") is False
+    assert business_hours(datetime(2026, 12, 9, 10), "09-18") is True
+    assert business_hours(datetime(2026, 12, 12, 10), "09-18") is False  # 토요일
+
+
+async def test_run_label_takes_highest_grade_of_documents_read():
+    import json
+
+    from harness.label import RunLabel, doc_ids
+
+    assert doc_ids({"matches": [{"doc_id": "A"}, {"meta": {"doc_id": 7}}], "doc_id": True}) == {"A", "7"}
+    label = RunLabel(lambda ids: _grades({"A": 2, "B": 4}, ids))
+    await label.observe(json.dumps({"matches": [{"doc_id": "A"}]}))
+    await label.observe("not json")
+    await label.observe(json.dumps([{"doc_id": "B"}]))
+    assert (label.level, label.sources) == (4, {"A", "B"})
+
+
+async def _grades(table, ids):
+    return {i: table[i] for i in ids if i in table}

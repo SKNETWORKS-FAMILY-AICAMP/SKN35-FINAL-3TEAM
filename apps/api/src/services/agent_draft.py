@@ -70,6 +70,8 @@ class AgentDraft:
     dropped_tools: list[str] = field(default_factory=list)  # LLM 이 골랐지만 등록되지 않아 뺀 툴
     suggested_tools: list[str] = field(default_factory=list)  # LLM 이 고른 등록·발송 툴. 사용자가 직접 체크해야 들어간다
     missing: list[str] = field(default_factory=list)  # 필요하지만 등록된 툴로는 못 하는 일
+    # 발송 툴을 추천했다: 혼자 보내는 에이전트 대신 결재선 팀(조회→작성→검증→실행)으로 만들기를 권한다
+    team_suggested: bool = False
 
 
 def _tool_lines(specs: list[ToolSpec]) -> str:
@@ -149,6 +151,7 @@ def _clean(data: dict[str, Any], specs: list[ToolSpec], description: str) -> Age
         suggested_tools=[t for t in picked if t in effects and effects[t] not in AUTO_EFFECTS],
         dropped_tools=[t for t in picked if t not in effects],
         missing=_strings(data.get("missing")),
+        team_suggested=any(effects.get(t) == "send" for t in picked),
     )
 
 
@@ -166,6 +169,7 @@ def fallback_draft(description: str, specs: list[ToolSpec]) -> AgentDraft:
     )
     return AgentDraft(
         (title or "새 에이전트")[:MAX_NAME], text[:MAX_DESCRIPTION], prompt, tools, "fallback", suggested_tools=suggested,
+        team_suggested=any(s.effect == "send" for s in mentioned),
     )
 
 

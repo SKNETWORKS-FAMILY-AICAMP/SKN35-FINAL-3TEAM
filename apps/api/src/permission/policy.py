@@ -90,3 +90,23 @@ def load_policy(path: str | Path, default: Decision | str = Decision.ASK) -> tup
 async def aload_policy(path: str | Path, default: Decision | str = Decision.ASK) -> tuple[list[PolicyRule], Decision]:
     """파일 I/O 를 이벤트 루프 밖에서 한다 (NFR-04)."""
     return await asyncio.to_thread(load_policy, path, default)
+
+
+APPROVER_KINDS = {"superior"}  # 요청자의 상급자 (services/users.py superior_of)
+
+
+def parse_approvers(data: Any) -> dict[str, str]:
+    """approvers: {툴 이름: superior}. 다른 사람이 승인해야 하는 툴. 없으면 빈 dict (모두 요청자 본인이 승인)."""
+    raw = (data or {}).get("approvers") if isinstance(data, dict) else None
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise PolicyError("approvers 는 {툴 이름: superior} 매핑이어야 함")
+    for tool, kind in raw.items():
+        if kind not in APPROVER_KINDS:
+            raise PolicyError(f"approvers.{tool}: 알 수 없는 승인자 '{kind}' (가능: {sorted(APPROVER_KINDS)})")
+    return {str(tool): str(kind) for tool, kind in raw.items()}
+
+
+def load_approvers(path: str | Path) -> dict[str, str]:
+    return parse_approvers(yaml.safe_load(Path(path).read_text(encoding="utf-8")))

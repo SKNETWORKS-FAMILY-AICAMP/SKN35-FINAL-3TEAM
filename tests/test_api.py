@@ -161,6 +161,40 @@ async def test_approval_flow_through_api(tmp_path, approved, expect):
     assert rows[0]["approval"] == ("approved" if approved else "rejected")
 
 
+async def test_superior_approves_routed_request(tmp_path):
+    """결재선 (approvers: superior): 요청자는 대기만 보고, 같은 부서 부서장이 알림함에서 승인한다."""
+    from services.container import approval_route
+
+    client, svc = make([tool_call("m1", "send_email", to="a@b.c"), {"content": "끝"}], tmp_path)
+    svc.users = UserDirectory({**{u: USERS.get(u) for u in USERS.ids()},
+                               "lee": Principal("lee", ("dept_head",), {"dept_id": 10, "name": "이부장"})})
+    svc.approvals = FutureApprovalHandler(5.0, route=approval_route({"send_email": "superior"}, svc.users))
+    chat = asyncio.create_task(client.post("/api/chat/messages", json={"content": "메일 보내"}, headers=KIM))
+
+    mine = []
+    for _ in range(100):
+        mine = (await client.get("/api/approvals", headers=KIM)).json()
+        if mine:
+            break
+        await asyncio.sleep(0.01)
+    assert mine[0]["routed"] is True and mine[0]["can_answer"] is False and mine[0]["approver_name"] == "이부장"
+    # 요청자는 직접 승인할 수 없다 (이유를 알린다)
+    r = await client.post("/api/approvals/m1", json={"approved": True}, headers=KIM)
+    assert r.status_code == 403 and "이부장" in r.json()["detail"]
+
+    lee = {"X-User-Id": "lee"}
+    assert (await client.get("/api/approvals", headers=lee)).json() == []  # 기본 목록은 내가 요청한 것
+    inbox = (await client.get("/api/approvals?as=approver", headers=lee)).json()
+    assert [(a["call_id"], a["requester_id"], a["can_answer"]) for a in inbox] == [("m1", "kim", True)]
+    assert (await client.get("/api/approvals?as=approver", headers={"X-User-Id": "park"})).json() == []
+
+    assert (await client.post("/api/approvals/m1", json={"approved": True}, headers=lee)).status_code == 204
+    body = (await chat).json()
+    assert body["stop_reason"] == "completed"
+    row = json.loads((tmp_path / "audit.jsonl").read_text().splitlines()[0])
+    assert row["approval"] == "approved" and row["context"]["approval"] == {"by": "lee"}  # 누가 승인했는지 남는다
+
+
 async def test_approval_timeout_is_reported_as_timeout(tmp_path):
     client, _ = make([tool_call("m1", "send_email", to="a@b.c")], tmp_path, approval_timeout=0.05)
     body = (await client.post("/api/chat/messages", json={"content": "메일 보내"}, headers=KIM)).json()

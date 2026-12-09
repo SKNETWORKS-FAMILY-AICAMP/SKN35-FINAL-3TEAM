@@ -580,6 +580,7 @@ async def test_draft_only_suggests_write_and_send_tools():
         {"name": "봇", "system_prompt": "돕는다", "tools": ["lookup", "register", "mail", "legacy"]})}])
     d = await draft_agent(llm, "심사 건 보고 등록하고 메일도 보내는 에이전트", specs)
     assert d.tools == ["lookup"] and d.suggested_tools == ["register", "mail", "legacy"]
+    assert d.team_suggested is True  # 발송 툴이 있으면 결재선 팀으로 만들기를 권한다
     assert "register (심사 요청 등록, 등록·변경)" in llm.calls[0][0][0].content
 
 

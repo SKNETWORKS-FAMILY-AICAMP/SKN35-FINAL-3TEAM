@@ -142,6 +142,11 @@ class Scheduler:
         """권한 검사 → (ALLOW 일 때만) 실행 → 감사 기록. 채팅 하네스와 같은 순서 (SYS-07)."""
         call = ToolCall(f"schedule_{uuid.uuid4().hex[:12]}", tool.spec.name, arguments, principal,
                         f"schedule-{job_id}", None, None)
+        from dataclasses import replace
+
+        from permission.context import build_context
+
+        call = replace(call, context=await build_context(call, tool.spec))  # 채팅과 같은 판정 속성 (툴 효과·환경)
         verdict = await self.svc.checker.check(call)
         if verdict.decision is not Decision.ALLOW:
             await self.svc.audit.log(AuditRecord(call, verdict, executed=False))
