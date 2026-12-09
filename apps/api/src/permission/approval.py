@@ -79,7 +79,8 @@ class FutureApprovalHandler:
         """그 호출을 승인·반려한 사람 (시간 초과면 None)."""
         return self._decided.pop(call_id, None)
 
-    def _approver(self, call: ToolCall) -> Principal | None:
+    def approver_for(self, call: ToolCall) -> Principal | None:
+        """이 호출을 승인할 다른 사람. None 이면 요청자 본인."""
         if self._route is None:
             return None
         person = self._route(call)
@@ -91,7 +92,7 @@ class FutureApprovalHandler:
         if call.call_id in self._waiting:
             raise ValueError(f"call_id '{call.call_id}' 승인 요청이 이미 대기 중")
         fut: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
-        pending = PendingApproval(call, result, self._approver(call))
+        pending = PendingApproval(call, result, self.approver_for(call))
         self._waiting[call.call_id] = (pending, fut)
         try:
             if self._on_request is not None:

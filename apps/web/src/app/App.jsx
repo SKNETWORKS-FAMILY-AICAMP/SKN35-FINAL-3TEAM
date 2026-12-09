@@ -5,7 +5,7 @@ import {
   addSavedConversations, conversationTitle, currentConversation, emptyChatHistory, loadConversation,
   openConversation, removeConversation, startNewConversation, turnsToMessages, updateConversation,
 } from '../lib/chat-history';
-import { initialWorkflow, restoreWorkflow, workflowFromAgent } from '../lib/workflow-graph';
+import { autoLayoutWorkflow, initialWorkflow, restoreWorkflow, teamGraph, workflowFromAgent } from '../lib/workflow-graph';
 import { DEFAULT_AGENT } from '../lib/format';
 import { useConfirm, useNotify } from '../ui/feedback';
 import { adminGroups, developerPage, hashPage, userGroups, userPages } from './routes';
@@ -207,6 +207,16 @@ export default function App({ session, theme, setTheme }) {
     }
   }
 
+  // 설명으로 만든 초안을 결재선 팀 워크플로(조회→작성→검증→실행)로 연다. 저장은 워크플로 화면에서 한다
+  function openTeam(value) {
+    ++workflowOpening.current;
+    developerReturnPage.current = 'create';
+    setWorkflow(makeWorkflowDraft(autoLayoutWorkflow(teamGraph(value, tools)), {
+      id: null, name: value.name ?? '', version: null, published: null, targetAgent: null, readOnly: !permissions?.['create.save'],
+    }));
+    location.hash = developerPage.id;
+  }
+
   function openAgentCopy(agent) {
     setAgents(previous => [...previous.filter(item => item.agent_id !== agent.agent_id), agent]);
     setEditingId(agent.agent_id);
@@ -301,7 +311,7 @@ export default function App({ session, theme, setTheme }) {
   } else {
     const pages = {
       create: () => createMode ? <CreatePage user={user} tools={tools} docs={agentDocs} draft={draft} setDraft={setDraft} notify={notify}
-        permissions={permissions} onBack={() => setCreateMode('')}
+        permissions={permissions} onBack={() => setCreateMode('')} onTeam={openTeam}
         onCreated={agent => { setCreateMode(''); refreshAgents(); location.hash = 'agents'; setTimeout(() => { setEditingId(agent.agent_id); notify(`'${agent.name}' 에이전트를 만들었습니다.`, 'ok'); }); }} />
         : <div className="page"><PageHeader title="에이전트 만들기" description="에이전트를 만들 방식을 고르세요. 어떤 방식이든 저장하면 개인용으로 만들어지고, 공유는 승인을 받아야 합니다." />
           <CreateOptions permissions={permissions} onNatural={() => { setDraft(null); setCreateMode('natural'); }} onWorkflow={() => openWorkflow()} /></div>,

@@ -7,7 +7,7 @@ import {
 import { Bot, Braces, Calculator, CalendarDays, Check, ClipboardCheck, FileText, Flag, HardDrive, Landmark, Mail, TrendingUp, GitBranch, GripVertical, Hourglass, Network, PanelLeftClose, PanelLeftOpen, Play, Plus, Search, ShieldCheck, Split, Trash2, TriangleAlert, Wrench, X } from 'lucide-react';
 import '@xyflow/react/dist/style.css';
 import { EFFECT } from '../../lib/format';
-import { autoLayoutWorkflow, branchOutputs, canConnectWorkflow, ERROR_LABEL, INPUT_NAME, inputTypes, insertSavedAgent, recoverableKinds, workflowEdge } from '../../lib/workflow-graph';
+import { autoLayoutWorkflow, branchOutputs, canConnectWorkflow, ERROR_LABEL, INPUT_NAME, inputTypes, insertSavedAgent, recoverableKinds, ROLES, roleLabel, workflowEdge } from '../../lib/workflow-graph';
 
 // 종류마다 아이콘 · 색 · 한 줄 설명 (색은 workflow.css 의 --wf-<tone> 이 정한다)
 const kinds = {
@@ -46,7 +46,7 @@ function WorkflowNode({ id, data, selected }) {
     <div className="wf-node-main">
       <KindTile kind={kind} domain={data.domain} />
       <div className="wf-node-text">
-        <small>{label}<span className="workflow-node-id">#{id}</span></small>
+        <small>{label}{kind === 'agent' && data.role && <span className="workflow-role-badge">{roleLabel(data.role)}</span>}<span className="workflow-node-id">#{id}</span></small>
         <strong>{name || label}</strong>
         {data.description && <span className="workflow-item-description" title={data.description}>{data.description}</span>}
       </div>
@@ -402,6 +402,12 @@ function WorkflowCanvas({ graph, setGraph, tools, agents = [], theme, paletteHos
         {selected ? <fieldset className="workflow-inspector-fields" disabled={readOnly}>
           <label>이름<input value={selected.data.name} maxLength={100} onChange={event => edit('name', event.target.value)} /></label>
           {selected.data.kind === 'agent' && <>
+            <label>결재선 역할<select value={selected.data.role ?? ''} onChange={event => edit('role', event.target.value || undefined)}>
+              <option value="">정하지 않음</option>
+              {ROLES.map(role => <option key={role.id} value={role.id}>{role.label}</option>)}
+            </select></label>
+            <p className="muted">{ROLES.find(role => role.id === selected.data.role)?.hint
+              ?? '발송 도구를 연결하면 실행 역할로 정해야 하고, 실행 역할 앞에는 검증 역할이 있어야 저장됩니다.'}</p>
             <label>설명<textarea rows={2} maxLength={1000} value={selected.data.description ?? ''}
               onChange={event => edit('description', event.target.value)} /></label>
             <label>시스템 프롬프트<textarea rows={6} maxLength={4000} value={selected.data.systemPrompt ?? ''}

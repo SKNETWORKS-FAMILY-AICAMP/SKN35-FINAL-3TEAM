@@ -245,7 +245,9 @@ class WorkflowRunner:
         call_id = str(event.get("id", "")).removeprefix("approval:")
         if event.get("status") == "waiting":
             run.waiting_since = time.monotonic()
-            await self._emit(node, "waiting", detail="승인 대기", call_id=call_id)
+            approver = event.get("approver_name")  # 상급자 승인: 실행한 사람은 버튼 없이 기다린다
+            await self._emit(node, "waiting", detail=f"{approver}님 승인 대기" if approver else "승인 대기", call_id=call_id,
+                             routed=True if approver else None)
         else:
             if run.waiting_since is not None:
                 run.waited += time.monotonic() - run.waiting_since

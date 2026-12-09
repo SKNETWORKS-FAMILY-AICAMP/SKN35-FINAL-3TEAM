@@ -618,7 +618,11 @@ class AgentRunner:
         approval: ApprovalOutcome | None = None
         if result.decision is Decision.ASK:
             approval_id = f"approval:{call.call_id}"
-            await self.progress.step(approval_id, "approval", APPROVAL, "waiting", spec.label)
+            route = getattr(self.approver, "approver_for", None)
+            approver = route(call) if route is not None else None
+            name = (approver.attributes.get("name") or approver.user_id) if approver is not None else None
+            await self.progress.step(approval_id, "approval", APPROVAL, "waiting",
+                                     f"{spec.label} · {name}님 승인 대기" if name else spec.label, approver_name=name)
             approval = await self.approver.request_approval(call, result)
             allowed = approval == "approved"
             decider = getattr(self.approver, "pop_decider", None)

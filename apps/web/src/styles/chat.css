@@ -241,6 +241,10 @@
 .arg-list dt { color: var(--muted); }
 .arg-list dd { margin: 0; color: var(--text-2); overflow-wrap: anywhere; white-space: pre-wrap; }
 .approval-card .btn-row { flex: none; align-self: center; }
+.approval-card.waiting { border-color: var(--line); background: var(--surface-2); }
+.approval-card.waiting .approval-icon { color: var(--muted); }
+.approval-context { margin: 0; color: var(--text-2); font-size: 12.5px; }
+.approval-list { display: grid; gap: 10px; margin-bottom: 16px; }
 
 /* 문서 받기 · 메일 */
 .doc-downloads { display: grid; gap: 6px; width: 100%; max-width: 640px; }

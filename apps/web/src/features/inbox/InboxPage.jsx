@@ -1,12 +1,14 @@
 // 알림함: 업무 알림(만기 알림 UC-03, 고객 안내 결과 UC-05). 서버가 본인 것만 돌려준다.
 // 공유 요청은 '공유 요청' 화면 한 곳에서만 본다 (12/09 QA: 알림함과 중복).
 // 업무 알림은 왼쪽 목록 + 오른쪽 상세.
+// 맨 위 '승인 요청': 내가 상급자로서 승인할 발송 요청 (결재선, GET /api/approvals?as=approver). 메모리에만 있어 따로 저장하지 않는다.
 import React, { useCallback, useEffect, useState } from 'react';
 import { Bell, CalendarClock, MailCheck, RefreshCw, Trash2 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { dateTime, relative } from '../../lib/format';
 import { Badge, EmptyState, Loading, PageHeader, Spinner } from '../../ui';
 import { useConfirm } from '../../ui/feedback';
+import { ApprovalCard } from '../chat/Message';
 
 const BUCKETS = ['만기 경과', '7일 이내', '8~30일'];
 const BUCKET_TONE = { '만기 경과': 'off', '7일 이내': 'warn', '8~30일': '' };
@@ -109,9 +111,39 @@ function Alerts({ user, notify, onChange, canDelete }) {
   </div>;
 }
 
+function Approvals({ user, notify }) {
+  const [items, setItems] = useState([]);
+  const [answering, setAnswering] = useState('');
+  const load = useCallback(async () => {
+    try { setItems(await api(user, '/api/approvals?as=approver', { quiet: true })); } catch { /* 다음 차례에 다시 */ }
+  }, [user]);
+  useEffect(() => {
+    load();
+    const timer = setInterval(load, 5000);
+    return () => clearInterval(timer);
+  }, [load]);
+
+  async function answer(callId, approved) {
+    setAnswering(callId);
+    try {
+      await api(user, '/api/approvals/' + callId, { method: 'POST', body: { approved } });
+      notify(approved ? '승인했습니다. 요청한 사람의 실행이 이어집니다.' : '반려했습니다.', 'ok');
+    } catch (error) { notify(error.message); }
+    setAnswering('');
+    load();
+  }
+
+  if (!items.length) return null;
+  return <section className="approval-list" aria-label="승인 요청">
+    <h2 className="section-title">승인 요청 {items.length}건</h2>
+    {items.map(item => <ApprovalCard key={item.call_id} item={item} busy={answering === item.call_id} onAnswer={answer} />)}
+  </section>;
+}
+
 export function InboxPage({ user, notify, setUnread, permissions, description }) {
   return <div className="page wide">
     <PageHeader title="알림함" description={description} />
+    <Approvals user={user} notify={notify} />
     {permissions['inbox.alerts'] ? <Alerts user={user} notify={notify} onChange={setUnread} canDelete={permissions['inbox.delete']} />
       : <div className="card"><EmptyState title="볼 수 있는 알림이 없습니다" /></div>}
   </div>;
