@@ -1,8 +1,10 @@
-"""시장 데이터 MCP 서버. 외부 API(ECOS) 접근과 인증키는 이 프로세스에만 둔다.
+"""시장 데이터 MCP 서버. 외부 API(ECOS) 접근·인증키와 시장 DB 연결은 이 프로세스에만 둔다.
 
-- market_snapshot: 금리·환율 조회 (MARKET_DATA_MODE=db 면 시장 DB 의 검사 통과 값만)
-- collect_market_data: UC-02-1 수집·적재 (DATABASE_URL 이 있을 때만). 플랫폼 예약 실행이 부른다
-리포트 작성·저장은 플랫폼이 한다.
+흐름: (관리자 쪽) 매일 아침 수집 → 시장 DB → (직원) 조회·리포트.
+- market_snapshot: 기준일의 금리·환율 (시장 DB 의 accepted 값만). 직원 채팅·리포트가 쓴다
+- market_history: 기간의 날짜별 값. 지금 부르는 곳은 없다 (직원 화면은 2026-12-08 삭제)
+- collect_market_data: ECOS 에서 받아 시장 DB 에 넣는다. 플랫폼 예약 실행(평일 09:10)·관리자 '예약 작업' 지금 실행이 부른다
+리포트 작성·저장은 플랫폼이 한다 (이 서버는 Bearer 토큰으로 플랫폼만 받는다).
 """
 
 from __future__ import annotations
@@ -17,24 +19,17 @@ from pydantic import Field
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
-from .ecos import MarketError, provider_from_env
+from .ecos import MarketError
 from .service import MarketService
 
 Owner = Annotated[str, Field(min_length=1, max_length=64, description="플랫폼이 로그인 사용자 ID로 채움")]
+Day = Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$", description="YYYY-MM-DD")]
 
 
 def build_server(service: MarketService, collector=None) -> MCPServer:
-    """collector: 수집·적재 함수 (days → 결과). 있으면 collect_market_data 를 연다 (플랫폼 예약 실행만 부른다)."""
-    server = MCPServer("market", version="0.1.0", instructions="ECOS 환율·기준금리 조회와 시장 DB 수집·적재. 보고서 작성·저장은 플랫폼이 한다. replay는 기록 재생이며 실시간이 아님.")
-
-    if collector is not None:
-        @server.tool()
-        async def collect_market_data(days: Annotated[int, Field(ge=1, le=400)] = 10) -> dict:
-            """UC-02-1 수집·적재: ECOS 에서 받아 받은 편지함에 놓고, 해시·형식 검사를 통과한 값만 시장 DB 에 넣는다."""
-            try:
-                return await collector(days)
-            except MarketError as exc:
-                raise ToolError(str(exc)) from exc
+    """collector: 수집·적재 함수 (days → 결과). 없으면 조회 도구만."""
+    server = MCPServer("market", version="0.2.0",
+                       instructions="사내 시장 DB(매일 아침 ECOS 수집)의 환율·기준금리 조회와 수집. 보고서 작성·저장은 플랫폼이 한다.")
 
     @server.tool()
     async def market_snapshot(requester_id: Owner, base_date: str | None = None) -> dict:
@@ -44,10 +39,27 @@ def build_server(service: MarketService, collector=None) -> MCPServer:
         except MarketError as exc:
             raise ToolError(str(exc)) from exc
 
+    @server.tool()
+    async def market_history(requester_id: Owner, start: Day, end: Day) -> dict:
+        """기간(최대 400일)의 날짜별 환율·기준금리. 시장 DB 의 검사 통과 값만."""
+        try:
+            return await service.market_history(requester_id, start, end)
+        except MarketError as exc:
+            raise ToolError(str(exc)) from exc
+
+    if collector is not None:
+        @server.tool()
+        async def collect_market_data(days: Annotated[int, Field(ge=1, le=400)] = 10) -> dict:
+            """ECOS 에서 최근 days 일을 받아 시장 DB 에 넣는다. 같은 값은 그대로, 바뀐 값은 정정 기록을 남긴다."""
+            try:
+                return await collector(days)
+            except MarketError as exc:
+                raise ToolError(str(exc)) from exc
+
     @server.custom_route("/health", methods=["GET"])
     async def health(_):
         return JSONResponse({"status": "ok", "server": "market", "mode": service.provider.mode,
-                             "replay": service.provider.mode == "replay"})
+                             "collect": collector is not None})
 
     return server
 
@@ -74,20 +86,18 @@ def build_http_app(service: MarketService, token: str | None = None, *, host: st
 def main():
     import uvicorn
 
-    provider = provider_from_env()
+    from .collect import DbProvider, collect_and_load, pg_store_from_env
+    from .ecos import collect_provider_from_env
+
+    store = pg_store_from_env()  # DATABASE_URL 이 없으면 여기서 멈춘다: 조회·수집 모두 시장 DB 를 쓴다
     host, port = os.environ.get("MARKET_MCP_HOST", "127.0.0.1"), int(os.environ.get("MARKET_MCP_PORT", "8002"))
-    service = MarketService(provider)  # 리포트 저장소 없음: 조회 결과·리포트는 플랫폼이 보관한다
-    collector = None
-    if os.environ.get("DATABASE_URL", "").strip():
-        from .collect import collect_and_load, inbox_from_env, pg_store_from_env
-        from .ecos import collect_provider_from_env
+    service = MarketService(DbProvider(store))  # 리포트 저장소 없음: 리포트는 플랫폼이 보관한다
 
-        store = provider.store if provider.mode == "db" else pg_store_from_env()
+    async def collector(days: int) -> dict:
+        return await collect_and_load(collect_provider_from_env(), store, days=days)
 
-        async def collector(days: int) -> dict:
-            return await collect_and_load(collect_provider_from_env(), store, inbox_from_env(), days=days)
-    print(f"[market-mcp] mode={provider.mode} · 수집 {'가능' if collector else '꺼짐(DATABASE_URL 없음)'}"
-          f" · http://{host}:{port}/mcp", flush=True)
+    mode = os.environ.get("MARKET_COLLECT_MODE", "live").strip().lower() or "live"
+    print(f"[market-mcp] 시장 DB 조회 · 수집 {mode} · http://{host}:{port}/mcp", flush=True)
     uvicorn.run(build_http_app(service, os.environ.get("MARKET_MCP_TOKEN"), host=host, collector=collector),
                 host=host, port=port)
 

@@ -76,7 +76,9 @@ services:
     restart: unless-stopped
     command: ["market-mcp"]
     environment:
-      MARKET_DATA_MODE: replay
+      # 시장 DB (조회·수집 모두). 매일 아침 수집은 api 의 SCHEDULER_ENABLED=true 일 때 돈다
+      DATABASE_URL: "${DATABASE_URL:?Set DATABASE_URL in .env}"
+      ECOS_API_KEY: "${ECOS_API_KEY:-}"
       MARKET_MCP_HOST: "0.0.0.0"
       MARKET_MCP_PORT: "8002"
       MARKET_MCP_TOKEN: ${MARKET_MCP_TOKEN:-}

@@ -54,11 +54,12 @@ class Progress:
         self._count[kind] = self._count.get(kind, 0) + 1
         return f"{kind}:{self._count[kind]}"
 
-    async def step(self, id: str, kind: str, label: str, status: str, detail: str | None = None) -> None:
+    async def step(self, id: str, kind: str, label: str, status: str, detail: str | None = None, **extra) -> None:
+        """extra: 값이 있는 것만 이벤트에 더한다 (예: approver_name, 상급자 승인 대기)."""
         if self._on_event is None:
             return
         try:
             await self._on_event({"type": "step", "id": id, "kind": kind, "label": label,
-                                  "status": status, "detail": detail})
+                                  "status": status, "detail": detail, **{k: v for k, v in extra.items() if v is not None}})
         except Exception:
             log.warning("진행 이벤트 전달 실패 (%s %s)", kind, status, exc_info=True)

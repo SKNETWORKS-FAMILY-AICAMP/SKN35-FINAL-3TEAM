@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import asyncio
 import uuid
 from dataclasses import dataclass, field
@@ -24,6 +26,8 @@ class ChatSession:
     attachments: dict[str, dict] = field(default_factory=dict)
     # 권한 거부로 멈춘 요청: 몇 번째 질문(0부터)이 무엇 때문에 막혔는지. 다시 열 때 거부 안내를 그린다
     denials: dict[int, Denial] = field(default_factory=dict)
+    # 이 대화에서 읽은 사내 문서의 최고 등급 (harness/label.py RunLabel). 턴이 바뀌어도 이어진다 (메모리에만)
+    label: Any = field(default=None, repr=False)
 
 
 def turn_index(session: ChatSession) -> int:

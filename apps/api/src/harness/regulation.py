@@ -1,7 +1,11 @@
 """UC-01: 현재 접근 가능한 근거만 사용해 원문 중심으로 답한다.
 
-LLM은 답을 새로 쓰지 않는다. 서버가 원문을 줄 단위 조각(파서가 나눈 문단·항목 경계)으로 나눠 번호(id)를 붙여 주고,
-LLM은 질문에 답하는 조각의 번호만 고른다. 서버는 고른 조각의 원문을 그대로 보여 준다.
+1) 근거 고르기: 서버가 원문을 줄 단위 조각(파서가 나눈 문단·항목 경계)으로 나눠 번호(id)를 붙여 주고,
+   LLM은 질문에 답하는 조각의 번호만 고른다. 서버는 고른 조각의 원문을 그대로 근거로 쓴다.
+2) 답 쓰기 (2026-12-08): 고른 원문만 보고 LLM 이 짧은 답을 쓰고 문장마다 근거 번호 [1] 을 단다.
+   서버가 번호가 실제 근거를 가리키는지, 숫자(금액·기간·비율)가 근거 원문에 있는지 확인한다.
+   통과하지 못하면 답을 버리고 원문 근거만 보여 준다 (지어낸 숫자는 나갈 수 없다).
+   저장되는 답 = 답 본문 + 근거 각주([1] 문서 | 위치 | doc | chunk, 다음 줄부터 '> 원문'). 화면·API 는 각주를 떼어 근거 목록으로 쓴다.
   - LLM이 문장을 베껴 쓰지 않으므로 글자 비교·끊긴 위치 검사가 필요 없다 (<개정 …> 같은 표시가 붙어도 그대로 나간다)
   - 조각 단위로만 나가므로 문장 중간을 잘라 뜻을 바꿀 수 없다
   - 목록의 호(1. 2. / 가. 나.)를 고르면 그 목록의 머리말과 같은 목록의 다른 호도 같이 보여 준다 (일부만 보여 주지 않게)
@@ -231,6 +235,7 @@ class Evidence:
     title: str
     location: str
     text: str
+    doc_id: str = ""
 
 
 def read_evidence(payload: str, match: dict) -> Evidence | None:
@@ -243,7 +248,8 @@ def read_evidence(payload: str, match: dict) -> Evidence | None:
     # 출처는 검색 때의 추측이 아니라 재검증한 원문 결과에서 가져온다.
     if not isinstance(data.get("title"), str) or not data["text"].strip():
         return None
-    return Evidence(match["chunk_id"], data["title"], str(data.get("location") or ""), data["text"][:6000])
+    return Evidence(match["chunk_id"], data["title"], str(data.get("location") or ""), data["text"][:6000],
+                    str(data.get("doc_id") or match.get("doc_id") or ""))
 
 
 def selected_quotes(response: str, records: list[Evidence], question: str) -> list[tuple[Evidence, str]]:
@@ -285,10 +291,137 @@ def selected_quotes(response: str, records: list[Evidence], question: str) -> li
     return result
 
 
-def render_quotes(quotes: list[tuple[Evidence, str]]) -> str:
-    parts = ["접근 가능한 규정에서 확인한 원문입니다."]
-    for record, quote in quotes:
-        # 원문의 Markdown 기호/HTML을 실행하지 않고 인용문으로 표시한다.
-        safe = re.sub(r"([\\`*_{}\[\]()<>#|])", r"\\\1", quote)
-        parts += ["> " + safe.replace("\n", "\n> "), f"근거: {record.title} · {record.location}"]
+# ── 답 쓰기 (근거 번호를 단 짧은 답) ─────────────────────────────
+
+ANSWER_PROMPT = """은행 직원이 사내 규정을 물었다. 아래 [근거]만 읽고 질문에 답한다.
+
+[쓰는 법]
+- 첫 문장에서 질문에 바로 답한다. 결론부터 쓰고, 전체는 1~4문장으로 짧게 쓴다.
+- 조건·서류·절차처럼 여러 가지를 나열해야 하면 첫 문장 다음에 "- " 목록으로 쓴다.
+- 문장이나 목록 항목마다 끝에 그 내용이 나온 근거 번호를 [1] 처럼 붙인다. 두 근거면 [1][2].
+- 숫자·금액·기간·비율·날짜는 근거에 적힌 그대로 옮긴다. 근거에 없는 숫자는 쓰지 않는다.
+- 근거가 답의 일부만 담고 있으면 아는 만큼만 답하고, 나머지는 근거가 가리키는 곳(예: 별표 제1호)을 알려 준다.
+- 존댓말(~입니다, ~합니다)로 쓴다.
+- 쓰지 않는 것: 인사, "규정에 따르면 다음과 같습니다" 같은 머리말, 맺음말, "근거:" 줄, 문서 번호, 근거에 없는 내용과 추측.
+- 근거로 질문에 답할 수 없으면 NO_ANSWER 만 쓴다."""
+
+FALLBACK_LEAD = "질문과 관련된 규정 원문을 찾았습니다. 아래 근거에서 내용을 확인해 주세요."
+MAX_ANSWER = 1200
+_MARKER = re.compile(r"\[(\d{1,2})\]")
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+_FOOTNOTE = re.compile(r"^\[(\d{1,2})\] (.*) \| (.*) \| doc (\S*) \| chunk (\S+)$")
+
+
+def answer_request(question: str, quotes: list[tuple[Evidence, str]]) -> str:
+    """답 쓰기 모델에 주는 글: 질문과 번호 붙은 근거 원문."""
+    parts = [f"[질문]\n{question.strip()}", "[근거]"]
+    for n, (record, quote) in enumerate(quotes, start=1):
+        parts.append(f"[{n}] {record.title} · {record.location}\n{quote}")
     return "\n\n".join(parts)
+
+
+def _numbers(text: str) -> set[str]:
+    return {n.replace(",", "") for n in _NUMBER.findall(text)}
+
+
+_ITEM_LINE = re.compile(r"^\s*(?:[-*•]|\d{1,2}[.)])\s+")
+_TRAILING_MARKS = re.compile(r"\s*((?:\[\d{1,2}\])+)\s*([.。]?)\s*$")
+
+
+def merge_list_marks(text: str) -> str:
+    """목록의 모든 항목이 같은 근거 번호로 끝나면 항목에서 떼고 목록 바로 앞 문장 끝에 한 번만 붙인다.
+    (서류 8가지에 [1] 이 8번 붙으면 읽기 어렵다)"""
+    lines = text.split("\n")
+    i = 0
+    while i < len(lines):
+        if not _ITEM_LINE.match(lines[i]):
+            i += 1
+            continue
+        j = i
+        while j < len(lines) and _ITEM_LINE.match(lines[j]):
+            j += 1
+        marks = {(_TRAILING_MARKS.search(line) or [None, None])[1] for line in lines[i:j]}
+        lead = next((k for k in range(i - 1, -1, -1) if lines[k].strip()), None)
+        if j - i >= 2 and len(marks) == 1 and None not in marks and lead is not None and not _ITEM_LINE.match(lines[lead]):
+            mark = marks.pop()
+            lines[i:j] = [_TRAILING_MARKS.sub(lambda m: m[2], line) for line in lines[i:j]]
+            if mark not in lines[lead]:
+                lines[lead] = lines[lead].rstrip() + " " + mark
+        i = j
+    return "\n".join(lines)
+
+
+def written_answer(reply: str, quotes: list[tuple[Evidence, str]]) -> str | None:
+    """모델이 쓴 답을 검사한다. 통과하면 다듬은 답, 아니면 None.
+    - 근거 번호가 하나 이상 있고 모두 실제 근거를 가리킨다
+    - 숫자는 모두 근거 원문(문서명·위치 포함)에 있다 (근거 번호 [n] 은 빼고 본다)
+    - 내부 값(JSON·문단 번호)이 없다"""
+    text = re.sub(r"^```\w*\s*|\s*```$", "", (reply or "").strip())
+    text = re.sub(r"\[(\d{1,2})\s*[,，]\s*(\d{1,2})\]", r"[\1][\2]", text)   # [1, 2] → [1][2]
+    text = "\n".join(line for line in text.splitlines() if not re.match(r"^\s*\**근거\**\s*[:：]", line)).strip()
+    if not text or "NO_ANSWER" in text or len(text) > MAX_ANSWER:
+        return None
+    if re.search(r"[{}]|chunk|doc_id|\d+#\d+", text, re.I):
+        return None
+    cited = {int(n) for n in _MARKER.findall(text)}
+    if not cited or not cited <= set(range(1, len(quotes) + 1)):
+        return None
+    source = " ".join(f"{r.title} {r.location} {q}" for r, q in quotes)
+    if not _numbers(_MARKER.sub(" ", text)) <= _numbers(source):
+        return None
+    return merge_list_marks(text)
+
+
+def render_answer(answer: str | None, quotes: list[tuple[Evidence, str]]) -> str:
+    """저장할 답 = 본문 + 근거 각주. 답을 못 썼으면 안내 한 줄 + 모든 근거 번호."""
+    body = answer or FALLBACK_LEAD + " " + "".join(f"[{n}]" for n in range(1, len(quotes) + 1))
+    notes = []
+    for n, (record, quote) in enumerate(quotes, start=1):
+        head = f"[{n}] {record.title} | {record.location} | doc {record.doc_id} | chunk {record.chunk_id}"
+        notes.append(head + "\n" + "\n".join("> " + line for line in quote.split("\n")))
+    return body + "\n\n" + "\n\n".join(notes)
+
+
+async def compose_answer(llm, question: str, quotes: list[tuple[Evidence, str]]) -> tuple[str, bool]:
+    """근거로 답을 쓰고 검사한다. (저장할 답, 모델이 쓴 답이 통과했는지)."""
+    from contracts.harness import Message
+    try:
+        reply = (await llm.chat([Message("system", ANSWER_PROMPT), Message("user", answer_request(question, quotes))], [])).message
+        answer = None if reply.tool_calls else written_answer(reply.content, quotes)
+    except Exception:
+        answer = None
+    return render_answer(answer, quotes), answer is not None
+
+
+@dataclass(frozen=True)
+class Cited:
+    """답에 단 근거 하나 (각주에서 읽음)."""
+    n: int
+    title: str
+    location: str
+    doc_id: str
+    chunk_id: str
+    quote: str
+
+
+def split_citations(text: str) -> tuple[str, list[Cited]]:
+    """저장된 답을 본문과 근거 각주로 나눈다. 각주가 없으면 (원래 글, [])."""
+    lines = (text or "").split("\n")
+    start = next((i for i, line in enumerate(lines) if _FOOTNOTE.match(line) and (i == 0 or not lines[i - 1].strip())), None)
+    if start is None:
+        return text, []
+    cited, current = [], None
+    for line in lines[start:]:
+        head = _FOOTNOTE.match(line)
+        if head:
+            current = [int(head[1]), head[2], head[3], head[4], head[5], []]
+            cited.append(current)
+        elif current is not None and line.startswith(">"):
+            current[5].append(line[1:].lstrip() if line[1:2] == " " else line[1:])
+    items = [Cited(n, title, location, doc, chunk, "\n".join(quote)) for n, title, location, doc, chunk, quote in cited]
+    return "\n".join(lines[:start]).rstrip(), items
+
+
+def render_quotes(quotes: list[tuple[Evidence, str]]) -> str:
+    """예전 이름 (원문 근거만, 모델이 쓴 답 없이)."""
+    return render_answer(None, quotes)

@@ -46,7 +46,7 @@
 | `fx_table` | 환율 표: 열 이름과 행 배열 |
 | `rates` | 기준금리·실제 관측일 목록 |
 | `data_quality` | 요청일·관측일·누락 여부 점검표 |
-| `source_notes` | 출처·관측일·기록 재생 여부·이용 안내 목록 |
+| `source_notes` | 출처(사내 시장 DB·ECOS)·관측일·시연용 값 여부·이용 안내 목록 |
 | `report_id` | 보고서 번호 |
 
 기준일과 출처는 반드시 포함한다. `required_bindings`의 필수 자료가 없으면 저장하지 않는다.
@@ -70,7 +70,7 @@ React 화면은 이 구조화 JSON을 직접 렌더링하며 Markdown 파싱을 
 
 이전 Markdown 보고서는 변경하지 않고 화면에서 계속 읽는다. 파일 내려받기는 구조화 `document` 가 있는 보고서만 된다.
 새 보고서 응답은 구조화 `document`와 채팅 문자열 필드용 일반 텍스트 `text`를 반환한다.
-새 보고서의 저장·응답·화면·PDF·DOCX에 Markdown 변환은 필요하지 않다. 이전 `body_markdown` 양식만 호환 읽기를 지원한다.
+새 보고서의 저장·응답·화면·PDF·DOCX에 Markdown 변환은 필요하지 않다. 양식은 `sections` 만 쓴다 (이전 `body_markdown` 양식은 더 읽지 않는다).
 
 ## 적용·검색
 

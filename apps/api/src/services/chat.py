@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import asyncio
+import logging
 import re
 import os
 import uuid
@@ -15,7 +16,8 @@ from contracts.harness import Denial, Message, RunResult, ToolSpec
 from contracts.permission import Principal
 from harness import create_harness
 from harness.grounding import strip_empty_citation
-from harness.regulation import UNAVAILABLE, regulation_request
+from harness.label import RunLabel
+from harness.regulation import UNAVAILABLE, regulation_request, split_citations
 from harness.attachment_grounding import attachment_request
 from permission.pii import mask_pii
 from tools.today import kst_today
@@ -23,6 +25,8 @@ from services.agents import Agent
 from services.container import AppServices
 from services.sessions import ChatSession
 from services.uploads import split_attachment_context, store_call
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -46,6 +50,10 @@ class Source:
     opened: bool  # True = 원문을 열어 읽음, False = 검색 결과에만 나옴
     previewed: bool = False
     partial: bool = False
+    n: int | None = None  # 답 본문의 근거 번호 [n]
+    doc_id: str = ""  # 사내 문서면 원문 보기에 쓴다 (첨부 파일은 빈 값)
+    chunk_id: str = ""
+    quote: str = ""  # 답에 쓴 원문 조각
 
 
 MAX_SOURCES = 5
@@ -62,7 +70,13 @@ def tool_names_to_labels(text: str, labels: dict[str, str]) -> str:
 
 
 def sources(new_messages: list[Message], *, answer: str | None = None) -> list[Source]:
-    """문서 툴 결과(JSON)에서 문서명·위치를 모은다. 원문을 연 문서가 앞에 온다."""
+    """문서 툴 결과(JSON)에서 문서명·위치를 모은다. 원문을 연 문서가 앞에 온다.
+    규정 답에 근거 각주([1] …)가 있으면 그 근거만, 번호 순서대로 돌려준다."""
+    if answer == UNAVAILABLE:
+        return []
+    _, cited = split_citations(answer or "")
+    if cited:
+        return [Source(c.title, c.location, True, n=c.n, doc_id=c.doc_id, chunk_id=c.chunk_id, quote=c.quote) for c in cited]
     opened: dict[tuple[str, str], Source] = {}
     found: dict[tuple[str, str], Source] = {}
     for m in new_messages:
@@ -85,13 +99,15 @@ def sources(new_messages: list[Message], *, answer: str | None = None) -> list[S
             title, location = str(item.get("title") or ""), str(item.get("location") or "")
             if title:
                 (opened if was_opened else found)[(title, location)] = Source(
-                    title, location, was_opened, bool(item.get("preview")), bool(item.get("partial")))
+                    title, location, was_opened, bool(item.get("preview")), bool(item.get("partial")),
+                    doc_id=str(item.get("doc_id") or ""), chunk_id=str(item.get("chunk_id") or ""))
     merged = list(opened.values()) + [s for k, s in found.items() if k not in opened]
-    if answer == UNAVAILABLE:
-        return []
-    if answer and answer.startswith("접근 가능한 규정에서 확인한 원문입니다."):
-        merged = [s for s in merged if f"근거: {s.title} · {s.location}" in answer]
     return merged[:MAX_SOURCES]
+
+
+def answer_body(text: str) -> str:
+    """화면에 보여 줄 답 본문 (근거 각주는 떼어 근거 목록으로 보낸다)."""
+    return split_citations(text)[0]
 
 
 @dataclass(frozen=True)
@@ -147,7 +163,7 @@ def past_turns(messages: list[Message], labels: dict[str, str],
         denial = denials.get(index)
         if denial is not None and not denial.display_name:
             denial = Denial(denial.call_id, denial.tool_name, denial.kind, denial.reason, labels.get(denial.tool_name, ""))
-        turns.append(PastTurn(question, files, strip_empty_citation(answer) if answer else "",
+        turns.append(PastTurn(question, files, answer_body(strip_empty_citation(answer)) if answer else "",
                               tool_events(rest, labels), sources(rest, answer=answer), denial))
     return turns
 
@@ -230,6 +246,35 @@ async def mail_recipient_lookup(svc: AppServices, tools):
     return lambda principal: mail_recipients(svc.users, principal, tool)
 
 
+def doc_grades(svc: AppServices):
+    """문서 id → 보안등급 조회 (실행 라벨용). 카탈로그가 없으면 None (라벨은 공개로 남는다)."""
+    catalog = svc.doc_catalog
+    return catalog.grades if catalog is not None and hasattr(catalog, "grades") else None
+
+
+def mail_clearance(svc: AppServices, recipients):
+    """메일 주소 → 그 직원의 보안등급. 직원 목록(서버 확인)에 없으면 None (외부로 본다)."""
+    if recipients is None:
+        return None
+    cache: dict[str, int | None] = {}
+
+    async def clearance(address: str, principal: Principal) -> int | None:
+        if not cache:
+            try:
+                directory = await recipients(principal)
+            except Exception:
+                log.warning("메일 받는 사람 목록 조회 실패 (외부로 본다)", exc_info=True)
+                directory = []
+            for person in directory:
+                user = svc.users.get(person["user_id"])
+                grade = user.attributes.get("security_grade") if user is not None else None
+                cache[person["email"].casefold()] = int(grade) if grade is not None else None
+            cache.setdefault("", None)
+        return cache.get(address.casefold())
+
+    return clearance
+
+
 async def send_message(
     svc: AppServices, principal: Principal, session: ChatSession, content: str, agent: Agent | None = None,
     *, attachments: list[dict] | None = None, on_event=None,
@@ -241,6 +286,9 @@ async def send_message(
         return await workflow_turn(svc, principal, session, content, agent, on_event)
     tools = await agent_tools(svc, agent)
     specs = await tools.specs()
+    recipients = await mail_recipient_lookup(svc, tools)
+    if session.label is None:
+        session.label = await RunLabel.restore(doc_grades(svc), session.messages)
     harness = create_harness(
         llm=svc.llm, tools=tools, checker=svc.checker, approver=svc.approvals,
         audit=svc.audit, max_turns=svc.max_turns, tool_timeout=svc.tool_timeout,
@@ -249,8 +297,10 @@ async def send_message(
         regulation_mode=regulation_request(content, names={s.name for s in specs}, custom=agent is not None,
                                            role=(agent.name + " " + agent.system_prompt) if agent else ""),
         regulation_min_score=float(os.environ.get("DOC_EVIDENCE_MIN_SCORE", "0")),
-        mail_recipients=await mail_recipient_lookup(svc, tools),
+        mail_recipients=recipients,
         on_event=on_event,
+        run_label=session.label,
+        clearance=mail_clearance(svc, recipients),
     )
     run_id = str(uuid.uuid4())
     async with session.lock:
@@ -293,7 +343,7 @@ async def send_message(
     labels = {s.name: s.label for s in specs}
     references = sources(new, answer=result.final_message.content if result.final_message else None)
     if result.final_message is not None:
-        text = mask_pii(tool_names_to_labels(strip_empty_citation(result.final_message.content), labels))
+        text = mask_pii(tool_names_to_labels(answer_body(strip_empty_citation(result.final_message.content)), labels))
     else:
         text = "요청을 처리하는 데 단계가 너무 많아 중단했습니다. 요청을 나눠서 다시 시도해 주세요."
     return ChatTurn(

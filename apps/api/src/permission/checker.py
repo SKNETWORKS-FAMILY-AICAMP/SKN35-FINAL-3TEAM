@@ -15,12 +15,13 @@ from contracts.permission import (
     Decision,
     PermissionResult,
     PolicyRule,
-    Principal,
     ToolCall,
 )
 
 _MISSING = object()
 _ROOTS = ("principal", "args")
+# ToolCall.context 에서 읽는 경로 (contracts/permission.py ToolCall.context 참고)
+CONTEXT_ROOTS = ("tool", "agent", "envelope", "recipient", "env")
 
 
 def _compare(op: Callable[[Any, Any], bool]) -> Callable[[Any, Any], bool]:
@@ -60,8 +61,8 @@ OPS: dict[str, Callable[[Any, Any], bool]] = {
 
 def _validate_path(path: str, rule_id: str) -> None:
     root, _, rest = path.partition(".")
-    if root not in _ROOTS or not rest:
-        raise ValueError(f"규칙 '{rule_id}': 경로 '{path}' 는 principal.<키> 또는 args.<키> 형식이어야 함")
+    if root not in _ROOTS + CONTEXT_ROOTS or not rest:
+        raise ValueError(f"규칙 '{rule_id}': 경로 '{path}' 는 principal·args·{'·'.join(CONTEXT_ROOTS)}.<키> 형식이어야 함")
 
 
 def validate_rules(rules: Iterable[PolicyRule]) -> None:
@@ -79,10 +80,11 @@ def validate_rules(rules: Iterable[PolicyRule]) -> None:
                 _validate_path(cond.value_from, rule.id)
 
 
-def resolve(path: str, principal: Principal, args: Mapping[str, Any]) -> Any:
-    """'principal.dept_id' / 'args.target.id' 경로의 값. 없으면 _MISSING."""
+def resolve(path: str, call: ToolCall) -> Any:
+    """'principal.dept_id' / 'args.target.id' / 'envelope.label' 경로의 값. 없으면 _MISSING."""
     root, _, rest = path.partition(".")
     keys = rest.split(".")
+    principal = call.principal
     if root == "principal":
         head = keys[0]
         if head == "user_id":
@@ -92,8 +94,10 @@ def resolve(path: str, principal: Principal, args: Mapping[str, Any]) -> Any:
         else:
             cur = principal.attributes.get(head, _MISSING)
         keys = keys[1:]
+    elif root == "args":
+        cur = call.arguments or {}
     else:
-        cur = args
+        cur = (call.context or {}).get(root, _MISSING)
     for key in keys:
         if not isinstance(cur, Mapping) or key not in cur:
             return _MISSING
@@ -101,12 +105,12 @@ def resolve(path: str, principal: Principal, args: Mapping[str, Any]) -> Any:
     return _MISSING if cur is None else cur
 
 
-def condition_holds(cond: Condition, principal: Principal, args: Mapping[str, Any]) -> bool:
-    left = resolve(cond.attr, principal, args)
+def condition_holds(cond: Condition, call: ToolCall) -> bool:
+    left = resolve(cond.attr, call)
     if left is _MISSING:
         return False
     if cond.value_from is not None:
-        right = resolve(cond.value_from, principal, args)
+        right = resolve(cond.value_from, call)
         if right is _MISSING:
             return False
     else:
@@ -119,8 +123,7 @@ def rule_matches(rule: PolicyRule, call: ToolCall) -> bool:
         return False
     if rule.roles and not set(rule.roles) & set(call.principal.roles):
         return False
-    args = call.arguments or {}
-    return all(condition_holds(c, call.principal, args) for c in rule.conditions)
+    return all(condition_holds(c, call) for c in rule.conditions)
 
 
 class AbacChecker:

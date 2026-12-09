@@ -2,7 +2,6 @@
 // 화면은 비밀번호도 토큰도 저장하지 않는다.
 import React, { useState } from 'react';
 import { Eye, EyeOff, FileSearch, Lock, LogIn, Moon, ShieldCheck, Sun, Workflow } from 'lucide-react';
-import Logo from './Logo';
 import { Spinner } from '../ui';
 
 const POINTS = [
@@ -51,7 +50,7 @@ export default function Login({ onLogin, message, tone = 'error', theme, setThem
     <button type="button" className="btn btn-icon btn-ghost login-theme" onClick={() => setTheme(dark ? 'light' : 'dark')}
       aria-label={dark ? '라이트 모드로' : '다크 모드로'} title={dark ? '라이트 모드로' : '다크 모드로'}>{dark ? <Sun size={18} /> : <Moon size={18} />}</button>
     <section className="login-intro" aria-label="Agent Argus 소개">
-      <div className="login-brand"><Logo size={34} dark={dark} /><span><strong>Agent Argus</strong><small>사내 업무 에이전트</small></span></div>
+      <div className="login-brand"><span><strong>Agent Argus</strong><small>사내 업무 에이전트</small></span></div>
       <h1>믿고 맡기는<br /><em>사내 AI 에이전트</em></h1>
       <p>말로 설명하면 에이전트가 만들어지고, 회사가 허락한 도구와 문서 안에서만 일합니다.</p>
       <ul className="login-points">{POINTS.map(({ icon: Icon, title, text }) => <li key={title}>

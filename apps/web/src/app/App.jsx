@@ -5,7 +5,7 @@ import {
   addSavedConversations, conversationTitle, currentConversation, emptyChatHistory, loadConversation,
   openConversation, removeConversation, startNewConversation, turnsToMessages, updateConversation,
 } from '../lib/chat-history';
-import { initialWorkflow, restoreWorkflow, workflowFromAgent } from '../lib/workflow-graph';
+import { autoLayoutWorkflow, initialWorkflow, restoreWorkflow, teamGraph, workflowFromAgent } from '../lib/workflow-graph';
 import { DEFAULT_AGENT } from '../lib/format';
 import { useConfirm, useNotify } from '../ui/feedback';
 import { adminGroups, developerPage, hashPage, userGroups, userPages } from './routes';
@@ -53,6 +53,8 @@ export default function App({ session, theme, setTheme }) {
   const [viewingId, setViewingId] = useState(null);
   const [deletingThread, setDeletingThread] = useState('');
   const [unread, setUnread] = useState(0);
+  const [shareTodo, setShareTodo] = useState(0);  // 내가 승인·반려해야 할 공유 요청 수 (메뉴 옆 숫자)
+  const [shareTick, setShareTick] = useState(0);
   const developerReturnPage = useRef('chat');
   const workflowOpening = useRef(0);
 
@@ -152,6 +154,21 @@ export default function App({ session, theme, setTheme }) {
     return () => { current = false; clearInterval(timer); };
   }, [user, page, chatBusy, permissions]);
 
+  // 처리할 공유 요청 수: 알림함 숫자와 같은 주기. 관리자는 승인 대기 전체, 부서장 등은 내가 결정할 수 있는 것만
+  const canDecideShares = isAdmin || (!!permissions?.shares && !!permissions?.['shares.received']
+    && !!(permissions?.['shares.approve'] || permissions?.['shares.reject']));
+  useEffect(() => {
+    if (!canDecideShares) { setShareTodo(0); return undefined; }
+    let current = true;
+    const path = isAdmin ? '/api/admin/share-requests' : '/api/share-requests?surface=shares&box=inbox';
+    const count = () => api(user, path, { quiet: true }).then(items => {
+      if (current) setShareTodo(items.filter(item => item.status === 'pending' && (isAdmin || item.can_decide)).length);
+    }).catch(() => {});
+    count();
+    const timer = setInterval(count, 30000);
+    return () => { current = false; clearInterval(timer); };
+  }, [user, page, isAdmin, canDecideShares, shareTick]);
+
   useEffect(() => {
     const updatePage = () => {
       const next = hashPage();
@@ -188,6 +205,16 @@ export default function App({ session, theme, setTheme }) {
     } catch (error) {
       if (opening === workflowOpening.current) notify(error.message);
     }
+  }
+
+  // 설명으로 만든 초안을 결재선 팀 워크플로(조회→작성→검증→실행)로 연다. 저장은 워크플로 화면에서 한다
+  function openTeam(value) {
+    ++workflowOpening.current;
+    developerReturnPage.current = 'create';
+    setWorkflow(makeWorkflowDraft(autoLayoutWorkflow(teamGraph(value, tools)), {
+      id: null, name: value.name ?? '', version: null, published: null, targetAgent: null, readOnly: !permissions?.['create.save'],
+    }));
+    location.hash = developerPage.id;
   }
 
   function openAgentCopy(agent) {
@@ -274,7 +301,7 @@ export default function App({ session, theme, setTheme }) {
     body = <div className="chat-layout">
       <ConversationList history={chatHistory} agents={agents} currentId={currentThreadId} busy={chatBusy} deleting={deletingThread}
         canDelete={permissions['chat.history_delete']} onOpen={openSavedConversation} onDelete={deleteConversation} onNew={() => newConversation(activeId)} />
-      {viewing ? <ReadOnlyConversation thread={viewing} theme={theme} agentName={viewingAgent?.name ?? '사용할 수 없는 에이전트'}
+      {viewing ? <ReadOnlyConversation thread={viewing} theme={theme} user={user} agentName={viewingAgent?.name ?? '사용할 수 없는 에이전트'}
         reason={viewingAgent ? '이 대화의 에이전트가 비활성화되었습니다.' : '이 대화의 에이전트가 삭제되었거나 사용 권한이 없습니다.'}
         onLeave={() => newConversation(activeId)} />
         : <ChatPage key={`${user}:${chatView}`} user={user} tools={tools} agents={agents} activeId={activeId} setActiveId={setActiveId}
@@ -284,7 +311,7 @@ export default function App({ session, theme, setTheme }) {
   } else {
     const pages = {
       create: () => createMode ? <CreatePage user={user} tools={tools} docs={agentDocs} draft={draft} setDraft={setDraft} notify={notify}
-        permissions={permissions} onBack={() => setCreateMode('')}
+        permissions={permissions} onBack={() => setCreateMode('')} onTeam={openTeam}
         onCreated={agent => { setCreateMode(''); refreshAgents(); location.hash = 'agents'; setTimeout(() => { setEditingId(agent.agent_id); notify(`'${agent.name}' 에이전트를 만들었습니다.`, 'ok'); }); }} />
         : <div className="page"><PageHeader title="에이전트 만들기" description="에이전트를 만들 방식을 고르세요. 어떤 방식이든 저장하면 개인용으로 만들어지고, 공유는 승인을 받아야 합니다." />
           <CreateOptions permissions={permissions} onNatural={() => { setDraft(null); setCreateMode('natural'); }} onWorkflow={() => openWorkflow()} /></div>,
@@ -292,17 +319,17 @@ export default function App({ session, theme, setTheme }) {
         refresh={refreshAgents} openChat={openChat} openWorkflow={openWorkflow} requestWorkflows={requestWorkflows}
         onCopied={openAgentCopy} notify={notify} permissions={permissions} description={description}
         isDeptHead={!!me?.roles?.includes('dept_head')} />,
-      inbox: () => <InboxPage user={user} notify={notify} setUnread={setUnread} permissions={permissions} refreshAgents={refreshAgents} description={description} />,
+      inbox: () => <InboxPage user={user} notify={notify} setUnread={setUnread} permissions={permissions} description={description} />,
       documents: () => <DocumentsPage user={user} notify={notify} canDownload={permissions['documents.download']} canDelete={permissions['documents.delete']} description={description} />,
-      shares: () => <SharesPage user={user} notify={notify} refreshAgents={refreshAgents} permissions={permissions} description={description} />,
-      templates: () => <TemplatesPage user={user} tools={tools} setDraft={setDraft} notify={notify} title="시나리오 템플릿" description={description}
+      shares: () => <SharesPage user={user} notify={notify} refreshAgents={async () => { setShareTick(tick => tick + 1); await refreshAgents(); }} permissions={permissions} description={description} />,
+      templates: () => <TemplatesPage user={user} tools={tools} setDraft={setDraft} notify={notify} title="템플릿" description={description}
         canUse={permissions['templates.use'] && permissions['create.save']} onUse={() => { setCreateMode('natural'); location.hash = 'create'; }} />,
       tools: () => <ToolsPage tools={tools} permissions={permissions} description={description} />,
-      knowledge: () => <KnowledgePage key={user} load={loadKnowledge} notify={notify} description={description} />,
+      knowledge: () => <KnowledgePage key={user} user={user} load={loadKnowledge} notify={notify} description={description} />,
       'admin-home': () => <AdminHome key={user} loadSummary={loadDashboard} />,
       'admin-logs': () => <ActivityLogs key={user} request={loadActivity} loadMembers={adminMembers} loadDepartments={loadDepartments} description={description} />,
       'admin-agents': () => <AdminAgents key={user} request={adminAgents} changeStatus={adminAgentStatus} notify={notify} description={description} />,
-      'admin-shares': () => <AdminSharesPage key={user} user={user} notify={notify} description={description} />,
+      'admin-shares': () => <AdminSharesPage key={user} user={user} notify={notify} onDecided={() => setShareTick(tick => tick + 1)} description={description} />,
       'admin-templates': () => <TemplatesPage key={user} user={user} tools={tools} setDraft={setDraft} notify={notify} admin title="템플릿 관리" description={description} />,
       'admin-schedules': () => <SchedulesPage key={user} user={user} notify={notify} description={description} />,
       'admin-members': () => <MembersPage key={user} request={adminMembers} loadDepartments={loadDepartments} pages={userPages} notify={notify} description={description} />,
@@ -313,7 +340,7 @@ export default function App({ session, theme, setTheme }) {
     body = pages[page]?.() ?? null;
   }
 
-  return <Shell groups={groups} route={route} page={page} isAdmin={isAdmin} unread={unread} showInbox={!!permissions?.inbox && !!permissions?.['inbox.alerts']}
+  return <Shell groups={groups} route={route} page={page} isAdmin={isAdmin} unread={unread} shareTodo={shareTodo} showInbox={!!permissions?.inbox && !!permissions?.['inbox.alerts']}
     theme={theme} setTheme={setTheme} me={me} session={session} user={user} users={users} setUser={setUser} busy={chatBusy}
     contentClass={page === 'chat' ? 'content-chat' : ''}>{body}</Shell>;
 }

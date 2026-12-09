@@ -46,7 +46,7 @@ class UserDirectory:
         if "admin" in p.roles:
             return None
         dept = p.attributes.get("dept_id")
-        if "dept_head" not in p.roles:
+        if "dept_head" not in p.roles and dept is not None:
             for u in self._users.values():
                 if "dept_head" in u.roles and u.user_id != p.user_id and u.attributes.get("dept_id") == dept:
                     return u

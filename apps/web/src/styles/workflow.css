@@ -147,6 +147,7 @@
 .workflow-node small { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 11px; font-weight: 600; }
 .workflow-node strong { font-size: 13.5px; font-weight: 700; line-height: 1.35; overflow-wrap: anywhere; }
 .workflow-node .workflow-item-description { margin-top: 2px; -webkit-line-clamp: 2; }
+.workflow-role-badge { padding: 0 6px; border-radius: 999px; background: var(--wf-agent-soft); color: var(--wf-agent); font-size: 10.5px; font-weight: 700; }
 .workflow-node-id { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--faint); font-weight: 500; }
 .workflow-node-start { border-radius: 34px 12px 12px 34px; padding-left: 10px; }
 .workflow-node-start .wf-tile, .workflow-node-end .wf-tile { border-radius: 50%; }

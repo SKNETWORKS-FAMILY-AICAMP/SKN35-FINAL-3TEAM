@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from contracts.harness import ToolSpec
+from contracts.harness import Message, ToolSpec
 from contracts.permission import Decision, Principal
 from harness import create_harness
 from harness.grounding import DEFAULT_RULES
@@ -15,7 +15,7 @@ from harness.planner import Plan, PlanStep, check_plan, parse_plan
 from tests.fakes import FakeRegistry, FakeTool, FixedApprover, MemoryAudit, ScriptedChecker, ScriptedLLM
 from tests.test_attachment_grounding import prepare
 from tests.test_uploads import HEADERS, setup  # noqa: F401  (fixture)
-from tests.test_market_tools import KIM as MARKET_KIM, bridge, market_tools, service  # noqa: F401  (fixtures)
+from tests.test_market_tools import KIM as MARKET_KIM, bridge, market_db, market_tools, service  # noqa: F401  (fixtures)
 from tools.registry import SimpleToolRegistry
 
 KIM = Principal("E1001")
@@ -229,7 +229,7 @@ async def test_regulation_runs_planned_search_with_only_that_tool_then_answers_w
         plan_reply("search_doc"),
         {"tool_calls": [{"id": "s1", "name": "search_doc", "arguments": {"query": "연차"}}]},
         {"content": "연차는 15일입니다.\n근거: 인사규정 제12조(연차)"},
-    ], [tool("search_doc", FOUND, log=log), tool("get_doc_chunk", log=log)])
+    ], [tool("search_doc", FOUND, log=log)])   # 원문 열람 툴이 없는 에이전트: 근거 번호 답(원문 필요) 대신 일반 답
     result = await runner.run("연차 규정 알려줘", KIM, "s")
     assert log == ["search_doc"] and result.stop_reason == "completed"
     assert [t.name for t in llm.calls[1][1]] == ["search_doc"]  # 단계에는 그 툴 하나만
@@ -306,6 +306,31 @@ async def test_market_lookup_only_shows_server_table_after_plan(service, bridge)
     runner, llm = market_harness([plan_reply("market_snapshot")], service, bridge)
     result = await runner.run("2026-11-18 환율 조회", MARKET_KIM, "s")
     assert "1,338.80" in result.final_message.content and len(llm.calls) == 1
+
+
+@pytest.mark.parametrize("question,expected", [
+    ("12월 5일 금리 환율 리포트 만들어서 보여줘", {"base_date": "2026-12-05"}),  # 연도 없으면 올해 (12/08 사용자 신고)
+    ("12/5 환율 조회", {"base_date": "2026-12-05"}),
+    ("2026년 12월 5일 리포트", {"base_date": "2026-12-05"}),
+    ("2026.12.05 리포트", {"base_date": "2026-12-05"}),
+    ("12월 25일 환율", {"base_date": "2025-12-25"}),  # 올해로 치면 미래 → 작년
+    ("어제 환율", {"base_date": "2026-12-07"}),
+    ("2월 30일 환율", None),  # 없는 날짜는 되묻는다
+    ("지난주 금요일 리포트", None),
+    ("금리·환율 리포트 만들어줘", {}),  # 날짜 없음 → 오늘
+    ("USD 1/100엔 단위 설명", {}),
+])
+def test_market_date_is_read_from_question(question, expected):
+    from datetime import date
+    from harness.market_grounding import base_date_args
+    assert base_date_args(question, date(2026, 12, 8)) == expected
+
+
+async def test_market_month_day_report_uses_that_date(service, bridge):  # noqa: F811
+    runner, _ = market_harness([plan_reply("market_snapshot", "save_morning_report"), {"content": ""}], service, bridge)
+    result = await runner.run("11월 18일 금리 환율 리포트 만들어서 보여줘", MARKET_KIM, "s")
+    snapshot = json.loads(next(m.content for m in result.messages if m.role == "tool" and '"snapshot_id"' in m.content))
+    assert snapshot["base_date"] == "2026-11-18"
 
 
 async def test_market_relative_date_is_asked_not_guessed(service, bridge):  # noqa: F811
@@ -443,12 +468,13 @@ def regulation_runner(script, rows=None):
 async def test_planned_regulation_answer_is_a_verified_quote():
     from tests.test_regulation_evidence import TEXT, selection
 
-    runner, llm, search, reader = regulation_runner([plan_reply("search_doc"), selection(answer="무제한 보관 가능")])
+    written = {"content": "보유기간이 지난 개인신용정보는 지체 없이 삭제해야 합니다. [1]"}
+    runner, llm, search, reader = regulation_runner([plan_reply("search_doc"), selection(answer="무제한 보관 가능"), written])
     result = await runner.run("개인신용정보 삭제 규정", KIM, "s")
     text = result.final_message.content
-    assert text.startswith("접근 가능한 규정에서 확인한 원문입니다.") and TEXT in text and "무제한" not in text
+    assert text.startswith(written["content"]) and TEXT in text and "무제한" not in text  # 답 + 근거 각주(원문)
     assert search.calls[0].arguments == {"query": "개인신용정보 삭제 규정"}  # 검색어는 코드가 정함
-    assert len(reader.calls) == 2 and len(llm.calls) == 2  # 원문 읽기 + 고른 인용 재확인 / 계획 + 인용 선택
+    assert len(reader.calls) == 2 and len(llm.calls) == 3  # 원문 읽기 + 고른 인용 재확인 / 계획 + 인용 선택 + 답 쓰기
 
 
 async def test_planned_regulation_without_relevant_evidence_says_unavailable():
@@ -484,13 +510,14 @@ async def test_plan_and_quote_choice_use_fixed_temperature(monkeypatch):
     from tests.test_regulation_evidence import ROW, DocTool, selection
 
     monkeypatch.delenv("LLM_PLAN_TEMPERATURE", raising=False)
-    llm = OptionLLM(ScriptedLLM([plan_reply("search_doc"), selection()]))
+    written = {"content": "보유기간이 지나면 지체 없이 삭제합니다. [1]"}
+    llm = OptionLLM(ScriptedLLM([plan_reply("search_doc"), selection(), written]))
     runner = create_harness(llm=llm, tools=FakeRegistry([DocTool("search_doc", [ROW]), DocTool("get_doc_chunk", [ROW])]),
                             checker=ScriptedChecker({}), approver=FixedApprover(True), audit=MemoryAudit(), max_turns=6,
                             lookup_rules=DEFAULT_RULES, planner=True, regulation_mode=True)
     result = await runner.run("개인신용정보 삭제 규정", KIM, "s")
-    assert result.final_message.content.startswith("접근 가능한 규정에서 확인한 원문입니다.")
-    assert llm.options == [{"temperature": 0.0}, {"temperature": 0.0}]  # 계획 + 인용 선택
+    assert result.final_message.content.startswith(written["content"])
+    assert llm.options == [{"temperature": 0.0}] * 3  # 계획 + 인용 선택 + 근거로 답 쓰기
 
 
 async def test_answer_writing_keeps_server_temperature(monkeypatch):
@@ -505,3 +532,34 @@ async def test_answer_writing_keeps_server_temperature(monkeypatch):
                             lookup_rules=DEFAULT_RULES, planner=True)
     await runner.run("lookup 해줘", KIM, "s")
     assert llm.options == [{"temperature": 0.0}, {}, {}]  # 계획만 0, 툴 인자 정하기·답 쓰기는 서버 기본값
+
+
+async def test_doc_only_plan_without_regulation_mode_answers_with_citations():
+    """규정 모드가 아니어도(질문에 '규정'이 없어도) 사내 문서만 찾는 계획이면 근거 번호를 단 답으로 답한다."""
+    from harness.regulation import split_citations
+    from tests.test_regulation_evidence import ROW, TEXT, WRITTEN, DocTool, selection
+
+    search, reader = DocTool("search_doc", [ROW]), DocTool("get_doc_chunk", [ROW])
+    llm = ScriptedLLM([plan_reply("search_doc", "get_doc_chunk"), selection(), WRITTEN])
+    runner = create_harness(llm=llm, tools=FakeRegistry([search, reader]), checker=ScriptedChecker({}),
+                            approver=FixedApprover(True), audit=MemoryAudit(), max_turns=6, lookup_rules=DEFAULT_RULES,
+                            planner=True)
+    result = await runner.run("보유기간 지난 신용정보는 어떻게 처리해?", KIM, "s")
+    body, cited = split_citations(result.final_message.content)
+    assert body == WRITTEN["content"] and cited[0].quote == TEXT
+    assert search.calls[0].arguments == {"query": "보유기간 지난 신용정보는 어떻게 처리해?"}
+
+
+async def test_doc_only_followup_adds_plan_goal_to_the_question():
+    from tests.test_regulation_evidence import ROW, WRITTEN, DocTool, selection
+
+    search, reader = DocTool("search_doc", [ROW]), DocTool("get_doc_chunk", [ROW])
+    plan = {"content": json.dumps({"steps": [{"tool": "search_doc", "goal": "개인신용정보 삭제 예외 규정 찾기"}]})}
+    llm = ScriptedLLM([plan, selection(), WRITTEN])
+    runner = create_harness(llm=llm, tools=FakeRegistry([search, reader]), checker=ScriptedChecker({}),
+                            approver=FixedApprover(True), audit=MemoryAudit(), max_turns=6, lookup_rules=DEFAULT_RULES,
+                            planner=True)
+    history = [Message("user", "개인신용정보 삭제 규정 알려줘"), Message("assistant", "보유기간이 지나면 삭제합니다. [1]")]
+    await runner.run("그럼 예외는?", KIM, "s", history)
+    assert "개인신용정보 삭제 예외 규정 찾기" in search.calls[0].arguments["query"]
+    assert "앞 대화를 반영한 검색 목표" in llm.calls[2][0][1].content

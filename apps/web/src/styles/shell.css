@@ -6,7 +6,6 @@
 .sidebar-brand { display: flex; align-items: center; gap: 8px; height: var(--topbar-height); padding: 0 12px 0 16px; flex: none; }
 .brand { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; color: var(--text); }
 .brand:hover { text-decoration: none; }
-.brand .logo { flex: none; }
 .brand-text { display: grid; min-width: 0; line-height: 1.25; }
 .brand-text strong { font-size: 15px; font-weight: 800; letter-spacing: -0.02em; }
 .brand-text small { font-size: 11.5px; color: var(--muted); }
@@ -42,7 +41,7 @@
 .nav-collapsed .brand-text, .nav-collapsed .nav-label, .nav-collapsed .nav-group-title, .nav-collapsed .account-text,
 .nav-collapsed .account-chev, .nav-collapsed .sidebar-extra { display: none; }
 .nav-collapsed .sidebar-brand { flex-direction: column; justify-content: center; height: auto; padding: 14px 0 8px; gap: 8px; }
-.nav-collapsed .brand { flex: none; }
+.nav-collapsed .brand { display: none; }
 .nav-collapsed .nav-item { justify-content: center; padding: 0; }
 .nav-collapsed .nav-count { position: absolute; top: 2px; right: 4px; min-width: 16px; height: 16px; font-size: 10px; padding: 0 4px; }
 .nav-collapsed .nav-group { padding-top: 6px; border-top: 1px solid var(--line); }

@@ -1,17 +1,14 @@
-"""ECOS → 날짜/수치 검증 → 스냅샷 → 요약 검사 → 소유자별 리포트.
+"""시장 DB 값 → 스냅샷·기간 조회 → 요약 검사 → 소유자별 리포트.
 
 저장은 store 에 맡긴다 (write(kind, payload) / read(kind, ident, owner)).
-- 시장 MCP 서버: store 없음. market_snapshot 만 열고 아무것도 저장하지 않는다 (데이터 조회 전용).
+- 시장 MCP 서버: store 없음. 시장 DB 조회만 하고 아무것도 저장하지 않는다.
 - 플랫폼 API: 이 클래스를 라이브러리로 써서 양식 검색·리포트 작성·저장을 하고, store 는 API 문서 저장소다
   (apps/api/src/tools/market.py). 모든 서류의 저장·내려받기를 API 한 곳에 모은다.
-- FileStore: 파일 저장 (테스트·단독 실행용).
 """
 
 from __future__ import annotations
 
 import asyncio
-import inspect
-import json
 import os
 import re
 from datetime import date, datetime, timedelta, timezone
@@ -21,7 +18,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from .ecos import SERIES, MarketError
-from .report_templates import ReportTemplateCatalog, render_template
+from .report_templates import ReportTemplateCatalog
 from .report_documents import fill_document, report_values, document_text
 
 SOURCE = "한국은행 경제통계시스템(ECOS)"
@@ -42,30 +39,20 @@ def number(value) -> float:
     return float(Decimal(str(value)).quantize(Decimal(".01"), rounding=ROUND_HALF_UP))
 
 
-def clean_rows(rows: list, start: date, end: date, kind: str) -> tuple[list, list]:
+def clean_rows(rows: list, start: date, end: date) -> list[tuple[date, Decimal]]:
+    """시장 DB 의 accepted 행을 (날짜, 값)으로. 급변 보류는 수집할 때 이미 걸렀다 (collect.load_delivery)."""
     unique = {}
     for row in rows:
         try:
             raw, value = row
             when = date.fromisoformat(raw) if "-" in raw else datetime.strptime(raw, "%Y%m%d").date()
             amount = Decimal(str(value).replace(",", ""))
-            if not amount.is_finite() or amount < 0 or (kind == "fx" and amount == 0) or not start <= when <= end:
+            if not amount.is_finite() or amount <= 0 or not start <= when <= end:
                 continue
         except (ValueError, TypeError, InvalidOperation):
             continue
-        if when in unique and unique[when] != amount:
-            raise MarketError("같은 기준일에 서로 다른 수치가 있어 사용할 수 없습니다.")
         unique[when] = amount
-    accepted, held = [], []
-    for when, amount in sorted(unique.items()):
-        if accepted:
-            previous = accepted[-1][1]
-            excessive = (abs(amount - previous) / previous * 100 > 3) if kind == "fx" else abs(amount - previous) > Decimal(".5")
-            if excessive:
-                held.append({"date": when.isoformat(), "value": number(amount)})
-                continue
-        accepted.append((when, amount))
-    return accepted, held
+    return sorted(unique.items())
 
 
 def snapshot_parts(snapshot: dict) -> dict[str, str]:
@@ -91,8 +78,7 @@ def snapshot_parts(snapshot: dict) -> dict[str, str]:
     for row in snapshot["fx"] + snapshot["rates"]:
         state = "자료 없음" if row.get("missing") else "요청일과 관측일 다름" if row.get("stale") else "요청일 자료 확인"
         quality.append(f"| {row['code']} | {snapshot['base_date']} | {row.get('actual_date', '—')} | {state} |")
-    notes = ["**기록 데이터 재생 — 실시간 조회가 아닙니다.**"] if snapshot["mode"] == "replay" else []
-    notes += [f"- 안내: {warning}" for warning in snapshot["warnings"]]
+    notes = [f"- 안내: {warning}" for warning in snapshot["warnings"]]
     notes += [f"출처: {SOURCE}", f"조회 시각(UTC): {snapshot['fetched_at']}", FOOTER]
     return {"fx_table": fx_table, "rates": rates, "data_quality": "\n".join(quality), "source_notes": "\n\n".join(notes)}
 
@@ -137,35 +123,9 @@ def check_summary(summary: str, snapshot: dict) -> dict:
             "numbers_not_in_table": bad, "forbidden_words": forbidden, "sentences": len(sentences)}
 
 
-class FileStore:
-    """소유자별 JSON 파일 저장소 (테스트·단독 실행용)."""
-
-    def __init__(self, root: Path) -> None:
-        self.root = root
-
-    def write(self, kind: str, payload: dict) -> None:
-        directory = self.root / kind
-        directory.mkdir(parents=True, exist_ok=True)
-        path = directory / (payload["id"] + ".json")
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        temporary.replace(path)
-
-    def read(self, kind: str, ident: str, owner: str) -> dict:
-        try:
-            payload = json.loads((self.root / kind / (ident + ".json")).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            raise MarketError("열람 가능한 시장 자료를 찾을 수 없습니다.") from None
-        if payload.get("owner_user_id") != owner:
-            raise MarketError("열람 가능한 시장 자료를 찾을 수 없습니다.")
-        return payload
-
-
 class MarketService:
-    def __init__(self, provider, root: Path | None = None, *, store=None, today=None,
-                 templates_dir: Path | None = None) -> None:
-        self.provider, self.root = provider, root
-        self.store = store if store is not None else (FileStore(root) if root is not None else None)
+    def __init__(self, provider, *, store=None, today=None, templates_dir: Path | None = None) -> None:
+        self.provider, self.store = provider, store
         self.today = today or (lambda: datetime.now(ZoneInfo("Asia/Seoul")).date())
         self.templates = ReportTemplateCatalog(templates_dir or Path(os.environ.get("REPORT_TEMPLATES_DIR", "config/report_templates")))
         self.default_template = os.environ.get("REPORT_DEFAULT_TEMPLATE", "market-daily")
@@ -186,8 +146,7 @@ class MarketService:
         await self._write("template_selections", selection)
         return {"template_selection_id": selection["id"], "template": template,
                 "markdown": f"## {template['name']} · 버전 {template['version']}\n\n{template['description']}\n\n" +
-                ("\n".join(s.get("text", "") or s.get("label", "") or s.get("binding", "") for s in template["sections"])
-                 if "sections" in template else template["body_markdown"])}
+                "\n".join(s.get("text", "") or s.get("label", "") or s.get("binding", "") for s in template["sections"])}
 
     def _owner(self, owner: str) -> str:
         if not isinstance(owner, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", owner):
@@ -195,21 +154,16 @@ class MarketService:
         return owner
 
     async def _write(self, kind: str, payload: dict) -> None:
-        """저장소가 async(플랫폼 문서 저장소)면 기다리고, 파일 저장소면 스레드에서 쓴다."""
+        """플랫폼 문서 저장소(async)에 쓴다."""
         if self.store is None:
             return  # 시장 MCP 서버는 저장하지 않는다
-        if inspect.iscoroutinefunction(self.store.write):
-            await self.store.write(kind, payload)
-        else:
-            await asyncio.to_thread(self.store.write, kind, payload)
+        await self.store.write(kind, payload)
 
     async def _read(self, kind: str, ident: str, owner: str) -> dict:
         self._owner(owner)
         if not isinstance(ident, str) or not re.fullmatch(r"[0-9a-f]{32}", ident) or self.store is None:
             raise MarketError("열람 가능한 시장 자료를 찾을 수 없습니다.")
-        if inspect.iscoroutinefunction(self.store.read):
-            return await self.store.read(kind, ident, owner)
-        return await asyncio.to_thread(self.store.read, kind, ident, owner)
+        return await self.store.read(kind, ident, owner)
 
     async def market_snapshot(self, requester_id: str, base_date: str | None = None) -> dict:
         self._owner(requester_id)
@@ -219,19 +173,15 @@ class MarketService:
         start = end - timedelta(days=400)
         results = await asyncio.gather(*(self.provider.fetch(s, start, end) for s in SERIES), return_exceptions=True)
         fx, rates, warnings = [], [], []
-        if self.provider.mode == "replay":
-            warnings.append("전달받은 기록 파일을 재생한 결과입니다. ECOS 실시간 응답으로 검증한 값이 아닙니다.")
         if hasattr(self.provider, "notes"):
             warnings += await self.provider.notes(start, end)
         for series, result in zip(SERIES, results):
             row = {"code": series.code, "name": series.name, "unit": series.unit}
-            accepted, held = [], []
+            accepted = []
             if isinstance(result, Exception):
                 warnings.append(f"{series.code}: " + (str(result) if isinstance(result, MarketError) else "자료 조회 실패"))
             else:
-                accepted, held = clean_rows(result, start, end, series.kind)
-            if held:
-                warnings.append(f"{series.code}: 급변 수치 {len(held)}건 보류. 보류 값은 표에 사용하지 않았습니다.")
+                accepted = clean_rows(result, start, end)
             if not accepted:
                 row["missing"] = True
             else:
@@ -255,8 +205,10 @@ class MarketService:
                     if previous is not None:
                         row["prev_value"] = number(previous)
             (fx if series.kind == "fx" else rates).append(row)
+        if all(isinstance(result, Exception) for result in results):
+            raise MarketError("시장 DB를 조회하지 못했습니다. 잠시 후 다시 시도하거나 관리자에게 문의해 주세요.")
         if all(row.get("missing") for row in fx + rates):
-            raise MarketError("시장 수치를 조회하지 못했습니다. MCP 서버의 인증키·연결 상태·조회 기간을 확인해 주세요.")
+            raise MarketError("시장 DB에 수집된 값이 없습니다. 관리자에게 아침 수집 상태를 확인해 달라고 요청해 주세요.")
         snapshot = {"id": uuid4().hex, "owner_user_id": requester_id, "base_date": end.isoformat(),
                     "mode": self.provider.mode, "fetched_at": datetime.now(timezone.utc).isoformat(),
                     "fx": fx, "rates": rates, "warnings": warnings}
@@ -294,25 +246,25 @@ class MarketService:
             available.add("rates")
         if check["passed"]:
             available.add("summary")
-        if "sections" in template:
-            values = report_values(scoped, summary=summary if check["passed"] else note,
-                                   prepared_by=requester_id, report_id=report["id"])
-            report["document"] = fill_document(template, values, available)
-            report["document"]["blocks"].append({"type": "paragraph", "text": note})
-        else:
-            # 이미 선택된 이전 양식은 당시 형식 그대로 처리한다.
-            bindings = {**snapshot_parts(scoped), "base_date": snapshot["base_date"],
-                        "summary": summary if check["passed"] else note, "prepared_by": requester_id, "report_id": report["id"]}
-            report["markdown"] = render_template(template, bindings, available) + "\n\n" + note
+        values = report_values(scoped, summary=summary if check["passed"] else note,
+                               prepared_by=requester_id, report_id=report["id"])
+        report["document"] = fill_document(template, values, available)
+        report["document"]["blocks"].append({"type": "paragraph", "text": note})
         await self._write("reports", report)
         return {"report_id": report["id"], "base_date": report["base_date"], "mode": report["mode"],
                 "check": check, "template": {key: template[key] for key in ("id", "name", "version", "hash")},
-                **({"document": report["document"], "text": document_text(report["document"])}
-                   if "document" in report else {"markdown": report["markdown"]})}
+                "document": report["document"], "text": document_text(report["document"])}
 
-    async def get_morning_report(self, requester_id: str, report_id: str) -> dict:
-        report = await self._read("reports", report_id, requester_id)
-        return {"report_id": report["id"], "base_date": report["base_date"], "mode": report["mode"],
-                "check": report["check"], "template": report.get("template"),
-                **({"document": report["document"], "text": document_text(report["document"])}
-                   if "document" in report else {"markdown": report["markdown"]})}
+    async def market_history(self, requester_id: str, start: str, end: str) -> dict:
+        """기간의 날짜별 값 (직원 조회 화면용). 시장 DB 의 accepted 값만, 계열마다 날짜 오름차순."""
+        self._owner(requester_id)
+        first, last = canonical_date(start), canonical_date(end)
+        if first > last or (last - first).days > 400:
+            raise MarketError("조회 기간은 시작일이 종료일보다 앞이고 400일 이내여야 합니다.")
+        results = await asyncio.gather(*(self.provider.fetch(s, first, last) for s in SERIES))
+        series = [{"code": spec.code, "name": spec.name, "unit": spec.unit, "kind": spec.kind,
+                   "rows": [{"date": when.isoformat(), "value": number(value)}
+                            for when, value in clean_rows(rows, first, last)]}
+                  for spec, rows in zip(SERIES, results)]
+        notes = await self.provider.notes(first, last) if hasattr(self.provider, "notes") else []
+        return {"start": first.isoformat(), "end": last.isoformat(), "series": series, "notes": notes, "source": SOURCE}

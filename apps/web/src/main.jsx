@@ -13,7 +13,6 @@ import App from './app/App';
 import Login from './app/Login';
 import { FeedbackProvider } from './ui/feedback';
 import { Spinner } from './ui';
-import Logo from './app/Logo';
 import { RotateCw } from 'lucide-react';
 
 const THEME_KEY = 'argus-v2.theme';
@@ -24,7 +23,6 @@ const BOOT_ATTEMPTS = 45;  // 약 1분 반 (문서 검색 모델을 처음 불�
 function Connecting({ attempt, failed, onRetry }) {
   if (!failed && attempt === 0) return null;
   return <main className="boot" aria-live="polite">
-    <Logo size={40} />
     {failed ? <>
       <h1>서버에 연결할 수 없습니다</h1>
       <p>백엔드(uvicorn)가 켜져 있는지 확인한 뒤 다시 시도하세요.</p>

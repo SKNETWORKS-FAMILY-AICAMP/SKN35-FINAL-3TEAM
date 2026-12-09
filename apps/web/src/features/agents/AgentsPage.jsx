@@ -39,7 +39,7 @@ function ShareForm({ agent, onRequest }) {
     setBusy(false);
   }}>
     <h3 className="section-title"><Share2 size={16} aria-hidden="true" />공유 요청</h3>
-    <p className="muted">바로 위 관리자가 승인하면 공유됩니다. 공유 중에는 수정할 수 없습니다.</p>
+    <p className="muted">바로 위 관리자가 승인하면 공유됩니다. 공유되면 관리(수정·삭제·공유 해제)는 부서 공유는 부서장, 전사 공유는 관리자가 맡습니다.</p>
     <div className="share-form-row">
       <Field label="공유 범위"><select value={scope} onChange={event => setScope(event.target.value)}>
         {agent.scope === 'personal' && <option value="dept">부서 공유</option>}
@@ -119,7 +119,7 @@ function AgentDetail({ agent, user, tools, docs, permissions, refresh, notify, o
         setCopyName(agent.name.slice(0, 100 - suffix.length).trimEnd() + suffix);
       }}><Copy size={15} />내 에이전트로 복사</button>}
       {!managing && permissions['agents.unshare'] && agent.can_unshare && <button type="button" className="btn btn-sm" disabled={working}
-        onClick={() => run(`/api/agents/${agent.agent_id}/unshare`, { method: 'POST' }, '공유를 해제했습니다. 이제 수정할 수 있습니다.')}><Undo2 size={15} />공유 해제</button>}
+        onClick={() => run(`/api/agents/${agent.agent_id}/unshare`, { method: 'POST' }, '공유를 해제했습니다. 만든 사람의 개인 에이전트로 돌아갑니다.')}><Undo2 size={15} />공유 해제</button>}
       {permissions['agents.disable'] && agent.can_disable && <button type="button" className="btn btn-sm" disabled={working}
         onClick={() => run(`/api/agents/${agent.agent_id}/disable`, { method: 'POST' }, '비활성화했습니다.')}><PowerOff size={15} />비활성화</button>}
       {permissions['agents.enable'] && agent.can_enable && <button type="button" className="btn btn-sm" disabled={working}

@@ -1,6 +1,7 @@
 // 사내 문서 (에이전트가 검색해서 답할 수 있는 문서). '내 문서'(에이전트가 만든 PDF·DOCX)와는 다른 화면이다.
 import React, { useEffect, useRef, useState } from 'react';
 import { BookOpen, CircleAlert, CircleCheck, FileText, Layers, Plus, Trash2, Upload } from 'lucide-react';
+import { DocViewerHost, useDocViewer } from './DocViewer';
 import { dateOnly, DOC_SCOPE, number } from '../../lib/format';
 import { Badge, DataTable, EmptyState, ErrorState, Field, Loading, Modal, Notice, PageHeader, SearchInput, Segmented, Spinner, Stat } from '../../ui';
 import { useConfirm } from '../../ui/feedback';
@@ -8,7 +9,13 @@ import { useConfirm } from '../../ui/feedback';
 const CATEGORIES = ['내규', '매뉴얼', '상품', '법령', '공문'];
 const ACCEPT = '.hwp,.hwpx,.pdf,.docx,.png,.jpg,.jpeg,.txt,.md';
 
-export function KnowledgePage({ load, notify, description }) {
+// 사용자 화면: 볼 수 있는 사내 문서 목록. 카드를 누르면 원문 보기 창이 열린다
+export function KnowledgePage({ user, ...props }) {
+  return <DocViewerHost user={user}><KnowledgeList {...props} /></DocViewerHost>;
+}
+
+function KnowledgeList({ load, notify, description }) {
+  const openDoc = useDocViewer();
   const [state, setState] = useState({ loading: true, enabled: true, docs: [] });
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('');
@@ -42,10 +49,11 @@ export function KnowledgePage({ load, notify, description }) {
       <SearchInput value={query} onChange={setQuery} placeholder="제목·파일 이름으로 검색" />
       <Segmented label="분류" value={category} onChange={setCategory} items={[{ key: '', label: '전체' }, ...categories.map(item => ({ key: item, label: item }))]} />
     </div>
-    {visible.length ? <ul className="card-grid doc-cards">{visible.map(doc => <li className="doc-card" key={doc.doc_id}>
+    {visible.length ? <ul className="card-grid doc-cards">{visible.map(doc => <li className="doc-card clickable" key={doc.doc_id}>
       <span className="tool-icon doc lg" aria-hidden="true"><BookOpen size={18} /></span>
       <div className="doc-card-body">
-        <h3 title={doc.title}>{doc.title}</h3>
+        <h3 title={doc.title}><button type="button" className="doc-card-open" onClick={() => openDoc({ doc_id: doc.doc_id, title: doc.title })}>
+          {doc.title}</button></h3>
         <p className="doc-card-file" title={doc.file_name}>{doc.file_name}</p>
         <p className="badge-row"><Badge tone="primary">{doc.category}</Badge>{doc.security_grade && <Badge>{doc.security_grade}등급</Badge>}</p>
         <p className="doc-card-meta"><span>조각 {number(doc.chunks)}개</span><span>등록 {dateOnly(doc.registered_at)}</span></p>

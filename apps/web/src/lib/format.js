@@ -53,8 +53,10 @@ export function parseJson(text) {
 
 // 수정할 수 없는 이유 (에이전트 상세)
 export function lockReason(agent, user) {
-  if (agent.owner_user_id !== user && !agent.can_delete) return '다른 사람의 에이전트라 수정할 수 없습니다.';
-  if (agent.scope !== 'personal') return '공유 중인 에이전트는 수정할 수 없습니다. 공유를 해제하면 수정할 수 있어요.';
+  // 공유하면 관리 권한이 넘어간다: 부서 공유=부서장, 전사 공유=관리자 (12/09 기획 QA)
   if (agent.pending_share_scope) return '공유 승인 대기 중이라 수정할 수 없습니다.';
+  if (agent.scope === 'dept') return '부서 공유된 에이전트는 부서장이 관리합니다. 고쳐 쓰려면 내 에이전트로 복사하세요.';
+  if (agent.scope === 'company') return '전사 공유된 에이전트는 관리자가 관리합니다. 고쳐 쓰려면 내 에이전트로 복사하세요.';
+  if (agent.owner_user_id !== user) return '다른 사람의 에이전트라 수정할 수 없습니다.';
   return '수정 권한이 없습니다.';
 }
