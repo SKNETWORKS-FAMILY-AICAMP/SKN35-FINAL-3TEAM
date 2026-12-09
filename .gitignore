@@ -70,3 +70,6 @@ data/market_inbox/
 
 # 평가 실행 결과 (scripts/evaluation 이 만든 기록, 질문 세트는 data/eval_sets 에 올린다)
 data/eval_results/
+
+# 외부 MCP 데이터(엑셀 파일, 메모리)
+data/extra_mcp/
