@@ -82,12 +82,15 @@ PLANNER_PROMPT = """너는 은행 업무 에이전트의 계획 담당이다. �
 - 첨부 파일 내용이 필요한 요청이면 parse_doc 을 첫 단계로 넣는다. 어떤 파일을 읽을지는 서버가 정한다.
 - 도구가 필요 없는 요청(인사, 일반 개념 설명)이면 steps 를 빈 목록으로 둔다.
 - 단계는 최대 {limit}개다. 최종 답 쓰기는 단계에 넣지 않는다.
+- question 에는 앞선 대화를 반영해, 앞 대화 없이 혼자 읽어도 뜻이 통하는 요청을 한 문장으로 쓴다.
+  예: 앞 요청 '해외 출장 여비 기준 알려줘' 다음에 '국내는?' → '국내 출장 여비 기준 알려줘'.
+  앞선 대화가 없거나 앞 대화와 상관없는 요청이면 직원 요청을 그대로 쓴다.
 
 에이전트 역할 (단계 순서의 참고):
 {role}
 
 출력 형식 (JSON 객체 하나만, 설명 없이):
-{{"steps": [{{"tool": "도구 이름", "goal": "이 단계에서 할 일 한 문장"}}]}}"""
+{{"question": "혼자 읽히는 요청", "steps": [{{"tool": "도구 이름", "goal": "이 단계에서 할 일 한 문장"}}]}}"""
 
 
 @dataclass(frozen=True)
@@ -102,6 +105,7 @@ class Plan:
     steps: list[PlanStep] = field(default_factory=list)
     source: str = "llm"  # llm | fallback
     notes: list[str] = field(default_factory=list)  # 검사가 고친 내용 (로그용)
+    question: str = ""  # 앞 대화를 반영해 플래너가 다시 쓴 요청 (없으면 빈 값). 쓰는 곳: regulation.followup_query
 
     @property
     def tools(self) -> list[str]:
@@ -111,8 +115,8 @@ class Plan:
         return " → ".join(f"{s.tool}({s.added_by})" for s in self.steps) or "(도구 없음)"
 
 
-def parse_plan(text: str) -> list[PlanStep] | None:
-    """모델 답에서 계획을 꺼낸다. 코드 블록·앞뒤 설명이 섞여 있어도 첫 { 부터 마지막 } 까지 본다."""
+def _plan_json(text: str) -> dict | None:
+    """모델 답에서 JSON 객체를 꺼낸다. 코드 블록·앞뒤 설명이 섞여 있어도 첫 { 부터 마지막 } 까지 본다."""
     text = re.sub(r"^```(?:json)?|```$", "", (text or "").strip(), flags=re.MULTILINE).strip()
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end <= start:
@@ -121,7 +125,19 @@ def parse_plan(text: str) -> list[PlanStep] | None:
         data = json.loads(text[start : end + 1])
     except json.JSONDecodeError:
         return None
-    steps = data.get("steps") if isinstance(data, dict) else None
+    return data if isinstance(data, dict) else None
+
+
+def parse_question(text: str) -> str:
+    """모델 답에서 앞 대화를 반영해 다시 쓴 요청(question)을 꺼낸다. 없거나 글이 아니면 빈 값."""
+    value = (_plan_json(text) or {}).get("question")
+    return re.sub(r"\s+", " ", value).strip()[:300] if isinstance(value, str) else ""
+
+
+def parse_plan(text: str) -> list[PlanStep] | None:
+    """모델 답에서 계획을 꺼낸다. 코드 블록·앞뒤 설명이 섞여 있어도 첫 { 부터 마지막 } 까지 본다."""
+    data = _plan_json(text)
+    steps = data.get("steps") if data is not None else None
     if not isinstance(steps, list):
         return None
     out = []
@@ -155,15 +171,17 @@ async def make_plan(
     user = ((f"앞선 대화:\n{recent}\n\n" if recent else "") + (f"첨부 파일: {attached}\n\n" if attached else "")
             + f"직원 요청:\n{question[:2000]}\n/no_think")
     steps: list[PlanStep] | None = None
+    rewritten = ""
     try:
         reply = (await asyncio.wait_for(llm.chat([Message("system", prompt), Message("user", user)], []),
                                         PLANNER_TIMEOUT)).message
         steps = parse_plan(reply.content)
+        rewritten = parse_question(reply.content) if recent else ""  # 앞 대화가 없으면 다시 쓸 것이 없다
     except TimeoutError:
         log.warning("플래너가 %g초 안에 답하지 않아 규칙으로 계획을 만듭니다", PLANNER_TIMEOUT)
     except Exception:
         log.warning("플래너 LLM 호출 실패, 규칙으로 계획을 만듭니다", exc_info=True)
-    plan = Plan(steps or [], "llm" if steps is not None else "fallback")
+    plan = Plan(steps or [], "llm" if steps is not None else "fallback", question=rewritten)
     return check_plan(plan, question, specs, rules, limit=limit, files=files)
 
 
