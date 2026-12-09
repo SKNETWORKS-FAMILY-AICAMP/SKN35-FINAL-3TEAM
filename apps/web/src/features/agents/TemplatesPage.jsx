@@ -1,4 +1,4 @@
-// 시나리오 템플릿. 사용자: 골라서 내 에이전트로 시작 / 관리자(템플릿 관리): 만들기·고치기·지우기.
+// 템플릿. 사용자: 골라서 내 에이전트로 시작 / 관리자(템플릿 관리): 만들기·고치기·지우기.
 // 도구가 아직 없거나 꺼진 템플릿은 '준비 중'.
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { LayoutTemplate, Pencil, Plus, Trash2 } from 'lucide-react';

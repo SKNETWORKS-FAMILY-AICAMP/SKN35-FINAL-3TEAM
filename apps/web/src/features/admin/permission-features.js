@@ -7,7 +7,7 @@ const requestFeatures = [
 ];
 
 export const featuresByPage = {
-  inbox: [...requestFeatures, ['alerts', '업무 알림 조회'], ['delete', '업무 알림 삭제']],
+  inbox: [['alerts', '업무 알림 조회'], ['delete', '업무 알림 삭제']],
   shares: requestFeatures,
   chat: [['send', '메시지 보내기'], ['attach', '파일 첨부'], ['history_delete', '최근 대화 삭제']],
   create: [['draft', '초안 생성'], ['save', '에이전트 저장']],

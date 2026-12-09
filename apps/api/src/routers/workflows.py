@@ -194,7 +194,8 @@ async def agent_workflow(agent_id: str, user: Principal = Depends(current_user),
     agent = await load(svc, agent_id, user, agent_rules.can_view)
     if not agent.workflow_id:
         return None
-    if agent.owner_user_id == user.user_id and await edit_lock(agent, svc) is None:
+    # 워크플로 구성은 만든 사람 것이라, 공유된 뒤에는 만든 사람도 승인본만 본다 (고치려면 복사)
+    if agent.owner_user_id == user.user_id and agent.scope == "personal" and await edit_lock(agent, svc) is None:
         async with session_scope() as session:
             return await _workflow_out(session, UUID(agent.workflow_id), workflow_owner(user))
     release = await load_release(agent.workflow_id)

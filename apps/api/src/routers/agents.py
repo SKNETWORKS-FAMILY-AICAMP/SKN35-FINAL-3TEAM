@@ -116,9 +116,8 @@ class AgentOut(BaseModel):
 
 
 async def edit_lock(a: Agent, svc: AppServices) -> str | None:
-    """공유된 에이전트는 승인받은 그대로 써야 하므로 편집을 막는다. 고치려면 공유를 해제한다."""
-    if a.scope != "personal":
-        return "공유 중인 에이전트는 수정할 수 없습니다. 공유를 해제한 뒤 수정하고 다시 공유 요청하세요"
+    """승인 대기 중에는 승인받을 내용이 바뀌지 않게 편집을 막는다.
+    공유 중인 에이전트는 관리하는 사람(부서장·admin)만 고친다 — 누가 관리하는지는 services/agents.py manages."""
     if await svc.share_requests.pending_for_agent(a.agent_id) is not None:
         return "공유 승인 대기 중인 에이전트는 수정할 수 없습니다. 요청이 처리된 뒤 수정하세요"
     return None
@@ -493,7 +492,7 @@ async def request_share(
 @router.get("/api/share-requests", response_model=list[ShareRequestOut])
 async def list_share_requests(
     box: Literal["inbox", "received", "outbox", "all"] = "all",
-    surface: Literal["inbox", "shares"] = "shares",
+    surface: Literal["shares"] = "shares",
     user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
 ) -> list[ShareRequestOut]:
     """내가 보냈거나 받은 요청 중 해당 화면에서 볼 수 있는 항목."""
@@ -517,7 +516,7 @@ async def list_admin_share_requests(
 
 
 async def _decide(svc: AppServices, request_id: str, user: Principal, approved: bool, comment: str,
-                  surface: Literal["inbox", "shares"]) -> ShareRequestOut:
+                  surface: Literal["shares"]) -> ShareRequestOut:
     r = await svc.share_requests.get(request_id)
     if r is None or not rules.can_see_request(user, r):
         raise HTTPException(404, "공유 요청을 찾을 수 없습니다")
@@ -540,7 +539,7 @@ async def _decide(svc: AppServices, request_id: str, user: Principal, approved: 
 async def approve_share(
     request_id: str, body: DecisionIn | None = None,
     user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
-    surface: Literal["inbox", "shares"] = "shares",
+    surface: Literal["shares"] = "shares",
 ) -> ShareRequestOut:
     return await _decide(svc, request_id, user, True, body.comment if body else "", surface)
 
@@ -549,7 +548,7 @@ async def approve_share(
 async def reject_share(
     request_id: str, body: DecisionIn | None = None,
     user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
-    surface: Literal["inbox", "shares"] = "shares",
+    surface: Literal["shares"] = "shares",
 ) -> ShareRequestOut:
     return await _decide(svc, request_id, user, False, body.comment if body else "", surface)
 
@@ -558,7 +557,7 @@ async def reject_share(
 async def unshare_agent(
     agent_id: str, user: Principal = Depends(current_user), svc: AppServices = Depends(get_services),
 ) -> AgentOut:
-    """공유를 거두고 개인용으로 되돌린다. 승인 없이 주인·admin 이 바로 한다."""
+    """공유를 거두고 만든 사람의 개인용으로 되돌린다. 승인 없이 관리하는 사람(부서장·admin)이 바로 한다."""
     a = await load(svc, agent_id, user, rules.can_unshare)
     await svc.share_requests.cancel_pending(a.agent_id, user, "공유를 거둠")
     return await to_out(await svc.agents.update(a, scope="personal"), user, svc)

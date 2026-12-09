@@ -53,6 +53,8 @@ export default function App({ session, theme, setTheme }) {
   const [viewingId, setViewingId] = useState(null);
   const [deletingThread, setDeletingThread] = useState('');
   const [unread, setUnread] = useState(0);
+  const [shareTodo, setShareTodo] = useState(0);  // 내가 승인·반려해야 할 공유 요청 수 (메뉴 옆 숫자)
+  const [shareTick, setShareTick] = useState(0);
   const developerReturnPage = useRef('chat');
   const workflowOpening = useRef(0);
 
@@ -151,6 +153,21 @@ export default function App({ session, theme, setTheme }) {
     const timer = setInterval(count, 30000);
     return () => { current = false; clearInterval(timer); };
   }, [user, page, chatBusy, permissions]);
+
+  // 처리할 공유 요청 수: 알림함 숫자와 같은 주기. 관리자는 승인 대기 전체, 부서장 등은 내가 결정할 수 있는 것만
+  const canDecideShares = isAdmin || (!!permissions?.shares && !!permissions?.['shares.received']
+    && !!(permissions?.['shares.approve'] || permissions?.['shares.reject']));
+  useEffect(() => {
+    if (!canDecideShares) { setShareTodo(0); return undefined; }
+    let current = true;
+    const path = isAdmin ? '/api/admin/share-requests' : '/api/share-requests?surface=shares&box=inbox';
+    const count = () => api(user, path, { quiet: true }).then(items => {
+      if (current) setShareTodo(items.filter(item => item.status === 'pending' && (isAdmin || item.can_decide)).length);
+    }).catch(() => {});
+    count();
+    const timer = setInterval(count, 30000);
+    return () => { current = false; clearInterval(timer); };
+  }, [user, page, isAdmin, canDecideShares, shareTick]);
 
   useEffect(() => {
     const updatePage = () => {
@@ -292,17 +309,17 @@ export default function App({ session, theme, setTheme }) {
         refresh={refreshAgents} openChat={openChat} openWorkflow={openWorkflow} requestWorkflows={requestWorkflows}
         onCopied={openAgentCopy} notify={notify} permissions={permissions} description={description}
         isDeptHead={!!me?.roles?.includes('dept_head')} />,
-      inbox: () => <InboxPage user={user} notify={notify} setUnread={setUnread} permissions={permissions} refreshAgents={refreshAgents} description={description} />,
+      inbox: () => <InboxPage user={user} notify={notify} setUnread={setUnread} permissions={permissions} description={description} />,
       documents: () => <DocumentsPage user={user} notify={notify} canDownload={permissions['documents.download']} canDelete={permissions['documents.delete']} description={description} />,
-      shares: () => <SharesPage user={user} notify={notify} refreshAgents={refreshAgents} permissions={permissions} description={description} />,
-      templates: () => <TemplatesPage user={user} tools={tools} setDraft={setDraft} notify={notify} title="시나리오 템플릿" description={description}
+      shares: () => <SharesPage user={user} notify={notify} refreshAgents={async () => { setShareTick(tick => tick + 1); await refreshAgents(); }} permissions={permissions} description={description} />,
+      templates: () => <TemplatesPage user={user} tools={tools} setDraft={setDraft} notify={notify} title="템플릿" description={description}
         canUse={permissions['templates.use'] && permissions['create.save']} onUse={() => { setCreateMode('natural'); location.hash = 'create'; }} />,
       tools: () => <ToolsPage tools={tools} permissions={permissions} description={description} />,
       knowledge: () => <KnowledgePage key={user} user={user} load={loadKnowledge} notify={notify} description={description} />,
       'admin-home': () => <AdminHome key={user} loadSummary={loadDashboard} />,
       'admin-logs': () => <ActivityLogs key={user} request={loadActivity} loadMembers={adminMembers} loadDepartments={loadDepartments} description={description} />,
       'admin-agents': () => <AdminAgents key={user} request={adminAgents} changeStatus={adminAgentStatus} notify={notify} description={description} />,
-      'admin-shares': () => <AdminSharesPage key={user} user={user} notify={notify} description={description} />,
+      'admin-shares': () => <AdminSharesPage key={user} user={user} notify={notify} onDecided={() => setShareTick(tick => tick + 1)} description={description} />,
       'admin-templates': () => <TemplatesPage key={user} user={user} tools={tools} setDraft={setDraft} notify={notify} admin title="템플릿 관리" description={description} />,
       'admin-schedules': () => <SchedulesPage key={user} user={user} notify={notify} description={description} />,
       'admin-members': () => <MembersPage key={user} request={adminMembers} loadDepartments={loadDepartments} pages={userPages} notify={notify} description={description} />,
@@ -313,7 +330,7 @@ export default function App({ session, theme, setTheme }) {
     body = pages[page]?.() ?? null;
   }
 
-  return <Shell groups={groups} route={route} page={page} isAdmin={isAdmin} unread={unread} showInbox={!!permissions?.inbox && !!permissions?.['inbox.alerts']}
+  return <Shell groups={groups} route={route} page={page} isAdmin={isAdmin} unread={unread} shareTodo={shareTodo} showInbox={!!permissions?.inbox && !!permissions?.['inbox.alerts']}
     theme={theme} setTheme={setTheme} me={me} session={session} user={user} users={users} setUser={setUser} busy={chatBusy}
     contentClass={page === 'chat' ? 'content-chat' : ''}>{body}</Shell>;
 }

@@ -1,12 +1,12 @@
-// 알림함: 업무 알림(만기 알림 UC-03, 고객 안내 결과 UC-05)과 공유 요청. 서버가 본인 것만 돌려준다.
+// 알림함: 업무 알림(만기 알림 UC-03, 고객 안내 결과 UC-05). 서버가 본인 것만 돌려준다.
+// 공유 요청은 '공유 요청' 화면 한 곳에서만 본다 (12/09 QA: 알림함과 중복).
 // 업무 알림은 왼쪽 목록 + 오른쪽 상세.
 import React, { useCallback, useEffect, useState } from 'react';
-import { Bell, CalendarClock, MailCheck, RefreshCw, Share2, Trash2 } from 'lucide-react';
+import { Bell, CalendarClock, MailCheck, RefreshCw, Trash2 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { dateTime, relative } from '../../lib/format';
-import { Badge, EmptyState, Loading, PageHeader, Spinner, Tabs } from '../../ui';
+import { Badge, EmptyState, Loading, PageHeader, Spinner } from '../../ui';
 import { useConfirm } from '../../ui/feedback';
-import { UserShareTabs } from '../shares/SharesPage';
 
 const BUCKETS = ['만기 경과', '7일 이내', '8~30일'];
 const BUCKET_TONE = { '만기 경과': 'off', '7일 이내': 'warn', '8~30일': '' };
@@ -43,12 +43,12 @@ function AlertDetail({ alert }) {
       <thead><tr><th>구분</th><th>고객</th><th>상품</th><th className="num">잔액</th><th>만기일</th><th>남은 날</th><th>할 일</th></tr></thead>
       <tbody>{payload.items.map(item => <tr key={item.loan_id}>
         <td><span className="badge-row"><Badge tone={BUCKET_TONE[item.bucket]}>{item.bucket}</Badge>{first.has(item.loan_id) && <Badge tone="primary">먼저 볼 것</Badge>}</span></td>
-        <td>{item.customer}<span className="cell-sub">{item.customer_type}</span></td>
-        <td>{item.product}</td>
+        <td className="nowrap">{item.customer}<span className="cell-sub">{item.customer_type}</span></td>
+        <td className="nowrap">{item.product}</td>
         <td className="num">{item.balance}</td>
-        <td>{item.maturity_date}</td>
-        <td><strong className={item.days_left < 0 ? 'text-danger' : ''}>{item.days_left < 0 ? `${-item.days_left}일 지남` : `D-${item.days_left}`}</strong></td>
-        <td>{item.follow_up}</td>
+        <td className="nowrap">{item.maturity_date}</td>
+        <td className="nowrap"><strong className={item.days_left < 0 ? 'text-danger' : ''}>{item.days_left < 0 ? `${-item.days_left}일 지남` : `D-${item.days_left}`}</strong></td>
+        <td className="cell-wrap">{item.follow_up}</td>
       </tr>)}</tbody>
     </table></div> : <p className="muted">기간 안에 만기가 오는 대출이 없습니다.</p>}
   </article>;
@@ -109,17 +109,10 @@ function Alerts({ user, notify, onChange, canDelete }) {
   </div>;
 }
 
-export function InboxPage({ user, notify, setUnread, permissions, refreshAgents, description }) {
-  const canAlerts = permissions['inbox.alerts'];
-  const canShares = permissions['inbox.sent'] || permissions['inbox.received'];
-  const [tab, setTab] = useState(canAlerts ? 'alerts' : 'shares');
-  const current = (tab === 'alerts' && canAlerts) || !canShares ? 'alerts' : 'shares';
+export function InboxPage({ user, notify, setUnread, permissions, description }) {
   return <div className="page wide">
     <PageHeader title="알림함" description={description} />
-    {canAlerts && canShares && <Tabs label="알림 종류" value={current} onChange={setTab} items={[
-      { key: 'alerts', label: '업무 알림', icon: Bell }, { key: 'shares', label: '공유 요청', icon: Share2 }]} />}
-    {current === 'alerts' && canAlerts && <Alerts user={user} notify={notify} onChange={setUnread} canDelete={permissions['inbox.delete']} />}
-    {current === 'shares' && canShares && <UserShareTabs user={user} notify={notify} refreshAgents={refreshAgents} permissions={permissions} surface="inbox" />}
-    {!canAlerts && !canShares && <div className="card"><EmptyState title="볼 수 있는 알림이 없습니다" /></div>}
+    {permissions['inbox.alerts'] ? <Alerts user={user} notify={notify} onChange={setUnread} canDelete={permissions['inbox.delete']} />
+      : <div className="card"><EmptyState title="볼 수 있는 알림이 없습니다" /></div>}
   </div>;
 }

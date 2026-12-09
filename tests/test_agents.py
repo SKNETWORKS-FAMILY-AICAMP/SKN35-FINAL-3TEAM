@@ -42,7 +42,11 @@ def agent(scope="personal", status="active", disabled_by=None) -> Agent:
     (PARK, "dept", False, False, False),      # 다른 부서는 부서 공유를 못 봄
     (PARK, "company", True, False, False),    # 전사 공유는 다 봄
     (LEE, "personal", False, False, True),    # 부서장: 부서원 개인 것은 목록엔 없고 부서 에이전트 관리에서 비활성화만
-    (LEE, "dept", True, False, True),         # 부서장: 부서원이 공유한 것은 보고 비활성화만
+    (KIM, "dept", True, False, False),        # 주인도 부서 공유되면 관리는 부서장에게 넘어감 (12/09)
+    (LEE, "dept", True, True, True),          # 부서장: 부서 공유된 것은 수정·삭제·비활성화 다 함
+    (LEE, "company", True, False, False),     # 전사 공유는 admin 이 관리
+    (KIM, "company", True, False, False),
+    (ADMIN, "company", True, True, True),
     (HAN, "personal", False, False, False),   # 다른 부서 부서장은 못 봄
     (ADMIN, "personal", True, True, True),    # admin: 전부
 ])
@@ -342,15 +346,15 @@ async def test_share_to_dept_needs_dept_head_approval(tmp_path):
     rid = req["request_id"]
     assert [x["request_id"] for x in (await client.get("/api/share-requests?box=inbox", headers=h(LEE))).json()] == [rid]
     assert (await client.get("/api/share-requests?box=inbox", headers=h(KIM))).json() == []
-    assert (await client.get("/api/share-requests?surface=inbox&box=received", headers=h(KIM))).json() == []
-    assert (await client.get("/api/share-requests?surface=inbox&box=outbox", headers=h(LEE))).json() == []
+    assert (await client.get("/api/share-requests?surface=shares&box=received", headers=h(KIM))).json() == []
+    assert (await client.get("/api/share-requests?surface=shares&box=outbox", headers=h(LEE))).json() == []
     assert [x["request_id"] for x in
-            (await client.get("/api/share-requests?surface=inbox&box=outbox", headers=h(KIM))).json()] == [rid]
+            (await client.get("/api/share-requests?surface=shares&box=outbox", headers=h(KIM))).json()] == [rid]
     assert (await client.post(f"/api/share-requests/{rid}/approve", headers=h(CHOI))).status_code == 404
     assert (await client.post(f"/api/share-requests/{rid}/approve", headers=h(HAN))).status_code == 404
     assert (await client.post(f"/api/share-requests/{rid}/approve", headers=h(KIM))).status_code == 403  # 셀프 승인 불가
 
-    done = await client.post(f"/api/share-requests/{rid}/approve?surface=inbox", json={"comment": "좋아요"}, headers=h(LEE))
+    done = await client.post(f"/api/share-requests/{rid}/approve?surface=shares", json={"comment": "좋아요"}, headers=h(LEE))
     assert done.json()["status"] == "approved" and done.json()["decided_by"] == "lee"
     assert (await client.post(f"/api/share-requests/{rid}/approve", headers=h(LEE))).status_code == 409
 
@@ -359,7 +363,7 @@ async def test_share_to_dept_needs_dept_head_approval(tmp_path):
     assert (await client.get("/api/agents", headers=h(PARK))).json() == []
     assert [x["status"] for x in (await client.get("/api/share-requests?box=outbox", headers=h(KIM))).json()] == ["approved"]
     assert [x["status"] for x in
-            (await client.get("/api/share-requests?surface=inbox&box=received", headers=h(LEE))).json()] == ["approved"]
+            (await client.get("/api/share-requests?surface=shares&box=received", headers=h(LEE))).json()] == ["approved"]
 
 
 async def test_reject_keeps_personal_and_admin_can_decide(tmp_path):
@@ -438,13 +442,16 @@ async def test_unshare_and_delete_cancel_pending(tmp_path):
     aid = await _new_agent(client)
     rid = (await client.post(f"/api/agents/{aid}/share-requests", json={"scope": "dept"}, headers=h(KIM))).json()["request_id"]
     await client.post(f"/api/share-requests/{rid}/approve", headers=h(LEE))
-    rid2 = (await client.post(f"/api/agents/{aid}/share-requests", json={"scope": "company"}, headers=h(KIM))).json()["request_id"]
+    # 부서 공유 뒤에는 부서장이 관리한다: 전사 공유 요청·공유 해제 모두 부서장 (주인은 못 함)
+    assert (await client.post(f"/api/agents/{aid}/share-requests", json={"scope": "company"}, headers=h(KIM))).status_code == 403
+    rid2 = (await client.post(f"/api/agents/{aid}/share-requests", json={"scope": "company"}, headers=h(LEE))).json()["request_id"]
 
     assert (await client.post(f"/api/agents/{aid}/unshare", headers=h(CHOI))).status_code == 403
-    r = await client.post(f"/api/agents/{aid}/unshare", headers=h(KIM))
+    assert (await client.post(f"/api/agents/{aid}/unshare", headers=h(KIM))).status_code == 403
+    r = await client.post(f"/api/agents/{aid}/unshare", headers=h(LEE))
     assert r.json()["scope"] == "personal" and r.json()["pending_share_scope"] is None
     assert (await client.get("/api/agents", headers=h(CHOI))).json() == []
-    pending = [x for x in (await client.get("/api/share-requests", headers=h(KIM))).json() if x["request_id"] == rid2]
+    pending = [x for x in (await client.get("/api/share-requests", headers=h(ADMIN))).json() if x["request_id"] == rid2]
     assert pending[0]["status"] == "rejected"
 
     rid3 = (await client.post(f"/api/agents/{aid}/share-requests", json={"scope": "dept"}, headers=h(KIM))).json()["request_id"]
@@ -464,18 +471,27 @@ async def test_shared_or_pending_agent_cannot_be_edited(tmp_path):
     assert r.status_code == 409 and "승인 대기" in r.json()["detail"]
     assert (await client.get(url, headers=h(KIM))).json()["can_edit"] is False
 
-    # 공유 중: 주인도 admin 도 수정 불가, 비활성화·삭제 버튼은 그대로
+    # 부서 공유 중: 관리 권한이 부서장에게 넘어간다 (12/09). 주인은 쓰기·복사만
     await client.post(f"/api/share-requests/{rid}/approve", headers=h(LEE))
-    for who in (KIM, ADMIN):
-        r = await client.patch(url, json={"name": "새 이름"}, headers=h(who))
-        assert r.status_code == 409 and "공유를 해제한 뒤" in r.json()["detail"]
+    assert (await client.patch(url, json={"name": "새 이름"}, headers=h(KIM))).status_code == 403
     a = (await client.get(url, headers=h(KIM))).json()
-    assert (a["can_edit"], a["can_delete"], a["can_disable"], a["can_unshare"]) == (False, True, True, True)
+    assert (a["can_edit"], a["can_delete"], a["can_disable"], a["can_unshare"], a["can_copy"]) == (False, False, False, False, True)
+    head = (await client.get(url, headers=h(LEE))).json()
+    assert (head["can_edit"], head["can_delete"], head["can_disable"], head["can_unshare"]) == (True, True, True, True)
+    r = await client.patch(url, json={"name": "부서장이 고침"}, headers=h(LEE))
+    assert r.status_code == 200 and r.json()["name"] == "부서장이 고침"
+    assert (await client.patch(url, json={"name": "관리자도 고침"}, headers=h(ADMIN))).status_code == 200
 
-    # 공유를 해제하면 다시 고칠 수 있다
-    await client.post(f"{url}/unshare", headers=h(KIM))
+    # 주인이 복사하면 복사본은 주인 개인 것이라 바로 고칠 수 있다
+    copy = (await client.post(f"{url}/copy", json={}, headers=h(KIM))).json()
+    r = await client.patch(f"/api/agents/{copy['agent_id']}", json={"system_prompt": "내 방식"}, headers=h(KIM))
+    assert r.status_code == 200 and r.json()["can_edit"] is True
+
+    # 부서장이 공유를 해제하면 만든 사람에게 돌아간다
+    await client.post(f"{url}/unshare", headers=h(LEE))
     r = await client.patch(url, json={"system_prompt": "고친 역할"}, headers=h(KIM))
     assert r.status_code == 200 and r.json()["can_edit"] is True
+    assert (await client.patch(url, json={"name": "x"}, headers=h(LEE))).status_code in (403, 404)
 
 
 # ── 자연어 초안 ─────────────────────────────────────────────

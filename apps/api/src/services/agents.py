@@ -2,18 +2,21 @@
 
 권한 규칙 (2026-11-19 합의):
 - 일반 사용자: 자기 에이전트 + 공유받은 에이전트(같은 부서의 dept 범위, company 범위)를 본다.
-  관리는 자기 것만 한다.
-- 부서장: 위에 더해 부서원이 만든 에이전트를 본다. 그 에이전트는 비활성화·재활성화만 할 수 있다.
+  관리는 자기 개인 에이전트만 한다.
+- 부서장: 위에 더해 부서원이 만든 에이전트를 본다. 부서원 개인 에이전트는 비활성화·재활성화만 할 수 있다.
 - admin: 모든 에이전트를 보고 관리한다.
+
+공유하면 관리 권한(수정·삭제·공유 해제·비활성화·더 넓은 공유 요청)이 넘어간다 (2026-12-09 기획 QA):
+- 부서 공유: 만든 사람 부서의 부서장. 전사 공유: admin. 만든 사람은 쓰기·복사만 한다.
+- 고쳐 쓰고 싶으면 '내 에이전트로 복사'한다. 복사본은 복사한 사람의 개인 에이전트라 바로 고칠 수 있다.
 역할·부서는 서버가 채운 Principal 에서만 읽는다.
 
 공유 범위(scope)는 바로 위 관리자의 승인으로만 넓어진다 (ShareRequest = agent_share_request).
 - 만들 때는 항상 personal 이고, 수정 API 로는 바꿀 수 없다.
 - 팀원 → 부서장, 부서장 → admin 이 승인한다. admin 이 만든 에이전트는 바로 바뀐다.
 - admin 은 모든 요청을 승인·반려할 수 있다.
-- 공유를 거두는 것(personal 로 되돌리기)은 승인 없이 주인·admin 이 바로 한다.
-- 공유 중이거나 승인 대기 중인 에이전트는 아무도(admin 포함) 수정할 수 없다. 승인받은 내용 그대로 쓰게 하려는 것.
-  고치려면 공유를 해제하고 고친 뒤 다시 요청한다. 비활성화·삭제·공유 해제는 그대로 된다.
+- 공유를 거두는 것(personal 로 되돌리기)은 승인 없이 관리하는 사람(위)이 바로 한다. 거두면 만든 사람에게 돌아간다.
+- 공유 중인 에이전트는 관리하는 사람(승인한 쪽)만 고친다. 승인 대기 중인 에이전트는 아무도 고칠 수 없다.
 
 문서 중심 권한 (2026-12-03 결정):
 - 에이전트에는 자기 등급이 없다. 만든 사람이 자기가 볼 수 있는 문서를 고정(doc_ids = agent_knowledge)하고,
@@ -115,20 +118,33 @@ def copy_name(source: Agent, name: str | None) -> str:
     return name or source.name[:100 - len(suffix)].rstrip() + suffix
 
 
+def manages(p: Principal, a: Agent) -> bool:
+    """공유 범위에 따라 관리하는 사람: 개인=만든 사람, 부서 공유=만든 사람 부서의 부서장, 전사 공유=admin.
+    admin 은 언제나 관리한다."""
+    if _is_admin(p):
+        return True
+    if a.scope == "personal":
+        return _is_owner(p, a)
+    if a.scope == "dept":
+        return _heads_owner_dept(p, a)
+    return False
+
+
 def can_edit(p: Principal, a: Agent) -> bool:
-    """이름·설명·프롬프트·툴 수정, 삭제를 할 수 있는 사람인가 (공유 중 편집 잠금은 routers/agents.py)."""
-    return _is_admin(p) or _is_owner(p, a)
+    """이름·설명·프롬프트·툴 수정, 삭제를 할 수 있는 사람인가 (승인 대기 중 편집 잠금은 routers/agents.py)."""
+    return manages(p, a)
 
 
 def can_disable(p: Principal, a: Agent) -> bool:
-    return can_edit(p, a) or _heads_owner_dept(p, a)
+    # 부서장은 부서원 개인 에이전트도 끌 수 있다 (부서 에이전트 관리)
+    return manages(p, a) or (_heads_owner_dept(p, a) and a.scope == "personal")
 
 
 def can_enable(p: Principal, a: Agent) -> bool:
-    if _is_admin(p) or _heads_owner_dept(p, a):
+    if _is_admin(p) or (_heads_owner_dept(p, a) and a.scope != "company"):
         return True
     # 부서장·관리자가 끈 것을 주인이 다시 켜면 관리 의미가 없다
-    return _is_owner(p, a) and a.disabled_by in (None, p.user_id)
+    return manages(p, a) and a.disabled_by in (None, p.user_id)
 
 
 # ── 저장소 ─────────────────────────────────────────────────
@@ -210,7 +226,11 @@ class ShareRequest:
 
 
 def can_request_share(p: Principal, a: Agent) -> bool:
-    return _is_owner(p, a)  # 주인만 공유를 요청한다 (admin 도 남의 에이전트는 직접 범위를 바꾸지 않는다)
+    """더 넓은 공유는 지금 관리하는 사람이 요청한다: 개인=만든 사람, 부서 공유=부서장(→ admin 승인).
+    admin 도 남의 에이전트는 직접 범위를 바꾸지 않는다."""
+    if _is_owner(p, a) and (a.scope == "personal" or _is_admin(p)):
+        return True
+    return a.scope == "dept" and _heads_owner_dept(p, a)
 
 
 def can_unshare(p: Principal, a: Agent) -> bool:
