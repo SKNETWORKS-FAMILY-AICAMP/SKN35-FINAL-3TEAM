@@ -28,7 +28,7 @@ export function CreateOptions({ permissions, onNatural, onWorkflow }) {
   })}</div>;
 }
 
-export function CreatePage({ user, tools, docs, draft, setDraft, onCreated, notify, permissions, onBack, onTeam }) {
+export function CreatePage({ user, tools, docs, draft, setDraft, onCreated, notify, permissions, onBack, onTeam, onFlow }) {
   const [brief, setBrief] = useState('');
   const [drafting, setDrafting] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -101,7 +101,7 @@ export function CreatePage({ user, tools, docs, draft, setDraft, onCreated, noti
         <p>저장하면 개인용으로 만들어집니다. 부서·전사 공유는 저장 후 상사 승인을 받아야 합니다.</p></div></div>
       <div className="card-body">
         <AgentEditor key={draft.version} framed={false} draft={draft.value} suggested={draft.suggested || []} tools={tools} docs={docs}
-          onSave={save} submitLabel="에이전트 저장" busy={saving} />
+          onSave={save} submitLabel="에이전트 저장" busy={saving} onFlow={onFlow} />
       </div>
     </section>}
   </div>;
