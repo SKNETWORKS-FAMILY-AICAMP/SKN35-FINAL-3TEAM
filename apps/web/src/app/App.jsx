@@ -212,7 +212,20 @@ export default function App({ session, theme, setTheme }) {
     ++workflowOpening.current;
     developerReturnPage.current = 'create';
     setWorkflow(makeWorkflowDraft(autoLayoutWorkflow(teamGraph(value, tools)), {
-      id: null, name: value.name ?? '', version: null, published: null, targetAgent: null, readOnly: !permissions?.['create.save'],
+      id: null, name: value.name ?? '', version: null, published: null, targetAgent: null, readOnly: !permissions?.['create.save'], unsaved: true,
+    }));
+    location.hash = developerPage.id;
+  }
+
+  // 설명·템플릿으로 만든 초안(지금 고친 값)을 워크플로로 열어 노드로 고친다. 저장은 워크플로 화면에서 한다.
+  // 발송 도구가 있으면 역할 없는 에이전트로는 저장할 수 없으므로 결재선 팀(조회→작성→검증→실행)으로 연다
+  function openDraftFlow(value) {
+    const agent = { ...value, tools: value.tools ?? [] };
+    const sends = agent.tools.some(name => tools.find(tool => tool.name === name)?.effect === 'send');
+    ++workflowOpening.current;
+    developerReturnPage.current = 'create';
+    setWorkflow(makeWorkflowDraft(sends ? autoLayoutWorkflow(teamGraph(agent, tools)) : workflowFromAgent(agent, tools), {
+      id: null, name: value.name ?? '', version: null, published: null, targetAgent: null, readOnly: !permissions?.['create.save'], unsaved: true,
     }));
     location.hash = developerPage.id;
   }
@@ -311,7 +324,7 @@ export default function App({ session, theme, setTheme }) {
   } else {
     const pages = {
       create: () => createMode ? <CreatePage user={user} tools={tools} docs={agentDocs} draft={draft} setDraft={setDraft} notify={notify}
-        permissions={permissions} onBack={() => setCreateMode('')} onTeam={openTeam}
+        permissions={permissions} onBack={() => setCreateMode('')} onTeam={openTeam} onFlow={openDraftFlow}
         onCreated={agent => { setCreateMode(''); refreshAgents(); location.hash = 'agents'; setTimeout(() => { setEditingId(agent.agent_id); notify(`'${agent.name}' 에이전트를 만들었습니다.`, 'ok'); }); }} />
         : <div className="page"><PageHeader title="에이전트 만들기" description="에이전트를 만들 방식을 고르세요. 어떤 방식이든 저장하면 개인용으로 만들어지고, 공유는 승인을 받아야 합니다." />
           <CreateOptions permissions={permissions} onNatural={() => { setDraft(null); setCreateMode('natural'); }} onWorkflow={() => openWorkflow()} /></div>,

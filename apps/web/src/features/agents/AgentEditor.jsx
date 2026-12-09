@@ -1,12 +1,12 @@
 // 에이전트 설정 폼: 이름·설명·시스템 프롬프트·도구·고정 문서 (템플릿 편집, 워크플로 구성 에이전트도 같이 쓴다)
 import React, { useState } from 'react';
-import { Check, CircleAlert } from 'lucide-react';
+import { Check, CircleAlert, Workflow } from 'lucide-react';
 import { Field, Spinner } from '../../ui';
 import { ToolPicker } from '../tools/tool-visual';
 import { DocPicker, pinnedIds } from './DocPicker';
 
 export function AgentEditor({ draft, tools, docs, onSave, submitLabel, disabled = false, busy = false, suggested = [], withExample = false,
-  withWorkflowInput = false, onCancel, framed = true }) {
+  withWorkflowInput = false, onCancel, onFlow, framed = true }) {
   const [form, setForm] = useState(() => docs ? { ...draft, doc_ids: pinnedIds(draft) } : draft);
   const set = (key, value) => setForm(previous => ({ ...previous, [key]: value }));
   const ready = form.name.trim() && (withWorkflowInput || form.system_prompt.trim());
@@ -44,6 +44,8 @@ export function AgentEditor({ draft, tools, docs, onSave, submitLabel, disabled 
     </fieldset>
     {!disabled && <div className="editor-footer">
       {onCancel && <button type="button" className="btn" disabled={busy} onClick={onCancel}>취소</button>}
+      {onFlow && <button type="button" className="btn" disabled={busy} title="지금 입력한 이름·프롬프트·도구로 워크플로를 만들어 노드로 고칩니다"
+        onClick={() => onFlow({ ...form, name: form.name.trim(), description: form.description.trim() })}><Workflow size={15} />Flow로 커스텀</button>}
       <button className="btn btn-primary" disabled={!ready || busy}>{busy ? <Spinner size={15} /> : <Check size={15} />}{submitLabel}</button>
     </div>}
   </form>;

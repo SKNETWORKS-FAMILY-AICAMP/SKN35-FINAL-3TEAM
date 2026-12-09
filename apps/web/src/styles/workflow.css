@@ -13,7 +13,7 @@
 .wf-body { display: grid; grid-template-columns: 272px minmax(0, 1fr); min-height: 0; min-width: 0; transition: grid-template-columns .18s ease; }
 .wf-body.palette-collapsed { grid-template-columns: 60px minmax(0, 1fr); }
 .wf-palette-host { min-height: 0; min-width: 0; overflow-x: hidden; overflow-y: auto; border-right: 1px solid var(--line); background: var(--surface); }
-.wf-main { min-width: 0; min-height: 0; overflow-x: hidden; overflow-y: auto; padding: 16px; display: grid; grid-auto-rows: max-content; align-content: start; gap: 14px; }
+.wf-main { min-width: 0; min-height: 0; overflow-x: hidden; overflow-y: auto; padding: 16px; display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; align-content: start; gap: 14px; }
 
 /* 종류 색: 아이콘 타일과 노드 테두리 강조에 쓴다 */
 :root {
@@ -50,12 +50,13 @@
 .wf-tone-approval { background: var(--wf-approval-soft); color: var(--wf-approval); }
 
 /* 구성 요소 목록 (검색 + 묶음) */
-.workflow-palette { display: grid; align-content: start; gap: 6px; padding: 0 10px 20px; }
+/* 열을 칸 너비에 묶는다: 없으면 브라우저(Safari 등)가 줄바꿈 없는 설명 길이만큼 열을 늘려 오른쪽이 잘린다 */
+.workflow-palette { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; align-content: start; gap: 6px; padding: 0 10px 20px; }
 .wf-palette-head { position: sticky; top: 0; z-index: 1; display: grid; gap: 2px; margin: 0 -10px; padding: 16px 14px 10px; background: var(--surface); }
 .wf-palette-title { display: flex; align-items: center; justify-content: space-between; margin: -4px 0 2px; }
 .wf-palette-head h2 { font-size: 14px; font-weight: 700; }
-.wf-palette-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; margin-top: 10px; padding: 3px; border-radius: var(--radius); background: var(--surface-3); }
-.wf-palette-tabs button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 28px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--muted); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.wf-palette-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; margin-top: 10px; padding: 3px; border-radius: var(--radius); background: var(--surface-3); }
+.wf-palette-tabs button { min-width: 0; overflow: hidden; white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 28px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--muted); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
 .wf-palette-tabs button span { color: var(--faint); font-size: 11px; font-variant-numeric: tabular-nums; }
 .wf-palette-tabs button[aria-selected="true"] { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
 .wf-palette-tabs button[aria-selected="true"] span { color: var(--primary); }
@@ -76,16 +77,16 @@
 .wf-rail-item { display: grid; place-items: center; width: 40px; height: 40px; border: 1px solid transparent; border-radius: var(--radius); background: none; cursor: grab; }
 .wf-rail-item:hover { border-color: var(--line); background: var(--surface-2); }
 .wf-rail-item:focus-visible, .wf-rail-toggle:focus-visible { outline: 0; box-shadow: var(--focus); }
-.wf-palette-search { display: flex; align-items: center; gap: 6px; height: 34px; margin-top: 8px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface-2); color: var(--faint); }
+.wf-palette-search { min-width: 0; display: flex; align-items: center; gap: 6px; height: 34px; margin-top: 8px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface-2); color: var(--faint); }
 .wf-palette-search:focus-within { border-color: var(--primary); box-shadow: var(--focus); background: var(--surface); }
 .wf-palette-search input { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: none; color: var(--text); font: inherit; font-size: 13px; }
-.wf-palette-group { display: grid; gap: 2px; }
+.wf-palette-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
 .wf-palette-group h3 { display: flex; align-items: center; gap: 6px; padding: 10px 6px 4px; color: var(--faint); font-size: 11.5px; font-weight: 700; letter-spacing: .02em; }
 .wf-palette-group h3 span { padding: 0 6px; border-radius: 999px; background: var(--surface-3); color: var(--muted); font-size: 10.5px; line-height: 17px; }
-.wf-palette-group ul { list-style: none; display: grid; gap: 2px; }
+.wf-palette-group ul { list-style: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
 .wf-palette-empty { padding: 24px 8px; color: var(--muted); font-size: 12.5px; text-align: center; }
 .wf-add {
-  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 6px 8px; border: 1px solid transparent; border-radius: var(--radius);
+  display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; min-height: 44px; padding: 6px 8px; border: 1px solid transparent; border-radius: var(--radius);
   background: none; color: var(--text-2); font: inherit; font-size: 13px; text-align: left; cursor: grab; transition: background .12s, border-color .12s;
 }
 .wf-add:hover { border-color: var(--line); background: var(--surface-2); color: var(--text); }
