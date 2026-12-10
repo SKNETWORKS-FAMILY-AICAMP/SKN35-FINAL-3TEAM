@@ -155,7 +155,7 @@ DB 행을 지운 뒤라 이 폴더는 아무 데서도 쓰지 않는다. 영구 
 ## 확인 상태 (2026-11-23)
 
 - 이형민 PC: WSL 우분투 + PostgreSQL 16.16 + pgvector 0.8.7 에서 0010 까지 적용, 테스트 492개 통과
-  (Windows 에서만 `tests/test_api.py::test_approval_flow_through_api` 2개 실패: 감사 파일을 읽을 때 인코딩을 안 줘서 한글이 cp949 로 읽힘. 이번 작업 전부터 있던 것),
+  (Windows 에서만 `tests/api/test_api.py::test_approval_flow_through_api` 2개 실패: 감사 파일을 읽을 때 인코딩을 안 줘서 한글이 cp949 로 읽힘. 이번 작업 전부터 있던 것),
   브라우저로 틀린 비밀번호 거절 → 로그인 → 새로고침 유지 → 로그아웃, 지난 대화 다시 열기까지 확인
 - 기업은행 내규 10개 등록, 다른 부서 직원(E2001)으로 검색해 내규 조항을 찾는 것 확인
 - 다른 팀원 PC 에서는 아직 안 해 봄
@@ -173,4 +173,4 @@ DB 행을 지운 뒤라 이 폴더는 아무 데서도 쓰지 않는다. 영구 
 - 문서 자체와 문단의 공개 범위·부서·보안등급을 모두 SQL에서 검사한다. 없는 문단과 접근 불가 문단은 같은 안내를 사용한다.
 - 코드 변경 후 FastAPI를 재시작하고 새 대화로 테스트한다. 예전에 저장된 잘못된 답변을 소급 수정하지는 않는다.
 
-회귀 테스트: `uv run --no-sync python -m pytest tests/test_regulation_evidence.py tests/test_lookup_rules.py tests/test_grounding.py -q`
+회귀 테스트: `uv run --no-sync python -m pytest tests/harness/test_regulation_evidence.py tests/harness/test_lookup_rules.py tests/harness/test_grounding.py -q`

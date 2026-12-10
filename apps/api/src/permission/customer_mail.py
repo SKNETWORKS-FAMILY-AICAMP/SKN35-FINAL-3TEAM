@@ -89,7 +89,7 @@ class CustomerMailRule:
             return PermissionResult(Decision.DENY, "내가 담당하는 고객에게만 안내 메일을 보낼 수 있습니다.", "customer-mail-own-only")
         return PermissionResult(
             Decision.DENY,
-            "고객 안내 메일은 '만기 안내 메일 보내기'(send_maturity_notice)로 대출 번호만 넘겨 보냅니다. "
+            "고객 안내 메일은 '만기 안내문 발송'(send_maturity_notice)로 대출 번호만 넘겨 보냅니다. "
             "정해진 양식과 발송 기록(같은 안내는 한 번만)이 그 도구에만 있습니다.",
             "customer-mail-notice-only",
         )

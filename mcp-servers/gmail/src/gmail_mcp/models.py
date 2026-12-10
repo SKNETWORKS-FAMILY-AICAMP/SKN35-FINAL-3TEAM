@@ -2,8 +2,9 @@
 
 권한 원칙 (개인 계정 방식)
 - 직원마다 **자기 Google 계정**으로 로그인한다. 메일함 주인 = 그 메일을 볼 수 있는 유일한 사람.
-- 메일은 **관계형 DB(mail_message)에만** 저장한다. 벡터DB · 청킹 대상이 아니다.
-- 모든 조회는 owner_user_id(로그인 사용자) 조건이 붙는다. 저장소(store.py)는 주인 없이 조회하는 함수를 두지 않는다.
+- 툴의 검색 · 읽기는 본인 토큰으로 Gmail API 를 바로 호출한다 (플랫폼 DB 에 복사하지 않음).
+- 보관용 동기화(gmail-sync)를 돌릴 때만 관계형 DB(mail_message)에 저장한다. 벡터DB · 청킹 대상이 아니다.
+- DB 조회는 owner_user_id(로그인 사용자) 조건이 붙는다. 저장소(store.py)는 주인 없이 조회하는 함수를 두지 않는다.
 """
 
 from __future__ import annotations
@@ -87,7 +88,6 @@ class MailSummary(BaseModel):
 class MailSearchResult(BaseModel):
     query: str
     threads: list[MailSummary]
-    synced: bool = Field(description="검색 전에 최신 메일을 가져왔는지 (실패하면 저장된 메일로만 검색)")
 
 
 class MailThread(BaseModel):

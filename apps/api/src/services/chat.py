@@ -195,7 +195,7 @@ def tool_capability_prompt(specs: list[ToolSpec]) -> str:
     )
     if not any(spec.name == "today" for spec in specs):
         prompt += (
-            "- 현재 날짜 확인 도구는 제공되지 않았다. 시스템 메시지에 현재 시각도 없다면 "
+            "- 오늘 날짜를 알려 주는 영업일 계산 도구는 제공되지 않았다. 시스템 메시지에 현재 시각도 없다면 "
             "오늘 날짜·현재 시간을 묻는 요청에 날짜를 추측하지 말고 "
             "'현재 날짜를 확인할 수 있는 도구가 없어 정확한 날짜를 안내할 수 없습니다'라고 안내한다.\n"
         )

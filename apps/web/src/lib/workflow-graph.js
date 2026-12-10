@@ -31,27 +31,29 @@ export function workflowFromAgent(agent, tools = []) {
 export const ROLES = [
   { id: 'lookup', label: '조회', effects: ['read'], hint: '자료를 찾아 정리합니다. 아무것도 바꾸지 않습니다.' },
   { id: 'maker', label: '작성', effects: ['read', 'write'], hint: '문서·초안을 만듭니다. 밖으로 보내지 않습니다.' },
-  { id: 'checker', label: '검증', effects: ['read'], hint: '앞 단계 결과를 근거와 대조합니다. 실행 역할은 이 단계를 거쳐야 보냅니다.' },
+  { id: 'checker', label: '검증', effects: ['read'], hint: '앞 단계 결과를 근거와 대조합니다. "보류"면 바로 앞 담당 에이전트가 고칠 점을 받아 다시 쓰고(최대 2번), 그래도 보류면 뒤의 실행 역할이 보내지 않습니다. (선택)' },
   { id: 'executor', label: '실행', effects: ['read', 'write', 'send'], hint: '메일 발송·심사 제출을 합니다. 상급자 승인을 거칩니다.' },
 ];
 export const roleLabel = role => ROLES.find(item => item.id === role)?.label;
 
-// 발송·작성 도구가 있는 에이전트를 결재선 팀으로 나눈다: 시작 → 조회 → 작성 → 검증 → 실행 → 종료.
-// 도구는 효과에 맞는 역할에 붙는다 (조회 도구는 조회, 작성 도구는 작성, 발송 도구는 실행). 없는 역할은 건너뛴다.
+// 발송 도구가 있는 에이전트를 결재선 팀으로 나눈다: 시작 → 담당 → 실행 → 종료.
+// 담당은 조회·작성 도구로 일을 하고 템플릿 프롬프트를 받는다 (작성 도구가 있으면 작성 역할, 없으면 조회 역할).
+// 실행은 조회·발송 도구를 갖고, 보낼지는 요청과 담당 결과로 정한다. 조회 도구도 주는 것은 담당이 답에 쓰지 않는
+// 내부 값(대출 번호 등)을 실행이 직접 다시 찾게 하려는 것이다. 발송은 상급자 승인을 거친다 (config/permissions.yaml approvers).
+// 검증 역할은 넣지 않는다: 같은 모델이 같은 자료를 다시 보는 단계라서다. 확인할 기준이 분명하면 편집기에서 직접 넣는다.
 export function teamGraph(agent, catalog = []) {
   const effectOf = name => catalog.find(tool => tool.name === name)?.effect ?? 'read';
   const tools = agent.tools ?? [];
   const byEffect = effect => tools.filter(name => effectOf(name) === effect);
   const base = (agent.system_prompt ?? '').trim();
+  const writes = byEffect('write').length > 0;
+  const sends = byEffect('send').length > 0;
   const steps = [
-    { role: 'lookup', name: '조회', tools: byEffect('read'),
-      prompt: '요청에 필요한 자료(규정·고객 건·금리 등)를 도구로 찾아 근거와 함께 정리하세요.' },
-    { role: 'maker', name: '작성', tools: byEffect('write'), skip: byEffect('write').length === 0 && byEffect('send').length === 0,
-      prompt: '앞 단계 자료로 보낼 내용·문서 초안을 작성하세요. 자료에 없는 내용은 쓰지 않습니다.' },
-    { role: 'checker', name: '검증', tools: byEffect('read'),
-      prompt: '앞 단계 초안을 근거와 대조하세요. 문제가 없으면 첫 줄을 "통과"로 시작하고, 틀린 숫자·빠진 조건이 있으면 "보류"로 시작해 짚으세요.' },
-    { role: 'executor', name: '실행', tools: byEffect('send'), skip: byEffect('send').length === 0,
-      prompt: '검증이 "통과"인 내용만 도구로 실행하세요. 검증이 "보류"면 실행하지 말고 이유를 답하세요.' },
+    { role: writes ? 'maker' : 'lookup', name: writes ? '작성' : '조회', tools: [...byEffect('read'), ...byEffect('write')],
+      systemPrompt: [base, sends ? '보내거나 등록할 일이 있으면 무엇을 어디에 보낼지 근거와 함께 정리하세요. 직접 보내지는 않습니다. 발송·등록은 다음 실행 단계가 하므로 "진행할 수 없다"고 결론 내리지 말고, 빠진 서류 같은 주의할 점은 그대로 적으세요.' : '']
+        .filter(Boolean).join('\n\n') },
+    { role: 'executor', name: '실행', tools: [...byEffect('read'), ...byEffect('send')], skip: !sends,
+      systemPrompt: '요청이 발송·등록을 분명히 원할 때만 도구를 실행하세요. 보낼 대상은 앞 단계 결과에 있는 것만 고르고, 도구에 넣을 번호 같은 값이 앞 단계 결과에 없으면 조회 도구로 다시 찾으세요. 빠진 서류 같은 주의할 점은 실행을 막는 이유가 아니니 실행한 뒤 답에 함께 알리세요. 대상이 없거나 다른 담당자 고객처럼 할 수 없는 일일 때만 실행하지 말고 그 이유를 답하세요. 조회만 원하는 요청이면 도구를 쓰지 않고 앞 단계 결과를 그대로 전하세요.' },
   ].filter(step => !step.skip);
   const nodes = [
     { id: '1', type: 'workflow', position: { x: 28, y: 120 }, data: { kind: 'start', name: '시작', variable: 'input' } },
@@ -59,13 +61,13 @@ export function teamGraph(agent, catalog = []) {
   const edges = [];
   let previous = '1';
   let next = 2;
-  const done = [];  // 앞 역할들의 결과를 다음 역할 입력에 모두 넣는다 (실행 역할이 검증 답만 보지 않게)
+  const done = [];  // 앞 역할들의 결과를 다음 역할 입력에 모두 넣는다
   steps.forEach((step, index) => {
     const id = String(next++);
     const prompt = ['[요청]\n{{1}}', ...done.map(([label, ref]) => `[${label} 결과]\n{{${ref}}}`)].join('\n\n');
     nodes.push({ id, type: 'workflow', position: { x: 240 + index * 230, y: 120 },
       data: { kind: 'agent', name: `${agent.name} · ${step.name}`.slice(0, 100), role: step.role,
-        systemPrompt: [base, step.prompt].filter(Boolean).join('\n\n'), prompt } });
+        systemPrompt: step.systemPrompt, prompt } });
     done.push([step.name, id]);
     edges.push(workflowEdge({ source: previous, target: id, sourceHandle: 'out', targetHandle: 'in' }));
     step.tools.forEach((toolName, toolIndex) => {

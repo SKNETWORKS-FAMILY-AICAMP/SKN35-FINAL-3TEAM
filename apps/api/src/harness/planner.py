@@ -53,6 +53,17 @@ CONFIRM_FIRST: dict[str, str] = {
 # 초안만 달라고 하면 답에 초안('제목: ...' + 본문)을 쓰고, 화면의 '메일로 보내기'에서 직원을 골라 보낸다
 _SEND_VERB = re.compile(r"보내|발송|전송")
 _DRAFT = re.compile(r"초안|draft", re.I)
+# 첨부 표로 계산해 달라는 말 (합계·차액·증감·비율·평균). 이런 질문이면 첨부 읽기 뒤에 계산 단계를 넣는다
+CALC_WORDS = re.compile(r"합계|합산|총합|총액|더하|더한|빼|차이|차액|증감|증가|감소|늘었|줄었|늘어|줄어|비율|비중|%|퍼센트|"
+                        r"평균|계산|몇\s*배|얼마나|이익|손익|마진|수익률")
+# 짧은 업무 질문 ("당좌 개설 서류?", "연차 며칠?"). 계획 LLM 이 도구를 하나도 고르지 않았을 때만 본다 (2026-12-10 실측:
+# 같은 내용을 "당좌예금 개설할 때 필요한 서류는?"으로 물으면 검색하고, 짧게 물으면 2번 모두 검색 없이 "확인할 수 없습니다")
+BUSINESS_WORDS = re.compile(r"서류|구비|제출|한도|기간|요건|자격|절차|수수료|연차|휴가|휴직|여비|출장|수당|급여|복무|징계|"
+                            r"개설|해지|발급|신청|대상|조건|승인|보존|보관|우대|담보|보증|연체|송금|환전|예금|적금|당좌|어음|수표|"
+                            r"전결|위임|결재")
+# 글을 써 달라는 요청은 문서 검색으로 바꾸지 않는다 (초안은 답으로 쓴다)
+_COMPOSE = re.compile(r"초안|작성|써\s*줘|써\s*주|만들|번역|요약|다듬|고쳐|문구|메일|문자|인사말")
+_SMALLTALK = re.compile(r"^(?:안녕|반가|고마|감사|수고)")
 _YES = re.compile(r"^\s*(?:응|어|네|넵|예|그래|좋아|ㅇㅇ|오케이|ok)(?:[\s.!,~]|$)", re.I)
 
 
@@ -75,6 +86,7 @@ PLANNER_PROMPT = """너는 은행 업무 에이전트의 계획 담당이다. �
 - 규정·수치·고객·대출 정보가 필요한 답이면 그 정보를 조회하는 단계를 반드시 넣는다. 조회 없이 답하는 계획을 쓰지 않는다.
 - 휴가·급여·여비·복무 같은 회사 제도나 예금·대출·외환 업무의 조건·기간·한도·서류·절차를 묻는 질문은 '규정'이라는 말이
   없어도 사내 규정 질문이다. 일반 상식이나 법령 지식으로 답하지 말고 사내 문서 검색 단계를 넣는다.
+  '당좌 개설 서류?', '연차 며칠?', '외화송금 한도'처럼 낱말 몇 개로 짧게 물어도 같다.
 - 저장·발송 도구는 직원이 만들기·저장·보내기를 분명히 요청했을 때만 넣는다.
 - 앞 단계 결과가 필요한 단계는 그 뒤에 둔다.
 - 메일을 보내 달라는 요청이면 메일 보내기 도구를 넣는다. 받는 사람은 서버가 직원 목록에서 정한다.
@@ -216,6 +228,10 @@ def check_plan(plan: Plan, question: str, specs: list[ToolSpec], rules: tuple[Lo
             plan.notes.append("첨부를 가리키는 질문이라 parse_doc 을 넣음")
         if reading is not None:
             kept = [reading, *(s for s in kept if s.tool != "parse_doc")]
+            # 계산은 계산 도구가 한다 (2026-12-10 실측: 계획 6건 모두 첨부 읽기만 넣고 모델이 암산 → 답 검사에 막힘)
+            if "calculate" in by_name and CALC_WORDS.search(question) and not any(s.tool == "calculate" for s in kept):
+                kept.append(PlanStep("calculate", "첨부 원문의 숫자로 질문에 필요한 값을 계산한다", "rule"))
+                plan.notes.append("첨부로 계산하는 질문이라 calculate 를 넣음")
 
     # 조회 규칙: 필요한 조회가 계획에 없으면 맨 앞에 넣는다 (규칙 순서대로)
     # 첨부 읽기는 첨부를 가리키는 질문에서만 사내 문서 조회를 대신한다. 사내 규정과 비교하는 질문이면 검색도 한다
@@ -230,6 +246,11 @@ def check_plan(plan: Plan, question: str, specs: list[ToolSpec], rules: tuple[Lo
         if tool and not (planned & grounded) and rule.needed(question, ""):
             lookups.append(PlanStep(tool, f"{by_name[tool].label}로 필요한 정보를 조회한다", "rule"))
             plan.notes.append(f"조회 규칙으로 넣음: {tool}")
+    # 짧은 업무 질문: 계획이 비었으면 사내 문서 검색을 넣는다 (BUSINESS_WORDS 설명)
+    if (not lookups and not kept and not files and "search_doc" in by_name and BUSINESS_WORDS.search(question)
+            and not _COMPOSE.search(question) and not _SMALLTALK.match(question.strip())):
+        lookups.append(PlanStep("search_doc", "사내 문서에서 질문과 관련된 규정을 찾는다", "rule"))
+        plan.notes.append("짧은 업무 질문이라 search_doc 을 넣음")
     # 리포트를 만들어 달라는데 저장 단계가 없으면 넣는다 (시장 리포트)
     if ("save_morning_report" in by_name and "market_snapshot" in {s.tool for s in [*lookups, *kept]}
             and wants_report(question) and not any(s.tool == "save_morning_report" for s in kept)):

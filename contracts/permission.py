@@ -54,7 +54,7 @@ class ToolCall:
     # 판정에 쓰는 주체 밖 속성 (LLM 이 아니라 서버가 채운다). 표준 키:
     #   tool      {effect}                       툴 효과 (read · write · send)
     #   agent     {id, role, effects}            어떤 역할의 에이전트가 부르는가 (워크플로 역할 노드)
-    #   envelope  {label, sources, checked}      이번 실행이 읽은 문서의 최고 등급·근거·검증 여부
+    #   envelope  {label, sources, held}         이번 실행이 읽은 문서의 최고 등급·근거·검증 보류 여부
     #   recipient {external, clearance}          발송 툴의 받는 사람
     #   env       {business_hours}               환경
     # dict 라서 해시에서는 뺀다.
@@ -126,7 +126,7 @@ class AuditLogger(Protocol):
 #     principal.user_id, principal.roles, principal.<attributes 의 키>
 #     args.<툴 인자 키>  (점으로 중첩 dict 를 따라간다: args.target.dept_id)
 #   ToolCall.context 의 키도 경로로 쓴다: tool.effect, agent.role, agent.effects,
-#     envelope.label, envelope.checked, recipient.external, recipient.clearance, env.business_hours
+#     envelope.label, envelope.held, recipient.external, recipient.clearance, env.business_hours
 # - 비교 대상은 value_from 이 있으면 그 경로의 값, 없으면 value.
 # - attr 또는 value_from 경로에 값이 없으면 그 조건은 거짓이다.
 #   (그래서 DENY 규칙이 속성 누락으로 빠져나갈 수 있다. 위험한 툴은 default 를 deny/ask 로 둘 것)

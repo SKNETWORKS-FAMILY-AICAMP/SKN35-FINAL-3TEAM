@@ -1,6 +1,8 @@
 """가상 메일함 — 직원 한 명의 Gmail 을 흉내낸다. 테스트와 실제 계정 없이 하는 로컬 시연에 사용한다.
 
-검색어는 동기화가 실제로 만드는 형태만 지원한다:  after:<epoch>  before:<epoch>
+검색어 지원 범위 (Gmail 검색의 단순화)
+- list_messages:  동기화가 만드는 after:<epoch>  before:<epoch>
+- search_threads: 띄어쓴 단어가 모두 제목 · 주소 · 본문에 들어 있는 스레드 (대소문자 무시)
 """
 
 from __future__ import annotations
@@ -77,6 +79,7 @@ class FakeGmailClient:
         self.fail_ids: set[str] = set()  # 이 메일을 가져오면 오류
         self.vanish_ids: set[str] = set()  # 목록에는 나오지만 가져오면 사라진 메일
         self.list_calls: list[tuple[str | None, str | None]] = []
+        self.thread_calls: list[tuple[str, str]] = []  # (thread_id, format)
 
     def add(self, *messages: dict[str, Any]) -> FakeGmailClient:
         for m in messages:
@@ -109,6 +112,35 @@ class FakeGmailClient:
         if format == "metadata":
             return {**msg, "payload": {"headers": msg["payload"]["headers"]}}
         return msg
+
+    def _thread_messages(self, thread_id: str) -> list[dict[str, Any]]:
+        return sorted((m for m in self.messages.values() if m["threadId"] == thread_id),
+                      key=lambda m: int(m["internalDate"]))
+
+    @staticmethod
+    def _text(msg: dict[str, Any]) -> str:
+        from .convert import message_from_api
+
+        m = message_from_api(msg)
+        return " ".join([m.subject, m.sender, *m.to, *m.cc, m.body]).lower()
+
+    async def search_threads(self, query, max_results):
+        words = (query or "").lower().split()
+        latest: dict[str, int] = {}
+        for msg in self.messages.values():
+            if all(w in self._text(msg) for w in words):
+                tid, at = msg["threadId"], int(msg["internalDate"])
+                latest[tid] = max(latest.get(tid, 0), at)
+        return [tid for tid, _ in sorted(latest.items(), key=lambda kv: -kv[1])][:max_results]
+
+    async def get_thread(self, thread_id, *, format="full"):
+        self.thread_calls.append((thread_id, format))
+        messages = self._thread_messages(thread_id)
+        if not messages:
+            return None
+        if format == "metadata":
+            messages = [{**m, "payload": {"headers": m["payload"]["headers"]}} for m in messages]
+        return {"id": thread_id, "messages": messages}
 
     async def send_message(self, raw):
         self.sent.append(raw)

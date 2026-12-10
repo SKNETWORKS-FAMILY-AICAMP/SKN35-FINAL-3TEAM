@@ -1,11 +1,12 @@
 # gmail — 직원 개인 Gmail 커넥터
 
-직원마다 **자기 Google 계정**을 연결하고, 메일을 **관계형 DB에만** 저장합니다 (벡터DB · 청킹 대상 아님).
+직원마다 **자기 Google 계정**을 연결합니다. 에이전트의 메일 검색 · 읽기는 **본인 토큰으로 Gmail API 를 바로 호출**하며,
+메일 본문을 플랫폼 DB 에 복사하지 않습니다. 관계형 DB 동기화는 보관이 필요할 때만 따로 돌리는 배치입니다 (벡터DB · 청킹 대상 아님).
 
 | 구분 | 무엇 | 실행 |
 |---|---|---|
 | **MCP 툴** (에이전트가 사용) | `search_mail` · `read_mail` · `send_mail` | `uv run --package gmail-mcp gmail-mcp` |
-| **동기화** (스케줄러가 실행, LLM 툴 아님) | 직원별 메일함 → `mail_message` 테이블, 삭제 감지 | `uv run --package gmail-mcp gmail-sync --user <사번>` / `--all` |
+| **동기화** (선택 · 스케줄러가 실행, LLM 툴 아님) | 보관용: 직원별 메일함 → `mail_message` 테이블, 삭제 감지. 툴 검색 · 읽기는 이 표를 쓰지 않음 | `uv run --package gmail-mcp gmail-sync --user <사번>` / `--all` |
 | **계정 연결** (직원별 1회) | 직원이 자기 Google 계정으로 로그인 | `uv run --package gmail-mcp gmail-mcp-auth --user <사번>` |
 
 > ⚠ 기획서 NFR-01("문서·대화를 외부 API로 보내지 않음") 기준으로 Gmail 은 외부 서비스입니다 (팀에서 임시 사용으로 수용).
@@ -29,9 +30,12 @@
 - 사내망 인증서 오류로 Inspector 가 안 뜨면 `$env:NODE_OPTIONS="--use-system-ca"; npx @modelcontextprotocol/inspector`.
 
 ## 권한 원칙
-- **메일함 주인 = 그 메일을 볼 수 있는 유일한 사람.** 검색 · 읽기는 관계형 DB 에서 `owner_user_id = 요청자` 인 메일만 봅니다.
-  다른 직원의 `thread_id` 를 알아도 열 수 없습니다.
-- 저장소(`store.py`)의 모든 함수는 `owner_user_id` 를 **필수**로 받습니다. 주인 조건 없이 메일을 읽는 함수가 없습니다.
+- **메일함 주인 = 그 메일을 볼 수 있는 유일한 사람.** 검색 · 읽기는 요청자 본인의 OAuth 토큰으로 Gmail API 를 호출하므로 본인 메일함만 봅니다.
+  다른 직원의 `thread_id` 를 알아도 본인 메일함에 없으므로 열 수 없습니다.
+- `search_mail` 은 Gmail 검색(`threads.list` 의 `q`)으로 **메일함 전체**에서 찾고, 최근 순으로 최대 `max_results`(기본 10 · 최대 20)개 스레드의 제목 · 보낸 사람 · 날짜만 가져옵니다(`format=metadata`, 본문 없음).
+  검색어를 비우면 최근 스레드입니다. `read_mail` 은 `threads.get(format=full)` 한 번으로 본문을 읽습니다.
+- 토큰 만료 · 읽기 권한(`gmail.readonly`) 없음은 "다시 연결" 안내로, 네트워크 오류는 "잠시 후 다시 시도"로 알려 줍니다. 빈 결과로 숨기지 않습니다.
+- (보관용 DB) 저장소(`store.py`)의 모든 함수는 `owner_user_id` 를 **필수**로 받습니다. 주인 조건 없이 메일을 읽는 함수가 없습니다.
 - 요청자 사번은 LLM 이 아니라 플랫폼이 로그인 사용자로 채웁니다 (`manifest.yaml` 의 `inject`).
 - 발송은 **요청자 본인 계정**으로 합니다. 본문 끝에 "사내 AI 에이전트를 통해 발송된 메일입니다", `X-Agent-Requester` 헤더에 사번.
 - 메일은 벡터DB · `chunk` 에 넣지 않으므로 `chunk.owner_user_id` 같은 ERD 변경은 메일 때문에는 필요 없습니다.
@@ -131,10 +135,8 @@ uv run --all-packages python -X utf8 -m pytest tests mcp-servers/gmail/tests -q
 | `GMAIL_ADAPTER` | `google` | `fake` 면 가상 메일함 (실제 계정 없이 시연·테스트) |
 | `GMAIL_CREDENTIALS_FILE` | `mcp-servers/gmail/.secrets/credentials.json` | 플랫폼 OAuth 클라이언트 |
 | `GMAIL_TOKENS_DIR` | `mcp-servers/gmail/.secrets/tokens` | 직원별 토큰 `<사번>.json` |
-| `GMAIL_DB_PATH` | `data/db/mail.sqlite3` | 메일 DB (개발용 SQLite) |
+| `GMAIL_DB_PATH` | `data/db/mail.sqlite3` | 계정 연결 · 보관용 메일 DB (개발용 SQLite) |
 | `GMAIL_DATABASE_URL` | (없음) | 플랫폼 PostgreSQL 주소 (`postgresql://사용자:비밀번호@호스트:5432/DB`). 있으면 SQLite 대신 이 DB 의 `mail_*` 표에 저장. 실제 값은 커밋하지 않음 |
-| `GMAIL_SYNC_ON_SEARCH` | `true` | `search_mail` 전에 그 직원의 새 메일을 먼저 가져옴 |
-| `GMAIL_SEARCH_SYNC_MAX_PAGES` | `2` | 검색 전 동기화 최대 페이지 (툴 30초 제한 안에서) |
 | `GMAIL_ALLOWED_RECIPIENT_DOMAINS` | (제한 없음) | 쉼표로 구분한 허용 수신 도메인 |
 | `GMAIL_MAX_RECIPIENTS` | `10` | 받는 사람 + 참조 최대 수 |
 | `GMAIL_MAX_MESSAGE_BYTES` | `26214400` (25MB) | 이보다 큰 메일은 `too_large` 로 기록 |
@@ -214,7 +216,7 @@ gmail/
 ├── sql/mail_schema.sql  PostgreSQL 테이블 정의 (읽기용 사본 — 실제 생성은 alembic 0011)
 ├── src/gmail_mcp/
 │   ├── server.py        MCP 툴 정의 · 상태 페이지
-│   ├── service.py       본인 메일만 조회 · 입력 검증 · 본인 계정 발송
+│   ├── service.py       본인 토큰으로 Gmail 직접 검색 · 읽기 · 입력 검증 · 본인 계정 발송
 │   ├── store.py         관계형 DB 저장소 SQLite (모든 함수가 owner_user_id 필수) · open_store
 │   ├── store_pg.py      관계형 DB 저장소 PostgreSQL (같은 메서드, 사용자는 users.login_id 로 연결) + 퇴사자 보관 조회
 │   ├── archive.py       관리자용 퇴사자 메일 보관 CLI (gmail-archive)
@@ -223,7 +225,7 @@ gmail/
 │   ├── client.py        Gmail API 계층 (GoogleGmailClient / 인터페이스)
 │   ├── fake.py          가상 메일함 (테스트 · 시연)
 │   ├── convert.py       Gmail 원본 → MailMessage · 본문 추출 · 해시
-│   ├── sync.py          증분 동기화 · 메일 ID 목록
+│   ├── sync.py          (보관용) 증분 동기화 · 메일 ID 목록
 │   ├── runner.py        동기화 실행기 (gmail-sync)
 │   └── models.py, config.py, status_page.py
 └── tests/

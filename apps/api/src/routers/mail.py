@@ -46,7 +46,7 @@ async def mail_context(svc, user, session_id):
     tools = await svc.available_tools()
     tool = await tools.get("send_mail")
     if not isinstance(tool, GmailTool) or (agent is not None and "send_mail" not in agent.tools):
-        raise HTTPException(409, "이 에이전트에 메일 보내기 도구를 추가하고 새 대화에서 사용해 주세요.")
+        raise HTTPException(409, "이 에이전트에 메일 발송 도구를 추가하고 새 대화에서 사용해 주세요.")
     return session, tool
 
 
@@ -117,7 +117,7 @@ async def send_draft(req: SendDraft, user: Principal = Depends(current_user), sv
         if status == "sent":
             text = "선택한 직원에게 메일을 발송했습니다."
         elif status == "simulated":
-            text = "가상 메일 테스트가 완료되었습니다. 실제 메일은 발송되지 않았습니다."
+            text = "시험 발송 모드라 실제 메일은 발송되지 않았습니다."
         elif outcome.denial:
             status = "not_sent"
             text = {"rejected": "발송 승인을 거절하여 메일을 보내지 않았습니다.",

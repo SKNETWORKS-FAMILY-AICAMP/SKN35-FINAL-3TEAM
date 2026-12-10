@@ -22,7 +22,7 @@ model: sonnet
 
 ## 진행 방법
 1. 비교 기준을 정한다: 지정이 없으면 `git fetch origin dev` 후 `git diff origin/dev...HEAD -- contracts/`와 `git diff origin/dev...HEAD --stat`.
-2. 계약에서 바뀐 이름(클래스·필드·메서드)마다 `grep -rn`으로 사용처를 전부 찾는다 (`apps/`, `mcp-servers/`, `tests/`, `scripts/`, `demo.py`).
+2. 계약에서 바뀐 이름(클래스·필드·메서드)마다 `grep -rn`으로 사용처를 전부 찾는다 (`apps/`, `mcp-servers/`, `tests/`, `scripts/`).
 3. 구현이 계약을 어기는지도 본다: Protocol 메서드를 sync로 구현, 블로킹 호출, 필드 누락 등.
 4. 가능하면 `uv run pytest -q -x`로 확인한다. 오래 걸리면 관련 테스트 파일만 돌린다.
 

@@ -1,4 +1,4 @@
-"""메일 툴 — 본인 메일만 · DB 조회 · 본인 계정 발송."""
+"""메일 툴 — 본인 메일만 · Gmail API 직접 조회 · 본인 계정 발송."""
 
 import base64
 import email
@@ -10,17 +10,19 @@ from starlette.testclient import TestClient
 from gmail_mcp.config import Settings
 from gmail_mcp.fake import CHOI, CHOI_ID, KIM_ID, LEE, LEE_ID, PARK, make_message
 from gmail_mcp.server import build_server
-from gmail_mcp.service import NOT_CONNECTED, NOT_FOUND, InvalidRequest, MailService
+from gmail_mcp.service import NOT_CONNECTED, NOT_FOUND, RECONNECT, UNAVAILABLE, InvalidRequest, MailService
 from gmail_mcp.store import MailStore
 
 
-# ── 검색 · 읽기: 본인 메일만, DB 에서 ──
+# ── 검색 · 읽기: 본인 메일만, Gmail 에서 바로 ──
 
-async def test_search_syncs_first_then_reads_db(svc, store):
+async def test_search_reads_gmail_directly_without_copying_to_db(svc, store, kim_box):
     res = await svc.search_mail(KIM_ID)
-    assert res.synced and [t.thread_id for t in res.threads] == ["t2", "t1"]  # 최신순
-    assert next(t for t in res.threads if t.thread_id == "t2").message_count == 2
-    assert await store.message_ids(KIM_ID) == {"m1", "m2", "m3"}  # 관계형 DB 에 저장됨
+    assert [t.thread_id for t in res.threads] == ["t2", "t1"]  # 최신순
+    t2 = next(t for t in res.threads if t.thread_id == "t2")
+    assert t2.message_count == 2 and t2.subject == "경비 정산 마감" and t2.sender == "sky.kim@acme.example"  # 마지막 메일
+    assert {fmt for _, fmt in kim_box.thread_calls} == {"metadata"}  # 검색은 본문을 받지 않는다
+    assert await store.message_ids(KIM_ID) == set()  # 플랫폼 DB 에 복사하지 않음
 
 
 async def test_search_words(svc):
@@ -28,22 +30,25 @@ async def test_search_words(svc):
     assert (await svc.search_mail(KIM_ID, "없는단어")).threads == []
 
 
+async def test_search_limit(svc):
+    assert [t.thread_id for t in (await svc.search_mail(KIM_ID, max_results=1)).threads] == ["t2"]
+
+
 async def test_cannot_read_other_employees_mail_even_with_thread_id(svc):
-    await svc.search_mail(CHOI_ID)  # 최민준 메일함 동기화 (연봉 메일 ct1)
     with pytest.raises(InvalidRequest, match=NOT_FOUND):
-        await svc.read_mail(KIM_ID, "ct1")  # 김하늘이 thread_id 를 알아도 못 엶
+        await svc.read_mail(KIM_ID, "ct1")  # 최민준의 스레드 ID 를 알아도 김하늘 토큰으로는 못 엶
     assert [t.thread_id for t in (await svc.search_mail(KIM_ID, "연봉")).threads] == []
+    assert [t.thread_id for t in (await svc.search_mail(CHOI_ID, "연봉")).threads] == ["ct1"]
 
 
 async def test_read_own_thread_with_bcc_of_own_sent_mail(svc):
-    await svc.search_mail(KIM_ID)
     thread = await svc.read_mail(KIM_ID, "t2")
     assert [m.message_id for m in thread.messages] == ["m2", "m3"]
     assert thread.messages[1].bcc == [LEE]  # 본인이 보낸 메일의 숨은참조는 본인에게 보임
     assert thread.messages[1].body == "확인했습니다"
 
 
-async def test_new_mail_visible_without_manual_sync(svc, kim_box):
+async def test_new_mail_visible_immediately(svc, kim_box):
     await svc.search_mail(KIM_ID)
     just_now = datetime.now(timezone.utc) - timedelta(seconds=1)  # 방금 도착한 메일
     kim_box.add(make_message("m9", thread_id="t9", sender=PARK, to=["sky.kim@acme.example"], subject="긴급 공지",
@@ -51,14 +56,32 @@ async def test_new_mail_visible_without_manual_sync(svc, kim_box):
     assert [t.thread_id for t in (await svc.search_mail(KIM_ID, "긴급")).threads] == ["t9"]
 
 
-async def test_search_still_works_when_gmail_unreachable(svc, kim_box):
-    await svc.search_mail(KIM_ID)
+async def test_deleted_mail_disappears_immediately(svc, kim_box):
+    kim_box.remove("m1")
+    assert [t.thread_id for t in (await svc.search_mail(KIM_ID)).threads] == ["t2"]
+    with pytest.raises(InvalidRequest, match=NOT_FOUND):
+        await svc.read_mail(KIM_ID, "t1")
 
-    async def down(*a, **k):
-        raise ConnectionError("Gmail 연결 실패")
-    kim_box.list_messages = down
-    res = await svc.search_mail(KIM_ID, "경비")
-    assert not res.synced and [t.thread_id for t in res.threads] == ["t2"]  # 저장된 메일로 검색
+
+class FakeHttpError(Exception):
+    def __init__(self, status):
+        self.resp = type("Resp", (), {"status": status})()
+
+
+@pytest.mark.parametrize("error,message", [
+    (FakeHttpError(403), RECONNECT),  # 읽기 권한(gmail.readonly) 없는 토큰
+    (type("RefreshError", (Exception,), {})(), RECONNECT),  # 리프레시 토큰 만료
+    (ConnectionError("Gmail 연결 실패"), UNAVAILABLE),
+])
+async def test_gmail_errors_are_reported_not_hidden(svc, kim_box, error, message):
+    async def fail(*a, **k):
+        raise error
+    kim_box.search_threads = fail
+    kim_box.get_thread = fail
+    with pytest.raises(InvalidRequest, match=message):
+        await svc.search_mail(KIM_ID, "경비")
+    with pytest.raises(InvalidRequest, match=message):
+        await svc.read_mail(KIM_ID, "t2")
 
 
 async def test_not_connected_account(svc):
@@ -70,7 +93,6 @@ async def test_not_connected_account(svc):
 
 async def test_read_mail_truncates_long_body(store, clients):
     svc = MailService(store, clients, Settings(adapter="fake", max_read_body_chars=3))
-    await svc.search_mail(KIM_ID)
     thread = await svc.read_mail(KIM_ID, "t1")
     assert thread.truncated and thread.messages[0].body.startswith("12월")
 
