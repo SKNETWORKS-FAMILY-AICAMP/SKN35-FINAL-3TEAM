@@ -1,7 +1,7 @@
 """매 요청의 모델 입력과 도구 목록이 에이전트 설정을 일관되게 반영하는지 확인한다."""
 
 from services.chat import tool_capability_prompt
-from tests.test_agents import BODY, KIM, h, make
+from tests.api.test_agents import BODY, KIM, h, make
 from tools.today import TodayTool
 
 

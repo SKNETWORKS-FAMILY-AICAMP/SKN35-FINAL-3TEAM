@@ -5,9 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 
 from services.templates import InMemoryTemplateStore, load_templates
-from tests.test_agents import ADMIN, KIM, h, make
+from tests.api.test_agents import ADMIN, KIM, h, make
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 BODY = {"name": "계산", "system_prompt": "계산은 툴로 한다.", "tools": ["add"], "example": "1+2"}
 
 

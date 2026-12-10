@@ -10,7 +10,7 @@ from harness.attachment_grounding import attachment_request, evidence_problem
 from harness.context import fit_messages
 from knowledge.ingestion.parsers import ParseResult
 from tests.fakes import FakeTool, ScriptedLLM
-from tests.test_uploads import HEADERS, setup  # noqa: F401
+from tests.api.test_uploads import HEADERS, setup  # noqa: F401
 from tools.document_passages import select_passages
 from tools.parse_doc import build_payload
 from tools.registry import SimpleToolRegistry

@@ -28,7 +28,7 @@ from tests.fakes import ScriptedLLM
 from tools.gmail import GmailMCPConnection, GmailTool, build_gmail_tools
 from tools.registry import SimpleToolRegistry
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 USER = Principal("kim", ("member",), {"dept_id": 10, "security_grade": 2})
 
 

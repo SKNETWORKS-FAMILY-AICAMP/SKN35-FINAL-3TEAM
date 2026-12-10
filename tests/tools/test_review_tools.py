@@ -21,7 +21,7 @@ from tools.submit_review_request import SubmitReviewRequestTool
 
 KIM = Principal("kim", ("member",), {"dept_id": 10, "security_grade": 2})
 PARK = Principal("park", ("member",), {"dept_id": 20, "security_grade": 2})
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture

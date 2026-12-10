@@ -13,7 +13,7 @@ def test_attachment_reader_is_added_when_description_mentions_files():
 def test_templates_that_take_files_have_the_attachment_reader():
     from pathlib import Path
     import yaml
-    data = yaml.safe_load((Path(__file__).resolve().parents[1] / "config/agent_templates.yaml").read_text(encoding="utf-8"))
+    data = yaml.safe_load((Path(__file__).resolve().parents[2] / "config/agent_templates.yaml").read_text(encoding="utf-8"))
     tools = {t["id"]: t["tools"] for t in data["templates"]}
     for template_id in ("uc01-regulation", "doc-deadline", "uc03-maturity-alert", "uc03-maturity-report", "uc05-maturity-notice"):
         assert "parse_doc" in tools[template_id], template_id

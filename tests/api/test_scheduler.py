@@ -23,7 +23,7 @@ from tools.loans import LoanStore
 from tools.maturity_alert import SendMaturityAlertTool
 from tools.registry import SimpleToolRegistry
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 SEOUL = ZoneInfo("Asia/Seoul")
 OFFICERS = ("E1001", "E1003", "E2001", "E2003")  # data/fixtures/loans_demo.json 의 담당자 (부서마다 2명)
 PEOPLE = {**{o: Principal(o, ("member",), {"dept_id": 10 if o.startswith("E1") else 20, "security_grade": 2})

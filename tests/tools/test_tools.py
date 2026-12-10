@@ -11,7 +11,7 @@ from tools.read_doc import ReadDocTool
 from tools.search_doc import SearchDocsTool
 from tools.today import TodayTool
 
-DOCS = Path(__file__).parent.parent / "data/fixtures/doc_chunks.json"
+DOCS = Path(__file__).parents[2] / "data/fixtures/doc_chunks.json"
 
 KIM = Principal("kim", ("member",), {"dept_id": 10, "security_grade": 2})
 LEE = Principal("lee", ("dept_head",), {"dept_id": 10, "security_grade": 3})
@@ -54,7 +54,7 @@ async def test_bad_arguments_are_errors_not_crashes():
 
 
 async def test_today_returns_korean_date():
-    r = await TodayTool(Path(__file__).parent.parent / "data/fixtures/business_holidays_demo.json").run(call("today", {}, KIM))
+    r = await TodayTool(Path(__file__).parents[2] / "data/fixtures/business_holidays_demo.json").run(call("today", {}, KIM))
     data = json.loads(r.content)
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", data["date"]) and data["weekday"].endswith("요일")
 
@@ -74,7 +74,7 @@ def test_all_tools_registered_with_display_names():
 
 
 async def test_today_counts_business_days_skipping_weekend_and_holiday():
-    tool = TodayTool(Path(__file__).parent.parent / "data/fixtures/business_holidays_demo.json")
+    tool = TodayTool(Path(__file__).parents[2] / "data/fixtures/business_holidays_demo.json")
     # 2026-11-20(금) + 1영업일: 토·일 건너뛰고 11-23(월)은 테스트 휴일이라 11-24(화)
     r = await tool.run(call("today", {"base_date": "2026-11-20", "days": 1, "mode": "business"}, KIM))
     data = json.loads(r.content)

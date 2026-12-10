@@ -7,7 +7,7 @@ import json
 from contracts.harness import LLMToolCall, Message
 from services.chat import past_turns
 from services.uploads import attachment_context, split_attachment_context
-from tests.test_api import KIM, make, tool_call
+from tests.api.test_api import KIM, make, tool_call
 
 
 def test_attachment_context_round_trip():

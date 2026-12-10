@@ -11,8 +11,8 @@ from contracts.permission import Decision
 from harness import create_harness
 from harness.grounding import DEFAULT_RULES
 from tests.fakes import FakeRegistry, FixedApprover, MemoryAudit, ScriptedChecker, ScriptedLLM
-from tests.test_api import KIM as KIM_HEADERS, make, tool_call
-from tests.test_planner import KIM, LOANS, plan_reply, tool
+from tests.api.test_api import KIM as KIM_HEADERS, make, tool_call
+from tests.harness.test_planner import KIM, LOANS, plan_reply, tool
 
 
 @pytest.fixture(autouse=True)

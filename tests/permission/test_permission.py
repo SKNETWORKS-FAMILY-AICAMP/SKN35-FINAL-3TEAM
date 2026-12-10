@@ -14,7 +14,7 @@ from permission.approval import FutureApprovalHandler
 from permission.audit import JsonlAuditLogger
 from permission.policy import PolicyError, load_policy, parse_policy
 
-ROOT = Path(__file__).parent.parent
+ROOT = Path(__file__).parents[2]
 
 
 def call(tool="query_db", args=None, user="u1", roles=("member",), attrs=None, call_id="c1"):

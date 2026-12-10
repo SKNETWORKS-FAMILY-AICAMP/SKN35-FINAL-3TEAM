@@ -419,7 +419,7 @@ async def test_draft_run_reports_unrunnable_graph_as_error_event():
 
 async def test_publish_makes_one_personal_agent_per_workflow(tmp_path):
     from services.workflow_runs import WORKFLOW_PROMPT, publish_agent
-    from tests.test_api import make
+    from tests.api.test_api import make
 
     _, svc = make([], tmp_path)
     owner = Principal("kim", ("member",), {"dept_id": 1})
@@ -438,7 +438,7 @@ async def test_publish_makes_one_personal_agent_per_workflow(tmp_path):
 async def test_chat_with_workflow_agent_runs_the_workflow(tmp_path, monkeypatch):
     from services import workflow_runs
     from services.workflow_runs import publish_agent
-    from tests.test_api import KIM as KIM_HEADERS, make
+    from tests.api.test_api import KIM as KIM_HEADERS, make
 
     graph = {"nodes": [node("1", "start"), node("3", "tool", toolName="add"),
                        node("4", "llm", prompt="결과 {{3}} 를 한 문장으로"), node("2", "end")],
@@ -464,7 +464,7 @@ async def test_chat_with_workflow_agent_runs_the_workflow(tmp_path, monkeypatch)
 async def test_chat_reports_deleted_workflow(tmp_path, monkeypatch):
     from services import workflow_runs
     from services.workflow_runs import GONE, publish_agent
-    from tests.test_api import KIM as KIM_HEADERS, make
+    from tests.api.test_api import KIM as KIM_HEADERS, make
 
     client, svc = make([], tmp_path)
     agent = await publish_agent(svc, Principal("kim", ("member",), {"dept_id": 1}), "wf-x", "사라진 흐름", {"nodes": []})
@@ -480,7 +480,7 @@ async def test_chat_reports_deleted_workflow(tmp_path, monkeypatch):
 async def test_chat_asks_for_missing_inputs_then_runs_with_earlier_message(tmp_path, monkeypatch):
     from services import workflow_runs
     from services.workflow_runs import publish_agent
-    from tests.test_api import KIM as KIM_HEADERS, make
+    from tests.api.test_api import KIM as KIM_HEADERS, make
 
     graph = input_graph("{{input.customer_id}} {{input.base_date}}")
     client, svc = make([tool_call_reply("fill_inputs", customer_id="C-3", base_date=""),
@@ -516,7 +516,7 @@ from harness.workflow_runner import role_problem
 from permission import create_checker
 from permission.policy import load_policy
 
-POLICY = _Path(__file__).parent.parent / "config/permissions.yaml"
+POLICY = _Path(__file__).parents[2] / "config/permissions.yaml"
 NOTICE = "send_maturity_notice"
 
 

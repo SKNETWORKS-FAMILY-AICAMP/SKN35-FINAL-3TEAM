@@ -30,7 +30,7 @@ from tests.fakes import ScriptedLLM
 from tools.market import LOCAL_TOOLS, LocalReportTool, MarketMCPConnection, MarketRecords, MarketTool, build_market_tools
 from tools.registry import SimpleToolRegistry
 
-SAMPLE = Path(__file__).resolve().parents[1] / "mcp-servers/market/src/market_mcp/resources/ecos_delivery_sample.json"
+SAMPLE = Path(__file__).resolve().parents[2] / "mcp-servers/market/src/market_mcp/resources/ecos_delivery_sample.json"
 KIM = Principal("kim", ("member",), {"dept_id": 10, "security_grade": 2})
 PARK = Principal("park", ("member",), {"dept_id": 20, "security_grade": 2})
 TODAY = date(2026, 11, 23)

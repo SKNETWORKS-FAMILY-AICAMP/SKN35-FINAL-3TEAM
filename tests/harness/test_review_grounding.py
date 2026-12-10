@@ -133,7 +133,7 @@ async def test_lookup_guard_preserves_real_submission_approval_and_storage(tmp_p
     from tools.review_store import ReviewStore
     from tools.submit_review_request import SubmitReviewRequestTool
 
-    root = Path(__file__).resolve().parents[1]
+    root = Path(__file__).resolve().parents[2]
     store = ReviewStore(root / "data/fixtures/review_cases.json", tmp_path / "requests.sqlite3")
     rules, default = load_policy(root / "config/permissions.yaml")
     llm = ScriptedLLM([lookup(), {"tool_calls": [{"id": "submit", "name": "submit_review_request", "arguments": {"case_id": "REVIEW-001", "notes": "승인 검증"}}]}, {"content": FAKE_ANSWER}])

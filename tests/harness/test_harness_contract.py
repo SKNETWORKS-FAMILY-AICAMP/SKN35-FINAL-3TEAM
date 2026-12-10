@@ -1,6 +1,6 @@
 """하네스 공통 테스트: 모든 구현 × 모든 시나리오.
 
-실행:  uv run pytest tests/test_harness_contract.py -v
+실행:  uv run pytest tests/harness/test_harness_contract.py -v
 특정 구현만:  HARNESS_IMPLS=harness:create_harness uv run pytest ...
 """
 
@@ -17,7 +17,7 @@ from contracts.permission import Principal
 from tests.fakes import ScenarioWorld
 from tests.implementations import HARNESS_IMPLS, impl_ids, load_factory
 
-FIXTURE = Path(__file__).parent.parent / "data/fixtures/harness_scenarios.json"
+FIXTURE = Path(__file__).parents[2] / "data/fixtures/harness_scenarios.json"
 SCENARIOS: list[dict[str, Any]] = json.loads(FIXTURE.read_text(encoding="utf-8"))["scenarios"]
 
 

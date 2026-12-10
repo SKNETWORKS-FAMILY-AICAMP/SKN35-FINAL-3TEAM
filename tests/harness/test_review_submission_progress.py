@@ -11,13 +11,13 @@ from harness.review_grounding import ReviewLookupGuard
 from permission import create_checker
 from permission.policy import load_policy
 from tests.fakes import FixedApprover, MemoryAudit, ScriptedLLM
-from tests.test_review_grounding import lookup
+from tests.harness.test_review_grounding import lookup
 from tools.get_review_case import GetReviewCaseTool
 from tools.registry import SimpleToolRegistry
 from tools.review_store import ReviewStore
 from tools.submit_review_request import SubmitReviewRequestTool
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 KIM = Principal("kim", ("member",), {"dept_id": 10, "security_grade": 2})
 NOTES = "누락 서류 보완 여부 확인 요청"
 QUESTION = f"REVIEW-001을 메모 '{NOTES}'로 다시 등록해줘. 기존 요청과 동일한 조건으로 진행해줘."

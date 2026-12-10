@@ -7,7 +7,7 @@ import pytest
 from contracts.harness import LLMToolCall, Message, ToolSpec
 from harness import llm as llm_module
 from harness.context import estimate_tokens, fit_messages
-from tests.test_llm import fake_llm
+from tests.harness.test_llm import fake_llm
 
 DOC = "제2조(보존 기간) 여신 관련 서류의 보존 기간은 7년으로 한다.\n" + "담당자는 서류를 확인한다. " * 1500  # 약 2만 자
 SYSTEM = Message("system", "규칙")

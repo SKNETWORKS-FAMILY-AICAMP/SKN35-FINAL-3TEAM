@@ -13,7 +13,7 @@ from market_mcp.collect import DbProvider, MemoryMarketStore, collect_and_load
 from market_mcp.ecos import ReplayProvider
 from market_mcp.service import MarketService
 
-SAMPLE = Path(__file__).resolve().parents[1] / "mcp-servers/market/src/market_mcp/resources/ecos_delivery_sample.json"
+SAMPLE = Path(__file__).resolve().parents[2] / "mcp-servers/market/src/market_mcp/resources/ecos_delivery_sample.json"
 
 
 class Rows:

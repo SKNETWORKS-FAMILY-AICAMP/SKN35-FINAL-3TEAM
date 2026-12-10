@@ -10,10 +10,10 @@ from harness import create_harness
 from market_mcp.ecos import MarketError
 from market_mcp.report_templates import ReportTemplateCatalog, validate_template
 from tests.fakes import FixedApprover, MemoryAudit, ScriptedChecker, ScriptedLLM
-from tests.test_market_tools import KIM, bridge, market_db, market_tools, saved_reports, service  # noqa: F401
+from tests.tools.test_market_tools import KIM, bridge, market_db, market_tools, saved_reports, service  # noqa: F401
 from tools.registry import SimpleToolRegistry
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture

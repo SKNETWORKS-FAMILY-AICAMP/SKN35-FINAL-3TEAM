@@ -1,6 +1,6 @@
 """권한 체커 공통 테스트: 모든 구현 × 모든 케이스.
 
-실행:  uv run pytest tests/test_permission_contract.py -v
+실행:  uv run pytest tests/permission/test_permission_contract.py -v
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from contracts.permission import (
 )
 from tests.implementations import CHECKER_IMPLS, impl_ids, load_factory
 
-FIXTURE = Path(__file__).parent.parent / "data/fixtures/permission_scenarios.json"
+FIXTURE = Path(__file__).parents[2] / "data/fixtures/permission_scenarios.json"
 DATA = json.loads(FIXTURE.read_text(encoding="utf-8"))
 
 RULES = [
@@ -60,7 +60,7 @@ async def test_case(checker, case):
 
 # ── ABAC ────────────────────────────────────────────────
 
-ABAC_FIXTURE = Path(__file__).parent.parent / "data/fixtures/permission_abac_scenarios.json"
+ABAC_FIXTURE = Path(__file__).parents[2] / "data/fixtures/permission_abac_scenarios.json"
 ABAC = json.loads(ABAC_FIXTURE.read_text(encoding="utf-8"))
 
 

@@ -1,5 +1,5 @@
 """양식 JSON → fill_document → 공통 문서 형식(blocks) → PDF·DOCX 내려받기 (UC-03 만기 대출 정리표).
-시장 리포트도 같은 형식·같은 내려받기를 쓴다 (tests/test_market_tools.py)."""
+시장 리포트도 같은 형식·같은 내려받기를 쓴다 (tests/tools/test_market_tools.py)."""
 
 import io
 import json
@@ -22,7 +22,7 @@ from tools.fill_document import FillDocumentTool
 from tools.loans import LoanStore
 from tools.registry import SimpleToolRegistry
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 KIM = Principal("E1001", ("member",), {"dept_id": 10, "security_grade": 2})
 PARK = Principal("E2001", ("member",), {"dept_id": 20, "security_grade": 2})
 LEE = Principal("E1002", ("dept_head",), {"dept_id": 10, "security_grade": 3})

@@ -27,7 +27,7 @@ from tools.maturity_notice import PrepareMaturityNoticesTool, SendMaturityNotice
 from tools.number_check import unknown_numbers
 from tools.registry import SimpleToolRegistry
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 KIM = Principal("E1001", ("member",), {"dept_id": 10, "security_grade": 2})
 PARK = Principal("E2001", ("member",), {"dept_id": 20, "security_grade": 2})
 LEE = Principal("E1002", ("dept_head",), {"dept_id": 10, "security_grade": 3})

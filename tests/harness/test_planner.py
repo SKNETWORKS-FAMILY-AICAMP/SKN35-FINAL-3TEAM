@@ -13,9 +13,9 @@ from harness.grounding import DEFAULT_RULES
 from harness.market_grounding import CLARIFY_DATE
 from harness.planner import Plan, PlanStep, check_plan, parse_plan
 from tests.fakes import FakeRegistry, FakeTool, FixedApprover, MemoryAudit, ScriptedChecker, ScriptedLLM
-from tests.test_attachment_grounding import prepare
-from tests.test_uploads import HEADERS, setup  # noqa: F401  (fixture)
-from tests.test_market_tools import KIM as MARKET_KIM, bridge, market_db, market_tools, service  # noqa: F401  (fixtures)
+from tests.harness.test_attachment_grounding import prepare
+from tests.api.test_uploads import HEADERS, setup  # noqa: F401  (fixture)
+from tests.tools.test_market_tools import KIM as MARKET_KIM, bridge, market_db, market_tools, service  # noqa: F401  (fixtures)
 from tools.registry import SimpleToolRegistry
 
 KIM = Principal("E1001")
@@ -454,7 +454,7 @@ async def test_attachment_answer_reads_the_rest_once_when_the_first_part_lacks_e
 # ── 규정 모드 (dy UC-1 수정) ───────────────────────────────
 
 def regulation_runner(script, rows=None):
-    from tests.test_regulation_evidence import ROW, DocTool
+    from tests.harness.test_regulation_evidence import ROW, DocTool
 
     search = DocTool("search_doc", [ROW] if rows is None else rows)
     reader = DocTool("get_doc_chunk", [ROW] if rows is None else rows)
@@ -466,7 +466,7 @@ def regulation_runner(script, rows=None):
 
 
 async def test_planned_regulation_answer_is_a_verified_quote():
-    from tests.test_regulation_evidence import TEXT, selection
+    from tests.harness.test_regulation_evidence import TEXT, selection
 
     written = {"content": "보유기간이 지난 개인신용정보는 지체 없이 삭제해야 합니다. [1]"}
     runner, llm, search, reader = regulation_runner([plan_reply("search_doc"), selection(answer="무제한 보관 가능"), written])
@@ -479,7 +479,7 @@ async def test_planned_regulation_answer_is_a_verified_quote():
 
 async def test_planned_regulation_without_relevant_evidence_says_unavailable():
     from harness.regulation import UNAVAILABLE
-    from tests.test_regulation_evidence import ROW
+    from tests.harness.test_regulation_evidence import ROW
 
     low = [{**ROW, "title": "예금규정", "preview": "예금의 이자를 지급한다.", "text": "예금의 이자를 지급한다.", "score": .18}]
     insufficient = {"content": '{"status":"insufficient_evidence","evidence":[]}'}
@@ -507,7 +507,7 @@ async def test_unusable_attachment_answer_becomes_real_excerpt(setup):  # noqa: 
 async def test_plan_and_quote_choice_use_fixed_temperature(monkeypatch):
     """계획·근거 고르기는 temperature 0 (LLM_PLAN_TEMPERATURE 기본값)."""
     from tests.fakes import OptionLLM
-    from tests.test_regulation_evidence import ROW, DocTool, selection
+    from tests.harness.test_regulation_evidence import ROW, DocTool, selection
 
     monkeypatch.delenv("LLM_PLAN_TEMPERATURE", raising=False)
     written = {"content": "보유기간이 지나면 지체 없이 삭제합니다. [1]"}
@@ -537,7 +537,7 @@ async def test_answer_writing_keeps_server_temperature(monkeypatch):
 async def test_doc_only_plan_without_regulation_mode_answers_with_citations():
     """규정 모드가 아니어도(질문에 '규정'이 없어도) 사내 문서만 찾는 계획이면 근거 번호를 단 답으로 답한다."""
     from harness.regulation import split_citations
-    from tests.test_regulation_evidence import ROW, TEXT, WRITTEN, DocTool, selection
+    from tests.harness.test_regulation_evidence import ROW, TEXT, WRITTEN, DocTool, selection
 
     search, reader = DocTool("search_doc", [ROW]), DocTool("get_doc_chunk", [ROW])
     llm = ScriptedLLM([plan_reply("search_doc", "get_doc_chunk"), selection(), WRITTEN])
@@ -551,7 +551,7 @@ async def test_doc_only_plan_without_regulation_mode_answers_with_citations():
 
 
 async def test_doc_only_followup_adds_plan_goal_to_the_question():
-    from tests.test_regulation_evidence import ROW, WRITTEN, DocTool, selection
+    from tests.harness.test_regulation_evidence import ROW, WRITTEN, DocTool, selection
 
     search, reader = DocTool("search_doc", [ROW]), DocTool("get_doc_chunk", [ROW])
     plan = {"content": json.dumps({"steps": [{"tool": "search_doc", "goal": "개인신용정보 삭제 예외 규정 찾기"}]})}
@@ -571,7 +571,7 @@ FOLLOW_HISTORY = [Message("user", "당좌예금 개설할 때 어떤 서류 받�
 
 
 def regulation_harness(script, rows=None):
-    from tests.test_regulation_evidence import ROW, DocTool
+    from tests.harness.test_regulation_evidence import ROW, DocTool
 
     search, reader = DocTool("search_doc", [ROW] if rows is None else rows), DocTool("get_doc_chunk", [ROW])
     llm = ScriptedLLM(script)
@@ -587,7 +587,7 @@ def plan_with_question(question):
 
 
 async def test_regulation_followup_searches_and_selects_with_rewritten_question():
-    from tests.test_regulation_evidence import WRITTEN, selection
+    from tests.harness.test_regulation_evidence import WRITTEN, selection
 
     runner, llm, search = regulation_harness([plan_with_question("가계당좌예금 개설할 때 받는 서류"), selection(), WRITTEN])
     await runner.run("가계당좌는?", KIM, "s", FOLLOW_HISTORY)
@@ -597,7 +597,7 @@ async def test_regulation_followup_searches_and_selects_with_rewritten_question(
 
 
 async def test_regulation_first_question_still_searches_with_the_question_itself():
-    from tests.test_regulation_evidence import WRITTEN, selection
+    from tests.harness.test_regulation_evidence import WRITTEN, selection
 
     runner, llm, search = regulation_harness([plan_with_question("다른 말로 바꾼 질문"), selection(), WRITTEN])
     await runner.run("당좌예금 개설할 때 어떤 서류 받아?", KIM, "s")
@@ -606,7 +606,7 @@ async def test_regulation_first_question_still_searches_with_the_question_itself
 
 
 async def test_regulation_followup_retries_with_original_question_when_nothing_found():
-    from tests.test_regulation_evidence import ROW, DocTool, WRITTEN, selection
+    from tests.harness.test_regulation_evidence import ROW, DocTool, WRITTEN, selection
 
     class EmptyFirst(DocTool):
         async def run(self, call):
@@ -624,7 +624,7 @@ async def test_regulation_followup_retries_with_original_question_when_nothing_f
 
 
 async def test_regulation_followup_without_planner_joins_previous_question():
-    from tests.test_regulation_evidence import ROW, DocTool, WRITTEN, selection
+    from tests.harness.test_regulation_evidence import ROW, DocTool, WRITTEN, selection
 
     search, reader = DocTool("search_doc", [ROW]), DocTool("get_doc_chunk", [ROW])
     llm = ScriptedLLM([selection(), WRITTEN])

@@ -100,7 +100,7 @@ ECOS 의 제공·갱신 시각은 확인하지 않았다(미확인). 해당 날�
 ## 테스트
 
 ```cmd
-uv run --no-sync pytest -q tests/test_market_collect.py tests/test_market_tools.py tests/test_report_templates.py tests/test_scheduler.py
+uv run --no-sync pytest -q tests/mcp/test_market_collect.py tests/tools/test_market_tools.py tests/tools/test_report_templates.py tests/api/test_scheduler.py
 ```
 
 실제 ECOS 대신 모의 응답과 기록 파일을 메모리 시장 DB 에 적재해 쓴다. `tests/db/test_db_market.py` 는 실제 DB 가 있을 때만 돈다.

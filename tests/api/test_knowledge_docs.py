@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import routers.knowledge_docs as knowledge_docs
 from contracts.permission import Principal
 from services.users import UserDirectory
-from tests.test_api import KIM, make
+from tests.api.test_api import KIM, make
 
 
 async def test_off_unless_doc_store_is_db(tmp_path, monkeypatch):

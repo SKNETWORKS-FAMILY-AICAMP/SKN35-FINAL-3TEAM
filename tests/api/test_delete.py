@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from services.documents import DocumentStore, new_document_id
-from tests.test_api import KIM, make
+from tests.api.test_api import KIM, make
 
 PARK = {"X-User-Id": "park"}
 

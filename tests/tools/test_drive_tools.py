@@ -20,7 +20,7 @@ from permission.policy import load_policy
 from services.chat import sources
 from tools.drive import DriveMCPConnection, DriveTool, build_drive_tools
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 FAKE = Settings(adapter="fake")
 
 
