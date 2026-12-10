@@ -18,8 +18,9 @@ from .doc import Doc
 from .structure import MIN_TOKENS, _COUNT, chunk_structure
 from .tokens import TOKENIZER_ENV, token_counter
 
-CHUNKER_VERSION = "structure-c2/1.2"   # 1.1: 상한 넘는 청크를 줄 단위로 나누는 안전망 (structure.split_oversized)
+CHUNKER_VERSION = "structure-c2/1.3"   # 1.1: 상한 넘는 청크를 줄 단위로 나누는 안전망 (structure.split_oversized)
 #                                        1.2: 표 가로 병합 반복 가리기(structure.h_repeat), 이어진 부칙 묶기 (5차 실험 12/08)
+#                                        1.3: 표 칸 안 줄 살리기 — 마크다운 <br>, 검색 글은 줄 짝 맞춰 하위 행으로 (structure.pair_lines, 12/10)
 DEFAULT_MAX_TOKENS = 512            # 2차 청킹 실험: 512 vs 1024 차이 없음(구조·검색) → 512
 PERMISSION_KEYS = ("owner_dept_id", "scope", "security_grade")     # 팀 DB chunk 표 칸 이름
 

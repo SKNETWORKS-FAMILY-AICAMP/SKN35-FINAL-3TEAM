@@ -17,6 +17,8 @@ import re
 
 from lxml import etree
 
+from knowledge.ingestion.parsers.hangul.hwpx import tidy_cell
+
 MAX_BYTES = 200 * 1024 * 1024
 _PARSER = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=False, load_dtd=False)
 INLINE = {"TAB": "\t", "LINEBREAK": "\n", "FWSPACE": " ", "NBSPACE": " ", "HYPHEN": "-"}
@@ -52,6 +54,17 @@ def _all_text(el):
     return "".join(_char_text(e) for e in el.iter("CHAR"))
 
 
+def _cell_text(el):
+    """칸 글자: 칸 안 문단(P)마다 줄을 나눈다 → tidy_cell 로 줄 안 공백만 정리 (hwpx.py 와 같은 규칙)."""
+    out = []
+    for e in el.iter("P", "CHAR"):
+        if e.tag == "P" and out:
+            out.append("\n")
+        elif e.tag == "CHAR":
+            out.append(_char_text(e))
+    return tidy_cell("".join(out))
+
+
 def _para_text(p):
     """P 바로 아래 TEXT 의 CHAR 만 (표·머리말 같은 컨트롤 안 글자는 빼고)."""
     return "".join(_char_text(ch) for t in p if t.tag == "TEXT" for ch in t if ch.tag == "CHAR").strip()
@@ -80,7 +93,7 @@ def read_hwpml(data: bytes) -> dict:
                 if cell.tag != "CELL":
                     continue
                 cells.append((int(cell.get("RowAddr")), int(cell.get("ColAddr")), int(cell.get("RowSpan", 1)),
-                              int(cell.get("ColSpan", 1)), re.sub(r"\s+", " ", _all_text(cell)).strip()))
+                              int(cell.get("ColSpan", 1)), _cell_text(cell)))
         return {"type": "table", "rows": int(tbl.get("RowCount")), "cols": int(tbl.get("ColCount")), "cells": sorted(cells)}
 
     def caption_paras(tbl):

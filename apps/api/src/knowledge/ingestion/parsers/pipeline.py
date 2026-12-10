@@ -246,7 +246,7 @@ class DocParser:
     # ---- 결과 만들기 ---------------------------------------------------------
     def _result(self, doc, name: str, info: dict, sources: dict, log: dict, default_table_source: str) -> ParseResult:
         return ParseResult("ok", "", name, info, pages=len(doc.pages) or None,
-                           elements=_elements(doc, sources, default_table_source), markdown=doc.export_to_markdown(),
+                           elements=_elements(doc, sources, default_table_source), markdown=_doc_markdown(doc),
                            log=log, doc=doc)
 
     # ---- 무거운 것은 처음 쓸 때 한 번만 -----------------------------------------
@@ -275,6 +275,25 @@ class DocParser:
             from knowledge.ingestion.parsers.pdf import ocr_reread
             self._ocr_engine = ocr_reread.make_engine(self.models / "RapidOcr")
         return self._ocr_engine
+
+
+# ------------------------------------------------------------------ 마크다운: 칸 안 줄바꿈은 <br>
+def _md_br(export, tables) -> str:
+    """Docling 마크다운은 표 칸 안 '\\n' 을 공백으로 바꾼다 → '4시간이상 4시간미만' 처럼 줄이 붙는다 (12-10).
+    내보내는 동안만 칸 글자의 '\\n' 을 '<br>' 로 바꿨다가 되돌린다. 칸 글자(JSON)는 '\\n' 그대로 남는다."""
+    saved = [(c, c.text) for t in tables for c in t.data.table_cells if c.text and "\n" in c.text]
+    for c, txt in saved:
+        c.text = txt.replace("\n", "<br>")
+    try:
+        return export()
+    finally:
+        for c, txt in saved:
+            c.text = txt
+
+
+def _doc_markdown(doc) -> str:
+    from docling_core.types.doc import TableItem
+    return _md_br(doc.export_to_markdown, [it for it, _ in doc.iterate_items() if isinstance(it, TableItem)])
 
 
 # ------------------------------------------------------------------ 항목 목록 (청킹용)
@@ -307,7 +326,7 @@ def _elements(doc, sources: dict, default_table_source: str) -> list[dict]:
             el["table"] = {"rows": it.data.num_rows, "cols": it.data.num_cols, "source": src.get("source", default_table_source),
                            "cells": [{"r": c.start_row_offset_idx, "c": c.start_col_offset_idx, "rs": c.row_span,
                                       "cs": c.col_span, "text": c.text, "h": bool(c.column_header)} for c in it.data.table_cells],
-                           "markdown": it.export_to_markdown(doc)}
+                           "markdown": _md_br(lambda: it.export_to_markdown(doc), [it])}
         elif isinstance(it, PictureItem):
             el["text"] = it.caption_text(doc) if hasattr(it, "caption_text") else ""
         elif isinstance(it, TextItem):
