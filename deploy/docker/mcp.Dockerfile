@@ -21,6 +21,7 @@ ARG MCP_PACKAGE
 RUN test -n "$MCP_PACKAGE" && uv sync --locked --no-dev --package "$MCP_PACKAGE"
 
 FROM base AS gmail-mcp
+FROM base AS drive-mcp
 
 FROM base AS market-mcp
 RUN apt-get update && apt-get install -y --no-install-recommends libstdc++6 \

@@ -9,7 +9,7 @@ encoded_compose=$4
 app_dir=/opt/agent-argus
 deploy_dir=/var/lib/agent-argus-deploy
 active="$deploy_dir/current"
-services=(api web gmail market extra-mcp)
+services=(api web gmail market extra-mcp drive)
 
 mkdir -p "$deploy_dir"
 exec 9>"$deploy_dir/lock"

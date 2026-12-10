@@ -41,6 +41,9 @@ jobs:
           - service: market
             dockerfile: mcp
             mcp_package: market-mcp
+          - service: drive
+            dockerfile: mcp
+            mcp_package: drive-mcp
     steps:
       - uses: actions/checkout@v7.0.1
         with:
