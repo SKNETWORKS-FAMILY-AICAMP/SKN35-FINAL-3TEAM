@@ -31,6 +31,26 @@ def _all_text(el):
     return "".join(_t_text(e) for e in el.iter() if _local(e.tag) == "t")
 
 
+def tidy_cell(s: str) -> str:
+    """표 칸 글자 정리: 칸 안의 줄(문단·줄바꿈)은 '\\n' 으로 남기고, 한 줄 안의 공백만 하나로 줄인다. 빈 줄은 뺀다.
+    (12-10) 전에는 줄바꿈까지 공백으로 합쳐서 '4시간이상 / 4시간미만' 과 '20,000 / 10,000' 이 한 줄로 붙어
+    어느 금액이 어느 조건인지 알 수 없었다. HWP·HWPX·HWPML 세 읽기가 모두 이 함수를 쓴다."""
+    lines = (re.sub(r"\s+", " ", ln).strip() for ln in (s or "").replace("\r", "\n").split("\n"))
+    return "\n".join(ln for ln in lines if ln)
+
+
+def _cell_text(el):
+    """칸 글자: 칸 안 문단(<hp:p>)마다 줄을 나눈다 (문단 사이에 아무것도 없이 붙던 것을 '\\n' 으로)."""
+    out = []
+    for e in el.iter():
+        tag = _local(e.tag)
+        if tag == "p" and out:
+            out.append("\n")
+        elif tag == "t":
+            out.append(_t_text(e))
+    return tidy_cell("".join(out))
+
+
 def _para_text(p):
     out = []
     for run in p:
@@ -98,7 +118,7 @@ def read_hwpx(data: bytes) -> dict:
                 span = next(e for e in tc if _local(e.tag) == "cellSpan")
                 sub = next((e for e in tc if _local(e.tag) == "subList"), tc)
                 cells.append((int(addr.get("rowAddr")), int(addr.get("colAddr")), int(span.get("rowSpan")),
-                               int(span.get("colSpan")), re.sub(r"\s+", " ", _all_text(sub)).strip()))
+                               int(span.get("colSpan")), _cell_text(sub)))
         return {"type": "table", "rows": int(tbl.get("rowCnt")), "cols": int(tbl.get("colCnt")), "cells": sorted(cells)}
 
     def walk(el, where="body"):

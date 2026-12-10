@@ -12,6 +12,8 @@ import tempfile
 
 import olefile
 
+from knowledge.ingestion.parsers.hangul.hwpx import tidy_cell
+
 # ------------------------------------------------------------------ 머리말·꼬리말·각주 구분
 # syhwp 0.0.8 은 머리말·꼬리말·각주·미주 컨트롤 안 문단을 본문 문단과 똑같이 blocks 에 넣는다(_hwp5._emit_control).
 # 그래서 "…내부 규정 | 대외비" 같은 머리말이 본문에 섞였다(S1, 2026-11-27 진단). HWPX 경로는 이것을 furniture 로 뺀다.
@@ -49,7 +51,25 @@ def _install_furniture_hook() -> bool:
 
     emit_control._furniture_hook = True
     _hwp5._emit_control = emit_control
+    _install_cell_lines_hook(_hwp5)
     return True
+
+
+def _install_cell_lines_hook(_hwp5) -> None:
+    """칸 글자 줄 살리기 (12-10). syhwp 0.0.8 _cell_text 는 칸 안 문단들을 공백으로 잇고 공백을 하나로 줄인다
+    → '4시간이상 / 4시간미만' 이 '4시간이상 4시간미만' 이 됐다. 문단마다 원래 함수를 따로 불러 '\\n' 으로 잇는다.
+    (각 문단 글은 원래 함수가 만든 그대로 — 수식·그림 표시, 공백 정리 포함). 우리 읽기 중(_COLLECT)에만 바꾼다."""
+    orig = getattr(_hwp5, "_cell_text", None)
+    if orig is None or getattr(orig, "_lines_hook", False):
+        return
+
+    def cell_text(paragraphs):
+        if not _COLLECT.get():
+            return orig(paragraphs)
+        return "\n".join(t for t in (orig([p]) for p in paragraphs) if t)
+
+    cell_text._lines_hook = True
+    _hwp5._cell_text = cell_text
 
 
 def _block_text(b) -> str:
@@ -115,7 +135,8 @@ def read_hwp(data: bytes, allow_distribution: bool = False) -> dict:
             if text.strip():
                 blocks.append({"type": "para", "text": text.strip(), "style_level": None})
         elif name == "Table":
-            cells = sorted((c.row, c.col, c.row_span, c.col_span, " ".join(_fix_text(c.text).split())) for c in b.cells)
+            # syhwp 는 칸 안 문단 끝을 '\n' 으로 준다 → 줄은 남기고 줄 안 공백만 정리 (12-10, tidy_cell)
+            cells = sorted((c.row, c.col, c.row_span, c.col_span, tidy_cell(_fix_text(c.text))) for c in b.cells)
             blocks.append({"type": "table", "rows": b.n_rows, "cols": b.n_cols, "cells": cells})
         elif name == "Equation":
             blocks.append({"type": "para", "text": f"[수식: {_fix_text(b.script)}]", "style_level": None})
