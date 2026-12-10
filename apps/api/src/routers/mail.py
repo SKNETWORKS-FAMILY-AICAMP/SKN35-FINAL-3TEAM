@@ -46,7 +46,7 @@ async def mail_context(svc, user, session_id):
     tools = await svc.available_tools()
     tool = await tools.get("send_mail")
     if not isinstance(tool, GmailTool) or (agent is not None and "send_mail" not in agent.tools):
-        raise HTTPException(409, "이 에이전트에 메일 보내기 도구를 추가하고 새 대화에서 사용해 주세요.")
+        raise HTTPException(409, "이 에이전트에 메일 발송 도구를 추가하고 새 대화에서 사용해 주세요.")
     return session, tool
 
 

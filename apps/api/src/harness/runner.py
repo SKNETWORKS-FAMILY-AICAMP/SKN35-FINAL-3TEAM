@@ -337,7 +337,7 @@ class AgentRunner:
                             or case_id not in review.records):
                         if review.registration_requested and isinstance(case_id, str) and case_id in review.case_ids:
                             lookup_before_submission = True
-                        messages.append(Message("tool", "error: 심사 요청 등록은 명시적인 등록 요청과 해당 건의 조회 성공 후에만 진행할 수 있습니다.", tool_call_id=call.call_id))
+                        messages.append(Message("tool", "error: 여신심사 의뢰는 명시적인 등록 요청과 해당 건의 조회 성공 후에만 진행할 수 있습니다.", tool_call_id=call.call_id))
                         continue
                     if case_id in review.submission_attempted:
                         messages.append(Message("tool", "error: 같은 심사 건의 등록을 이번 요청에서 이미 시도했습니다. 실행 결과를 확인해 주세요.", tool_call_id=call.call_id))
@@ -415,7 +415,7 @@ class AgentRunner:
             return outcome
 
         if await self.tools.get("search_doc") is None:
-            return finish("이 에이전트에 사내 문서 검색 도구가 없어 규정의 근거를 확인할 수 없습니다.")
+            return finish("이 에이전트에 내규·지침 검색 도구가 없어 규정의 근거를 확인할 수 없습니다.")
         if self.max_turns <= 0:
             return finish(UNAVAILABLE)
         rule = RequireSearch()

@@ -83,12 +83,12 @@ export function locationParts(location) {
 // 서버의 고정 문구: 볼 수 있는 문서에서 근거를 찾지 못함 (harness/regulation.py UNAVAILABLE)
 export const NO_EVIDENCE = /^현재 접근 가능한 사내 문서에서 해당 질문의 근거를 찾지 못했습니다/;
 
-// 답 위에 한 줄로 보이는 작업 요약 (도구 이름 칩 대신). 예: "사내 문서 검색 · 조항 5곳 확인 · 날짜 확인"
+// 답 위에 한 줄로 보이는 작업 요약 (도구 이름 칩 대신). 예: "내규·지침 검색 · 조항 5곳 확인 · 영업일 계산"
 export function workSummary(events = [], denial = null) {
   const parts = [];
   const searched = events.some(event => event.tool_name === 'search_doc' && event.ok);
   const read = new Set(events.filter(event => event.tool_name === 'get_doc_chunk' && event.ok).map(event => String(event.arguments?.chunk_id)));
-  if (searched || read.size) parts.push(['사내 문서 검색', read.size && `조항 ${read.size}곳 확인`].filter(Boolean).join(' · '));
+  if (searched || read.size) parts.push(['내규·지침 검색', read.size && `조항 ${read.size}곳 확인`].filter(Boolean).join(' · '));
   for (const event of events) {
     if (['search_doc', 'get_doc_chunk'].includes(event.tool_name) || !event.ok) continue;
     if (!parts.includes(event.display_name)) parts.push(event.display_name);

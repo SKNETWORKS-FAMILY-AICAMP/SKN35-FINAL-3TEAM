@@ -17,7 +17,7 @@ const kinds = {
   condition: { label: '조건문', icon: GitBranch, tone: 'flow', hint: '값을 비교해 참과 거짓으로 나눕니다.' },
   router: { label: '라우터', icon: Split, tone: 'flow', hint: '값에 따라 여러 경로 중 하나를 고릅니다.' },
   human_approval: { label: '사람 승인', icon: ShieldCheck, tone: 'approval', hint: '담당자가 승인해야 다음 단계로 넘어갑니다.' },
-  rag_search: { label: '사내 문서 검색', icon: Search, tone: 'rag', hint: '사내 문서에서 근거가 되는 내용을 찾습니다.' },
+  rag_search: { label: '내규·지침 검색', icon: Search, tone: 'rag', hint: '사내 문서에서 근거가 되는 내용을 찾습니다.' },
   start: { label: '시작', icon: Play, tone: 'start', hint: '실행할 때 받을 입력을 정합니다.' },
   end: { label: '종료', icon: Flag, tone: 'end', hint: '마지막 결과를 돌려줍니다.' },
 };

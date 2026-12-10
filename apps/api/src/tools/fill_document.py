@@ -32,7 +32,7 @@ class FillDocumentTool:
         forms = "; ".join(form.guide() for form in store.forms.values())
         self.spec = ToolSpec(
             name="fill_document",
-            display_name="문서 만들기",
+            display_name="업무서식 작성",
             effect="write",
             domain="문서",
             description=(

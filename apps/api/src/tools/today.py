@@ -14,7 +14,7 @@ WEEKDAYS = (
 
 TODAY_SPEC = ToolSpec(
     name="today",
-    display_name="날짜 확인",
+    display_name="영업일 계산",
     effect="read",
     domain="날짜",
     description=(

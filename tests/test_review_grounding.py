@@ -118,7 +118,7 @@ def test_all_requested_cases_must_be_verified_and_unexecuted_registration_is_not
     guard.record("get_review_case", {"case_id": "REVIEW-001"}, json.dumps(DATA))
     assert guard.missing == ("REVIEW-002",)
     guard.record("get_review_case", {"case_id": "REVIEW-002"}, json.dumps({**DATA, "case_id": "REVIEW-002"}))
-    assert not guard.missing and "등록은 실행되지 않았습니다" in guard.summary()
+    assert not guard.missing and "의뢰는 실행되지 않았습니다" in guard.summary()
     guard.record("submit_review_request", {"case_id": "REVIEW-001"}, json.dumps({"case_id": "REVIEW-001", "status": "registered", "notes": "메모", "request_id": "REQ-1"}))
     assert "REQ-1" in guard.summary() and "메모" in guard.summary()
 

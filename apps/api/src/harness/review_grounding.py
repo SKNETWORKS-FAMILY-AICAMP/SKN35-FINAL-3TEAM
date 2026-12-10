@@ -88,7 +88,7 @@ class ReviewLookupGuard:
 
     def submission_nudge(self, case_ids: tuple[str, ...]) -> Message:
         return Message("user", (
-            "[심사 등록 진행] 사용자가 심사 요청 등록을 명시적으로 요청했고 심사 건 조회는 성공했다. "
+            "[심사 등록 진행] 사용자가 여신심사 의뢰를 명시적으로 요청했고 여신심사 진행 조회는 성공했다. "
             f"다음 심사 건에 대해 지금은 {SUBMISSION_TOOL}을 호출하라: {', '.join(case_ids)}. "
             "계획이나 조회 결과만 반복하지 마라. 메모는 사용자의 이번 요청에서 지정한 값을 사용한다. "
             "사용자가 기존과 동일한 조건을 요청했으면 방금 조회한 등록 요청의 메모를 사용한다. "
@@ -160,11 +160,11 @@ class ReviewLookupGuard:
 
     def unavailable(self, *, tool_missing: bool = False) -> str:
         if tool_missing:
-            return "이 에이전트에는 심사 건 조회 도구가 없어 현재 상태와 누락 서류, 등록 내역을 확인할 수 없습니다."
+            return "이 에이전트에는 여신심사 진행 조회 도구가 없어 현재 상태와 누락 서류, 등록 내역을 확인할 수 없습니다."
         return "요청한 심사 건을 실제로 조회하지 못해 상태와 누락 서류, 등록 내역을 확인할 수 없습니다. 조회되지 않은 내용은 안내하지 않겠습니다."
 
     def summary(self) -> str:
-        lines = ["심사 건 조회 결과입니다."]
+        lines = ["여신심사 진행 조회 결과입니다."]
         for case_id in self.case_ids:
             data = self.records[case_id]
             lines += [f"\n심사 건: {case_id}", f"- 상태: {data['status']}"]
@@ -187,5 +187,5 @@ class ReviewLookupGuard:
                 if case_id in self.submission_attempted:
                     lines.append("- 등록을 시도했지만 성공을 확인하지 못했습니다. 자동 재시도하지 않았으므로 실행 결과를 확인한 뒤 다시 요청해 주세요.")
                 else:
-                    lines.append("- 이번 요청에서 심사 요청 등록은 실행되지 않았습니다.")
+                    lines.append("- 이번 요청에서 여신심사 의뢰는 실행되지 않았습니다.")
         return "\n".join(lines)

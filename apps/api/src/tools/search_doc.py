@@ -11,7 +11,7 @@ PREVIEW_LENGTH = 500
 
 SEARCH_DOC_SPEC = ToolSpec(
     name="search_doc",
-    display_name="사내 문서 검색",
+    display_name="내규·지침 검색",
     effect="read",
     domain="문서",
     description=(

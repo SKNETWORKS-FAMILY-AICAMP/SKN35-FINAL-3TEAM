@@ -114,7 +114,7 @@ async def test_tools_must_be_registered(tmp_path):
     r = await client.post("/api/agents", json={**BODY, "tools": ["add", "add"]}, headers=h(KIM))
     assert r.status_code == 422
     tools = (await client.get("/api/tools", headers=h(KIM))).json()
-    assert {t["name"]: t["display_name"] for t in tools}["add"] == "덧셈"
+    assert {t["name"]: t["display_name"] for t in tools}["add"] == "합계 계산"
 
 
 async def test_update_rules(tmp_path):
@@ -504,7 +504,7 @@ async def test_draft_uses_llm_json_and_drops_unknown_tools(tmp_path):
     assert r.status_code == 200
     assert (d["name"], d["tools"], d["dropped_tools"], d["source"]) == ("덧셈봇", ["add"], ["send_rocket"], "llm")
     messages, tools = svc.llm.calls[0]
-    assert tools == [] and "add (덧셈, 조회)" in messages[0].content
+    assert tools == [] and "add (합계 계산, 조회)" in messages[0].content
     assert (await client.get("/api/agents", headers=h(KIM))).json() == []  # 저장하지 않는다
 
 
@@ -514,8 +514,8 @@ async def test_draft_retries_once_then_falls_back(tmp_path):
     assert d["name"] == "곱셈봇" and d["source"] == "llm" and len(svc.llm.calls) == 2
 
     client, _ = make([{"content": "몰라요"}, {"content": "{깨진"}], tmp_path)
-    d = (await client.post("/api/agents/draft", json={"description": "덧셈 해주는 에이전트 만들어 줘"}, headers=h(KIM))).json()
-    assert d["source"] == "fallback" and d["name"] == "덧셈 해주는" and d["tools"] == ["add"]
+    d = (await client.post("/api/agents/draft", json={"description": "합계 계산 해주는 에이전트 만들어 줘"}, headers=h(KIM))).json()
+    assert d["source"] == "fallback" and d["name"] == "합계 계산 해주는" and d["tools"] == ["add"]
 
 
 async def test_draft_llm_outage_is_502(tmp_path):
@@ -555,8 +555,8 @@ async def test_draft_replaces_tool_names_and_returns_missing(tmp_path):
     }, ensure_ascii=False)
     client, _ = make([{"content": reply}], tmp_path)
     d = (await client.post("/api/agents/draft", json={"description": "곱셈 에이전트"}, headers=h(KIM))).json()
-    assert "multiply" not in d["system_prompt"] and "'곱셈' 툴로" in d["system_prompt"]
-    assert "'덧셈' 로" in d["system_prompt"] and "문단 번호" in d["system_prompt"]
+    assert "multiply" not in d["system_prompt"] and "'곱셈 계산' 툴로" in d["system_prompt"]
+    assert "'합계 계산' 로" in d["system_prompt"] and "문단 번호" in d["system_prompt"]
     assert d["missing"] == ["만기 대출 조회"]
 
 

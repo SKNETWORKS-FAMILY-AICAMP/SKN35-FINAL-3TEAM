@@ -77,7 +77,7 @@ async def test_chat_runs_tool_and_reports_events(tmp_path):
     assert r.status_code == 200
     assert body["message"] == "7입니다" and body["stop_reason"] == "completed"
     assert body["tool_events"] == [
-        {"call_id": "c1", "tool_name": "add", "display_name": "덧셈", "arguments": {"a": 3, "b": 4}, "result": "7", "ok": True}
+        {"call_id": "c1", "tool_name": "add", "display_name": "합계 계산", "arguments": {"a": 3, "b": 4}, "result": "7", "ok": True}
     ]
     # 첫 메시지 앞에 시스템 프롬프트가 붙는다
     assert svc.llm.calls[0][0][0].role == "system"
@@ -91,9 +91,9 @@ async def test_denied_tool_stops_with_template(tmp_path):
     body = (await client.post("/api/chat/messages", json={"content": "2*3"}, headers=KIM)).json()
     assert body["stop_reason"] == "denied"
     assert body["denial"] == {
-        "call_id": "c1", "tool_name": "multiply", "display_name": "곱셈", "kind": "deny", "reason": "곱셈 금지",
+        "call_id": "c1", "tool_name": "multiply", "display_name": "곱셈 계산", "kind": "deny", "reason": "곱셈 금지",
     }
-    assert "곱셈 금지" in body["message"] and "'곱셈' 작업은" in body["message"]
+    assert "곱셈 금지" in body["message"] and "'곱셈 계산' 작업은" in body["message"]
     assert body["tool_events"][0]["ok"] is False
     assert len(svc.llm.calls) == 1  # 성공한 툴이 없으니 LLM 을 다시 부르지 않는다
 
@@ -106,8 +106,8 @@ async def test_denied_after_success_uses_server_summary(tmp_path):
     ], tmp_path)
     body = (await client.post("/api/chat/messages", json={"content": "계산"}, headers=KIM)).json()
     assert body["stop_reason"] == "denied"
-    assert "'곱셈' 작업은 권한이 없어 실행하지 않았습니다" in body["message"]
-    assert "- 덧셈: 3" in body["message"]
+    assert "'곱셈 계산' 작업은 권한이 없어 실행하지 않았습니다" in body["message"]
+    assert "- 합계 계산: 3" in body["message"]
     assert len(svc.llm.calls) == 1  # 거부 뒤 모델의 마무리 답변을 생성하지 않는다.
     # 서버가 확정한 마무리 답변도 대화 기록에 남는다.
     msgs = (await client.get(f"/api/chat/sessions/{body['session_id']}/messages", headers=KIM)).json()
@@ -206,8 +206,8 @@ async def test_approval_timeout_is_reported_as_timeout(tmp_path):
 async def test_display_names_in_response(tmp_path):
     client, _ = make([tool_call("a1", "add", a=1, b=2), tool_call("x1", "multiply", a=1, b=2)], tmp_path)
     body = (await client.post("/api/chat/messages", json={"content": "x"}, headers=KIM)).json()
-    assert [e["display_name"] for e in body["tool_events"]] == ["덧셈", "곱셈"]
-    assert body["denial"]["display_name"] == "곱셈"
+    assert [e["display_name"] for e in body["tool_events"]] == ["합계 계산", "곱셈 계산"]
+    assert body["denial"]["display_name"] == "곱셈 계산"
 
 
 async def test_llm_outage_returns_502(tmp_path):

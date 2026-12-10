@@ -55,10 +55,10 @@ class GetTemplateInput(Input):
 
 
 MARKET_TOOLS = {
-    "search_report_templates": ("보고서 양식 검색", "업무 목적에 맞는 보고서 양식을 검색합니다. 검색 후보만으로 작성하지 말고 선택한 양식을 get_report_template으로 읽으세요.", SearchTemplateInput, "read"),
-    "get_report_template": ("보고서 양식 전체 읽기", "선택한 양식의 전체 항목·필수 입력·버전을 읽습니다. template_selection_id를 저장 도구에 전달하면 읽은 버전으로 작성합니다.", GetTemplateInput, "read"),
-    "market_snapshot": ("금리·환율 조회", "사내 시장 DB(매일 아침 한국은행 ECOS에서 수집)에서 USD·JPY(100엔)·EUR·CNY와 기준금리를 조회합니다. 실제 기준일·변동률·출처를 반환합니다.", SnapshotInput, "read"),
-    "save_morning_report": ("아침 리포트 저장", "본인 snapshot_id·template_selection_id와 요약으로 선택한 양식의 보고서를 저장합니다. 표와 필수 항목은 플랫폼이 보관한 조회 결과로 채우며 요약을 검사합니다.", SaveInput, "write"),
+    "search_report_templates": ("보고서 서식 검색", "업무 목적에 맞는 보고서 양식을 검색합니다. 검색 후보만으로 작성하지 말고 선택한 양식을 get_report_template으로 읽으세요.", SearchTemplateInput, "read"),
+    "get_report_template": ("보고서 서식 열람", "선택한 양식의 전체 항목·필수 입력·버전을 읽습니다. template_selection_id를 저장 도구에 전달하면 읽은 버전으로 작성합니다.", GetTemplateInput, "read"),
+    "market_snapshot": ("고시환율·기준금리 조회", "사내 시장 DB(매일 아침 한국은행 ECOS에서 수집)에서 USD·JPY(100엔)·EUR·CNY와 기준금리를 조회합니다. 실제 기준일·변동률·출처를 반환합니다.", SnapshotInput, "read"),
+    "save_morning_report": ("일일 시장동향 보고 등록", "본인 snapshot_id·template_selection_id와 요약으로 선택한 양식의 보고서를 저장합니다. 표와 필수 항목은 플랫폼이 보관한 조회 결과로 채우며 요약을 검사합니다.", SaveInput, "write"),
 }
 
 

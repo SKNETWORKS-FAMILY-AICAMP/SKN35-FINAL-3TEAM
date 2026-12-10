@@ -70,7 +70,7 @@ async def test_lookup_then_registration_stage_is_requested_and_approved(tmp_path
 async def test_registration_retry_does_not_invent_arguments_if_model_still_refuses(tmp_path):
     runner, store, llm, audit, approver, _ = build(tmp_path, [lookup(), {"content": "심사 요청이 등록되었습니다."}])
     result = await runner.run("REVIEW-001을 등록해줘", KIM, "s")
-    assert "등록은 실행되지 않았습니다" in result.final_message.content
+    assert "의뢰는 실행되지 않았습니다" in result.final_message.content
     assert not any("등록되었습니다" in message.content for message in result.messages)
     assert len(llm.calls) == 2 and not approver.requests and len(audit.records) == 1
     assert store.get_case("REVIEW-001", KIM)["review_request"] is None
@@ -179,7 +179,7 @@ async def test_lookup_only_cannot_turn_into_registration(tmp_path):
 async def test_unavailable_registration_or_turn_budget_never_claims_success(tmp_path, options):
     runner, store, llm, _, approver, _ = build(tmp_path, [lookup()], **options)
     result = await runner.run(QUESTION, KIM, "s")
-    assert "등록은 실행되지 않았습니다" in result.final_message.content
+    assert "의뢰는 실행되지 않았습니다" in result.final_message.content
     assert len(llm.calls) == 1 and not approver.requests
     assert store.get_case("REVIEW-001", KIM)["review_request"] is None
 

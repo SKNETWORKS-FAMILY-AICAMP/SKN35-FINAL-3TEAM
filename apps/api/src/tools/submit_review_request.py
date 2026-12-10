@@ -19,7 +19,7 @@ class ReviewSubmissionInput(ReviewLookupInput):
 
 SUBMIT_REVIEW_REQUEST_SPEC = ToolSpec(
     name="submit_review_request",
-    display_name="심사 요청 등록",
+    display_name="여신심사 의뢰",
     effect="send",  # 심사부로 나가는 제출이라 발송으로 본다 (실행 역할만, 상급자 승인)
     domain="심사",
     description=(

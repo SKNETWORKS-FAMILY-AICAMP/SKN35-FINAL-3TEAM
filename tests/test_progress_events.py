@@ -135,10 +135,10 @@ async def test_stream_sends_start_steps_and_the_same_result_as_post(tmp_path):
     assert events[0]["type"] == "start" and events[0]["session_id"]
     result = events[-1]
     assert result["type"] == "result" and result["message"] == "3입니다."
-    assert result["session_id"] == events[0]["session_id"] and result["tool_events"][0]["display_name"] == "덧셈"
+    assert result["session_id"] == events[0]["session_id"] and result["tool_events"][0]["display_name"] == "합계 계산"
     steps = [e for e in events if e["type"] == "step"]
     assert trail(steps) == [("search", "running"), ("search", "done"), ("done", "done")]
-    assert steps[0]["label"] == "덧셈"
+    assert steps[0]["label"] == "합계 계산"
 
 
 async def test_stream_includes_approval_wait_before_the_result(tmp_path):

@@ -61,7 +61,7 @@ class NoticeInput(BaseModel):
 
 PREPARE_NOTICES_SPEC = ToolSpec(
     name="prepare_maturity_notices",
-    display_name="만기 안내문 준비",
+    display_name="만기 안내문 작성",
     effect="read",
     domain="여신",
     description=(
@@ -124,7 +124,7 @@ class SendNoticeInput(BaseModel):
 
 SEND_NOTICE_SPEC = ToolSpec(
     name=SEND_TOOL,
-    display_name="만기 안내 메일 보내기",
+    display_name="만기 안내문 발송",
     effect="send",
     domain="여신",
     description=(

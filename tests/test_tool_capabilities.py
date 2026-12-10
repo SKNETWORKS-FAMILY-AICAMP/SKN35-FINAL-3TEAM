@@ -19,7 +19,7 @@ async def test_capabilities_follow_tool_addition_and_removal_in_same_session(tmp
         assert first.status_code == 200
         sid = first.json()["session_id"]
         assert "today (" not in capability_section(svc.llm.calls[-1][0][0])
-        assert "현재 날짜 확인 도구는 제공되지 않았다" in svc.llm.calls[-1][0][0].content
+        assert "오늘 날짜를 알려 주는 영업일 계산 도구는 제공되지 않았다" in svc.llm.calls[-1][0][0].content
 
         for names in (["add", "today"], ["add"]):
             patched = await client.patch(f"/api/agents/{aid}", headers=h(KIM), json={"tools": names})
@@ -29,7 +29,7 @@ async def test_capabilities_follow_tool_addition_and_removal_in_same_session(tmp
             messages, specs = svc.llm.calls[-1]
             assert [spec.name for spec in specs] == names
             assert ("today (" in capability_section(messages[0])) == ("today" in names)
-            assert ("현재 날짜 확인 도구는 제공되지 않았다" in messages[0].content) == ("today" not in names)
+            assert ("오늘 날짜를 알려 주는 영업일 계산 도구는 제공되지 않았다" in messages[0].content) == ("today" not in names)
             assert sum(message.role == "system" for message in messages) == 1
 
 
