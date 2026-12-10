@@ -9,7 +9,7 @@ encoded_compose=$4
 app_dir=/opt/agent-argus
 deploy_dir=/var/lib/agent-argus-deploy
 active="$deploy_dir/current"
-services=(api web gmail market)
+services=(api web gmail market extra-mcp)
 
 mkdir -p "$deploy_dir"
 exec 9>"$deploy_dir/lock"
@@ -31,7 +31,9 @@ printf '%s' "$encoded_compose" | base64 -d >"$release/compose.yaml"
 {
   printf 'services:\n'
   for service in "${services[@]}"; do
-    printf '  %s:\n    image: %s/agent-argus-%s:%s\n' "$service" "$registry" "$service" "$tag"
+    repository=$service
+    [[ "$service" != extra-mcp ]] || repository=market
+    printf '  %s:\n    image: %s/agent-argus-%s:%s\n' "$service" "$registry" "$repository" "$tag"
   done
 } >"$release/images.yaml"
 
@@ -84,7 +86,7 @@ healthy() {
 }
 
 start() {
-  "$@" up -d --no-build --pull never --wait --wait-timeout 120 "${services[@]}"
+  "$@" up -d --no-build --pull never --wait --wait-timeout 120 --remove-orphans
 }
 
 if start "${candidate[@]}" && healthy && ln -sfnT "$release" "$active"; then

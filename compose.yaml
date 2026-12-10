@@ -20,6 +20,11 @@ services:
       UPLOAD_DIR: /app/data/uploads
       GMAIL_MCP_URL: http://gmail:8001/mcp
       MARKET_MCP_URL: http://market:8002/mcp
+      EXTRA_MCP_URLS: "bizdays[add_business_days;count_business_days;is_business_day;next_business_day;previous_business_day;country_rule]=http://extra-mcp:9100/servers/bizdays/mcp"
+    depends_on:
+      extra-mcp:
+        condition: service_healthy
+    networks: [default, extra-mcp]
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
@@ -79,6 +84,11 @@ services:
         target: /run/gmail/tokens
         bind:
           create_host_path: false
+      - type: bind
+        source: /opt/agent-argus/gmail/db
+        target: /app/data/db
+        bind:
+          create_host_path: false
 
   market:
     image: agent-argus-market:main
@@ -96,3 +106,19 @@ services:
       MARKET_MCP_HOST: "0.0.0.0"
       MARKET_MCP_PORT: "8002"
       MARKET_MCP_TOKEN: ${MARKET_MCP_TOKEN:-}
+
+  extra-mcp:
+    image: agent-argus-market:main
+    user: "65534:65534"
+    command: ["mcp-proxy", "--host", "0.0.0.0", "--port", "9100", "--allowed-host", "extra-mcp:9100", "--allowed-host", "127.0.0.1:9100", "--transport", "streamablehttp", "--initialization-timeout", "10", "--named-server", "bizdays node /opt/bizdays/node_modules/@qinisolabs/bizdays/dist/server.js"]
+    restart: unless-stopped
+    networks: [extra-mcp]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9100/healthz', timeout=3).close()"]
+      interval: 5s
+      timeout: 4s
+      retries: 6
+
+networks:
+  extra-mcp:
+    internal: true
