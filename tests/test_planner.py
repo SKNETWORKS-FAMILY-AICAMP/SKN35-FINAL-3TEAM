@@ -182,7 +182,7 @@ async def test_mail_recipient_comes_from_directory_not_from_the_model():
     sent = mail.calls[0].arguments
     assert sent["to"] == ["park@example.com"] and sent["cc"] == [] and sent["subject"] == "회의 일정"
     assert "박종원" in llm.calls[1][0][-1].content  # 단계 안내에 받는 사람을 알려 줌
-    assert result.final_message.content.startswith("가상 메일 테스트가 완료되었습니다")
+    assert result.final_message.content.startswith("시험 발송 모드라 실제 메일은")
 
 
 async def test_mail_without_named_recipient_is_not_sent_and_draft_is_answered():

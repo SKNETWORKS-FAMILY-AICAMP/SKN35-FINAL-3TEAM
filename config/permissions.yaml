@@ -99,7 +99,7 @@ rules:
   - id: review-submit-confirm
     tool: submit_review_request
     decision: ask
-    reason: 로컬 가상 심사시스템에 요청이 등록됩니다. 상급자가 심사 건과 메모를 확인합니다.
+    reason: 여신심사시스템에 심사 의뢰가 등록됩니다. 상급자가 심사 건과 메모를 확인합니다.
 
   # 심사 건 조회. 부서·보안등급 필터는 툴 안에서 강제한다.
   - id: review-case-read

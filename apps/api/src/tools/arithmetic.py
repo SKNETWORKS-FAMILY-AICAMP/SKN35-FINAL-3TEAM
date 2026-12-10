@@ -38,7 +38,7 @@ class ArithmeticTool:
 
 def arithmetic_tools() -> list[ArithmeticTool]:
     return [
-        ArithmeticTool("add", "합계 계산", "두 수를 더한다", operator.add),
-        ArithmeticTool("subtract", "차액 계산", "a 에서 b 를 뺀다", operator.sub),
-        ArithmeticTool("multiply", "곱셈 계산", "두 수를 곱한다", operator.mul),
+        ArithmeticTool("add", "합계 계산", "두 금액을 더해 합계를 구합니다.", operator.add),
+        ArithmeticTool("subtract", "차액 계산", "a 에서 b 를 빼 차액을 구합니다.", operator.sub),
+        ArithmeticTool("multiply", "곱셈 계산", "두 수를 곱합니다. 금액에 율(%)을 적용할 때 씁니다.", operator.mul),
     ]

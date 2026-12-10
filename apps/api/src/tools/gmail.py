@@ -43,7 +43,7 @@ class SendMailInput(MailInput):
 MAIL_TOOLS = {
     "search_mail": ("메일함 검색", "연결된 본인 메일함을 검색합니다. 계정 미연결이면 연결 안내를 반환합니다.", SearchMailInput),
     "read_mail": ("메일 열람", "검색에서 받은 thread_id로 본인 메일의 본문을 읽습니다.", ReadMailInput),
-    "send_mail": ("메일 발송", "본인 계정으로 메일을 보냅니다. 사용자가 발송을 요청한 경우에만 호출하며 하네스 승인 후 실행됩니다. simulated 결과는 가상 발송입니다.", SendMailInput),
+    "send_mail": ("메일 발송", "본인 계정으로 메일을 보냅니다. 사용자가 발송을 요청한 경우에만 호출하며 승인 후 발송됩니다. 결과 status가 simulated이면 시험 발송이라 실제로 나가지 않은 것입니다.", SendMailInput),
 }
 
 
