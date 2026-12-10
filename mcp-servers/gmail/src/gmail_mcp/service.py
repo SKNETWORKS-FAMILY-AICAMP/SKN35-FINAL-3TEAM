@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import html
 import logging
 import re
 from email.message import EmailMessage
@@ -32,6 +33,7 @@ NOT_FOUND = "메일을 찾을 수 없거나 열람 권한이 없습니다"  # �
 NOT_CONNECTED = "메일 계정이 연결되지 않았습니다. 관리자에게 메일 계정 연결을 요청하세요"
 RECONNECT = "Gmail 계정 연결이 만료됐거나 메일 읽기 권한이 없습니다. 메일 계정을 다시 연결해 주세요"
 UNAVAILABLE = "Gmail 메일함을 읽지 못했습니다. 잠시 후 다시 시도해 주세요"
+PREVIEW_CHARS = 200  # 검색 결과 미리보기 길이 (Gmail snippet 은 보통 이보다 짧다)
 FETCH_CONCURRENCY = 5  # 스레드 요약을 동시에 가져오는 수 (Gmail 사용자별 호출 한도 안에서)
 
 
@@ -92,9 +94,11 @@ class MailService:
             if not messages:  # 목록과 조회 사이에 지워진 스레드
                 continue
             latest = messages[-1]  # Gmail 은 스레드 안 메일을 오래된 순으로 준다
+            snippet = html.unescape(raw["messages"][-1].get("snippet") or "").strip()  # Gmail 은 HTML 이스케이프해서 준다
             summaries.append(MailSummary(
                 thread_id=raw["id"], subject=next((m.subject for m in messages if m.subject), NO_SUBJECT),
-                sender=latest.sender, sent_at=latest.sent_at, message_count=len(messages)))
+                sender=latest.sender, sent_at=latest.sent_at, message_count=len(messages),
+                preview=snippet[:PREVIEW_CHARS], link=thread_link(raw["id"])))
         return MailSearchResult(query=query, threads=summaries)
 
     async def read_mail(self, requester_id: str, thread_id: str) -> MailThread:

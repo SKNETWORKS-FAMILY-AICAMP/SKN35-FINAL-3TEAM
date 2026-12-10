@@ -70,7 +70,7 @@ def build_server(service: MailService) -> MCPServer:
         query: Annotated[str, Field(description="Gmail 검색어 (제목·보낸 사람·본문, from:·after: 같은 Gmail 연산자 가능). 비우면 최근 메일")] = "",
         max_results: Annotated[int, Field(description="최대 결과 수 (1~20)")] = 10,
     ) -> MailSearchResult:
-        """내 메일함 전체에서 검색해 최근 순으로 스레드의 제목·보낸 사람·날짜 목록을 돌려준다."""
+        """내 메일함 전체에서 검색해 최근 순으로 스레드의 제목·보낸 사람·날짜·미리보기·Gmail 링크를 돌려준다. 전체 본문은 read_mail."""
         try:
             return await service.search_mail(requester_id, query, max_results)
         except InvalidRequest as exc:

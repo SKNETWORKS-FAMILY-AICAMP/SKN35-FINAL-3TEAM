@@ -83,6 +83,8 @@ class MailSummary(BaseModel):
     sender: str
     sent_at: datetime | None
     message_count: int
+    preview: str = Field(default="", description="마지막 메일 앞부분 (Gmail 미리보기 문구, 전체 본문은 read_mail)")
+    link: str = Field(default="", description="Gmail 에서 원문을 여는 주소 (본인 로그인 필요)")
 
 
 class MailSearchResult(BaseModel):

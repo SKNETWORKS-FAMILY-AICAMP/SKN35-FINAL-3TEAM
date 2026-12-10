@@ -25,6 +25,16 @@ async def test_search_reads_gmail_directly_without_copying_to_db(svc, store, kim
     assert await store.message_ids(KIM_ID) == set()  # 플랫폼 DB 에 복사하지 않음
 
 
+async def test_search_shows_preview_and_gmail_link(svc, kim_box):
+    t2 = next(t for t in (await svc.search_mail(KIM_ID)).threads if t.thread_id == "t2")
+    assert t2.preview == "확인했습니다"  # 마지막 메일의 Gmail 미리보기
+    assert t2.link == "https://mail.google.com/mail/u/0/#all/t2"
+    kim_box.add(make_message("m5", thread_id="t5", sender=PARK, to=[LEE], subject="따옴표",
+                             body="It's <b>\"OK\"</b> & done", sent_at=datetime.now(timezone.utc)))
+    t5 = (await svc.search_mail(KIM_ID, "따옴표")).threads[0]
+    assert t5.preview == 'It\'s "OK" & done'  # Gmail 의 HTML 이스케이프를 풀어서 보여 준다
+
+
 async def test_search_words(svc):
     assert [t.thread_id for t in (await svc.search_mail(KIM_ID, "경비")).threads] == ["t2"]
     assert (await svc.search_mail(KIM_ID, "없는단어")).threads == []
