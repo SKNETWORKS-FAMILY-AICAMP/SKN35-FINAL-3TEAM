@@ -41,6 +41,8 @@ def regulation_request(question: str, *, names: set[str], role: str = "", custom
     if "parse_doc" in names and "search_doc" not in names and re.search(r"첨부|업로드|\.(?:hwpx?|pdf|docx?)", question, re.I):
         return False
     # 기존 UC-01/사용자 정의 문서 전용 에이전트에도 DB 스키마 변경 없이 적용한다.
+    # 계산 도구는 첨부 표 계산용이라 문서 전용 여부를 가르지 않는다 (2026-12-10 템플릿에 추가)
+    names = names - {"calculate"}
     if custom and (("search_doc" in names and names <= DOC_TOOLS)
                    or (re.search(r"규정|내규|조문", role) and names <= DOC_TOOLS)):
         return True
