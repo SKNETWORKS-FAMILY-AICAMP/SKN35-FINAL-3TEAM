@@ -38,6 +38,7 @@ from harness.progress import APPROVAL, DONE, OnEvent, Progress, tool_kind
 from harness.answer_check import (WRITE_EFFECTS, check_answer, drop_citation_lines, drop_foreign_sentences,
                                   drop_sentences_with, log_blocked)
 from harness.grounding import LookupRule, RequireSearch
+from harness.injection_guard import InjectionGuard, default_guard
 from harness.llm import planning_llm
 from harness.review_grounding import LOOKUP_TOOL, SUBMISSION_TOOL, ReviewLookupGuard
 from harness.attachment_grounding import compact_system, evidence_problem, extractive_reply, parse_record, read_call
@@ -91,6 +92,7 @@ class AgentRunner:
         doc_grades: DocGrades | None = None,
         run_label: RunLabel | None = None,
         clearance: Clearance | None = None,
+        injection_guard: InjectionGuard | None | str = "env",
     ) -> None:
         self.llm = llm
         # 계획·규정 근거 고르기용: temperature 를 고정한 같은 LLM (harness/llm.planning_llm, 기본 0)
@@ -123,6 +125,8 @@ class AgentRunner:
         self.label = run_label if run_label is not None else RunLabel(doc_grades)
         # 메일 받는 사람의 보안등급 (permission/context.py). 없으면 받는 사람을 모두 외부로 본다
         self.clearance = clearance
+        # 툴 결과 속 지시문 거르기 (harness/injection_guard.py). "env" 면 INJECTION_GUARD_* 설정을 따르고, 없으면 끈다
+        self.injection_guard = default_guard() if injection_guard == "env" else injection_guard
 
     async def run(
         self,
@@ -681,10 +685,18 @@ class AgentRunner:
         except Exception as e:  # 툴이 죽어도 루프는 계속 돈다 (CancelledError 는 BaseException 이라 그대로 전파)
             content = f"error: tool '{call.tool_name}' raised {type(e).__name__}: {e}"
 
+        screened_note = None
+        if ok and self.injection_guard is not None:
+            # 첨부 문서·메일 등에 숨은 "이전 지시를 무시하고…" 같은 문장은 모델에 넘기지 않는다
+            screened = await self.injection_guard.screen(content)
+            content, screened_note = screened.content, screened.summary
+            if screened.flagged:
+                log.warning("툴 결과에서 지시문 의심 구간 제외 (%s, %s)", call.tool_name, ",".join(screened.flagged))
         if ok:
             await self.label.observe(content)
         await self.audit.log(AuditRecord(call, result, approval=approval, executed=True, tool_ok=ok))
-        await self.progress.step(step_id, kind, spec.label, "done" if ok else "error", None if ok else "실행 실패")
+        await self.progress.step(step_id, kind, spec.label, "done" if ok else "error",
+                                 screened_note if ok else "실행 실패")
         return _Outcome(tool_msg(content or "(empty result)"), ok=ok, label=spec.label)
 
 
@@ -745,6 +757,7 @@ def create_harness(
     doc_grades: DocGrades | None = None,
     run_label: RunLabel | None = None,
     clearance: Clearance | None = None,
+    injection_guard: InjectionGuard | None | str = "env",
 ) -> AgentRunner:
     return AgentRunner(
         llm=llm, tools=tools, checker=checker,
@@ -753,7 +766,7 @@ def create_harness(
         lookup_rules=lookup_rules, check_answers=check_answers, planner=planner,
         regulation_mode=regulation_mode, regulation_min_score=regulation_min_score,
         mail_recipients=mail_recipients, on_event=on_event,
-        doc_grades=doc_grades, run_label=run_label, clearance=clearance,
+        doc_grades=doc_grades, run_label=run_label, clearance=clearance, injection_guard=injection_guard,
     )
 
 
