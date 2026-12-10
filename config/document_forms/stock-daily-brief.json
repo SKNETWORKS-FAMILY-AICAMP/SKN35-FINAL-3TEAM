@@ -1,0 +1,90 @@
+{
+  "id": "stock-daily-brief",
+  "name": "일일 재고 현황 보고",
+  "title": "{as_of} 공장 재고 현황",
+  "description": "공장·품목별 재고 조회 결과(데이터 묶음)로 채우는 일일 보고. 표는 조회 결과 그대로, 요약만 모델이 쓴다 (제조 재고 붙이기 시험)",
+  "source": {
+    "bundle": [
+      "inventory__get_stock_snapshot"
+    ]
+  },
+  "version": 1,
+  "page": "portrait",
+  "sections": [
+    {
+      "key": "as_of",
+      "label": "기준일",
+      "fill": "data",
+      "type": "text",
+      "from": "as_of"
+    },
+    {
+      "key": "summary",
+      "label": "요약",
+      "fill": "llm",
+      "type": "text",
+      "max_chars": 600,
+      "check_numbers": true,
+      "hint": "표의 재고 수치·단위를 그대로 쓴 3문장 이내 요약. 안전재고 미달 품목을 먼저 쓴다. 원인 추측·발주 지시 금지"
+    },
+    {
+      "key": "items",
+      "label": "공장·품목별 재고",
+      "fill": "data",
+      "type": "table",
+      "from": "items",
+      "columns": [
+        {
+          "key": "label",
+          "label": "공장·품목",
+          "width": 1.6
+        },
+        {
+          "key": "value",
+          "label": "재고",
+          "width": 1,
+          "format": "number",
+          "decimals": 0
+        },
+        {
+          "key": "unit",
+          "label": "단위",
+          "width": 0.6
+        },
+        {
+          "key": "change",
+          "label": "전일 대비",
+          "width": 0.9,
+          "format": "signed",
+          "decimals": 0
+        },
+        {
+          "key": "change_pct",
+          "label": "증감률(%)",
+          "width": 0.9,
+          "format": "percent",
+          "decimals": 2
+        },
+        {
+          "key": "note",
+          "label": "확인",
+          "width": 1.4
+        }
+      ]
+    },
+    {
+      "key": "source",
+      "label": "출처",
+      "fill": "data",
+      "type": "text",
+      "from": "source"
+    },
+    {
+      "key": "notes",
+      "label": "확인 사항",
+      "fill": "data",
+      "type": "text",
+      "from": "notes"
+    }
+  ]
+}

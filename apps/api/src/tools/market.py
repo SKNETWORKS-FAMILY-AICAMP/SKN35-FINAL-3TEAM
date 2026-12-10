@@ -21,12 +21,15 @@ from urllib.parse import urlsplit
 import httpx2
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from contracts.harness import ToolResult, ToolSpec
 from contracts.permission import ToolCall
 from market_mcp.ecos import MarketError
 from market_mcp.service import MarketService
+from tools.market_bundle import history_bundle, snapshot_bundle
 
 log = logging.getLogger(__name__)
 
@@ -35,8 +38,20 @@ class Input(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
 
 
+Code = Literal["USD", "JPY", "EUR", "CNY", "BASE_RATE"]
+CODES_FIELD = Field(default=None, min_length=1, max_length=5,
+                    description="볼 항목만 (USD·JPY·EUR·CNY·BASE_RATE=기준금리). 생략하면 전부")
+
+
 class SnapshotInput(Input):
     base_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$", description="YYYY-MM-DD. 생략하면 한국 시간 오늘")
+    codes: list[Code] | None = CODES_FIELD
+
+
+class HistoryInput(Input):
+    start: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$", description="시작일 YYYY-MM-DD")
+    end: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$", description="종료일 YYYY-MM-DD (최대 400일)")
+    codes: list[Code] | None = CODES_FIELD
 
 
 class SaveInput(Input):
@@ -57,7 +72,8 @@ class GetTemplateInput(Input):
 MARKET_TOOLS = {
     "search_report_templates": ("보고서 서식 검색", "업무 목적에 맞는 보고서 양식을 검색합니다. 검색 후보만으로 작성하지 말고 선택한 양식을 get_report_template으로 읽으세요.", SearchTemplateInput, "read"),
     "get_report_template": ("보고서 서식 열람", "선택한 양식의 전체 항목·필수 입력·버전을 읽습니다. template_selection_id를 저장 도구에 전달하면 읽은 버전으로 작성합니다.", GetTemplateInput, "read"),
-    "market_snapshot": ("고시환율·기준금리 조회", "사내 시장 DB(매일 아침 한국은행 ECOS에서 수집)에서 USD·JPY(100엔)·EUR·CNY와 기준금리를 조회합니다. 실제 기준일·변동률·출처를 반환합니다.", SnapshotInput, "read"),
+    "market_snapshot": ("고시환율·기준금리 조회", "사내 시장 DB(매일 아침 한국은행 ECOS에서 수집)에서 하루치 USD·JPY(100엔)·EUR·CNY 환율과 기준금리를 조회합니다. 항목마다 실제 기준일·직전 대비 증감·출처를 반환합니다. codes 로 필요한 항목만 볼 수 있습니다.", SnapshotInput, "read"),
+    "market_history": ("환율·기준금리 기간 추이 조회", "사내 시장 DB에서 기간(최대 400일)의 날짜별 환율·기준금리를 조회합니다. 항목마다 기간 처음·마지막 값, 증감·증감률, 최고·최저를 계산해 반환합니다.", HistoryInput, "read"),
     "save_morning_report": ("일일 시장동향 보고 등록", "선택한 서식으로 일일 시장동향 보고서를 등록합니다. 본인 snapshot_id·template_selection_id와 요약을 넘기세요. 표와 필수 항목은 시스템에 보관된 조회 결과로 채우며 요약을 검사합니다.", SaveInput, "write"),
 }
 
@@ -129,6 +145,7 @@ class MarketTool:
         except ValidationError:
             return ToolResult(call.call_id, False, "시장 도구의 날짜·조회 결과 ID·요약 입력을 확인해 주세요.")
         args["requester_id"] = call.principal.user_id
+        codes = args.pop("codes", None)  # 플랫폼에서 거르는 값 (시장 MCP 에는 넘기지 않는다)
         try:
             async with self.connection.session() as client:
                 result = await client.call_tool(self.spec.name, args)
@@ -142,6 +159,11 @@ class MarketTool:
                     payload = json.loads(text)
                 except ValueError:
                     payload = None
+            if self.spec.name == "market_history":
+                if not isinstance(payload, dict) or not isinstance(payload.get("series"), list):
+                    return ToolResult(call.call_id, False, "시장 MCP의 응답 형식을 확인할 수 없습니다.")
+                bundle = history_bundle(payload, codes)
+                return ToolResult(call.call_id, True, json.dumps(bundle, ensure_ascii=False), data=bundle)
             if not isinstance(payload, dict) or not isinstance(payload.get("text", payload.get("markdown")), str):
                 return ToolResult(call.call_id, False, "시장 MCP의 응답 형식을 확인할 수 없습니다.")
             if self.recorder is not None and self.spec.name == "market_snapshot":
@@ -152,6 +174,10 @@ class MarketTool:
                     await self.recorder.write("snapshots", record)
                 else:
                     await asyncio.to_thread(self.recorder.write, "snapshots", record)
+            if self.spec.name == "market_snapshot":
+                # 데이터 묶음으로 돌려준다 (보관한 조회 결과는 항목을 거르지 않은 전체. 리포트 저장은 snapshot_id 로 그것을 읽는다)
+                bundle = {**snapshot_bundle(payload, codes), "snapshot_id": payload["snapshot_id"]}
+                return ToolResult(call.call_id, True, json.dumps(bundle, ensure_ascii=False), data=bundle)
             return ToolResult(call.call_id, True, json.dumps(payload, ensure_ascii=False), data=payload)
         except Exception as exc:
             log.warning("시장 MCP 호출 실패 (%s): %s", self.spec.name, type(exc).__name__)
@@ -221,7 +247,7 @@ def build_market_tools(reports: MarketService | None = None) -> list:
     if connection is None:
         return []
     recorder = reports.store if reports is not None else None
-    tools: list = [MarketTool("market_snapshot", connection, recorder)]
+    tools: list = [MarketTool("market_snapshot", connection, recorder), MarketTool("market_history", connection)]
     if reports is not None:
         tools += [LocalReportTool(name, reports) for name in LOCAL_TOOLS]
     return tools

@@ -1,0 +1,57 @@
+# 금리·환율 (UC-02). 조회는 시장 MCP(사내 시장 DB), 결과는 데이터 묶음(contracts/data.py)
+# 형식: apps/api/src/harness/domains.py 설명.
+id: market
+name: 금리·환율
+
+lookups:
+  # 기간 추이. 기간을 뜻하는 말이 있으면 하루치 조회 대신 쓴다
+  - tool: market_history
+    when:
+      - "금리|환율|달러|엔화|유로|위안|시세"
+      - &period "추이|흐름|동안|최근\\s*\\d+\\s*(?:일|주|개월|달)|지난\\s*(?:주|달|\\d+\\s*(?:일|주|개월|달))|저번\\s*(?:주|달)|이번\\s*(?:주|달)|이달|올해|부터|이후|변동\\s*폭|최고|최저"
+    unless: [&concept "이란|란\\s*뭐|무슨\\s*뜻|개념|의미|원리", "리포트|보고서|브리핑", "기준일"]
+    replaces: [market_snapshot]
+    args:
+      period: {period: {default_days: 30, max_days: 400, start: start, end: end}}
+      codes: &codes
+        choice:
+          - {match: "달러|USD|미국", keys: [USD]}
+          - {match: "엔화|일본|JPY|100엔", keys: [JPY]}
+          - {match: "유로|EUR", keys: [EUR]}
+          - {match: "위안|CNY|중국", keys: [CNY]}
+          - {match: "기준금리", keys: [BASE_RATE]}
+          - {match: "환율|외환|시세", keys: [USD, JPY, EUR, CNY], group: true}
+          - {match: "금리", keys: [BASE_RATE], group: true}
+    unavailable: "금리·환율 추이를 조회하지 못해 수치를 안내할 수 없습니다. 잠시 뒤 다시 요청해 주세요."
+
+  # 하루치 환율·기준금리
+  - tool: market_snapshot
+    when: ["금리|환율|달러|엔화|유로|위안"]
+    unless: [*concept, *period]  # 기간을 물으면 추이 조회가 맡는다
+    covered_by: [save_morning_report]
+    replaces: [market_history]  # 하루를 물었는데 모델이 기간 조회를 고르면 바꾼다 (제조 재고 붙이기 시험에서 찾은 규칙)
+    args:
+      base_date: date
+      codes: *codes
+    clarify: "조회할 기준일을 날짜로 알려 주세요 (예: 12월 5일, 2026-12-05). 날짜를 추측해서 리포트를 만들지 않습니다."
+    unavailable: "금리·환율을 조회하지 못해 수치를 안내할 수 없습니다. 잠시 뒤 다시 요청해 주세요."
+    nudge: "방금 답은 시장 수치를 조회하지 않고 쓴 것이라 쓸 수 없다. 수치를 지어내지 말고 지금은 {tool} 툴만 호출하라."
+
+outputs:
+  # 일일 시장동향 보고. 하루치 조회 결과(bundle_id)로 표를 채우고 요약 칸만 모델이 쓴다
+  - form: market-daily-brief
+    needs: market_snapshot
+    when:
+      - "리포트|보고서|브리핑"
+      - "만들|작성|생성|저장|뽑|(?:리포트|보고서|브리핑)\\s*(?:좀\\s*)?(?:줘|주세요|부탁)"
+    unless:
+      - "(?:리포트|보고서|브리핑)\\S*\\s*(?:필요\\s*없|말고|빼고|안\\s*(?:만들|해)|만들지\\s*마|하지\\s*마)"
+      - "(?:환율|금리|시세|숫자|수치)만\\s*(?:보여|알려|조회|확인)"
+    skip_writing: false
+    # 예전 리포트 경로(양식 검색 → save_morning_report)는 양식 문서 도구가 없는 에이전트만 쓴다
+    replaces: [search_report_templates, get_report_template, save_morning_report]
+
+# 예전 리포트 경로 (시장 MCP 패키지의 양식·저장 도구). 에이전트에 그 도구가 있을 때만 쓴다
+requires:
+  get_report_template: [search_report_templates]
+  save_morning_report: [search_report_templates, get_report_template, market_snapshot]

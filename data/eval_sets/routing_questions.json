@@ -274,17 +274,10 @@
       "expect": [
         [
           "market_snapshot",
-          "search_report_templates",
-          "get_report_template",
-          "save_morning_report"
-        ],
-        [
-          "search_report_templates",
-          "get_report_template",
-          "market_snapshot",
-          "save_morning_report"
+          "fill_document"
         ]
-      ]
+      ],
+      "note": "2026-12-10 금리·환율 보고서를 공통 양식(fill_document, market-daily-brief)으로 옮김. 예전 경로(양식 검색 → save_morning_report)는 양식 도구가 없는 에이전트만"
     },
     {
       "id": "M07",
@@ -294,17 +287,10 @@
       "expect": [
         [
           "market_snapshot",
-          "search_report_templates",
-          "get_report_template",
-          "save_morning_report"
-        ],
-        [
-          "search_report_templates",
-          "get_report_template",
-          "market_snapshot",
-          "save_morning_report"
+          "fill_document"
         ]
-      ]
+      ],
+      "note": "2026-12-10 금리·환율 보고서를 공통 양식(fill_document, market-daily-brief)으로 옮김. 예전 경로(양식 검색 → save_morning_report)는 양식 도구가 없는 에이전트만"
     },
     {
       "id": "M08",
@@ -323,10 +309,9 @@
       "agent": "uc02-market-report",
       "question": "보고서 양식 어떤 거 있어?",
       "expect": [
-        [
-          "search_report_templates"
-        ]
-      ]
+        []
+      ],
+      "note": "2026-12-10 양식 목록은 fill_document 도구 설명에 있어 조회 없이 답한다 (예전 양식 검색 도구는 템플릿에서 뺌)"
     },
     {
       "id": "L01",
@@ -743,18 +728,10 @@
       "expect": [
         [
           "market_snapshot",
-          "search_report_templates",
-          "get_report_template",
-          "save_morning_report"
-        ],
-        [
-          "search_report_templates",
-          "get_report_template",
-          "market_snapshot",
-          "save_morning_report"
+          "fill_document"
         ]
       ],
-      "note": "'리포트 줘'는 리포트 요청"
+      "note": "2026-12-10 금리·환율 보고서를 공통 양식(fill_document, market-daily-brief)으로 옮김. 예전 경로(양식 검색 → save_morning_report)는 양식 도구가 없는 에이전트만"
     },
     {
       "id": "T05",
@@ -799,6 +776,63 @@
         []
       ],
       "note": "앞 답이 만기 안내 목록이 아니므로 안내문 발송을 붙이면 안 됨"
+    },
+    {
+      "id": "H01",
+      "category": "금리·환율 추이",
+      "agent": "all",
+      "question": "지난주 엔화 환율 추이 알려줘",
+      "expect": [
+        [
+          "market_history"
+        ]
+      ]
+    },
+    {
+      "id": "H02",
+      "category": "금리·환율 추이",
+      "agent": "all",
+      "question": "이번 달 달러 최고 얼마였어?",
+      "expect": [
+        [
+          "market_history"
+        ]
+      ]
+    },
+    {
+      "id": "H03",
+      "category": "금리·환율 추이",
+      "agent": "uc02-market-report",
+      "question": "최근 2주 동안 기준금리 변동 있었어?",
+      "expect": [
+        [
+          "market_history"
+        ]
+      ]
+    },
+    {
+      "id": "H04",
+      "category": "금리·환율 조회",
+      "agent": "uc02-market-report",
+      "question": "달러 환율만 알려줘",
+      "expect": [
+        [
+          "market_snapshot"
+        ]
+      ]
+    },
+    {
+      "id": "H05",
+      "category": "금리·환율 리포트",
+      "agent": "all",
+      "question": "오늘 금리·환율 보고서 PDF로 만들어줘",
+      "expect": [
+        [
+          "market_snapshot",
+          "fill_document"
+        ]
+      ],
+      "note": "2026-12-10 금리·환율 보고서를 공통 양식(fill_document, market-daily-brief)으로 옮김. 예전 경로(양식 검색 → save_morning_report)는 양식 도구가 없는 에이전트만"
     }
   ]
 }

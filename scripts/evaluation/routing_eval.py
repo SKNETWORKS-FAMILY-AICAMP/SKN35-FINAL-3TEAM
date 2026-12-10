@@ -141,12 +141,12 @@ async def run(args) -> None:
     user = svc.users.get(args.user)
     specs_all = await (await svc.available_tools()).specs()
     templates = {t.template_id: t for t in load_templates(ROOT / "config/agent_templates.yaml")}
-    cases = json.loads(CASES.read_text(encoding="utf-8"))["cases"]
+    cases = json.loads(Path(args.cases).read_text(encoding="utf-8"))["cases"]
     if args.only:
         wanted = set(args.only.split(","))
         cases = [c for c in cases if c["id"] in wanted]
     RESULTS.mkdir(parents=True, exist_ok=True)
-    out = RESULTS / f"routing_{datetime.now():%Y%m%d_%H%M%S}.jsonl"
+    out = RESULTS / f"routing_{Path(args.cases).stem.removeprefix('routing_')}_{datetime.now():%Y%m%d_%H%M%S}.jsonl"
     rows = []
     with out.open("w", encoding="utf-8") as f:
         for case in cases:
@@ -179,6 +179,7 @@ def main() -> None:
     parser.add_argument("command", nargs="?", default="run", choices=["run", "compare"])
     parser.add_argument("paths", nargs="*", help="compare: 두 결과 파일")
     parser.add_argument("--only", help="질문 id 몇 개만 (쉼표로)")
+    parser.add_argument("--cases", default=str(CASES), help="평가셋 파일 (기본: 은행 업무 라우팅 평가셋)")
     parser.add_argument("--extra", action="store_true", help="외부 MCP 도구(EXTRA_MCP_URLS)도 보이게")
     parser.add_argument("--user", default="E1001", help="질문하는 직원 (config/dev_users.yaml)")
     args = parser.parse_args()

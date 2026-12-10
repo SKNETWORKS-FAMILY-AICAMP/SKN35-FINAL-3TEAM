@@ -22,7 +22,8 @@ from dataclasses import dataclass, field
 
 from contracts.harness import LLMClient, Message, ToolSpec
 from harness.attachment_grounding import refers_to_attachment
-from harness.grounding import LookupRule, NoticeLookup, RequireSearch, last_prepare_args
+from harness import domains
+from harness.grounding import LookupRule, RequireSearch, last_call_args
 from harness.market_grounding import wants_report
 
 log = logging.getLogger(__name__)
@@ -37,17 +38,16 @@ EFFECT_LABEL = {"read": "조회", "write": "저장", "send": "발송"}
 # 저장·발송 툴은 이런 요청이 있을 때만 계획에 남긴다
 _ASKS_ACTION = re.compile(r"만들|작성|생성|저장|보내|발송|등록|올려|넣어|정리표|정리해|뽑아|추가|알림함|받을|받고|PDF|pdf|DOCX|docx")
 
-# 툴 → 그 툴보다 먼저 성공해야 하는 툴들 (에이전트에 있는 것만 넣는다)
+# 툴 → 그 툴보다 먼저 성공해야 하는 툴들 (에이전트에 있는 것만 넣는다). 업무 도구는 업무 설정(config/domains)의 requires
 REQUIRES: dict[str, tuple[str, ...]] = {
-    "get_report_template": ("search_report_templates",),
-    "save_morning_report": ("search_report_templates", "get_report_template", "market_snapshot"),
     "get_doc_chunk": ("search_doc",),
-    "send_maturity_alert": ("loans_maturing",),
+    **domains.requires(),
 }
-# 발송 툴 → 직원이 먼저 확인해야 하는 준비 툴. 준비가 같은 계획에 있으면 발송은 빼고, 다음 요청("보내 줘")에서 한다
-CONFIRM_FIRST: dict[str, str] = {
-    "send_maturity_notice": "prepare_maturity_notices",
-}
+# 발송 툴 → 직원이 먼저 확인해야 하는 준비 툴 (업무 설정의 confirm_first).
+# 준비가 같은 계획에 있으면 발송은 빼고, 다음 요청("보내 줘")에서 한다
+CONFIRM_FIRST: dict[str, str] = domains.confirm_first()
+# 산출(양식 문서) 도구와 예전 리포트 저장 도구: 계획에 있으면 산출 규칙이 양식 단계를 또 넣지 않는다
+OUTPUT_TOOLS = {"fill_document", "save_morning_report"}
 # 메일 발송(send_mail)은 보내 달라는 요청이고 초안 요청이 아닐 때만 계획에 둔다.
 # 받는 사람은 단계에서 코드가 직원 목록으로 정하고(harness/steps.py), 못 찾으면 보내지 않고 초안만 쓴다.
 # 초안만 달라고 하면 답에 초안('제목: ...' + 본문)을 쓰고, 화면의 '메일로 보내기'에서 직원을 골라 보낸다
@@ -67,19 +67,29 @@ _SMALLTALK = re.compile(r"^(?:안녕|반가|고마|감사|수고)")
 _YES = re.compile(r"^\s*(?:응|어|네|넵|예|그래|좋아|ㅇㅇ|오케이|ok)(?:[\s.!,~]|$)", re.I)
 
 
-def notice_follow_up(question: str, by_name: dict, history: list[Message] | None = None) -> bool:
-    """고객 안내 목록을 본 뒤의 발송 요청인가: 보내 달라(또는 "응")는 말이고, 처음 요청(만기·안내·메일이 다 있는 말)은 아니다.
-    history 를 주면 바로 앞 답에서 안내 목록을 실제로 보여 줬을 때만이다 (2026-12-10 라우팅 평가 E03: 만기와 상관없는
+def confirm_follow_up(question: str, by_name: dict, history: list[Message] | None = None) -> tuple[str, str] | None:
+    """준비 결과(목록)를 본 뒤의 발송 요청이면 (준비 툴, 발송 툴). 보내 달라(또는 "응")는 말이고, 처음 요청은 아니다.
+    history 를 주면 바로 앞 답에서 준비 툴을 실제로 불렀을 때만이다 (2026-12-10 라우팅 평가 E03: 만기와 상관없는
     "팀장님께 메일 보내줘"에도 안내문 준비·발송을 붙였다). history 가 None 이면 대화를 모르는 호출이라 낱말로만 본다."""
-    if not {"prepare_maturity_notices", "send_maturity_notice"} <= by_name.keys() or _DRAFT.search(question):
-        return False
-    if history is not None and last_prepare_args(history) is None:
-        return False
-    if not (_SEND_VERB.search(question) or _YES.match(question)):
-        return False
-    return not NoticeLookup().needed(question, "")
+    if _DRAFT.search(question) or not (_SEND_VERB.search(question) or _YES.match(question)):
+        return None
+    for send, prepare in CONFIRM_FIRST.items():
+        if not {send, prepare} <= by_name.keys():
+            continue
+        if history is not None and last_call_args(history, prepare) is None:
+            continue
+        first_request = domains.lookup_for(prepare)
+        if first_request is not None and first_request.tool == prepare and first_request.needed(question):
+            continue
+        return prepare, send
+    return None
 
-PLANNER_PROMPT = """너는 은행 업무 에이전트의 계획 담당이다. 직원 요청을 처리할 단계를 정한다.
+
+def notice_follow_up(question: str, by_name: dict, history: list[Message] | None = None) -> bool:
+    return confirm_follow_up(question, by_name, history) is not None
+
+
+PLANNER_PROMPT = """너는 {org} 에이전트의 계획 담당이다. 직원 요청을 처리할 단계를 정한다.
 각 단계는 아래 도구 중 하나를 쓰는 일이다. 도구를 직접 호출하지 말고 계획만 쓴다.
 
 사용할 수 있는 도구:
@@ -88,10 +98,7 @@ PLANNER_PROMPT = """너는 은행 업무 에이전트의 계획 담당이다. �
 규칙:
 - 도구 이름은 위 목록에 있는 것만 그대로 쓴다.
 - 규정·수치·고객·대출 정보가 필요한 답이면 그 정보를 조회하는 단계를 반드시 넣는다. 조회 없이 답하는 계획을 쓰지 않는다.
-- 휴가·급여·여비·복무 같은 회사 제도나 예금·대출·외환 업무의 조건·기간·한도·서류·절차를 묻는 질문은 '규정'이라는 말이
-  없어도 사내 규정 질문이다. 일반 상식이나 법령 지식으로 답하지 말고 사내 문서 검색 단계를 넣는다.
-  '당좌 개설 서류?', '연차 며칠?', '외화송금 한도'처럼 낱말 몇 개로 짧게 물어도 같다.
-- 저장·발송 도구는 직원이 만들기·저장·보내기를 분명히 요청했을 때만 넣는다.
+{hints}- 저장·발송 도구는 직원이 만들기·저장·보내기를 분명히 요청했을 때만 넣는다.
 - 앞 단계 결과가 필요한 단계는 그 뒤에 둔다.
 - 메일을 보내 달라는 요청이면 메일 보내기 도구를 넣는다. 받는 사람은 서버가 직원 목록에서 정한다.
   초안만 써 달라는 요청이면 넣지 않는다 (초안은 답으로 쓰고, 직원이 화면에서 받는 사람을 골라 보낸다).
@@ -180,7 +187,9 @@ async def make_plan(
     rules: tuple[LookupRule, ...], *, limit: int, files: list[dict] | None = None,
 ) -> Plan:
     role = next((m.content for m in history if m.role == "system"), "")
-    prompt = PLANNER_PROMPT.format(tools=_tool_lines(specs), limit=limit, role=role[:1500] or "(없음)")
+    hints = "".join(f"{line.rstrip()}\n" for line in domains.hints({s.name for s in specs}))
+    prompt = PLANNER_PROMPT.format(tools=_tool_lines(specs), limit=limit, role=role[:1500] or "(없음)",
+                                   hints=hints, org=domains.ORGANIZATION)
     recent = _recent(history)
     # /no_think: qwen3 가 생각 없이 바로 JSON 을 쓰게 한다 (사용자 메시지 끝에 있어야 듣는다)
     attached = ", ".join(f["filename"] + (" (이번에 첨부)" if f.get("new") else "") for f in files or [])
@@ -247,7 +256,15 @@ def check_plan(plan: Plan, question: str, specs: list[ToolSpec], rules: tuple[Lo
         grounded = rule.grounded_tools
         if isinstance(rule, RequireSearch) and not attachment_only:
             grounded = grounded - {"parse_doc"}
-        if tool and not (planned & grounded) and rule.needed(question, ""):
+        if not tool or not rule.needed(question, ""):
+            continue
+        replaced = set(getattr(rule, "replaces", ())) & planned  # 예: 기간 조회가 필요하면 하루치 조회를 뺀다
+        if replaced:
+            kept = [s for s in kept if s.tool not in replaced]
+            lookups = [s for s in lookups if s.tool not in replaced]
+            plan.notes.append(f"{tool} 가 필요한 질문이라 뺌: {', '.join(sorted(replaced))}")
+            planned -= replaced
+        if not (planned & grounded):
             lookups.append(PlanStep(tool, f"{by_name[tool].label}로 필요한 정보를 조회한다", "rule"))
             plan.notes.append(f"조회 규칙으로 넣음: {tool}")
     # 짧은 업무 질문: 계획이 비었으면 사내 문서 검색을 넣는다 (BUSINESS_WORDS 설명)
@@ -255,9 +272,23 @@ def check_plan(plan: Plan, question: str, specs: list[ToolSpec], rules: tuple[Lo
             and not _COMPOSE.search(question) and not _SMALLTALK.match(question.strip())):
         lookups.append(PlanStep("search_doc", "사내 문서에서 질문과 관련된 규정을 찾는다", "rule"))
         plan.notes.append("짧은 업무 질문이라 search_doc 을 넣음")
-    # 리포트를 만들어 달라는데 저장 단계가 없으면 넣는다 (시장 리포트)
-    if ("save_morning_report" in by_name and "market_snapshot" in {s.tool for s in [*lookups, *kept]}
-            and wants_report(question) and not any(s.tool == "save_morning_report" for s in kept)):
+    # 산출 규칙 (업무 설정 outputs): 조회 결과로 양식 문서를 만들어 달라는데 문서 단계가 없으면 넣는다 (예: 시장 리포트)
+    planned_now = {s.tool for s in [*lookups, *kept]}
+    output = domains.output_for(question, planned_now)
+    if "fill_document" in by_name and output is not None and output.needs:
+        replaced = set(output.replaces) & planned_now
+        if replaced:
+            kept = [s for s in kept if s.tool not in replaced]
+            lookups = [s for s in lookups if s.tool not in replaced]
+            plan.notes.append(f"{output.form} 양식 문서로 만들어 뺌: {', '.join(sorted(replaced))}")
+            planned_now -= replaced
+    if ("fill_document" in by_name and output is not None and output.needs and not planned_now & OUTPUT_TOOLS):
+        kept.append(PlanStep("fill_document", f"조회 결과로 {output.form} 양식 문서를 만든다", "rule"))
+        plan.notes.append(f"산출 규칙으로 넣음: fill_document({output.form})")
+        planned_now.add("fill_document")
+    # 예전 리포트 경로: 양식 문서 도구가 없고 시장 리포트 저장 도구만 있는 에이전트
+    if ("save_morning_report" in by_name and "market_snapshot" in planned_now and not planned_now & OUTPUT_TOOLS
+            and wants_report(question)):
         kept.append(PlanStep("save_morning_report", "조회 결과로 리포트를 저장한다", "rule"))
         plan.notes.append("리포트 요청이라 저장 단계를 넣음")
 
@@ -285,14 +316,16 @@ def check_plan(plan: Plan, question: str, specs: list[ToolSpec], rules: tuple[Lo
         add(step)
     ordered.sort(key=lambda s: s.tool != "parse_doc")  # 첨부 읽기가 맨 앞 (나머지 순서는 그대로)
     planned = {s.tool for s in ordered}
-    if notice_follow_up(question, by_name, history):
+    follow = confirm_follow_up(question, by_name, history)
+    if follow is not None:
         # 목록을 본 뒤의 "보내 줘·홍*동에게만 보내 줘": 목록을 같은 조건으로 다시 확인하고 바로 보낸다.
-        # 앞 대화에 목록이 없으면 보내지 않는다 (harness/steps.py bind_send_maturity_notice).
+        # 앞 대화에 목록이 없으면 보내지 않는다 (예: harness/steps.py bind_send_maturity_notice).
         # (2026-11-25 실측: "홍*동 고객에게만 보내 줘"에 플래너가 발송 단계를 넣지 않아, 모델이 "자동 발송"이라고만 답함)
+        prepare, send = follow
         ordered = [s for s in ordered if s.tool not in CONFIRM_FIRST and s.tool not in CONFIRM_FIRST.values()]
-        ordered += [PlanStep("prepare_maturity_notices", "직원이 본 안내 목록을 같은 조건으로 다시 확인한다", "rule"),
-                    PlanStep("send_maturity_notice", "확인한 고객에게 안내 메일을 한 통씩 보낸다", "rule")]
-        plan.notes.append("안내 목록을 본 뒤의 발송 요청이라 준비 → 발송 단계를 넣음")
+        ordered += [PlanStep(prepare, "직원이 본 목록을 같은 조건으로 다시 확인한다", "rule"),
+                    PlanStep(send, "확인한 대상에게 보낸다", "rule")]
+        plan.notes.append("목록을 본 뒤의 발송 요청이라 준비 → 발송 단계를 넣음")
     else:
         for send, prepare in CONFIRM_FIRST.items():
             if send in planned and prepare in planned:

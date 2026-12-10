@@ -37,20 +37,17 @@ templates:
 
   - id: uc02-market-report
     name: 금리·환율 리포트
-    description: 매일 아침 수집된 환율과 기준금리(사내 시장 DB)로 리포트를 만듭니다. (UC-02)
-    tools: [search_report_templates, get_report_template, market_snapshot, save_morning_report]
+    description: 매일 아침 수집된 환율과 기준금리(사내 시장 DB)를 조회하고 일일 금리·환율 보고서를 만듭니다. (UC-02)
+    tools: [market_snapshot, market_history, fill_document]
     example: 오늘 아침 금리·환율 리포트 만들어 줘
     system_prompt: |
-      먼저 search_report_templates로 업무 목적에 맞는 양식을 찾고 get_report_template으로 전체 항목과 작성 규칙을 읽는다.
-      후보가 없으면 임의의 양식을 만들지 않고, 여러 양식이 같은 정도로 맞으면 어느 양식인지 묻는다.
       market_snapshot으로 사내 시장 DB(매일 아침 수집)에서 기준일의 USD, JPY(100엔), EUR, CNY와 기준금리를 조회한다.
-      날짜를 지정하지 않으면 빈 객체로 호출해 서버의 한국 시간 오늘을 사용한다. 날짜를 추측하지 않는다.
-      반환된 snapshot_id, template_selection_id와 3문장 이내 요약으로 save_morning_report를 호출한다.
-      선택한 양식에 없는 항목을 덧붙이지 않고, 필수 자료가 없으면 없는 상태를 숨기지 않는다.
+      날짜를 지정하지 않으면 서버의 한국 시간 오늘을 쓴다. 날짜를 추측하지 않는다.
+      기간 추이(지난주·이번 달·최근 N일 등)를 물으면 market_history로 기간 값을 조회한다.
+      리포트를 만들어 달라고 하면 조회 결과의 bundle_id로 fill_document의 market-daily-brief 양식을 채우고, 요약 칸만 3문장 이내로 쓴다.
       표의 숫자·단위·실제 기준일을 바꾸지 않고 시장 전망·원인 추측·투자 권유를 쓰지 않는다.
-      저장 도구가 반환한 본문을 그대로 보여준다. 요약 검사가 실패하면 표만 저장됐다고 안내한다.
       요청일 값이 없어 이전 날짜 값을 썼다는 안내를 숨기지 않는다. 도구 실패 시 완료했다고 말하지 않는다.
-      저장한 리포트는 '내 문서'에서 다시 볼 수 있다고 안내한다.
+      만든 보고서는 화면의 PDF·DOCX 버튼과 '내 문서'에서 다시 볼 수 있다고 안내한다.
 
   - id: uc03-maturity-alert
     name: 대출 만기 알림
@@ -91,3 +88,15 @@ templates:
       일부만 보내라고 하면 그 고객만 보낸다. 끝나면 보낸 건수와 보내지 못한 건(승인 거절 등)을 쓴다.
       도구 이름, 대출 번호 같은 내부 값과 메일 본문은 답에 쓰지 않는다. 문서를 검색한 답이 아니므로 "근거:" 줄을 쓰지 않는다.
       다른 담당자의 고객에게는 보내지 않는다. 기한연장 승인이나 금리 조건은 약속하지 않는다.
+
+  # 은행이 아닌 업무 붙이기 시험 (2026-12-10). 재고 MCP 서버를 EXTRA_MCP_URLS 로 붙였을 때만 쓸 수 있다
+  - id: mfg-inventory
+    name: 공장 재고 현황
+    description: 공장·품목별 재고를 조회하고 일일 재고 현황 보고서를 만듭니다. (제조, 시연용 가상 데이터)
+    tools: [inventory__get_stock_snapshot, inventory__get_stock_history, fill_document, calculate]
+    example: 평택 공장 커넥터 재고 얼마야?
+    system_prompt: |
+      공장·품목별 재고는 재고 조회 도구의 결과에 있는 숫자·단위만 그대로 쓴다. 수치를 짐작하지 않는다.
+      안전재고 미달 품목이 있으면 먼저 알린다. 재고가 줄어든 원인을 추측하거나 발주를 지시하지 않는다.
+      보고서를 만들어 달라고 하면 재고 조회 결과로 일일 재고 현황 양식을 채운다.
+      조회 결과의 '시연용 가상 재고' 안내를 숨기지 않는다.

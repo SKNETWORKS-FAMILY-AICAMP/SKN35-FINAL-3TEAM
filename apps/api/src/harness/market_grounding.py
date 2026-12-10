@@ -51,3 +51,25 @@ def wants_report(question: str) -> bool:
 
 def template_query(question: str) -> str:
     return "" if re.search(r"목록|종류|어떤.*있", question) else question[:2000]
+
+
+_CODE = {"BASE_RATE": "기준금리"}
+
+
+def snapshot_view(bundle: dict) -> dict:
+    """데이터 묶음(시장 하루치) → 예전 리포트 경로(market_mcp.check_summary·요약 프롬프트)가 읽는 조회 결과 모양.
+    시장 조회 도구가 묶음을 돌려주게 바뀐 뒤에도 예전 저장 도구(save_morning_report)의 요약 검사를 그대로 쓰려고 둔다."""
+    fx, rates = [], []
+    for item in bundle.get("items", []):
+        row = {"code": _CODE.get(item["key"], item["key"]), "name": item.get("label", ""), "unit": item.get("unit", "")}
+        if item.get("value") is None:
+            row["missing"] = True
+        else:
+            row.update(value=item["value"], actual_date=item.get("as_of", ""))
+            for src, dst in (("previous", "prev_value"), ("previous_as_of", "prev_date"), ("change", "change"),
+                             ("change_pct", "change_pct"), ("since", "observed_since")):
+                if item.get(src) is not None:
+                    row[dst] = item[src]
+        (rates if item["key"] == "BASE_RATE" else fx).append(row)
+    return {"base_date": bundle.get("as_of", ""), "mode": "db", "fx": fx, "rates": rates,
+            "warnings": [n for n in bundle.get("notes", []) if ":" in n.split(" ")[0]]}

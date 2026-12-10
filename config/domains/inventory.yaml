@@ -1,0 +1,54 @@
+# 제조 재고 (은행이 아닌 업무를 하네스 코드 수정 없이 붙이는 시험, 2026-12-10).
+# 조회는 재고 MCP 서버(mcp-servers/inventory, EXTRA_MCP_URLS 의 inventory=...)이고, 결과는 데이터 묶음(contracts/data.py)이다.
+# 도구 이름은 외부 MCP 연결 규칙대로 "서버이름__도구이름". 에이전트에 이 도구가 없으면 아래 규칙은 쓰이지 않는다.
+id: inventory
+name: 제조 재고
+
+hints:
+  - "- 공장·품목의 재고·입고·출고 수치를 물으면 inventory__get_stock_snapshot 단계를, 기간 추이를 물으면 inventory__get_stock_history 단계를 넣는다."
+
+lookups:
+  # 기간 추이
+  - tool: inventory__get_stock_history
+    when:
+      - "재고|입고|출고|기판|커넥터|배터리\\s*셀"
+      - &period "추이|흐름|동안|최근\\s*\\d+\\s*(?:일|주|개월|달)|지난\\s*(?:주|달|\\d+\\s*(?:일|주|개월|달))|저번\\s*(?:주|달)|이번\\s*(?:주|달)|이달|올해|부터|이후|최고|최저|며칠|몇\\s*일"
+    unless: [&concept "이란|란\\s*뭐|가\\s*뭐|무슨\\s*뜻|개념|의미|정의", "보고서|리포트|브리핑"]
+    replaces: [inventory__get_stock_snapshot]
+    args:
+      period: {period: {default_days: 30, max_days: 400, start: start, end: end}}
+      sites: &sites
+        choice:
+          - {match: "평택", keys: [PT]}
+          - {match: "구미", keys: [GM]}
+      items: &items
+        choice:
+          - {match: "기판", keys: [SUB]}
+          - {match: "커넥터", keys: [CON]}
+          - {match: "배터리|셀", keys: [CEL]}
+    unavailable: "재고 추이를 조회하지 못해 수치를 안내할 수 없습니다. 재고 시스템 연결을 확인해 주세요."
+
+  # 하루치 재고
+  - tool: inventory__get_stock_snapshot
+    when: ["재고|입고|출고|안전\\s*재고"]
+    unless: [*concept, *period]  # 개념 질문은 조회하지 않고, 기간을 물으면 추이 조회가 맡는다
+    replaces: [inventory__get_stock_history]  # 하루를 물었는데 모델이 기간 조회를 고르면 바꾼다
+    args:
+      base_date: date
+      sites: *sites
+      items: *items
+    clarify: "조회할 기준일을 날짜로 알려 주세요 (예: 12월 5일, 2026-12-05)."
+    unavailable: "재고를 조회하지 못해 수치를 안내할 수 없습니다. 재고 시스템 연결을 확인해 주세요."
+    nudge: "방금 답은 재고를 조회하지 않고 쓴 것이라 쓸 수 없다. 수치를 지어내지 말고 지금은 {tool} 툴만 호출하라."
+
+outputs:
+  # 일일 재고 현황 보고. 표는 조회 결과(bundle_id) 그대로, 요약 칸만 모델이 쓴다
+  - form: stock-daily-brief
+    needs: inventory__get_stock_snapshot
+    when:
+      - "재고"
+      - "보고서|리포트|브리핑|현황표"
+      - "만들|작성|생성|뽑|(?:보고서|리포트|브리핑|현황표)\\s*(?:좀\\s*)?(?:줘|주세요|부탁)"
+    unless:
+      - "(?:보고서|리포트)\\S*\\s*(?:필요\\s*없|말고|빼고|안\\s*(?:만들|해)|만들지\\s*마)"
+    skip_writing: false

@@ -14,6 +14,7 @@ from openai import NotFoundError
 from contracts.harness import LLMClient
 from contracts.permission import AuditLogger, Decision, PermissionChecker
 from harness.grounding import DEFAULT_RULES, LookupRule
+from services.bundles import BundleRecordingTool, RecordBundleStore
 from harness.llm import OpenAICompatLLM, with_options as llm_with_options
 from harness.local_math import LocalMathClient
 from permission import create_checker
@@ -239,19 +240,29 @@ def build_tools(doc_path: str | Path = FIXTURES / "doc_chunks.json", upload_dir:
     mailer = next((tool for tool in gmail if tool.spec.name == "send_mail"), None)
     keep_original = os.environ.get("UPLOAD_KEEP_ORIGINAL", "0").lower() in ("1", "true", "on")
     parse_tool = ParseDocTool(uploads, timeout=parse_timeout, uploads=upload_store, keep_original=keep_original)
-    return [
+    # 데이터 묶음(contracts/data.py) 보관소. 조회 도구 결과가 묶음이면 보관하고, 양식 문서가 bundle_id 로 다시 읽는다
+    bundles = RecordBundleStore(documents)
+    fill = FillDocumentTool(documents, providers, bundles)
+    tools = record_bundles(bundles, [
         *arithmetic_tools(), CalculateTool(), *(doc_tools or [SearchDocsTool(doc), ReadDocTool(doc)]),
         TodayTool(Path(holiday_path) if holiday_path is not None else None),
         parse_tool,
         GetReviewCaseTool(review_store), SubmitReviewRequestTool(review_store),
         LoansMaturingTool(loan_store), SendMaturityAlertTool(loan_store, inbox), PrepareMaturityNoticesTool(loan_store, notices),
         SendMaturityNoticeTool(loan_store, mailer, notices, inbox),
-        FillDocumentTool(documents, providers),
+        fill,
         *gmail,
         *build_drive_tools(parse=parse_tool.parse_bytes),  # Drive 의 PDF·DOCX 등도 첨부와 같은 파서로 읽는다
         *build_market_tools(report_service(documents, Path(os.environ.get("REPORT_TEMPLATES_DIR", str(REPORT_TEMPLATES))))),
         *build_extra_mcp_tools(),  # EXTRA_MCP_URLS 가 비어 있으면 아무것도 등록하지 않는다
-    ]
+    ])
+    fill.show_forms({tool.spec.name for tool in tools})  # 조회 도구가 붙은 업무의 양식만 보인다
+    return tools
+
+
+def record_bundles(bundles: RecordBundleStore, tools: list) -> list:
+    """조회(read) 도구를 감싸 결과가 데이터 묶음이면 보관한다. 어느 업무의 도구인지 따로 적지 않는다 (묶음 형식이면 된다)."""
+    return [BundleRecordingTool(tool, bundles) if tool.spec.effect == "read" else tool for tool in tools]
 
 
 def db_doc_tools_from_env() -> list | None:
