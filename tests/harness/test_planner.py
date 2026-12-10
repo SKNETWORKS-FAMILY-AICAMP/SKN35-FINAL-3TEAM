@@ -648,3 +648,89 @@ def test_followup_query_rules():
     long_new = "외화예금 해지할 때 환율은 어느 시점 기준으로 적용해?"
     assert followup_query(long_new, prev) == long_new          # 길고 지시어 없는 새 질문은 이어 붙이지 않는다
     assert followup_query(long_new, prev, long_new) == long_new  # 플래너가 그대로 두면 그대로
+
+
+# ── 첨부 표 계산 (2026-12-10) ──────────────────────────────
+
+TABLE = "| 계정과목 | 7월 | 8월 | 9월 |\n| 이자수익 | 1250000000 | 1310000000 | 1285000000 |"
+
+
+def test_attachment_calculation_question_gets_a_calculate_step():
+    specs = [spec("parse_doc"), spec("calculate")]
+    files = [{"file_id": "f1.xlsx", "filename": "결산.xlsx", "new": True}]
+    plan = check_plan(Plan([PlanStep("parse_doc")]), "3분기 이자수익 합계 얼마야?", specs, DEFAULT_RULES, limit=6, files=files)
+    assert plan.tools == ["parse_doc", "calculate"]
+    plain = check_plan(Plan([PlanStep("parse_doc")]), "첨부 요약해 줘", specs, DEFAULT_RULES, limit=6, files=files)
+    assert plain.tools == ["parse_doc"]  # 계산을 묻지 않으면 넣지 않는다
+    no_tool = check_plan(Plan([PlanStep("parse_doc")]), "이자수익 합계?", [spec("parse_doc")], DEFAULT_RULES, limit=6,
+                         files=files)
+    assert no_tool.tools == ["parse_doc"]  # 에이전트에 계산 도구가 없으면 넣지 않는다
+
+
+def test_calculation_numbers_must_come_from_evidence():
+    from harness.steps import check_calculate
+
+    args = {"expressions": [{"label": "합계", "expression": "1250000000 + 1310000000 + 1285000000"},
+                            {"label": "지어냄", "expression": "1250000000 + 999"},
+                            {"label": "증가율", "expression": "(1310000000 - 1250000000) / 1250000000 * 100"}]}
+    kept, dropped = check_calculate(args, [TABLE, "합계 알려줘"])
+    assert [e["label"] for e in kept["expressions"]] == ["합계", "증가율"] and dropped == ["1250000000 + 999"]
+    assert check_calculate({"expressions": [{"label": "x", "expression": "5 * 7"}]}, [TABLE]) == (None, ["5 * 7"])
+    rate = check_calculate({"expressions": [{"label": "세금", "expression": "1250000000 * 22%"}]}, [TABLE, "세율 22%로"])
+    assert rate[0] is not None  # 직원이 질문에 준 숫자는 쓸 수 있다
+
+
+class TableParser:
+    def __init__(self):
+        self.spec = ToolSpec("parse_doc", "첨부 읽기", effect="read")
+        self.calls = []
+
+    async def run(self, call):
+        from contracts.harness import ToolResult
+
+        self.calls.append(call.arguments)
+        payload = {"file_id": call.arguments["file_id"], "text": TABLE,
+                   "read_status": {"document_complete": True, "has_more": False, "next_offset": None}}
+        return ToolResult(call.call_id, True, json.dumps(payload, ensure_ascii=False))
+
+
+async def test_attachment_total_is_computed_by_the_tool_and_passes_the_evidence_check():
+    from tools.calculate import CalculateTool
+
+    parser = TableParser()
+    calc = {"tool_calls": [{"id": "c1", "name": "calculate", "arguments": {"expressions": [
+        {"label": "3분기 이자수익 합계", "expression": "1250000000 + 1310000000 + 1285000000"}]}}]}
+    answer = {"content": "3분기 이자수익 합계는 3,845,000,000원입니다 (1,250,000,000 + 1,310,000,000 = 2,560,000,000 에 1,285,000,000 더함)."}
+    llm = ScriptedLLM([plan_reply("parse_doc"), calc, answer])
+    runner = create_harness(llm=llm, tools=FakeRegistry([parser, CalculateTool()]), checker=ScriptedChecker({}),
+                            approver=FixedApprover(True), audit=MemoryAudit(), max_turns=6, lookup_rules=DEFAULT_RULES,
+                            planner=True)
+    result = await runner.run("3분기 이자수익 합계 얼마야?", KIM, "s",
+                              attachments=[{"file_id": "f1.xlsx", "filename": "결산.xlsx", "new": True}])
+    assert result.final_message.content == answer["content"]  # 계산 결과·중간값이 근거로 인정됨
+    assert parser.calls[0]["query"] == ""  # 표 파일은 질문 낱말로 거르지 않고 앞에서부터 읽는다
+
+
+async def test_made_up_calculation_is_not_run_and_answer_falls_back_to_excerpt():
+    from tools.calculate import CalculateTool
+
+    calc = {"tool_calls": [{"id": "c1", "name": "calculate", "arguments": {"expressions": [
+        {"label": "합계", "expression": "1250000000 + 777"}]}}]}
+    guess = {"content": "합계는 1,250,000,777원입니다."}
+    llm = ScriptedLLM([plan_reply("parse_doc"), calc, guess, guess])
+    runner = create_harness(llm=llm, tools=FakeRegistry([TableParser(), CalculateTool()]), checker=ScriptedChecker({}),
+                            approver=FixedApprover(True), audit=MemoryAudit(), max_turns=6, lookup_rules=DEFAULT_RULES,
+                            planner=True)
+    result = await runner.run("이자수익 합계?", KIM, "s",
+                              attachments=[{"file_id": "f1.xlsx", "filename": "결산.xlsx", "new": True}])
+    assert "1,250,000,777" not in result.final_message.content and "발췌" in result.final_message.content
+    assert not any(m.role == "tool" and "results" in m.content for m in result.messages)  # 계산은 실행되지 않음
+
+
+def test_terse_business_question_with_empty_plan_gets_a_document_search():
+    specs = [spec("search_doc"), spec("get_doc_chunk")]
+    for question in ("당좌 개설 서류?", "연차 며칠?", "외화송금 한도"):
+        assert check([], question, specs).tools == ["search_doc"], question
+    for question in ("회의 연기 메일 초안 좀", "LTV가 뭐야?", "안녕하세요", "휴가 신청 메일 써줘"):
+        assert check([], question, specs).tools == [], question
+    assert check([], "당좌 개설 서류?", [spec("get_doc_chunk")]).tools == []  # 검색 도구가 없으면 넣지 않는다

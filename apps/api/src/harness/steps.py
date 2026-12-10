@@ -222,11 +222,53 @@ def after_parse_doc(ctx: StepContext, ok: bool, content: str, arguments: dict):
     record = parse_record(content, file["filename"]) if ok and file else None
     if record is None:
         return Finish(READ_FAILED)
+    retry_key = "parse_doc:" + file["file_id"]
+    if not record["text"].strip() and arguments.get("query") and retry_key not in ctx.retried:
+        # 질문 낱말과 맞는 문단이 없으면 (예: "결산 어때?") 검색어 없이 앞에서부터 다시 읽는다 (2026-12-10)
+        ctx.retried.add(retry_key)
+        return Args({**arguments, "query": ""})
     ctx.records.append(record)
     ctx.read_args[file["file_id"]] = dict(arguments)
     if len(ctx.records) == len(ctx.reading) and not any(r["text"].strip() for r in ctx.records):
         return Finish(extractive_reply(ctx.records))  # 질문과 맞는 문단이 없음
     return None
+
+
+# ── 계산 ─────────────────────────────────────────────────
+
+CALC_HINT = ("식은 숫자와 + - * / ( ) 만 쓰고, 숫자는 앞 단계 도구 결과(첨부 원문)에 있는 값을 쉼표 없이 그대로 쓴다. "
+             "질문에 필요한 계산을 expressions 에 한 번에 모두 넣는다. 증감률은 (나중 값 - 이전 값) / 이전 값 * 100 으로 쓴다.")
+CALC_CONSTANTS = frozenset({"1", "100"})  # 원문에 없어도 식에 쓸 수 있는 수 (비율·백분율)
+
+
+async def bind_calculate(ctx: StepContext):
+    ctx.hints["calculate"] = CALC_HINT
+    return None  # 식은 LLM 이 쓴다. 쓴 식의 숫자는 실행 전에 check_calculate 가 원문과 대조한다
+
+
+def check_calculate(arguments: dict, sources: list[str]) -> tuple[dict | None, list[str]]:
+    """식에 쓴 숫자가 근거(이번 run 의 도구 결과·직원 질문)에 있는 식만 남긴다. (남긴 인자 또는 None, 뺀 식들).
+    모델이 원문에 없는 숫자를 지어내 계산하면 결과가 근거처럼 보이게 되므로 실행 전에 막는다."""
+    from tools.calculate import CalcError, numbers
+    from tools.number_check import numbers_in
+
+    allowed = set(CALC_CONSTANTS)
+    for source in sources:
+        allowed |= numbers_in(source)
+    items = arguments.get("expressions")
+    items = [items] if isinstance(items, dict) else items if isinstance(items, list) else []
+    kept, dropped = [], []
+    for item in items:
+        expression = item.get("expression") if isinstance(item, dict) else None
+        try:
+            used = {next(iter(numbers_in(format(n, "f"))), "0") for n in numbers(expression)} if isinstance(expression, str) else None
+        except CalcError:
+            used = set()  # 식 오류는 도구가 알려 준다
+        if used is None or not used <= allowed:
+            dropped.append(str(expression))
+        else:
+            kept.append(item)
+    return ({**arguments, "expressions": kept} if kept else None), dropped
 
 
 # ── 금리·환율 리포트 ──────────────────────────────────────────
@@ -389,6 +431,7 @@ BIND = {
     "send_mail": bind_send_mail,
     "get_doc_chunk": bind_get_doc_chunk,
     "parse_doc": bind_parse_doc,
+    "calculate": bind_calculate,
     "search_doc": bind_search_doc,
     "search_report_templates": bind_search_report_templates,
     "get_report_template": bind_get_report_template,

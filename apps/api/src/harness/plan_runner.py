@@ -33,7 +33,7 @@ from harness.planner import Plan, PlanStep, make_plan, require_regulation_steps
 from harness.progress import ANSWER, CHECK, PLAN, tool_kind
 from harness.regulation import (SELECT_PROMPT, UNAVAILABLE, compose_answer, followup_query, read_evidence,
                                 selected_quotes, selection_request, still_present)
-from harness.steps import AFTER, BIND, Args, Calls, Finish, Skip, StepContext, load
+from harness.steps import AFTER, BIND, Args, Calls, Finish, Skip, StepContext, check_calculate, load
 
 if TYPE_CHECKING:
     from harness.runner import AgentRunner
@@ -159,6 +159,15 @@ class PlannedRun:
             calls = [self._call(step.tool, args) for args in bound.arguments[:MAX_CALLS_PER_STEP]]
         else:
             calls = await self._ask(step, index, total, spec, ctx)
+        if step.tool == "calculate":  # 식의 숫자가 이번 도구 결과·질문에 있는 식만 계산한다
+            checked = []
+            for call in calls:
+                arguments, dropped = check_calculate(call.arguments, [*self.evidence_sources, self.question])
+                if dropped:
+                    log.info("근거에 없는 숫자를 쓴 식을 뺍니다 (run %s): %s", self.run_id, dropped)
+                if arguments is not None:
+                    checked.append(LLMToolCall(call.call_id, call.tool_name, arguments))
+            calls = checked
         await progress.step(*prep, "done", None if calls else "건너뜀")
         if not calls:
             log.info("단계 %s 를 실행할 인자를 정하지 못해 건너뜁니다 (run %s)", step.tool, self.run_id)
@@ -372,7 +381,9 @@ class PlannedRun:
                 records.extend(more)
                 focus = focus_messages()
             focus += [Message("assistant", answer),
-                      Message("system", f"이 답은 사용할 수 없습니다: {issue} 확인한 text에서 직접 인용해 다시 답하세요.")]
+                      Message("system", f"이 답은 사용할 수 없습니다: {issue} 도구를 다시 부르지 말고, 확인한 text와 "
+                                        "계산 결과(result)에 있는 숫자만 그대로 써서 답을 다시 쓰세요. 직접 계산하지 않습니다. "
+                                        "고친 이유나 검사 이야기는 답에 쓰지 않습니다.")]
         if not answer or evidence_problem(answer, evidence(), self.question):
             answer = extractive_reply(records)
         return self._finish(answer)

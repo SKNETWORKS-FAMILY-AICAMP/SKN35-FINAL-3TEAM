@@ -34,6 +34,7 @@ from services.auth import AuthService
 from services.users import UserDirectory
 from services.uploads import UploadStore
 from tools.arithmetic import arithmetic_tools
+from tools.calculate import CalculateTool
 from tools.parse_doc import DEFAULT_TIMEOUT as DEFAULT_PARSE_TIMEOUT
 from tools.parse_doc import ParseDocTool
 from tools.registry import SimpleToolRegistry
@@ -239,7 +240,7 @@ def build_tools(doc_path: str | Path = FIXTURES / "doc_chunks.json", upload_dir:
     keep_original = os.environ.get("UPLOAD_KEEP_ORIGINAL", "0").lower() in ("1", "true", "on")
     parse_tool = ParseDocTool(uploads, timeout=parse_timeout, uploads=upload_store, keep_original=keep_original)
     return [
-        *arithmetic_tools(), *(doc_tools or [SearchDocsTool(doc), ReadDocTool(doc)]),
+        *arithmetic_tools(), CalculateTool(), *(doc_tools or [SearchDocsTool(doc), ReadDocTool(doc)]),
         TodayTool(Path(holiday_path) if holiday_path is not None else None),
         parse_tool,
         GetReviewCaseTool(review_store), SubmitReviewRequestTool(review_store),

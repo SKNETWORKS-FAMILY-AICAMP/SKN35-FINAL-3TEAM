@@ -58,7 +58,9 @@ def pick_files(question: str, files: list[dict]) -> list[dict]:
 def read_call(file: dict, question: str) -> LLMToolCall:
     question = question.split("[사용자 첨부 파일 목록]", 1)[0]
     # 일반 요약은 문서의 서로 다른 절을 고르게 제공한다(검색어가 '요약'뿐이면 검색되지 않음).
-    query = question if not re.search(r"요약|핵심\s*내용|제목은", question) else ""
+    # 표 파일(엑셀·CSV)은 질문 낱말로 문단을 고르면 필요한 행이 빠진다. 앞에서부터 읽는다 (2026-12-10)
+    table = re.search(r"\.(?:xlsx|xls|csv|tsv)$", file.get("filename", ""), re.I)
+    query = question if not (table or re.search(r"요약|핵심\s*내용|제목은", question)) else ""
     return LLMToolCall("attachment_" + uuid.uuid4().hex, "parse_doc",
                        {"file_id": file["file_id"], "query": query[:2000], "offset": 0, "max_chars": 1800})
 
@@ -73,6 +75,8 @@ def compact_system(role: str = "") -> str:
         "파일 ID를 사용자에게 요구하거나 사내 문서 검색으로 대신하지 않는다. "
         "질문한 지표의 값과 단위를 답하고 관련 없는 다른 숫자로 대신하지 않는다. "
         "기간/금액/측정값을 묻는 질문은 실제 값을 포함한다. 발송·등록은 하지 않는다. "
+        "계산 도구 결과가 있으면 계산은 그 result 값을 그대로 쓰고(쉼표는 붙여도 된다) 직접 다시 계산하거나 억·만 단위로 바꾸지 않는다. "
+        "계산 결과가 없는 값은 계산해서 쓰지 않는다. "
         + ("\n에이전트 역할:\n" + role if role else "")
     )
 
@@ -82,6 +86,21 @@ def _numbers(text: str) -> set[str]:
     text = re.sub(r"\[\d+\]", "", text)
     return {str(Decimal(n.replace(",", "")).normalize()) for n in
             re.findall(r"(?<![0-9A-Za-z])\d[\d,]*(?:\.\d+)?", text)}
+
+
+def _unrounded(missing: set[str], evidence: set[str]) -> set[str]:
+    """원문에 없는 숫자 중, 원문(계산 결과 포함)의 더 긴 소수를 그 자리수로 반올림한 값도 아닌 것.
+    계산 결과 13.819095 를 답에 13.82·13.8 로 쓰는 것은 허용한다. 정수로 줄인 값(14)은 허용하지 않는다."""
+    from decimal import ROUND_HALF_UP
+    longer = [Decimal(n) for n in evidence if "." in n]
+    out = set()
+    for number in missing:
+        places = len(number.split(".", 1)[1]) if "." in number else 0
+        step = Decimal(1).scaleb(-places)
+        if not (places and any(v.as_tuple().exponent < -places and v.quantize(step, ROUND_HALF_UP) == Decimal(number)
+                               for v in longer)):
+            out.add(number)
+    return out
 
 
 def _conditions(text: str) -> dict[str, set[str]]:
@@ -103,7 +122,11 @@ def evidence_problem(answer: str, records: list[dict], question: str) -> str | N
         return "질문과 관련된 원문을 확인하지 못했습니다."
     if not answer.strip():
         return "답변이 비어 있습니다."
-    if _numbers(answer) - _numbers(evidence):
+    if re.search(r"<tool_call>|<function=", answer):
+        return "답 대신 도구 호출 형식의 글을 썼습니다."
+    # 답에 붙이라고 한 문서명(예: 2026_3분기_결산.xlsx)의 숫자도 근거다 (2026-12-10: 파일명 숫자 때문에 답이 모두 막힘)
+    known = _numbers(evidence + "\n" + "\n".join(r.get("filename", "") for r in records))
+    if _unrounded(_numbers(answer) - known, known):
         return "답변의 숫자를 확인한 원문에서 찾을 수 없습니다."
     original, claimed = _conditions(evidence), _conditions(answer)
     if re.search(r"그렇지\s*않으면|그\s*외|아니면|나머지", evidence):
