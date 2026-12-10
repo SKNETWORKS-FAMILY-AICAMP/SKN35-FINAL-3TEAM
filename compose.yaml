@@ -61,10 +61,24 @@ services:
     restart: unless-stopped
     command: ["gmail-mcp"]
     environment:
-      GMAIL_ADAPTER: fake
+      GMAIL_ADAPTER: google
+      GMAIL_CREDENTIALS_FILE: /run/gmail/credentials.json
+      GMAIL_TOKENS_DIR: /run/gmail/tokens
       MCP_HOST: "0.0.0.0"
       MCP_PORT: "8001"
       GMAIL_MCP_TOKEN: ${GMAIL_MCP_TOKEN:-}
+    volumes:
+      - type: bind
+        source: /opt/agent-argus/gmail/credentials.json
+        target: /run/gmail/credentials.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /opt/agent-argus/gmail/tokens
+        target: /run/gmail/tokens
+        bind:
+          create_host_path: false
 
   market:
     image: agent-argus-market:main
