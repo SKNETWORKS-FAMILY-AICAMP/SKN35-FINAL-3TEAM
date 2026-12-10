@@ -638,3 +638,106 @@ async def test_checker_hold_stops_executor_send():
     await runner.run(team("checker", "executor"), "보내", KIM)
     assert [r.result.rule_id for r in audit.records] == ["held-send"]
     assert audit.records[0].call.context["envelope"]["held"] is True
+
+
+# ── 에이전트 노드끼리: 넘겨주기 · 검증 판정 · 다시 고치기 · 완료 주장 (2026-12-10) ──
+
+from harness.workflow_runner import MAX_REVISIONS, UNDONE_NOTE, VERDICT
+
+
+class VerdictLLM(ScriptedLLM):
+    """지정 도구 호출(chat_required_tool)을 지원하는 가짜. 같은 스크립트에서 다음 응답을 꺼낸다."""
+
+    async def chat_required_tool(self, messages, tool):
+        return await self.chat(messages, [tool])
+
+
+def verdict(kind, *issues):
+    return {"tool_calls": [{"id": "v1", "name": VERDICT.name, "arguments": {"verdict": kind, "issues": list(issues)}}]}
+
+
+def verdict_runner(script, tools):
+    runner, events, audit = team_runner(script, tools)
+    llm = VerdictLLM(script)
+    runner.llm = runner.executor.llm = llm
+    return runner, events, audit, llm
+
+
+def user_text(llm, index):
+    return next(m.content for m in llm.calls[index][0] if m.role == "user")
+
+
+async def test_tool_results_are_handed_to_the_next_agent():
+    """앞 노드 답에 번호가 빠져도 뒤 노드가 앞 노드의 도구 결과를 받는다 (만기 안내 Flow 의 대출 번호 문제)."""
+    loans = effect_tool("search_doc", "read", json.dumps({"loans": [{"loan_id": "L-1002"}]}))
+    script = [SEARCH_CALL, {"content": "만기 고객 1명을 찾았습니다"}, SEND, {"content": "보냈습니다"}]
+    runner, _, audit = team_runner(script, [loans, effect_tool(NOTICE, "send")])
+    result = await runner.run(team("maker", "executor"), "안내 보내", KIM)
+    llm = runner.llm
+    assert result.status == "completed"
+    assert "L-1002" in user_text(llm, 2) and "[앞 단계에서 확인한 도구 결과]" in user_text(llm, 2)
+    assert "L-1002" not in user_text(llm, 0)  # 첫 노드에는 붙일 것이 없다
+
+
+async def test_checker_verdict_tool_and_revision_loop():
+    script = [{"content": "초안: 금리 3.1%"},                       # 담당
+              {"content": "검토했습니다"}, verdict("hold", "금리가 근거(3.0%)와 다릅니다"),  # 검증 → 보류
+              {"content": "고친 초안: 금리 3.0%"},                   # 담당 다시
+              {"content": "검토했습니다"}, verdict("pass"),          # 검증 → 통과
+              SEND, {"content": "보냈습니다"}]                       # 실행
+    runner, events, audit, llm = verdict_runner(script, [graded_search(), effect_tool(NOTICE, "send")])
+    result = await runner.run(team("maker", "checker", "executor"), "안내 보내", KIM)
+    assert result.status == "completed"
+    again = user_text(llm, 3)
+    assert "금리가 근거(3.0%)와 다릅니다" in again and "초안: 금리 3.1%" in again  # 고칠 점과 이전 답을 받는다
+    assert "고친 초안: 금리 3.0%" in user_text(llm, 4)  # 고친 답을 다시 검증한다
+    sent = audit.records[-1]
+    assert (sent.call.tool_name, sent.executed, sent.call.context["envelope"]["held"]) == (NOTICE, True, False)
+    details = [e.get("detail") or "" for e in events]
+    assert any("다시 작성합니다 (1/2)" in d for d in details) and any("다시 검증합니다 (1/2)" in d for d in details)
+
+
+async def test_hold_after_max_revisions_still_blocks_send():
+    script = [{"content": "초안"}]
+    for _ in range(MAX_REVISIONS + 1):
+        script += [{"content": "검토"}, verdict("hold", "근거가 없습니다")]
+        script.append({"content": "고친 초안"})
+    script = script[:-1] + [SEND, {"content": "끝"}]
+    runner, _, audit, _ = verdict_runner(script, [graded_search(), effect_tool(NOTICE, "send")])
+    await runner.run(team("maker", "checker", "executor"), "안내 보내", KIM)
+    assert [r.result.rule_id for r in audit.records if r.call.tool_name == NOTICE] == ["held-send"]
+
+
+async def test_checker_output_starts_with_verdict():
+    script = [{"content": "통과로 보입니다. 금리 확인함"}, verdict("hold", "만기일이 없습니다"), SEND, {"content": "끝"}]
+    runner, events, _, _ = verdict_runner(script, [graded_search(), effect_tool(NOTICE, "send")])
+    await runner.run(team("checker", "executor"), "보내", KIM)
+    checked = next(e for e in events if e["node_id"] == "10" and e["status"] == "done")
+    assert checked["output"].startswith("보류\n- 만기일이 없습니다")  # 도구 판정이 글자보다 우선한다
+
+
+async def test_false_completion_in_final_output_gets_a_note():
+    graph = {"nodes": [node("1", "start"), node("3", "agent"), node("2", "end")],
+             "edges": [edge("1", "3"), edge("3", "2")]}
+    runner, _, _, _ = build([{"content": "고객에게 안내 메일을 보냈습니다."}], [])
+    result = await runner.run(graph, "안내 메일 보내 줘", KIM)
+    assert result.output.endswith(UNDONE_NOTE)
+    runner, _, audit = team_runner([SEND, {"content": "안내문을 발송했습니다."}], [effect_tool(NOTICE, "send")])
+    result = await runner.run(team("executor"), "보내", KIM)
+    assert UNDONE_NOTE not in result.output  # 실제로 보냈으면 붙이지 않는다
+
+
+async def test_executor_is_told_not_to_ask_again():
+    """2026-12-10 실측: 앞 노드가 "발송할까요?"로 끝내면 실행 노드가 따라 묻고 보내지 않았다. 실행 역할 지시로 막는다."""
+    runner, _, _ = team_runner([{"content": "4명 준비됨. 발송할까요?"}, SEND, {"content": "끝"}],
+                               [graded_search(), effect_tool(NOTICE, "send")])
+    await runner.run(team("lookup", "executor"), "안내 보내", KIM)
+    systems = [next(m.content for m in msgs if m.role == "system") for msgs, _ in runner.llm.calls]
+    assert "진행할지 묻지 마세요" in systems[0]
+    assert "다시 확인을 묻지 말고" in systems[1] and "상급자 승인" in systems[1]
+
+
+def test_checker_output_drops_verdict_punctuation():
+    from harness.workflow_runner import _verdict_text
+    assert _verdict_text(True, [], "통과. 모두 일치합니다") == "통과\n\n모두 일치합니다"
+    assert _verdict_text(True, [], "통과입니다: 일치") == "통과\n\n일치"

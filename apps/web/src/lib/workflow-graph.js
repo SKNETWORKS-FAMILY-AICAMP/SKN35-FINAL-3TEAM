@@ -31,7 +31,7 @@ export function workflowFromAgent(agent, tools = []) {
 export const ROLES = [
   { id: 'lookup', label: '조회', effects: ['read'], hint: '자료를 찾아 정리합니다. 아무것도 바꾸지 않습니다.' },
   { id: 'maker', label: '작성', effects: ['read', 'write'], hint: '문서·초안을 만듭니다. 밖으로 보내지 않습니다.' },
-  { id: 'checker', label: '검증', effects: ['read'], hint: '앞 단계 결과를 근거와 대조합니다. 넣으면 "보류"일 때 뒤의 실행 역할이 보내지 않습니다. (선택)' },
+  { id: 'checker', label: '검증', effects: ['read'], hint: '앞 단계 결과를 근거와 대조합니다. "보류"면 바로 앞 담당 에이전트가 고칠 점을 받아 다시 쓰고(최대 2번), 그래도 보류면 뒤의 실행 역할이 보내지 않습니다. (선택)' },
   { id: 'executor', label: '실행', effects: ['read', 'write', 'send'], hint: '메일 발송·심사 제출을 합니다. 상급자 승인을 거칩니다.' },
 ];
 export const roleLabel = role => ROLES.find(item => item.id === role)?.label;
