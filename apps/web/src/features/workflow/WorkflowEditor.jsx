@@ -407,7 +407,7 @@ function WorkflowCanvas({ graph, setGraph, tools, agents = [], theme, paletteHos
               {ROLES.map(role => <option key={role.id} value={role.id}>{role.label}</option>)}
             </select></label>
             <p className="muted">{ROLES.find(role => role.id === selected.data.role)?.hint
-              ?? '발송 도구를 연결하면 실행 역할로 정해야 하고, 실행 역할 앞에는 검증 역할이 있어야 저장됩니다.'}</p>
+              ?? '발송 도구를 연결하면 실행 역할로 정해야 저장됩니다. 발송은 상급자 승인을 거칩니다.'}</p>
             <label>설명<textarea rows={2} maxLength={1000} value={selected.data.description ?? ''}
               onChange={event => edit('description', event.target.value)} /></label>
             <label>시스템 프롬프트<textarea rows={6} maxLength={4000} value={selected.data.systemPrompt ?? ''}

@@ -42,12 +42,12 @@ async def test_policy_yaml_drives_checker():
     customer = {"external": True, "clearance": 1}
     cases = [
         (ctx(tool={"effect": "send"}, agent=lookup), Decision.DENY, "role-effect"),
-        (ctx(tool={"effect": "send"}, agent=executor, envelope={"label": 1, "checked": False}), Decision.DENY,
-         "unchecked-send"),
+        (ctx(tool={"effect": "send"}, agent=executor, envelope={"label": 1, "held": True}), Decision.DENY,
+         "held-send"),
         (ctx(tool={"effect": "send"}, envelope={"label": 3}, recipient=customer), Decision.DENY, "label-external"),
         (ctx(tool={"effect": "send"}, envelope={"label": 1}, recipient=customer, env={"business_hours": False}),
          Decision.DENY, "after-hours-external"),
-        (ctx(tool={"effect": "send"}, agent=executor, envelope={"label": 1, "checked": True}, recipient=customer,
+        (ctx(tool={"effect": "send"}, agent=executor, envelope={"label": 1, "held": False}, recipient=customer,
              env={"business_hours": True}), Decision.ASK, "maturity-notice-confirm"),
     ]
     for c, decision, rule_id in cases:
@@ -174,12 +174,12 @@ async def test_context_marks_unknown_mail_recipient_external_and_staff_by_lowest
     internal = await build_context(call("send_mail", {"to": ["lee@bank.kr"], "cc": "kang@bank.kr"}), spec,
                                    label=3, sources=["D1"], clearance=clearance)
     assert internal["recipient"] == {"external": False, "clearance": 2}
-    assert internal["envelope"] == {"label": 3, "sources": ["D1"], "checked": False}
+    assert internal["envelope"] == {"label": 3, "sources": ["D1"], "held": False}
     outside = await build_context(call("send_mail", {"to": "x@gmail.com"}), spec, clearance=clearance)
     assert outside["recipient"]["external"] is True
     # 호출자(워크플로)가 넣은 값과 합친다
-    given = ToolCall("c", "send_mail", {}, Principal("u", (), {}), "s", context={"envelope": {"checked": True}})
-    assert (await build_context(given, spec, label=2))["envelope"]["checked"] is True
+    given = ToolCall("c", "send_mail", {}, Principal("u", (), {}), "s", context={"envelope": {"held": True}})
+    assert (await build_context(given, spec, label=2))["envelope"]["held"] is True
     # 업무시간: 설정이 없으면 막지 않는다
     assert business_hours(datetime(2026, 12, 12, 23), "") is True
     assert business_hours(datetime(2026, 12, 9, 23), "09-18") is False
@@ -205,15 +205,15 @@ async def _grades(table, ids):
 
 
 async def test_caller_cannot_override_server_context():
-    """워크플로가 넣는 값은 agent·envelope.checked 뿐이다. 라벨·받는 사람·업무시간은 서버 값이 이긴다."""
+    """워크플로가 넣는 값은 agent·envelope.held 뿐이다. 라벨·받는 사람·업무시간은 서버 값이 이긴다."""
     from contracts.harness import ToolSpec
     from permission.context import build_context
 
     forged = ToolCall("c", "send_mail", {"to": "x@gmail.com"}, Principal("u", (), {}), "s",
-                      context={"envelope": {"label": 1, "checked": True}, "recipient": {"external": False, "clearance": 5},
+                      context={"envelope": {"label": 1, "held": True}, "recipient": {"external": False, "clearance": 5},
                                "env": {"business_hours": True}, "agent": {"role": "executor"}})
     context = await build_context(forged, ToolSpec("send_mail", "메일", effect="send"), label=3)
-    assert context["envelope"]["label"] == 3 and context["envelope"]["checked"] is True
+    assert context["envelope"]["label"] == 3 and context["envelope"]["held"] is True
     assert context["recipient"]["external"] is True and context["agent"] == {"role": "executor"}
     empty = await build_context(ToolCall("c", "send_mail", {}, Principal("u", (), {}), "s"),
                                 ToolSpec("send_mail", "메일", effect="send"))

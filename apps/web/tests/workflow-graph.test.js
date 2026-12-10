@@ -107,27 +107,31 @@ test('branch ports accept one edge per outcome and reject cycles across branches
   assert.equal(canConnectWorkflow(draft, connect('8', '2', 'rejected')), true);
 });
 
-test('team graph splits tools by effect into lookup, maker, checker and executor roles', () => {
+test('team graph splits tools into a worker and a sending executor', () => {
   const catalog = [{ name: 'search_doc', effect: 'read' }, { name: 'fill_document', effect: 'write' },
     { name: 'send_maturity_notice', effect: 'send', display_name: '만기 안내 발송' }];
   const graph = teamGraph({ name: '만기 안내', system_prompt: '만기 고객을 안내합니다',
     tools: ['search_doc', 'fill_document', 'send_maturity_notice'] }, catalog);
   const saved = serializeWorkflow(graph);
   const agents = saved.nodes.filter(node => node.data.kind === 'agent');
-  assert.deepEqual(agents.map(node => node.data.role), ['lookup', 'maker', 'checker', 'executor']);
+  // 검증 역할은 자동으로 넣지 않는다. 작성 도구가 있으면 담당은 작성 역할
+  assert.deepEqual(agents.map(node => node.data.role), ['maker', 'executor']);
   const toolsOf = id => saved.edges.filter(edge => edge.target === id && edge.targetHandle === 'tool')
     .map(edge => saved.nodes.find(node => node.id === edge.source).data.toolName);
-  assert.deepEqual(agents.map(node => toolsOf(node.id)),
-    [['search_doc'], ['fill_document'], ['search_doc'], ['send_maturity_notice']]);
-  // 실행 흐름: 시작 → 조회 → 작성 → 검증 → 실행 → 종료 (한 줄)
-  const flow = saved.edges.filter(edge => edge.targetHandle === 'in');
-  assert.equal(flow.length, 5);
-  assert.ok(agents.every(node => node.data.systemPrompt.startsWith('만기 고객을 안내합니다')));
-  // 실행 역할은 요청과 앞 역할 결과를 모두 받는다
-  assert.equal(agents[3].data.prompt, `[요청]\n{{1}}\n\n[조회 결과]\n{{${agents[0].id}}}\n\n[작성 결과]\n{{${agents[1].id}}}\n\n[검증 결과]\n{{${agents[2].id}}}`);
+  assert.deepEqual(agents.map(node => toolsOf(node.id)), [['search_doc', 'fill_document'], ['search_doc', 'send_maturity_notice']]);
+  // 실행 흐름: 시작 → 담당 → 실행 → 종료 (한 줄)
+  assert.equal(saved.edges.filter(edge => edge.targetHandle === 'in').length, 3);
+  // 템플릿 프롬프트는 담당에만 들어간다
+  assert.ok(agents[0].data.systemPrompt.startsWith('만기 고객을 안내합니다'));
+  assert.ok(!agents[1].data.systemPrompt.includes('만기 고객을 안내합니다'));
+  // 실행 역할은 요청과 담당 결과를 받는다
+  assert.equal(agents[1].data.prompt, `[요청]\n{{1}}\n\n[작성 결과]\n{{${agents[0].id}}}`);
 });
 
-test('team graph without send tools has no executor', () => {
+test('team graph worker is a lookup role without write tools, and has no executor without send tools', () => {
+  const catalog = [{ name: 'get_review_case', effect: 'read' }, { name: 'submit_review_request', effect: 'send' }];
+  const review = teamGraph({ name: '심사', tools: ['get_review_case', 'submit_review_request'] }, catalog);
+  assert.deepEqual(review.nodes.filter(node => node.data.kind === 'agent').map(node => node.data.role), ['lookup', 'executor']);
   const graph = teamGraph({ name: '조회', tools: ['search_doc'] }, [{ name: 'search_doc', effect: 'read' }]);
-  assert.deepEqual(graph.nodes.filter(node => node.data.kind === 'agent').map(node => node.data.role), ['lookup', 'checker']);
+  assert.deepEqual(graph.nodes.filter(node => node.data.kind === 'agent').map(node => node.data.role), ['lookup']);
 });

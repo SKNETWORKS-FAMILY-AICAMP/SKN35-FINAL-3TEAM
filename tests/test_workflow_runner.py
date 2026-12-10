@@ -575,11 +575,15 @@ async def test_lookup_role_cannot_send():
     assert result.status == "denied" and "역할" in result.detail  # 권한 거부는 실행을 멈추고 이유를 보인다
 
 
-async def test_executor_without_checker_cannot_send():
-    runner, _, audit = team_runner([{"content": "초안"}, SEND, {"content": "끝"}],
+async def test_executor_without_checker_sends_after_approval():
+    """검증 역할은 선택이다 (2026-12-09). 없으면 실행 역할이 상급자 승인을 거쳐 보낸다."""
+    runner, _, audit = team_runner([{"content": "초안"}, SEND, {"content": "보냈습니다"}],
                                    [graded_search(), effect_tool(NOTICE, "send")])
-    await runner.run(team("maker", "executor"), "안내 보내", KIM)
-    assert [r.result.rule_id for r in audit.records] == ["unchecked-send"]
+    result = await runner.run(team("maker", "executor"), "안내 보내", KIM)
+    record = audit.records[-1]
+    assert result.status == "completed"
+    assert (record.call.tool_name, record.result.rule_id, record.executed) == (NOTICE, "maturity-notice-confirm", True)
+    assert record.call.context["envelope"]["held"] is False
 
 
 async def test_checked_team_sends_after_approval():
@@ -589,7 +593,7 @@ async def test_checked_team_sends_after_approval():
     record = audit.records[-1]
     assert result.status == "completed"
     assert (record.call.tool_name, record.result.rule_id, record.executed) == (NOTICE, "maturity-notice-confirm", True)
-    assert record.call.context["envelope"]["checked"] is True
+    assert record.call.context["envelope"]["held"] is False
     assert record.call.context["recipient"] == {"external": True, "clearance": 1}
 
 
@@ -602,11 +606,12 @@ async def test_internal_document_blocks_customer_send():
     assert sent[0].call.context["envelope"]["label"] == 3 and sent[0].call.context["envelope"]["sources"] == ["D3"]
 
 
-def test_role_problem_checks_send_tools_and_checker_order():
+def test_role_problem_checks_send_tools_on_executor_only():
     effects = {"search_doc": "read", NOTICE: "send"}
     assert role_problem(team("checker", "executor"), effects) is None
+    assert role_problem(team("maker", "executor"), effects) is None  # 검증 역할은 선택이다
+    assert role_problem(team("executor"), effects) is None
     assert "실행" in role_problem(team("checker", "maker"), effects)  # 발송 도구가 실행 역할이 아닌 곳에
-    assert "검증" in role_problem(team("maker", "executor"), effects)  # 실행 앞에 검증이 없다
     lookup_with_send = team("checker", "executor")
     lookup_with_send["nodes"][1]["data"]["role"] = "lookup"
     lookup_with_send["edges"].append(edge("9", "10", "resource", "tool"))
@@ -627,8 +632,9 @@ async def test_tool_node_and_roleless_agent_cannot_send():
     assert audit.records[-1].result.rule_id == "role-effect"
 
 
-async def test_checker_must_say_pass_before_executor_sends():
+async def test_checker_hold_stops_executor_send():
     runner, _, audit = team_runner([{"content": "보류: 금리가 근거와 다릅니다"}, SEND, {"content": "끝"}],
                                    [graded_search(), effect_tool(NOTICE, "send")])
     await runner.run(team("checker", "executor"), "보내", KIM)
-    assert [r.result.rule_id for r in audit.records] == ["unchecked-send"]
+    assert [r.result.rule_id for r in audit.records] == ["held-send"]
+    assert audit.records[0].call.context["envelope"]["held"] is True

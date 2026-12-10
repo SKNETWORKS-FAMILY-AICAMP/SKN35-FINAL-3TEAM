@@ -71,37 +71,26 @@ ROLE_EFFECTS = {"lookup": ["read"], "maker": ["read", "write"], "checker": ["rea
 ROLE_LABELS = {"lookup": "조회", "maker": "작성", "checker": "검증", "executor": "실행"}
 # 역할을 정하지 않은 에이전트·도구 요소: 조회·작성만 (발송은 실행 역할 에이전트만 한다, 정책 role-effect)
 NO_ROLE_EFFECTS = ["read", "write"]
-# 검증 역할의 답이 '통과'로 시작해야 검증을 거친 것으로 본다 ('통과하지 못' 같은 답은 아니다)
+# 검증 역할의 답이 '통과'로 시작해야 통과로 본다. 아니면 보류 ('통과하지 못' 같은 답은 아니다)
 _PASSED = re.compile(r"^[\W_]*통과(?!\s*(?:하지|못|불가|실패))")
 
 
 def role_problem(graph: dict, effects: dict[str, str]) -> str | None:
     """저장 전 결재선 검사. effects: 툴 이름 → 효과. 문제가 없으면 None.
     - 발송 툴이 연결된 에이전트는 실행(executor) 역할이어야 한다
-    - 실행 역할 에이전트 앞(실행 흐름 위쪽)에 검증(checker) 역할 에이전트가 있어야 한다
-    실행 때도 정책(role-effect, unchecked-send)이 같은 것을 막는다. 저장 때 미리 알려 주려는 것이다."""
+    검증(checker) 역할은 선택이다 (2026-12-09). 발송은 상급자 승인을 거치고, 검증을 두면 '보류' 때 막는다 (정책 held-send).
+    실행 때도 정책(role-effect)이 같은 것을 막는다. 저장 때 미리 알려 주려는 것이다."""
     nodes = {n["id"]: n for n in graph.get("nodes") or []}
     edges = graph.get("edges") or []
     parents: dict[str, set[str]] = {}
     for e in edges:
         if e.get("targetHandle") == "in":
             parents.setdefault(e["target"], set()).add(e["source"])
-
-    def upstream(node_id: str) -> set[str]:
-        seen: set[str] = set()
-        todo = list(parents.get(node_id, ()))
-        while todo:
-            current = todo.pop()
-            if current not in seen:
-                seen.add(current)
-                todo.extend(parents.get(current, ()))
-        return seen
-
     for node_id, node in nodes.items():
         data = node.get("data") or {}
         if data.get("kind") == "tool" and effects.get(data.get("toolName") or "") == "send" and node_id in parents:
             return (f"'{data.get('name') or node_id}' 발송 도구는 실행 흐름에 바로 둘 수 없습니다. "
-                    "실행 역할 에이전트에 연결하고 그 앞에 검증 역할 에이전트를 두어 주세요.")
+                    "실행 역할 에이전트에 연결해 주세요.")
         if data.get("kind") != "agent":
             continue
         name = data.get("name") or node_id
@@ -116,9 +105,6 @@ def role_problem(graph: dict, effects: dict[str, str]) -> str | None:
             wrong = [t for t in tools if effects.get(t or "") and effects[t] not in allowed]
             if wrong:
                 return f"'{name}' 은 {ROLE_LABELS[role]} 역할이라 {', '.join(wrong)} 도구를 쓸 수 없습니다."
-        if role == "executor" and not any((nodes[u].get("data") or {}).get("role") == "checker"
-                                          for u in upstream(node_id) if u in nodes):
-            return f"'{name}' (실행) 앞에 검증 역할 에이전트를 두어야 합니다."
     return None  # 실패 처리(재시도·제한 시간·대체값)를 둘 수 있는 노드
 MAX_RETRIES = 3
 
@@ -204,7 +190,7 @@ class _Run:
     rejected: bool = False  # 사람 승인 노드에서 반려·시간 초과가 있었는가
     waiting_since: float | None = None  # 도구 승인 대기 시작 (노드 제한 시간에서 뺀다)
     waited: float = 0.0  # 지금 노드에서 승인을 기다린 시간 합
-    checked: bool = False  # 검증(checker) 역할 에이전트를 거쳤는가 (실행 역할은 이것이 참일 때만 보낸다)
+    held: bool = False  # 마지막 검증(checker) 역할 답이 '통과'가 아니었는가 (참이면 실행 역할이 보내지 않는다)
 
 
 class WorkflowRunner:
@@ -565,11 +551,11 @@ class WorkflowRunner:
         return (await self.llm.chat(messages, tools)).message
 
     def _call(self, name: str, arguments: dict, *, agent: dict | None = None) -> ToolCall:
-        """agent: 결재선 역할 {id, role, effects}. 정책이 envelope.checked 와 함께 본다 (permission/context.py)."""
+        """agent: 결재선 역할 {id, role, effects}. 정책이 envelope.held 와 함께 본다 (permission/context.py)."""
         run = self._run
         # 역할 없는 요소(도구 요소 등)도 에이전트 속성을 싣는다: 발송은 실행 역할만 (정책 role-effect)
         agent = agent or {"id": f"workflow:{run.workflow_id}", "role": None, "effects": NO_ROLE_EFFECTS}
-        context: dict = {"envelope": {"checked": run.checked}, "agent": agent}
+        context: dict = {"envelope": {"held": run.held}, "agent": agent}
         return ToolCall(call_id=f"wf-{uuid.uuid4().hex[:12]}", tool_name=name, arguments=arguments,
                         principal=run.principal, session_id=run.session_id,
                         agent_id=f"workflow:{run.workflow_id}", run_id=run.run_id, context=context)
@@ -637,8 +623,9 @@ class WorkflowRunner:
             reply = await self._chat(messages, specs)
             messages.append(reply)
             if not reply.tool_calls:
-                if role == "checker" and _PASSED.match(reply.content.strip()):
-                    self._run.checked = True  # 검증 역할이 '통과'라고 답했다 → 뒤의 실행 역할이 보낼 수 있다
+                if role == "checker":
+                    # 검증 역할이 '통과'가 아니면 뒤의 실행 역할이 보내지 않는다. 다시 검증해 통과하면 풀린다
+                    self._run.held = not _PASSED.match(reply.content.strip())
                 return reply.content.strip()
             for call in reply.tool_calls:
                 allowed = {s.name for s in specs}

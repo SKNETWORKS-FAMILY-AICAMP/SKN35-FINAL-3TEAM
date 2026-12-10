@@ -70,7 +70,7 @@ class AgentDraft:
     dropped_tools: list[str] = field(default_factory=list)  # LLM 이 골랐지만 등록되지 않아 뺀 툴
     suggested_tools: list[str] = field(default_factory=list)  # LLM 이 고른 등록·발송 툴. 사용자가 직접 체크해야 들어간다
     missing: list[str] = field(default_factory=list)  # 필요하지만 등록된 툴로는 못 하는 일
-    # 발송 툴을 추천했다: 혼자 보내는 에이전트 대신 결재선 팀(조회→작성→검증→실행)으로 만들기를 권한다
+    # 발송 툴을 추천했다: 혼자 보내는 에이전트 대신 결재선 팀(담당→실행)으로 만들기를 권한다
     team_suggested: bool = False
 
 

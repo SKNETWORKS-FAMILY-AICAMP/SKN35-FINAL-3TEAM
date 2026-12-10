@@ -92,7 +92,7 @@ export function CreatePage({ user, tools, docs, draft, setDraft, onCreated, noti
     </Notice>}
     {draft?.team && permissions['create.save'] && onTeam && <Notice tone="info" icon={Users}>
       <strong>발송 도구가 있어 팀 에이전트를 권합니다</strong>
-      <p>한 에이전트가 찾고 쓰고 보내는 대신 조회 → 작성 → 검증 → 실행 역할로 나눕니다. 실행 역할은 검증을 거친 내용만 보내고, 고객 발송은 상급자 승인을 받습니다.</p>
+      <p>일하는 에이전트와 보내는 에이전트를 나눕니다. 담당 역할은 자료를 찾고 쓰기만 하고, 실행 역할만 보내며 보낼 때는 상급자 승인을 받습니다.</p>
       <button type="button" className="btn btn-sm" onClick={() => onTeam({ ...draft.value, tools: [...new Set([...(draft.value.tools || []), ...(draft.suggested || [])])] })}>
         <Users size={15} />팀 에이전트로 만들기</button>
     </Notice>}
