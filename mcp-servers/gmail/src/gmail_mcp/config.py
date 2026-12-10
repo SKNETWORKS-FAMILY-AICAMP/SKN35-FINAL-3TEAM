@@ -15,10 +15,6 @@ def _split(value: str | None) -> tuple[str, ...]:
     return tuple(v.strip().lower() for v in (value or "").split(",") if v.strip())
 
 
-def _bool(value: str | None, default: bool) -> bool:
-    return default if value is None else value.strip().lower() in ("1", "true", "yes", "on")
-
-
 @dataclass(frozen=True)
 class Settings:
     adapter: str = "google"  # google(직원 개인 Gmail) | fake(가상 메일함, 테스트·로컬 시연)
@@ -35,8 +31,6 @@ class Settings:
     max_read_body_chars: int = 5_000  # read_mail 이 메시지당 돌려주는 본문 길이 (LLM 컨텍스트 보호)
     allowed_recipient_domains: tuple[str, ...] = field(default_factory=tuple)  # 비우면 제한 없음
     max_message_bytes: int = 25 * 1024 * 1024  # 이보다 큰 메일은 too_large 로 기록
-    sync_on_search: bool = True  # search_mail 전에 그 직원의 새 메일을 먼저 가져옴
-    search_sync_max_pages: int = 2  # 검색 전 동기화는 최대 N페이지만 (툴 30초 제한 안에서)
     prune_max_ratio: float = 0.3  # 삭제 판정이 저장된 메일의 30%를 넘으면 반영하지 않고 멈춤
     prune_min_docs: int = 20  # 저장된 메일이 이보다 적으면 비율 가드를 적용하지 않음
 
@@ -55,8 +49,6 @@ class Settings:
             max_recipients=int(e("GMAIL_MAX_RECIPIENTS", str(cls.max_recipients))),
             allowed_recipient_domains=_split(e("GMAIL_ALLOWED_RECIPIENT_DOMAINS")),
             max_message_bytes=int(e("GMAIL_MAX_MESSAGE_BYTES", str(cls.max_message_bytes))),
-            sync_on_search=_bool(e("GMAIL_SYNC_ON_SEARCH"), cls.sync_on_search),
-            search_sync_max_pages=int(e("GMAIL_SEARCH_SYNC_MAX_PAGES", str(cls.search_sync_max_pages))),
             prune_max_ratio=float(e("GMAIL_PRUNE_MAX_RATIO", str(cls.prune_max_ratio))),
             prune_min_docs=int(e("GMAIL_PRUNE_MIN_DOCS", str(cls.prune_min_docs))),
         )

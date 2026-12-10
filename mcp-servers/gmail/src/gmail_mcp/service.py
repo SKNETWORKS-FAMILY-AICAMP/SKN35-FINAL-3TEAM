@@ -2,40 +2,54 @@
 
 권한 원칙 (개인 계정 방식, 요구사항 SYS-03 "권한 필터는 툴 내부에서 강제, LLM이 고르지 않음")
 - requester_id 는 LLM이 아니라 플랫폼이 로그인 사용자 사번으로 채운다 (manifest 의 inject)
-- 검색 · 읽기는 관계형 DB 에서 **owner_user_id = 요청자** 인 메일만 본다. 다른 직원의 메일은 thread_id 를 알아도 열 수 없다
+- 검색 · 읽기는 요청자 **본인 OAuth 토큰**으로 Gmail API 를 바로 호출한다.
+  다른 직원의 thread_id 를 알아도 본인 메일함에 없으므로 열리지 않는다
 - 발송은 요청자 **본인 계정**으로 한다
+- 메일 본문을 플랫폼 DB 에 복사하지 않는다. DB 동기화(gmail-sync)는 보관이 필요할 때만 따로 돌리는 배치다
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
 import re
 from email.message import EmailMessage
+from typing import Any
 
 from .accounts import ClientFactory
 from .config import Settings
-from .convert import NO_SUBJECT, thread_link
+from .convert import NO_SUBJECT, message_from_api, thread_link
 from .google_auth import USER_ID_RE, AccountNotConnected
 from .models import MailSearchResult, MailSummary, MailThread, SendResult
-from .runner import run_incremental
 from .store import MailStore
-from .sync import GmailSyncConnector
 
 log = logging.getLogger(__name__)
 
 EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
+THREAD_ID_RE = re.compile(r"[0-9a-zA-Z_-]{1,64}")
 NOT_FOUND = "메일을 찾을 수 없거나 열람 권한이 없습니다"  # 존재 여부를 드러내지 않도록 같은 문구 사용
 NOT_CONNECTED = "메일 계정이 연결되지 않았습니다. 관리자에게 메일 계정 연결을 요청하세요"
+RECONNECT = "Gmail 계정 연결이 만료됐거나 메일 읽기 권한이 없습니다. 메일 계정을 다시 연결해 주세요"
+UNAVAILABLE = "Gmail 메일함을 읽지 못했습니다. 잠시 후 다시 시도해 주세요"
+FETCH_CONCURRENCY = 5  # 스레드 요약을 동시에 가져오는 수 (Gmail 사용자별 호출 한도 안에서)
 
 
 class InvalidRequest(ValueError):
     """사용자(에이전트)에게 그대로 보여줘도 되는 입력 오류."""
 
 
+def _gmail_error(exc: Exception) -> InvalidRequest:
+    """Gmail 호출 오류 → 에이전트에게 보여줄 문구. 토큰 · 응답 내용은 문구에 넣지 않는다."""
+    status = getattr(getattr(exc, "resp", None), "status", None)
+    if status in (401, 403) or type(exc).__name__ == "RefreshError":
+        return InvalidRequest(RECONNECT)
+    return InvalidRequest(UNAVAILABLE)
+
+
 class MailService:
     def __init__(self, store: MailStore, clients: ClientFactory, settings: Settings | None = None) -> None:
-        self.store = store
+        self.store = store  # 계정 연결 정보(mail_account)용. 메일 검색 · 읽기에는 쓰지 않는다
         self.clients = clients
         self.settings = settings or Settings()
 
@@ -51,43 +65,49 @@ class MailService:
         except AccountNotConnected as exc:
             raise InvalidRequest(NOT_CONNECTED) from exc
 
-    async def _sync_before_search(self, owner: str) -> bool:
-        """검색 전에 요청자 메일함의 새 메일을 짧게 가져온다. 실패해도 저장된 메일로 검색한다."""
-        client = self._client(owner)
-        try:
-            connector = GmailSyncConnector(client, owner, max_message_bytes=self.settings.max_message_bytes)
-            stats = await run_incremental(connector, self.store, max_pages=self.settings.search_sync_max_pages)
-            return stats.completed
-        except Exception as exc:  # 네트워크 오류 등 — 검색 자체는 계속
-            log.warning("검색 전 동기화 실패 (%s): %s", owner, type(exc).__name__)
-            return False
-
     async def search_mail(self, requester_id: str, query: str = "", max_results: int = 10) -> MailSearchResult:
         owner = self._owner(requester_id)
         query = query.strip()
         if len(query) > 200:
             raise InvalidRequest("검색어는 200자 이내로 입력하세요")
         limit = max(1, min(max_results, self.settings.max_search_results))
-        synced = await self._sync_before_search(owner) if self.settings.sync_on_search else False
+        client = self._client(owner)
+        try:
+            # 목록을 먼저 받아 토큰 갱신을 끝낸 뒤, 스레드 요약(본문 없음)만 동시에 가져온다
+            thread_ids = await client.search_threads(query or None, limit)
+            gate = asyncio.Semaphore(FETCH_CONCURRENCY)
 
-        hits = await self.store.search(owner, query, limit * 5)
-        threads: dict[str, list] = {}
-        for m in hits:  # 최신순 → 스레드별로 묶기
-            threads.setdefault(m.thread_id, []).append(m)
-        top = list(threads.items())[:limit]
-        counts = await self.store.thread_counts(owner, [tid for tid, _ in top])
-        summaries = [
-            MailSummary(thread_id=tid, subject=next((m.subject for m in ms if m.subject), NO_SUBJECT),
-                        sender=ms[0].sender, sent_at=ms[0].sent_at, message_count=counts.get(tid, len(ms)))
-            for tid, ms in top
-        ]
-        return MailSearchResult(query=query, threads=summaries, synced=synced)
+            async def head(tid: str) -> dict[str, Any] | None:
+                async with gate:
+                    return await client.get_thread(tid, format="metadata")
+
+            threads = await asyncio.gather(*(head(tid) for tid in thread_ids[:limit]))
+        except Exception as exc:
+            log.warning("메일 검색 실패 (%s): %s", owner, type(exc).__name__)
+            raise _gmail_error(exc) from exc
+
+        summaries = []
+        for raw in threads:
+            messages = [message_from_api(m, with_body=False) for m in (raw or {}).get("messages", [])]
+            if not messages:  # 목록과 조회 사이에 지워진 스레드
+                continue
+            latest = messages[-1]  # Gmail 은 스레드 안 메일을 오래된 순으로 준다
+            summaries.append(MailSummary(
+                thread_id=raw["id"], subject=next((m.subject for m in messages if m.subject), NO_SUBJECT),
+                sender=latest.sender, sent_at=latest.sent_at, message_count=len(messages)))
+        return MailSearchResult(query=query, threads=summaries)
 
     async def read_mail(self, requester_id: str, thread_id: str) -> MailThread:
         owner = self._owner(requester_id)
-        if not re.fullmatch(r"[0-9a-zA-Z_-]{1,64}", thread_id or ""):
+        if not THREAD_ID_RE.fullmatch(thread_id or ""):
             raise InvalidRequest(NOT_FOUND)
-        messages = await self.store.thread(owner, thread_id)  # 주인 조건이 항상 붙는다
+        client = self._client(owner)  # 요청자 본인 메일함에만 붙는다
+        try:
+            raw = await client.get_thread(thread_id, format="full")
+        except Exception as exc:
+            log.warning("메일 읽기 실패 (%s): %s", owner, type(exc).__name__)
+            raise _gmail_error(exc) from exc
+        messages = [message_from_api(m) for m in (raw or {}).get("messages", [])]
         if not messages:
             raise InvalidRequest(NOT_FOUND)
         truncated = any(m.body_omitted for m in messages)

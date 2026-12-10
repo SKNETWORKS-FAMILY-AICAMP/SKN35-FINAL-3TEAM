@@ -32,6 +32,14 @@ class GmailClient(Protocol):
         """메시지 원본(sizeEstimate 포함). 없으면 None."""
         ...
 
+    async def search_threads(self, query: str | None, max_results: int) -> list[str]:
+        """Gmail 검색어로 찾은 스레드 ID (최근 순). 스팸·휴지통은 제외된다(Gmail 기본값)."""
+        ...
+
+    async def get_thread(self, thread_id: str, *, format: MessageFormat = "full") -> dict[str, Any] | None:
+        """스레드 원본 (messages 는 오래된 순). 없거나 본인 메일함의 스레드가 아니면 None."""
+        ...
+
     async def send_message(self, raw: str) -> dict[str, Any]:
         """raw: base64url 인코딩된 RFC 2822 메시지."""
         ...
@@ -94,6 +102,33 @@ class GoogleGmailClient:
             return await self._call(run)
         except HttpError as exc:
             if exc.resp.status == 404:  # 목록 조회와 상세 조회 사이에 삭제된 경우
+                return None
+            raise
+
+    async def search_threads(self, query, max_results):
+        def run():
+            kwargs: dict[str, Any] = {"userId": "me", "maxResults": max_results}
+            if query:
+                kwargs["q"] = query
+            return self._service().users().threads().list(**kwargs).execute()
+
+        res = await self._call(run)
+        return [t["id"] for t in res.get("threads", [])]
+
+    async def get_thread(self, thread_id, *, format="full"):
+        from googleapiclient.errors import HttpError
+
+        def run():
+            threads = self._service().users().threads()
+            if format == "metadata":
+                return threads.get(userId="me", id=thread_id, format="metadata",
+                                   metadataHeaders=METADATA_HEADERS).execute()
+            return threads.get(userId="me", id=thread_id, format="full").execute()
+
+        try:
+            return await self._call(run)
+        except HttpError as exc:
+            if exc.resp.status in (400, 404):  # 없는 ID · 다른 사람 메일함의 ID 는 "없음"과 같게 처리
                 return None
             raise
 

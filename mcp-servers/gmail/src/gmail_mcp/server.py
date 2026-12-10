@@ -2,8 +2,8 @@
 
 - 직원마다 자기 Google 계정을 연결한다 (gmail-mcp-auth --user <사번>).
 - requester_id 는 LLM에게 보이지 않는다. 플랫폼이 로그인 사용자 사번으로 채운다 (manifest 의 inject).
-- 메일은 관계형 DB 에만 저장되고, 검색 · 읽기는 요청자 본인 메일만 본다.
-- 정기 동기화는 LLM 툴이 아니라 runner.py(gmail-sync)로 따로 실행한다.
+- 검색 · 읽기는 요청자 본인 토큰으로 Gmail API 를 바로 호출한다 (본인 메일만 보임).
+- 보관용 DB 동기화는 LLM 툴이 아니라 runner.py(gmail-sync)로 따로 실행한다.
 
 실행:  uv run gmail-mcp      (GMAIL_ADAPTER=fake 면 가상 메일함, 기본은 직원 개인 Gmail)
 """
@@ -67,10 +67,10 @@ def build_server(service: MailService) -> MCPServer:
     @mcp.tool()
     async def search_mail(
         requester_id: RequesterId,
-        query: Annotated[str, Field(description="찾을 단어 (제목·보낸 사람·본문). 여러 단어는 모두 포함. 비우면 최근 메일")] = "",
+        query: Annotated[str, Field(description="Gmail 검색어 (제목·보낸 사람·본문, from:·after: 같은 Gmail 연산자 가능). 비우면 최근 메일")] = "",
         max_results: Annotated[int, Field(description="최대 결과 수 (1~20)")] = 10,
     ) -> MailSearchResult:
-        """내 메일함에서 메일을 검색해 제목·보낸 사람·날짜 목록을 돌려준다. 검색 전에 새 메일을 먼저 가져온다."""
+        """내 메일함 전체에서 검색해 최근 순으로 스레드의 제목·보낸 사람·날짜 목록을 돌려준다."""
         try:
             return await service.search_mail(requester_id, query, max_results)
         except InvalidRequest as exc:
