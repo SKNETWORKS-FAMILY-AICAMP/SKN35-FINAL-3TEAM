@@ -110,11 +110,11 @@ services:
   extra-mcp:
     image: agent-argus-market:main
     user: "65534:65534"
-    command: ["mcp-proxy", "--host", "0.0.0.0", "--port", "9100", "--allowed-host", "extra-mcp:9100", "--allowed-host", "127.0.0.1:9100", "--transport", "streamablehttp", "--initialization-timeout", "10", "--named-server", "bizdays node /opt/bizdays/node_modules/@qinisolabs/bizdays/dist/server.js"]
+    command: ["mcp-proxy", "--host", "0.0.0.0", "--port", "9100", "--allowed-host", "extra-mcp:9100", "--allowed-host", "127.0.0.1:9100", "--transport", "streamablehttp", "--initialization-timeout", "10", "--named-server", "bizdays", "node /opt/bizdays/node_modules/@qinisolabs/bizdays/dist/server.js"]
     restart: unless-stopped
     networks: [extra-mcp]
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9100/healthz', timeout=3).close()"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9100/status', timeout=3).close()"]
       interval: 5s
       timeout: 4s
       retries: 6
