@@ -23,6 +23,17 @@
   timeoutSec 노드 하나의 제한 시간 (초). 사람 승인을 기다리는 시간은 빼고 잰다
   onError    stop(기본, 실행 멈춤) | default(fallback 값을 결과로 쓰고 계속) | branch("error" 실패 경로로 계속)
   권한 거부·승인 반려는 실패가 아니라 막힘이다. 재시도·대체값으로 넘어가지 않는다 (권한 우회 방지).
+
+에이전트 노드끼리 (2026-12-10):
+  넘겨주기  에이전트 노드가 성공한 도구 결과를 실행 기록(evidence)에 모으고, 뒤 에이전트 노드에 원문 그대로 붙여 준다.
+            앞 노드 답에 대출 번호 같은 값이 빠져도 뒤 노드가 다시 조회하지 않고 쓸 수 있다.
+            결과는 이미 execute_tool 에서 개인정보 가리기·지시문 검사를 거친 것이고, 문서 등급(envelope.label)은 실행 단위로 따라간다.
+  검증 판정 검증 역할은 검토를 마친 뒤 판정 도구(VERDICT: pass|hold + 문제 목록)를 한 번 더 부른다.
+            모델이 지정 도구 호출을 못 하면 첫 줄 '통과/보류' 글자로 판정한다 (_PASSED).
+  다시 고치기 보류면 바로 앞 담당 에이전트를 문제 목록·이전 답과 함께 다시 돌리고 다시 검증한다 (MAX_REVISIONS 번까지).
+            그래도 보류면 envelope.held 가 참이라 실행 역할이 보내지 못한다 (정책 held-send).
+  완료 주장 종료 노드 결과가 "보냈습니다·등록했습니다" 라고 하는데 이번 실행에서 쓰기·발송 도구가 하나도 성공하지 않았으면
+            안내 줄을 붙이고 걸린 답 기록(answer_check.log_blocked)에 남긴다.
 """
 
 from __future__ import annotations
@@ -50,6 +61,7 @@ from contracts.permission import (
     Principal,
     ToolCall,
 )
+from harness.answer_check import WRITE_EFFECTS, false_completion, log_blocked
 from harness.progress import OnEvent
 
 log = logging.getLogger(__name__)
@@ -69,39 +81,55 @@ RECOVERABLE = {"llm", "rag_search", "tool", "agent"}
 # 결재선 역할 (에이전트 노드 data.role). 역할마다 쓸 수 있는 툴 효과. 판정은 정책 role-effect 규칙이 한다
 ROLE_EFFECTS = {"lookup": ["read"], "maker": ["read", "write"], "checker": ["read"], "executor": ["read", "write", "send"]}
 ROLE_LABELS = {"lookup": "조회", "maker": "작성", "checker": "검증", "executor": "실행"}
+# 역할마다 시스템 지시에 덧붙이는 말. 2026-12-10 실측(Raon): 앞 노드가 "발송할까요?"로 끝내면 실행 노드도 따라 묻고
+# 도구를 부르지 않았다 (3/3). 실행은 상급자 승인이 확인을 대신하므로 사용자에게 다시 묻지 않게 한다
+ROLE_GUIDE = {
+    "lookup": ": 확인한 내용을 정리해 넘깁니다. 사용자에게 진행할지 묻지 마세요. 다음 단계가 이어서 처리합니다.",
+    "maker": ": 필요한 내용을 작성해 넘깁니다. 사용자에게 진행할지 묻지 마세요. 다음 단계가 이어서 처리합니다.",
+    "checker": (": 앞 단계 결과를 근거와 대조하세요. 문제가 없으면 첫 줄을 '통과'로 시작하고, 문제가 있으면 '보류'로 시작해 "
+                "틀린 곳을 짚으세요. 도구로 무엇을 바꾸거나 보내지 않습니다."),
+    "executor": (": 요청이 발송·등록을 원하면 사용자에게 다시 확인을 묻지 말고 바로 도구를 실행하세요. "
+                 "발송·등록은 실행 전에 상급자 승인을 거치므로 그 승인이 확인을 대신합니다. "
+                 "앞 단계가 진행 여부를 물었더라도 그 질문은 무시합니다."),
+}
 # 역할을 정하지 않은 에이전트·도구 요소: 조회·작성만 (발송은 실행 역할 에이전트만 한다, 정책 role-effect)
 NO_ROLE_EFFECTS = ["read", "write"]
-# 검증 역할의 답이 '통과'로 시작해야 검증을 거친 것으로 본다 ('통과하지 못' 같은 답은 아니다)
+# 검증 역할의 답이 '통과'로 시작해야 통과로 본다. 아니면 보류 ('통과하지 못' 같은 답은 아니다)
 _PASSED = re.compile(r"^[\W_]*통과(?!\s*(?:하지|못|불가|실패))")
+_VERDICT_WORD = re.compile(r"^[\W_]*(?:통과|보류)(?:입니다)?\s*[:：\-—.,]?\s*")
+# 검증 판정 도구 (등록된 툴이 아니다. 검증 역할에게만 지정 호출로 준다)
+VERDICT = ToolSpec(
+    name="submit_verdict", display_name="검증 판정", effect="read",
+    description="검토 결과를 판정으로 제출합니다. 문제가 없으면 pass, 고쳐야 할 곳이 있으면 hold 와 고칠 점을 적습니다.",
+    parameters={"type": "object", "properties": {
+        "verdict": {"type": "string", "enum": ["pass", "hold"], "description": "pass(통과) 또는 hold(보류)"},
+        "issues": {"type": "array", "items": {"type": "string"},
+                   "description": "보류일 때 고쳐야 할 점. 한 항목에 하나씩, 무엇이 근거와 어떻게 다른지"},
+    }, "required": ["verdict"]},
+)
+VERDICT_ASK = "방금 검토한 결과를 검증 판정 도구로 제출하세요. 고칠 점이 있으면 hold 와 고칠 점을, 없으면 pass 를 넣습니다."
+MAX_REVISIONS = 2  # 검증 보류 뒤 앞 담당 에이전트를 다시 돌리는 최대 횟수
+HANDOFF_ITEM = 1500  # 뒤 노드에 붙이는 도구 결과 하나의 최대 길이 (자)
+HANDOFF_TOTAL = 4000  # 뒤 노드에 붙이는 도구 결과 전체의 최대 길이 (최근 것부터)
+UNDONE_NOTE = "※ 확인: 이번 실행에서는 발송·저장·등록 도구가 실제로 실행되지 않았습니다. 위 내용 중 완료했다는 표현은 사실이 아닙니다."
 
 
 def role_problem(graph: dict, effects: dict[str, str]) -> str | None:
     """저장 전 결재선 검사. effects: 툴 이름 → 효과. 문제가 없으면 None.
     - 발송 툴이 연결된 에이전트는 실행(executor) 역할이어야 한다
-    - 실행 역할 에이전트 앞(실행 흐름 위쪽)에 검증(checker) 역할 에이전트가 있어야 한다
-    실행 때도 정책(role-effect, unchecked-send)이 같은 것을 막는다. 저장 때 미리 알려 주려는 것이다."""
+    검증(checker) 역할은 선택이다 (2026-12-09). 발송은 상급자 승인을 거치고, 검증을 두면 '보류' 때 막는다 (정책 held-send).
+    실행 때도 정책(role-effect)이 같은 것을 막는다. 저장 때 미리 알려 주려는 것이다."""
     nodes = {n["id"]: n for n in graph.get("nodes") or []}
     edges = graph.get("edges") or []
     parents: dict[str, set[str]] = {}
     for e in edges:
         if e.get("targetHandle") == "in":
             parents.setdefault(e["target"], set()).add(e["source"])
-
-    def upstream(node_id: str) -> set[str]:
-        seen: set[str] = set()
-        todo = list(parents.get(node_id, ()))
-        while todo:
-            current = todo.pop()
-            if current not in seen:
-                seen.add(current)
-                todo.extend(parents.get(current, ()))
-        return seen
-
     for node_id, node in nodes.items():
         data = node.get("data") or {}
         if data.get("kind") == "tool" and effects.get(data.get("toolName") or "") == "send" and node_id in parents:
             return (f"'{data.get('name') or node_id}' 발송 도구는 실행 흐름에 바로 둘 수 없습니다. "
-                    "실행 역할 에이전트에 연결하고 그 앞에 검증 역할 에이전트를 두어 주세요.")
+                    "실행 역할 에이전트에 연결해 주세요.")
         if data.get("kind") != "agent":
             continue
         name = data.get("name") or node_id
@@ -116,9 +144,6 @@ def role_problem(graph: dict, effects: dict[str, str]) -> str | None:
             wrong = [t for t in tools if effects.get(t or "") and effects[t] not in allowed]
             if wrong:
                 return f"'{name}' 은 {ROLE_LABELS[role]} 역할이라 {', '.join(wrong)} 도구를 쓸 수 없습니다."
-        if role == "executor" and not any((nodes[u].get("data") or {}).get("role") == "checker"
-                                          for u in upstream(node_id) if u in nodes):
-            return f"'{name}' (실행) 앞에 검증 역할 에이전트를 두어야 합니다."
     return None  # 실패 처리(재시도·제한 시간·대체값)를 둘 수 있는 노드
 MAX_RETRIES = 3
 
@@ -204,7 +229,12 @@ class _Run:
     rejected: bool = False  # 사람 승인 노드에서 반려·시간 초과가 있었는가
     waiting_since: float | None = None  # 도구 승인 대기 시작 (노드 제한 시간에서 뺀다)
     waited: float = 0.0  # 지금 노드에서 승인을 기다린 시간 합
-    checked: bool = False  # 검증(checker) 역할 에이전트를 거쳤는가 (실행 역할은 이것이 참일 때만 보낸다)
+    held: bool = False  # 마지막 검증(checker) 역할 답이 '통과'가 아니었는가 (참이면 실행 역할이 보내지 않는다)
+    issues: list[str] = field(default_factory=list)  # 마지막 검증 보류의 고칠 점
+    inputs: dict[str, str] = field(default_factory=dict)  # 노드 id → 그 노드가 받은 앞 단계 결과 (다시 고치기에 쓴다)
+    evidence: list[dict] = field(default_factory=list)  # 에이전트 노드가 성공한 도구 결과 {node, tool, content}
+    feedback: dict[str, dict] = field(default_factory=dict)  # 다시 고칠 노드 id → {issues, previous}
+    wrote: bool = False  # 쓰기·발송 도구가 하나라도 성공했는가 (완료 주장 검사)
 
 
 class WorkflowRunner:
@@ -304,10 +334,13 @@ class WorkflowRunner:
                 continue
             last = run.outputs.get(flow[live[0]]["source"], "") if live else user_input
             run.current = nid
+            run.inputs[nid] = last
             await self._emit(node, "running")
             started = time.monotonic()
             try:
                 output, branch, handled = await self._guarded(node, last, user_input, resources)
+                if handled is None and run.held and kind == "agent" and node["data"].get("role") == "checker" and live:
+                    output = await self._revise(node, flow[live[0]]["source"], output, user_input, resources)
             except _Stop as stop:
                 await self._emit(node, stop.status, detail=stop.detail, elapsed_ms=_ms(started))
                 return WorkflowResult(run.run_id, "denied" if stop.status == "denied" else "error",
@@ -378,6 +411,36 @@ class WorkflowRunner:
                 return error, "error", error
             raise _Stop("error", error)
 
+    async def _revise(self, checker: dict, source: str, output: str, user_input: str, resources: list[dict]) -> str:
+        """검증 보류면 바로 앞 담당 에이전트를 고칠 점과 함께 다시 돌리고 다시 검증한다. 마지막 검증 결과를 돌려준다.
+        앞 노드가 에이전트가 아니거나 검증·실행 역할이면 고치지 않는다 (보류는 그대로 남아 발송을 막는다)."""
+        run, maker = self._run, self._nodes.get(source)
+        if maker is None or maker["data"]["kind"] != "agent" or maker["data"].get("role") in ("checker", "executor"):
+            return output
+        for attempt in range(1, MAX_REVISIONS + 1):
+            if not run.held:
+                break
+            run.feedback[source] = {"issues": list(run.issues), "previous": run.outputs.get(source, "")}
+            run.current = source
+            await self._emit(maker, "running", detail=f"검증 보류로 다시 작성합니다 ({attempt}/{MAX_REVISIONS})")
+            started = time.monotonic()
+            try:
+                draft, _, handled = await self._guarded(maker, run.inputs.get(source, ""), user_input, resources)
+            finally:
+                run.feedback.pop(source, None)
+                run.current = checker["id"]
+            run.outputs[source] = draft
+            if handled is not None:  # 대체값으로 넘어갔으면 더 고치지 않는다
+                await self._emit(maker, "error", detail=handled, elapsed_ms=_ms(started), output=draft[:OUTPUT_PREVIEW])
+                break
+            await self._emit(maker, "done", elapsed_ms=_ms(started), output=draft[:OUTPUT_PREVIEW])
+            await self._emit(checker, "running", detail=f"고친 결과를 다시 검증합니다 ({attempt}/{MAX_REVISIONS})")
+            run.inputs[checker["id"]] = draft
+            output, _, handled = await self._guarded(checker, draft, user_input, resources)
+            if handled is not None:
+                break
+        return output
+
     async def _limited(self, work, seconds: float):
         """제한 시간 안에 끝내지 못하면 TimeoutError. 승인을 기다리는 시간은 재지 않는다."""
         run, task = self._run, asyncio.ensure_future(work)
@@ -421,6 +484,11 @@ class WorkflowRunner:
             run.values.setdefault("input", user_input)
             return user_input, None
         if kind == "end":
+            if false_completion(last, run.wrote):
+                await log_blocked({"run_id": run.run_id, "session_id": run.session_id, "user_id": run.principal.user_id,
+                                   "workflow_id": run.workflow_id, "answer": last[:1000],
+                                   "problems": ["이번 실행에서 실제로 실행하지 않은 작업(발송·저장·등록 등)을 완료했다고 썼다"]})
+                last = f"{last.rstrip()}\n\n{UNDONE_NOTE}"
             if data.get("variable"):
                 run.values[data["variable"]] = last
             return last, None
@@ -565,11 +633,11 @@ class WorkflowRunner:
         return (await self.llm.chat(messages, tools)).message
 
     def _call(self, name: str, arguments: dict, *, agent: dict | None = None) -> ToolCall:
-        """agent: 결재선 역할 {id, role, effects}. 정책이 envelope.checked 와 함께 본다 (permission/context.py)."""
+        """agent: 결재선 역할 {id, role, effects}. 정책이 envelope.held 와 함께 본다 (permission/context.py)."""
         run = self._run
         # 역할 없는 요소(도구 요소 등)도 에이전트 속성을 싣는다: 발송은 실행 역할만 (정책 role-effect)
         agent = agent or {"id": f"workflow:{run.workflow_id}", "role": None, "effects": NO_ROLE_EFFECTS}
-        context: dict = {"envelope": {"checked": run.checked}, "agent": agent}
+        context: dict = {"envelope": {"held": run.held}, "agent": agent}
         return ToolCall(call_id=f"wf-{uuid.uuid4().hex[:12]}", tool_name=name, arguments=arguments,
                         principal=run.principal, session_id=run.session_id,
                         agent_id=f"workflow:{run.workflow_id}", run_id=run.run_id, context=context)
@@ -586,6 +654,9 @@ class WorkflowRunner:
         content = outcome.message.content
         if not outcome.ok:
             raise _Stop("error", content.removeprefix("error: ")[:300])
+        tool = await self.tools.get(call.tool_name)
+        if tool is not None and tool.spec.effect in WRITE_EFFECTS:
+            self._run.wrote = True
         return content
 
     async def _tool(self, name: str, text: str, arguments: dict | None = None) -> str:
@@ -628,26 +699,77 @@ class WorkflowRunner:
                 specs.append(tool.spec)
         system = LLM_SYSTEM + ("\n\n[역할]\n" + data["systemPrompt"].strip() if (data.get("systemPrompt") or "").strip() else "")
         if role:
-            system += f"\n\n[결재선 역할] {ROLE_LABELS[role]}" + (
-                ": 앞 단계 결과를 근거와 대조하세요. 문제가 없으면 첫 줄을 '통과'로 시작하고, 문제가 있으면 '보류'로 시작해 틀린 곳을 짚으세요. "
-                "도구로 무엇을 바꾸거나 보내지 않습니다."
-                if role == "checker" else "")
-        messages = [Message("system", system), Message("user", self._render(data.get("prompt"), last))]
+            system += f"\n\n[결재선 역할] {ROLE_LABELS[role]}" + ROLE_GUIDE[role]
+        request = self._render(data.get("prompt"), last) + self._handoff() + self._feedback(node["id"])
+        messages = [Message("system", system), Message("user", request)]
+        labels = {s.name: s.label for s in specs}
+        name = (data.get("name") or "").strip() or node["id"]
         for _ in range(self.max_turns):
             reply = await self._chat(messages, specs)
             messages.append(reply)
             if not reply.tool_calls:
-                if role == "checker" and _PASSED.match(reply.content.strip()):
-                    self._run.checked = True  # 검증 역할이 '통과'라고 답했다 → 뒤의 실행 역할이 보낼 수 있다
-                return reply.content.strip()
+                text = reply.content.strip()
+                if role == "checker":
+                    # 검증 역할이 '통과'가 아니면 뒤의 실행 역할이 보내지 않는다. 다시 검증해 통과하면 풀린다
+                    passed, issues = await self._verdict(messages, text)
+                    self._run.held, self._run.issues = not passed, issues
+                    return _verdict_text(passed, issues, text)
+                return text
             for call in reply.tool_calls:
-                allowed = {s.name for s in specs}
-                if call.tool_name not in allowed:
+                if call.tool_name not in labels:
                     content = f"error: 이 에이전트에 연결되지 않은 도구입니다: {call.tool_name}"
                 else:
                     content = await self._execute(self._call(call.tool_name, call.arguments, agent=agent))
+                    self._run.evidence.append({"node": name, "tool": labels[call.tool_name], "content": content})
                 messages.append(Message("tool", content, tool_call_id=call.call_id))
         raise _Stop("error", f"에이전트가 {self.max_turns}번 안에 답을 마치지 못했습니다.")
+
+    def _handoff(self) -> str:
+        """앞 에이전트 노드들이 성공한 도구 결과 (최근 것부터 HANDOFF_TOTAL 자까지, 같은 결과는 한 번만)."""
+        picked, seen, total = [], set(), 0
+        for item in reversed(self._run.evidence):
+            content = item["content"]
+            if content in seen:
+                continue
+            seen.add(content)
+            text = content if len(content) <= HANDOFF_ITEM else content[:HANDOFF_ITEM] + " …(줄임)"
+            if total + len(text) > HANDOFF_TOTAL:
+                break
+            total += len(text)
+            picked.append(f"- {item['node']} · {item['tool']}: {text}")
+        if not picked:
+            return ""
+        return ("\n\n[앞 단계에서 확인한 도구 결과] 번호·금액·날짜 같은 값은 여기 있는 그대로 쓰고, 없으면 지어내지 마세요.\n"
+                + "\n".join(reversed(picked)))
+
+    def _feedback(self, node_id: str) -> str:
+        """검증 보류 뒤 다시 돌릴 때 붙이는 이전 답과 고칠 점."""
+        feedback = self._run.feedback.get(node_id)
+        if not feedback:
+            return ""
+        issues = "\n".join(f"- {i}" for i in feedback["issues"]) or "- (검증 답 참고)"
+        return (f"\n\n[검증 보류] 이전 답이 검증을 통과하지 못했습니다. 아래 고칠 점을 반영해 다시 작성하세요.\n"
+                f"고칠 점:\n{issues}\n이전 답:\n{feedback['previous'][:HANDOFF_ITEM]}")
+
+    async def _verdict(self, messages: list[Message], text: str) -> tuple[bool, list[str]]:
+        """검증 판정 (통과 여부, 고칠 점). 판정 도구를 지정 호출로 받고, 못 받으면 첫 줄 '통과' 글자로 본다."""
+        if isinstance(self.llm, RequiredToolLLMClient):
+            try:
+                reply = await self._chat([*messages, Message("user", VERDICT_ASK)], [VERDICT], required=VERDICT)
+            except _Stop:
+                raise
+            except Exception:
+                log.warning("검증 판정 도구 호출 실패, 답 첫 줄로 판정", exc_info=True)
+            else:
+                for call in reply.tool_calls:
+                    args = call.arguments if call.tool_name == VERDICT.name and isinstance(call.arguments, dict) else {}
+                    if args.get("verdict") in ("pass", "hold"):
+                        issues = [str(i).strip() for i in args.get("issues") or [] if str(i).strip()][:5]
+                        if args["verdict"] == "pass":
+                            return True, []
+                        return False, issues or [_summary(text)]
+        passed = bool(_PASSED.match(text))
+        return passed, [] if passed else [_summary(text)]
 
     async def _approval(self, node: dict, last: str) -> str:
         message = (node["data"].get("approvalMessage") or "").strip() or "다음 단계를 진행할까요?"
@@ -700,6 +822,22 @@ def _compare(value: str, operator: str, expected: str) -> bool:
         return right.casefold() not in left.casefold()
     equal = left.casefold() == right.casefold()
     return equal if operator == "==" else not equal
+
+
+def _summary(text: str) -> str:
+    """보류 답에서 고칠 점으로 쓸 한 줄 ('보류:' 머리말은 뺀다)."""
+    body = _VERDICT_WORD.sub("", text.strip(), count=1).strip()
+    line = next((part.strip() for part in body.splitlines() if part.strip()), "")
+    return line[:300] or "검증 답에서 짚은 곳을 고쳐야 합니다."
+
+
+def _verdict_text(passed: bool, issues: list[str], text: str) -> str:
+    """검증 노드 결과: 첫 줄은 판정, 그 아래 고칠 점과 검토 내용."""
+    body = _VERDICT_WORD.sub("", text.strip(), count=1).strip()
+    if passed:
+        return f"통과\n\n{body}".strip()
+    head = "보류\n" + "\n".join(f"- {i}" for i in issues)
+    return f"{head}\n\n{body}".strip() if body and body not in issues else head
 
 
 def _ms(started: float) -> int:

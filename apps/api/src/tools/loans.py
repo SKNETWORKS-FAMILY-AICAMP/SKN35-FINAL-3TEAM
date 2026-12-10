@@ -160,7 +160,7 @@ class MaturingInput(BaseModel):
 
 LOANS_MATURING_SPEC = ToolSpec(
     name="loans_maturing",
-    display_name="내 담당 만기 대출 조회",
+    display_name="만기도래 여신 조회",
     effect="read",
     domain="여신",
     description=(

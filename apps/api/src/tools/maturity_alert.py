@@ -28,7 +28,7 @@ class AlertInput(BaseModel):
 
 SEND_MATURITY_ALERT_SPEC = ToolSpec(
     name="send_maturity_alert",
-    display_name="만기 알림 보내기",
+    display_name="만기도래 알림 등록",
     effect="write",
     domain="여신",
     description=(

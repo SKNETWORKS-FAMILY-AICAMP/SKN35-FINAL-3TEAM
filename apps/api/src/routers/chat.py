@@ -158,7 +158,7 @@ async def _prepare(req: ChatRequest, user: Principal, svc: AppServices):
     if req.file_ids:
         tools = await svc.available_tools()
         if await tools.get("parse_doc") is None or (agent is not None and "parse_doc" not in agent.tools):
-            raise HTTPException(409, "이 에이전트에 업로드 문서 읽기 도구를 추가해 주세요.")
+            raise HTTPException(409, "이 에이전트에 첨부서류 판독 도구를 추가해 주세요.")
         try:
             for file_id in req.file_ids:
                 item = await store_call(svc.uploads.get_owned, file_id, user.user_id)

@@ -25,7 +25,7 @@ model: sonnet
 
 ## 진행 방법
 - 변경 범위가 주어지면 그 파일부터, 없으면 `git diff dev...HEAD --stat`과 `git status`로 바뀐 파일을 찾는다.
-- 필요하면 `uv run pytest tests/test_permission*.py tests/test_api.py -q`처럼 관련 테스트만 돌려 본다 (파일 이름은 `ls tests`로 확인).
+- 필요하면 `uv run pytest tests/permission/test_permission*.py tests/api/test_api.py -q`처럼 관련 테스트만 돌려 본다 (파일 이름은 `ls tests`로 확인).
 - 추측으로 보고하지 않는다. 각 항목은 실제 코드 위치를 확인한 뒤에 쓴다.
 
 ## 보고 형식 (한국어)

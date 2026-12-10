@@ -289,9 +289,9 @@ export function ChatPage({ user, tools, agents, activeId, setActiveId, chatHisto
           <input type="file" ref={fileInput} hidden multiple onChange={attachFiles} aria-label="문서 파일 선택" accept={ACCEPT} />
           {permissions['chat.attach'] && <button type="button" className="btn btn-icon btn-ghost btn-sm" aria-label="파일 첨부"
             disabled={!canParse || busy || attachments.length >= MAX_FILES}
-            title={canParse ? '파일 첨부 · 최대 5개, 각 20MB' : '에이전트에 업로드 문서 읽기 도구를 추가해 주세요.'}
+            title={canParse ? '파일 첨부 · 최대 5개, 각 20MB' : '에이전트에 첨부서류 판독 도구를 추가해 주세요.'}
             onClick={() => fileInput.current.click()}><Paperclip size={17} /></button>}
-          <span className="composer-hint">{permissions['chat.attach'] && !canParse ? '파일을 읽으려면 에이전트에 업로드 문서 읽기 도구를 추가하세요.'
+          <span className="composer-hint">{permissions['chat.attach'] && !canParse ? '파일을 읽으려면 에이전트에 첨부서류 판독 도구를 추가하세요.'
             : <><span className="kbd">Enter</span> 보내기 · <span className="kbd">Shift</span>+<span className="kbd">Enter</span> 줄바꿈</>}</span>
           <button className="btn btn-primary btn-icon composer-send" aria-label="메시지 보내기" disabled={(!input.trim() && !attachments.length) || busy}>
             {sending ? <Spinner size={17} /> : <ArrowUp size={18} />}</button>

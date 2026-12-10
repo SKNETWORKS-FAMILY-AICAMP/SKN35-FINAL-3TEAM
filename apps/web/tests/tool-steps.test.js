@@ -43,7 +43,7 @@ test('조항 경로와 강조할 검색어', () => {
 test('workSummary: 도구 칩 대신 한 줄 요약', () => {
   const ev = (tool_name, args, ok = true, display_name = tool_name) => ({ tool_name, display_name, arguments: args, ok, result: '' });
   assert.equal(events.workSummary([ev('search_doc', { query: 'q' }), ev('get_doc_chunk', { chunk_id: 1 }), ev('get_doc_chunk', { chunk_id: 2 }),
-    ev('get_doc_chunk', { chunk_id: 1 })]), '사내 문서 검색 · 조항 2곳 확인');
+    ev('get_doc_chunk', { chunk_id: 1 })]), '내규·지침 검색 · 조항 2곳 확인');
   assert.equal(events.workSummary([ev('today', {}, true, '날짜 확인'), ev('multiply', {}, false, '곱셈')]), '날짜 확인 · 문제 1건');
   assert.equal(events.citedLines('① 첫 줄\n  ② 둘째 줄 \n').has('② 둘째 줄'), true);
 });

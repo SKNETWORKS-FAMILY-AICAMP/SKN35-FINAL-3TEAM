@@ -10,7 +10,7 @@ from sqlalchemy import text
 
 from market_mcp.collect import DbProvider, PgMarketStore, collect_and_load
 from tests.db.test_db_stores import db  # noqa: F401
-from tests.test_market_collect import Rows
+from tests.mcp.test_market_collect import Rows
 
 
 async def test_pg_market_store_notes_jumps_corrects_and_serves_rows(db):  # noqa: F811

@@ -113,7 +113,7 @@ class PlannedRun:
         if regulation:
             if "search_doc" not in self.specs:
                 await progress.step("plan:1", "plan", PLAN, "error", "필요한 도구 없음")
-                return self._finish("이 에이전트에 사내 문서 검색 도구가 없어 규정의 근거를 확인할 수 없습니다.")
+                return self._finish("이 에이전트에 내규·지침 검색 도구가 없어 규정의 근거를 확인할 수 없습니다.")
             require_regulation_steps(self.plan, self.specs)
         # 계획 요약: 단계마다 툴의 화면 이름만 (LLM 이 쓴 목표 문장은 질문 내용을 담을 수 있어 보내지 않는다)
         labels = [self.specs[t].label for t in self.plan.tools if t in self.specs]

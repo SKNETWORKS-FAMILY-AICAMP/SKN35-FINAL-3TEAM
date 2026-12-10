@@ -170,7 +170,7 @@ http://localhost:5173 에서 로그인합니다. `/api` 요청은 Vite 프록시
 
 ```bash
 uv run pytest                      # 백엔드 전체 (DB 테스트는 .env 의 DATABASE_URL 이 있을 때만, 트랜잭션 안에서 되돌림)
-uv run pytest tests/test_planner.py
+uv run pytest tests/harness/test_planner.py
 (cd apps/web && node --test tests/)
 ```
 

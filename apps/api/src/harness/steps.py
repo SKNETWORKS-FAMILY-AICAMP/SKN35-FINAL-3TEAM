@@ -200,7 +200,7 @@ def after_send_mail(ctx: StepContext, ok: bool, content: str, arguments: dict):
     if status == "sent":
         return Finish(f"{names}에게 메일을 보냈습니다. (제목: {subject})")
     if status == "simulated":
-        return Finish(f"가상 메일 테스트가 완료되었습니다. 실제 메일은 발송되지 않았습니다. (받는 사람: {names}, 제목: {subject})")
+        return Finish(f"시험 발송 모드라 실제 메일은 발송되지 않았습니다. (받는 사람: {names}, 제목: {subject})")
     return Finish("발송 성공을 확인하지 못했습니다. 자동으로 다시 보내지 않았으니 보낸편지함을 확인해 주세요.")
 
 

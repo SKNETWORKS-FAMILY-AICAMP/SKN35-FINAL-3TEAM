@@ -2,11 +2,11 @@
 
 주체(principal)·인자(args) 말고 정책이 볼 속성을 서버가 만든다. LLM 이 고칠 수 없다.
   tool      {effect}                     툴 명세의 효과 (read · write · send). 툴 이름은 ToolCall.tool_name
-  envelope  {label, sources, checked}    이번 실행에서 읽은 문서의 최고 등급과 근거, 검증 역할을 거쳤는지
+  envelope  {label, sources, held}       이번 실행에서 읽은 문서의 최고 등급과 근거, 검증 역할이 보류했는지
   recipient {external, clearance}        발송 툴만. 받는 사람이 외부인지, 볼 수 있는 최고 등급
   env       {business_hours}             BUSINESS_HOURS=09-18 을 줄 때만 계산. 없으면 늘 true
   agent     {id, role, effects}          워크플로 역할 노드가 넣어 준다 (여기서 만들지 않는다)
-호출자(워크플로)는 agent, envelope.checked, approval 만 넣을 수 있다. 서버가 계산하는 값(tool·envelope.label·
+호출자(워크플로)는 agent, envelope.held, approval 만 넣을 수 있다. 서버가 계산하는 값(tool·envelope.label·
 envelope.sources·recipient·env)은 호출자 값으로 바뀌지 않는다.
 """
 
@@ -25,7 +25,7 @@ from contracts.permission import Principal, ToolCall
 PUBLIC = 1  # 외부 사람이 볼 수 있는 등급 (공개)
 CUSTOMER_TOOLS = {"send_maturity_notice"}  # 받는 사람이 늘 고객 (외부)
 MAIL_TOOLS = {"send_mail"}
-CALLER_KEYS = ("agent", "approval")  # 호출자가 넣는 키 (envelope 는 checked 만 받는다)
+CALLER_KEYS = ("agent", "approval")  # 호출자가 넣는 키 (envelope 는 held 만 받는다)
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _HOURS = re.compile(r"^\s*(\d{1,2})\s*-\s*(\d{1,2})\s*$")
 
@@ -75,10 +75,10 @@ async def recipient(call: ToolCall, clearance: Clearance | None) -> dict | None:
 async def build_context(call: ToolCall, spec: ToolSpec, *, label: int = PUBLIC, sources: Iterable[str] = (),
                         clearance: Clearance | None = None) -> dict[str, Any]:
     given = dict(call.context or {})
-    checked = (given.get("envelope") or {}).get("checked") is True
+    held = (given.get("envelope") or {}).get("held") is True
     context: dict[str, Any] = {
         "tool": {"effect": spec.effect},
-        "envelope": {"label": label, "sources": sorted(set(sources)), "checked": checked},
+        "envelope": {"label": label, "sources": sorted(set(sources)), "held": held},
         "env": {"business_hours": business_hours()},
     }
     if spec.effect == "send":

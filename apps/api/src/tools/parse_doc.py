@@ -35,11 +35,11 @@ DEFAULT_TIMEOUT = 600.0  # 이 툴만의 실행 제한시간(초). 러너가 too
 
 PARSE_DOC_SPEC = ToolSpec(
     name="parse_doc",
-    display_name="업로드 문서 읽기",
+    display_name="첨부서류 판독",
     effect="read",
     domain="문서",
     description=(
-        "사용자가 첨부한 파일 목록의 file_id로 문서를 읽어 본문을 마크다운으로 돌려줍니다. 표는 마크다운 표로 들어 있습니다. "
+        "직원이 첨부한 서류의 본문과 표를 읽어 옵니다. 첨부 목록의 file_id를 넘기면 본문을 마크다운으로 돌려줍니다. 표는 마크다운 표로 들어 있습니다. "
         "query로 질문에 관련된 문단을 찾고 section으로 절 제목을 지정할 수 있습니다. "
         "쪽 정보가 없는 HWPX는 pages 대신 query·section을 사용하세요. 부분 결과만으로 문서 전체에 없다고 단정하지 마세요."
     ),
@@ -47,7 +47,7 @@ PARSE_DOC_SPEC = ToolSpec(
         "type": "object",
         "properties": {
             "file_id": {"type": "string", "description": "첨부 목록의 file_id 전체를 복사하세요. 끝의 확장자(.hwpx 등)도 포함해야 합니다. 이름이나 경로를 추측하지 마세요."},
-            "query": {"type": "string", "maxLength": 2000, "description": "이 첨부 문서 안에서 찾을 질문/검색어. 사내 문서 검색과 별개입니다."},
+            "query": {"type": "string", "maxLength": 2000, "description": "이 첨부 문서 안에서 찾을 질문/검색어. 내규·지침 검색과 별개입니다."},
             "section": {"type": "string", "maxLength": 200, "description": "읽을 절 제목의 일부"},
             "offset": {"type": "integer", "minimum": 0, "description": "결과의 next_offset으로 이어 읽기"},
             "char_offset": {"type": "integer", "minimum": 0, "maximum": 700, "description": "next_char_offset으로 잘린 문단의 나머지 읽기. query·section은 그대로 유지"},

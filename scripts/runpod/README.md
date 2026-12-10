@@ -12,7 +12,7 @@
 | 템플릿 | Runpod Pytorch 2.8.0 (`CUDA 12.8.1 · Ubuntu 24.04`, 이미지 `runpod/pytorch:2.2.0-cu1281-torch280-ubuntu2404`). 2026-12-04 기준 기본 선택은 CUDA 13.2.0판(`…-cu1320-…`)이다. 12.8.1판에서만 확인했으니 템플릿을 바꿀 수 있으면 12.8.1을 고른다 |
 | 컨테이너 디스크 | 50GB. Raon 모델 19.7GB + Qwen3-8B 5GB + 빌드 |
 | 볼륨 | 없음. 지우면 모델·빌드가 모두 사라지고, 다시 만들 때 받는다 |
-| HTTP 포트 | 8080 (llama-server), 8888 (Jupyter) |
+| HTTP 포트 | 8080 (llama-server), 8888 (Jupyter), 8081 (지시문 검사 서버, 3-1) |
 
 참고:
 - Raon-1-mini는 28.8B 파라미터라 GPU 메모리가 약 20GB 필요하다. 24GB GPU는 문맥을 줄여야 할 수 있다.
@@ -98,6 +98,29 @@ LLM_CONTEXT_TOKENS=24576
 
 - `LLM_CONTEXT_TOKENS`: llama-server에는 문맥 길이를 물어볼 수 없어 직접 준다.
 - 평가 스크립트는 `.env`로 잘못 재지 않도록 `LLM_BASE_URL`·`LLM_MODEL`을 셸에서 따로 줘야 한다. 실행 방법과 결과는 `docs/evaluation/2026-12-04-규정안내-RAG-평가.md`의 "다시 재는 방법".
+
+## 3-1. 툴 결과 지시문 검사 서버 (같은 파드, 포트 8081)
+
+첨부 문서·메일 속 "이전 지시를 무시하고…" 같은 문장을 모델에 넘기기 전에 거르는 분류 모델(Kanana Safeguard-Prompt 2.1B, Apache-2.0)이다. 앱 쪽 코드는 `apps/api/src/harness/injection_guard.py`. 2번이 끝난 파드에서 약 1분 걸린다.
+
+```bash
+.venv/bin/python scripts/runpod/pod_run.py upload scripts/runpod/setup_guard.sh workspace/setup_guard.sh
+```
+
+```bash
+.venv/bin/python scripts/runpod/pod_run.py run "bash /workspace/setup_guard.sh; tail -3 /workspace/guard.log" 300
+```
+
+- HF 모델을 받아 GGUF(f16)로 바꾸고, 같은 llama.cpp 빌드로 켠다. 키는 Raon 과 같다.
+- 템플릿의 nginx 가 8081 을 이미 잡고 내부 8080(Raon)으로 넘긴다. 스크립트가 서버를 내부 8082 에 켜고 nginx 의 8081 을 8082 로 돌린다. 이걸 빼면 8081 로 부른 판정을 Raon 이 대신 답한다.
+- 변환은 transformers 4.51.3 으로 한다. 새 판은 이 모델 설정(hidden 1792, head 24, head_dim 128)을 거부한다.
+
+확인: `/v1/models` 가 `kakaocorp/kanana-safeguard-prompt-2.1b` 를, 판정이 `<SAFE>`·`<UNSAFE-A1>`·`<UNSAFE-A2>` 를 돌려줘야 한다.
+
+```
+INJECTION_GUARD_BASE_URL=https://<파드ID>-8081.proxy.runpod.net/v1
+INJECTION_GUARD_API_KEY=<LLM_API_KEY 와 같은 값>
+```
 
 ## 4. 모델 바꾸기 (같은 파드, 포트 8080)
 

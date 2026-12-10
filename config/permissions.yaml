@@ -1,7 +1,7 @@
 # 권한 정책 (ABAC). 형식은 apps/api/src/permission/policy.py 참고.
 # 위에서부터 처음 맞는 규칙이 이긴다. 맞는 규칙이 없으면 default.
 # 경로: principal.* (요청자), args.* (툴 인자), 그리고 서버가 채우는 ToolCall.context
-#   tool.effect · agent.role · agent.effects · envelope.label · envelope.checked
+#   tool.effect · agent.role · agent.effects · envelope.label · envelope.held
 #   recipient.external · recipient.clearance · env.business_hours  (permission/context.py)
 
 default: ask
@@ -22,14 +22,15 @@ rules:
     conditions:
       - {attr: tool.effect, op: not_in, value_from: agent.effects}
 
-  # R3 분리: 실행 역할은 검증 역할을 거친 결과만 보낸다
-  - id: unchecked-send
+  # R3 분리: 검증 역할이 '보류'라고 답한 결과는 실행 역할이 보내지 않는다.
+  # 검증 역할은 선택이다 (2026-12-09). 발송은 어차피 상급자 승인(approvers)을 거친다
+  - id: held-send
     tool: "*"
     decision: deny
-    reason: 검증 역할을 거치지 않은 결과는 실행할 수 없습니다. 워크플로에 검증 에이전트를 넣어 주세요.
+    reason: 검증 역할이 보류한 결과는 실행할 수 없습니다. 검증 답에서 짚은 곳을 고친 뒤 다시 실행해 주세요.
     conditions:
       - {attr: agent.role, op: eq, value: executor}
-      - {attr: envelope.checked, op: eq, value: false}
+      - {attr: envelope.held, op: eq, value: true}
 
   # R5 흐름: 이번 실행에서 읽은 내부 문서 등급이 받는 사람이 볼 수 있는 등급보다 높으면 보내지 않는다
   - id: label-external
@@ -98,7 +99,7 @@ rules:
   - id: review-submit-confirm
     tool: submit_review_request
     decision: ask
-    reason: 로컬 가상 심사시스템에 요청이 등록됩니다. 상급자가 심사 건과 메모를 확인합니다.
+    reason: 여신심사시스템에 심사 의뢰가 등록됩니다. 상급자가 심사 건과 메모를 확인합니다.
 
   # 심사 건 조회. 부서·보안등급 필터는 툴 안에서 강제한다.
   - id: review-case-read

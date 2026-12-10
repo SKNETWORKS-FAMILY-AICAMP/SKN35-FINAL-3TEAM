@@ -144,7 +144,7 @@ class ToolRegistry(Protocol):
 
 # ── 에이전트 루프 ────────────────────────────────────────────
 #
-# 동작 규칙 (공통 테스트 tests/test_harness_contract.py 가 이걸 검사한다):
+# 동작 규칙 (공통 테스트 tests/harness/test_harness_contract.py 가 이걸 검사한다):
 # 0. 모든 프로토콜 메서드는 await 해서 호출한다.
 # 1. LLMClient.chat() 은 한 run 에서 최대 max_turns 번까지만 호출한다.
 #    max_turns 번째 응답에도 tool_calls 가 있으면 stop_reason="max_turns" 로 끝낸다.
