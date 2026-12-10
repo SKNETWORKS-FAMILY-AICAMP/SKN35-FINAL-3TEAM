@@ -22,7 +22,7 @@ from typing import Any
 
 from contracts.harness import LLMClient, Message, ToolSpec
 from harness.attachment_grounding import extractive_reply, parse_record, pick_files, read_call
-from harness.grounding import RequireSearch
+from harness.grounding import RequireSearch, last_prepare_args
 from harness.market_grounding import CLARIFY_DATE, base_date_args, template_query
 from harness.regulation import UNAVAILABLE, Evidence, candidates, read_evidence
 
@@ -349,20 +349,9 @@ def after_save_morning_report(ctx: StepContext, ok: bool, content: str, argument
 _EXCLUDE = re.compile(r"빼고|제외")
 
 
-def _last_prepare_args(history: list[Message]) -> dict | None:
-    """바로 앞 질문의 답에서 안내문 준비를 했으면 그 인자. 더 이전 대화의 목록으로는 보내지 않는다."""
-    last_user = max((i for i, m in enumerate(history) if m.role == "user"), default=-1)
-    found = None
-    for message in history[last_user + 1:]:
-        for call in message.tool_calls:
-            if call.tool_name == "prepare_maturity_notices":
-                found = dict(call.arguments)
-    return found
-
-
 async def bind_prepare_maturity_notices(ctx: StepContext) -> Args | None:
     if "send_maturity_notice" in ctx.later:
-        previous = _last_prepare_args(ctx.history)
+        previous = last_prepare_args(ctx.history)
         if previous is not None:
             return Args(previous)
     return None
@@ -380,7 +369,7 @@ def _picked_notices(question: str, notices: list[dict]) -> list[dict]:
 
 
 async def bind_send_maturity_notice(ctx: StepContext) -> Calls | Finish:
-    if _last_prepare_args(ctx.history) is None:
+    if last_prepare_args(ctx.history) is None:
         return Finish("보낼 안내 목록을 먼저 확인해야 합니다. '7일 이내 만기 고객에게 안내 메일 보내 줘'처럼 요청하면 "
                       "보낼 고객 목록을 보여 드립니다.")
     data = ctx.results.get("prepare_maturity_notices")

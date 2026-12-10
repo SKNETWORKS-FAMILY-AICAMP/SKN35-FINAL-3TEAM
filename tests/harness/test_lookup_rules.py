@@ -54,6 +54,21 @@ def test_rules_pick_the_right_lookup():
     assert docs.needed("연차 규정 알려줘", "") and docs.retry_arguments("연차 휴가 규정 알려줘", {"연차 휴가"}) == {"query": "연차"}
 
 
+def test_rules_skip_rate_words_and_writing_requests():
+    """2026-12-10 라우팅 평가: '기준금리'의 '기준'(M03), 만기 안내 문구를 써 달라는 글 쓰기(L07)."""
+    from harness.grounding import NoticeLookup
+
+    loans, notices, docs = LoanLookup(), NoticeLookup(), RequireSearch()
+    for question in ("한국은행 기준금리 몇 %야?", "기준환율 알려줘", "기준일이 언제야?"):
+        assert not docs.needed(question, ""), question
+    assert docs.needed("출장비 지급 기준 알려줘", "") and docs.needed("대손충당금 적립 기준은?", "")
+    for question in ("만기 다가온 고객한테 보낼 안내 문구 예시 하나 써줘", "만기 연장 안내 문안 다듬어 줘"):
+        assert not loans.needed(question, "") and not notices.needed(question, ""), question
+    # 보내 달라는 말이 있으면 실제 발송 요청이다
+    assert notices.needed("7일 이내 만기 고객에게 안내 메일 써서 보내 줘", "")
+    assert loans.needed("30일 이내 만기 대출 고객 알려줘", "")
+
+
 async def test_loan_answer_without_lookup_is_dropped_and_lookup_forced():
     log = []
     runner, llm = harness([

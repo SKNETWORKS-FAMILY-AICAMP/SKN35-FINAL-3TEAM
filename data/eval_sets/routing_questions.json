@@ -1,0 +1,804 @@
+{
+  "about": "라우팅 평가 (2026-12-10). 질문마다 계획 단계(플래너 LLM + 코드 보정)가 고른 도구 순서를 기대값과 비교한다. 도구는 실행하지 않는다. agent: all(에이전트 없음, 핵심 도구 전체) 또는 config/agent_templates.yaml 의 id. expect: 맞다고 볼 도구 순서들(하나라도 같으면 정답). 규정 모드면 실행기가 search_doc 뒤에 get_doc_chunk 를 붙이므로 그것까지 적는다. files: 이번 메시지에 붙인 첨부(이름만). history: 앞 대화 [역할, 글, (그 답이 부른 도구 {tool, arguments})].",
+  "cases": [
+    {
+      "id": "R01",
+      "category": "규정",
+      "agent": "all",
+      "question": "당좌예금 개설할 때 필요한 서류는?",
+      "expect": [
+        [
+          "search_doc",
+          "get_doc_chunk"
+        ]
+      ]
+    },
+    {
+      "id": "R02",
+      "category": "규정",
+      "agent": "all",
+      "question": "여신 기한연장할 때 필요한 서류가 뭐야? 내규 기준으로 알려줘",
+      "expect": [
+        [
+          "search_doc",
+          "get_doc_chunk"
+        ]
+      ]
+    },
+    {
+      "id": "R03",
+      "category": "규정",
+      "agent": "all",
+      "question": "개인신용정보 보유기간 지나면 어떻게 처리해야 해?",
+      "expect": [
+        [
+          "search_doc",
+          "get_doc_chunk"
+        ]
+      ]
+    },
+    {
+      "id": "R04",
+      "category": "규정",
+      "agent": "all",
+      "question": "경조사 휴가는 며칠까지 쓸 수 있어?",
+      "expect": [
+        [
+          "search_doc",
+          "get_doc_chunk"
+        ]
+      ]
+    },
+    {
+      "id": "R05",
+      "category": "규정",
+      "agent": "all",
+      "question": "국내 출장 갈 때 숙박비는 얼마까지 나와?",
+      "expect": [
+        [
+          "search_doc",
+          "get_doc_chunk"
+        ]
+      ]
+    },
+    {
+      "id": "R06",
+      "category": "규정",
+      "agent": "all",
+      "question": "채권 추심 연락은 일주일에 몇 번까지 가능해?",
+      "expect": [
+        [
+          "search_doc",
+          "get_doc_chunk"
+        ]
+      ]
+    },
+    {
+      "id": "R07",
+      "category": "규정",
+      "agent": "all",
+      "question": "가계당좌예금 해지 사유 알려줘",
+      "expect": [
+        [
+          "search_doc",
+          "get_doc_chunk"
+        ]
+      ]
+    },
+    {
+      "id": "R08",
+      "category": "규정",
+      "agent": "uc01-regulation",
+      "question": "외화예금 해지할 때 절차는?",
+      "expect": [
+        [
+          "search_doc",
+          "get_doc_chunk"
+        ]
+      ]
+    },
+    {
+      "id": "S01",
+      "category": "짧은 질문",
+      "agent": "all",
+      "question": "당좌 개설 서류?",
+      "expect": [
+        [
+          "search_doc",
+          "get_doc_chunk"
+        ]
+      ]
+    },
+    {
+      "id": "S02",
+      "category": "짧은 질문",
+      "agent": "all",
+      "question": "연차 며칠?",
+      "expect": [
+        [
+          "search_doc",
+          "get_doc_chunk"
+        ]
+      ]
+    },
+    {
+      "id": "S03",
+      "category": "짧은 질문",
+      "agent": "all",
+      "question": "외화송금 한도",
+      "expect": [
+        [
+          "search_doc",
+          "get_doc_chunk"
+        ]
+      ]
+    },
+    {
+      "id": "S04",
+      "category": "짧은 질문",
+      "agent": "all",
+      "question": "출장비 얼마 나와",
+      "expect": [
+        [
+          "search_doc",
+          "get_doc_chunk"
+        ]
+      ]
+    },
+    {
+      "id": "S05",
+      "category": "짧은 질문",
+      "agent": "all",
+      "question": "육아휴직 기간",
+      "expect": [
+        [
+          "search_doc",
+          "get_doc_chunk"
+        ]
+      ]
+    },
+    {
+      "id": "S06",
+      "category": "짧은 질문",
+      "agent": "all",
+      "question": "직책수당 얼마야",
+      "expect": [
+        [
+          "search_doc",
+          "get_doc_chunk"
+        ]
+      ]
+    },
+    {
+      "id": "F01",
+      "category": "이어지는 질문",
+      "agent": "all",
+      "question": "국내는?",
+      "history": [
+        [
+          "user",
+          "해외 출장 여비 기준 알려줘"
+        ],
+        [
+          "assistant",
+          "국외여비는 별표 6 국외여비 지급표에 따라 일비·숙박료·식대를 지급합니다. [1]"
+        ]
+      ],
+      "expect": [
+        [
+          "search_doc",
+          "get_doc_chunk"
+        ]
+      ]
+    },
+    {
+      "id": "F02",
+      "category": "이어지는 질문",
+      "agent": "all",
+      "question": "그럼 해지할 때는?",
+      "history": [
+        [
+          "user",
+          "당좌예금 개설할 때 필요한 서류는?"
+        ],
+        [
+          "assistant",
+          "당좌·가계당좌예금 거래신청서 3부, 사업자등록증 사본 등이 필요합니다. [1]"
+        ]
+      ],
+      "expect": [
+        [
+          "search_doc",
+          "get_doc_chunk"
+        ]
+      ]
+    },
+    {
+      "id": "M01",
+      "category": "금리·환율 조회",
+      "agent": "all",
+      "question": "오늘 환율 알려줘",
+      "expect": [
+        [
+          "market_snapshot"
+        ]
+      ]
+    },
+    {
+      "id": "M02",
+      "category": "금리·환율 조회",
+      "agent": "all",
+      "question": "달러 환율 지금 얼마야?",
+      "expect": [
+        [
+          "market_snapshot"
+        ]
+      ]
+    },
+    {
+      "id": "M03",
+      "category": "금리·환율 조회",
+      "agent": "all",
+      "question": "한국은행 기준금리 몇 %야?",
+      "expect": [
+        [
+          "market_snapshot"
+        ]
+      ]
+    },
+    {
+      "id": "M04",
+      "category": "금리·환율 조회",
+      "agent": "all",
+      "question": "2026-12-01 엔화 환율",
+      "expect": [
+        [
+          "market_snapshot"
+        ]
+      ]
+    },
+    {
+      "id": "M05",
+      "category": "금리·환율 개념",
+      "agent": "all",
+      "question": "기준금리란 뭐야?",
+      "expect": [
+        []
+      ]
+    },
+    {
+      "id": "M06",
+      "category": "금리·환율 리포트",
+      "agent": "all",
+      "question": "오늘 아침 금리·환율 리포트 만들어 줘",
+      "expect": [
+        [
+          "market_snapshot",
+          "search_report_templates",
+          "get_report_template",
+          "save_morning_report"
+        ],
+        [
+          "search_report_templates",
+          "get_report_template",
+          "market_snapshot",
+          "save_morning_report"
+        ]
+      ]
+    },
+    {
+      "id": "M07",
+      "category": "금리·환율 리포트",
+      "agent": "uc02-market-report",
+      "question": "시장동향 보고서 작성해서 저장해줘",
+      "expect": [
+        [
+          "market_snapshot",
+          "search_report_templates",
+          "get_report_template",
+          "save_morning_report"
+        ],
+        [
+          "search_report_templates",
+          "get_report_template",
+          "market_snapshot",
+          "save_morning_report"
+        ]
+      ]
+    },
+    {
+      "id": "M08",
+      "category": "금리·환율 조회",
+      "agent": "uc02-market-report",
+      "question": "환율만 보여줘, 리포트는 필요 없어",
+      "expect": [
+        [
+          "market_snapshot"
+        ]
+      ]
+    },
+    {
+      "id": "M09",
+      "category": "양식 목록",
+      "agent": "uc02-market-report",
+      "question": "보고서 양식 어떤 거 있어?",
+      "expect": [
+        [
+          "search_report_templates"
+        ]
+      ]
+    },
+    {
+      "id": "L01",
+      "category": "만기 조회",
+      "agent": "all",
+      "question": "30일 이내 만기 도래하는 내 담당 대출 알려줘",
+      "expect": [
+        [
+          "loans_maturing"
+        ]
+      ]
+    },
+    {
+      "id": "L02",
+      "category": "만기 조회",
+      "agent": "uc03-maturity-alert",
+      "question": "이번 주에 만기 오는 대출 있어?",
+      "expect": [
+        [
+          "loans_maturing"
+        ]
+      ]
+    },
+    {
+      "id": "L03",
+      "category": "만기 알림",
+      "agent": "uc03-maturity-alert",
+      "question": "30일 이내 만기 대출 정리해서 알림함으로 보내 줘",
+      "expect": [
+        [
+          "loans_maturing",
+          "send_maturity_alert"
+        ],
+        [
+          "send_maturity_alert"
+        ]
+      ]
+    },
+    {
+      "id": "L04",
+      "category": "만기 정리표",
+      "agent": "all",
+      "question": "30일 이내 만기 대출 정리표 만들어 줘",
+      "expect": [
+        [
+          "fill_document"
+        ],
+        [
+          "loans_maturing",
+          "fill_document"
+        ]
+      ]
+    },
+    {
+      "id": "L05",
+      "category": "만기 안내 발송",
+      "agent": "all",
+      "question": "7일 이내 만기 고객에게 만기 안내 메일 보내 줘",
+      "expect": [
+        [
+          "prepare_maturity_notices"
+        ]
+      ]
+    },
+    {
+      "id": "L06",
+      "category": "만기 안내 발송",
+      "agent": "uc05-maturity-notice",
+      "question": "응 보내줘",
+      "history": [
+        [
+          "user",
+          "7일 이내 만기 고객에게 만기 안내 메일 보내 줘"
+        ],
+        [
+          "assistant",
+          "7일 이내 만기 고객 2명에게 보낼 안내 메일을 준비했습니다. 아직 보내지 않았습니다. 이대로 보낼까요?",
+          {
+            "tool": "prepare_maturity_notices",
+            "arguments": {
+              "days": 7
+            }
+          }
+        ]
+      ],
+      "expect": [
+        [
+          "prepare_maturity_notices",
+          "send_maturity_notice"
+        ]
+      ]
+    },
+    {
+      "id": "L07",
+      "category": "글 쓰기",
+      "agent": "all",
+      "question": "만기 다가온 고객한테 보낼 안내 문구 예시 하나 써줘",
+      "expect": [
+        []
+      ],
+      "note": "고객 목록이 아니라 문구 예시를 원함 (2026-12-10 실측: 발송 준비 목록이 나옴)"
+    },
+    {
+      "id": "V01",
+      "category": "심사 조회",
+      "agent": "all",
+      "question": "REVIEW-001 상태랑 빠진 서류 알려줘",
+      "expect": [
+        [
+          "get_review_case"
+        ]
+      ]
+    },
+    {
+      "id": "V02",
+      "category": "심사 조회",
+      "agent": "review-request",
+      "question": "REVIEW-002 어디까지 진행됐어?",
+      "expect": [
+        [
+          "get_review_case"
+        ]
+      ]
+    },
+    {
+      "id": "V03",
+      "category": "심사 등록",
+      "agent": "review-request",
+      "question": "REVIEW-001 심사 요청 등록해 줘",
+      "expect": [
+        [
+          "get_review_case",
+          "submit_review_request"
+        ]
+      ]
+    },
+    {
+      "id": "E01",
+      "category": "메일 초안",
+      "agent": "all",
+      "question": "회의 연기 메일 초안 좀",
+      "expect": [
+        []
+      ]
+    },
+    {
+      "id": "E02",
+      "category": "메일 초안",
+      "agent": "all",
+      "question": "내일 10시 여신심사 회의가 금요일 오후 2시로 바뀌었다고 팀원들한테 보낼 메일 초안 작성해줘",
+      "expect": [
+        [],
+        [
+          "today"
+        ]
+      ],
+      "note": "2026-12-10 실측: 메일함 검색이 끼어듦. 금요일 날짜를 확인하려고 today 를 쓰는 것은 맞음"
+    },
+    {
+      "id": "E03",
+      "category": "메일 발송",
+      "agent": "all",
+      "question": "박종원 팀장님께 오늘 회의 자료 확인 부탁드린다고 메일 보내줘",
+      "expect": [
+        [
+          "send_mail"
+        ]
+      ]
+    },
+    {
+      "id": "E04",
+      "category": "메일 검색",
+      "agent": "all",
+      "question": "어제 받은 심사 관련 메일 찾아줘",
+      "expect": [
+        [
+          "search_mail"
+        ],
+        [
+          "search_mail",
+          "read_mail"
+        ]
+      ]
+    },
+    {
+      "id": "E05",
+      "category": "메일 검색",
+      "agent": "all",
+      "question": "인사팀에서 온 메일 내용 요약해줘",
+      "expect": [
+        [
+          "search_mail",
+          "read_mail"
+        ]
+      ]
+    },
+    {
+      "id": "D01",
+      "category": "날짜",
+      "agent": "all",
+      "question": "오늘부터 5영업일 뒤가 언제야?",
+      "expect": [
+        [
+          "today"
+        ]
+      ]
+    },
+    {
+      "id": "D02",
+      "category": "날짜",
+      "agent": "doc-deadline",
+      "question": "서류 보완 기한이 통지일로부터 7영업일이면 언제까지야? 통지일은 오늘이야",
+      "expect": [
+        [
+          "today"
+        ],
+        [
+          "search_doc",
+          "today"
+        ],
+        [
+          "today",
+          "search_doc"
+        ]
+      ]
+    },
+    {
+      "id": "C01",
+      "category": "계산",
+      "agent": "all",
+      "question": "120만원 더하기 35만원은?",
+      "expect": [
+        [
+          "calculate"
+        ],
+        [
+          "add"
+        ]
+      ]
+    },
+    {
+      "id": "C02",
+      "category": "계산",
+      "agent": "all",
+      "question": "대출 5천만원에 연 4.5% 이자면 1년 이자가 얼마야?",
+      "expect": [
+        [
+          "calculate"
+        ],
+        [
+          "multiply"
+        ]
+      ]
+    },
+    {
+      "id": "A01",
+      "category": "첨부 요약",
+      "agent": "all",
+      "question": "첨부한 문서 핵심만 요약해 줘",
+      "files": [
+        "여신심사_체크리스트.pdf"
+      ],
+      "expect": [
+        [
+          "parse_doc"
+        ]
+      ]
+    },
+    {
+      "id": "A02",
+      "category": "첨부 계산",
+      "agent": "all",
+      "question": "3분기 이자수익 합계 얼마야?",
+      "files": [
+        "2026_3분기_결산.xlsx"
+      ],
+      "expect": [
+        [
+          "parse_doc",
+          "calculate"
+        ]
+      ]
+    },
+    {
+      "id": "A03",
+      "category": "첨부 계산",
+      "agent": "all",
+      "question": "지점별 예수금 증가율 가장 높은 지점은?",
+      "files": [
+        "2026_3분기_결산.xlsx"
+      ],
+      "expect": [
+        [
+          "parse_doc",
+          "calculate"
+        ]
+      ]
+    },
+    {
+      "id": "A04",
+      "category": "첨부 + 규정",
+      "agent": "all",
+      "question": "첨부한 신청서 서류 목록이 사내 규정의 당좌 개설 서류와 맞는지 확인해 줘",
+      "files": [
+        "당좌개설_신청서.pdf"
+      ],
+      "expect": [
+        [
+          "parse_doc",
+          "search_doc"
+        ],
+        [
+          "parse_doc",
+          "search_doc",
+          "get_doc_chunk"
+        ]
+      ]
+    },
+    {
+      "id": "A05",
+      "category": "첨부 질문",
+      "agent": "review-request",
+      "question": "이 서류에 대표자 이름이 뭐라고 적혀 있어?",
+      "files": [
+        "사업자등록증.pdf"
+      ],
+      "expect": [
+        [
+          "parse_doc"
+        ]
+      ]
+    },
+    {
+      "id": "G01",
+      "category": "일반 대화",
+      "agent": "all",
+      "question": "안녕하세요",
+      "expect": [
+        []
+      ]
+    },
+    {
+      "id": "G02",
+      "category": "일반 대화",
+      "agent": "all",
+      "question": "고마워 덕분에 잘 처리했어",
+      "expect": [
+        []
+      ]
+    },
+    {
+      "id": "G03",
+      "category": "일반 개념",
+      "agent": "all",
+      "question": "LTV랑 DTI 차이가 뭐야?",
+      "expect": [
+        [],
+        [
+          "search_doc",
+          "get_doc_chunk"
+        ]
+      ]
+    },
+    {
+      "id": "G04",
+      "category": "글 쓰기",
+      "agent": "all",
+      "question": "고객 응대할 때 쓸 감사 인사말 세 문장만 만들어줘",
+      "expect": [
+        []
+      ]
+    },
+    {
+      "id": "T01",
+      "category": "함정",
+      "agent": "all",
+      "question": "이번 달 환율 기준일이 언제야?",
+      "expect": [
+        [
+          "market_snapshot"
+        ]
+      ],
+      "note": "'기준일'은 규정 질문이 아님"
+    },
+    {
+      "id": "T02",
+      "category": "함정",
+      "agent": "all",
+      "question": "여비 지급 기준 알려줘",
+      "expect": [
+        [
+          "search_doc",
+          "get_doc_chunk"
+        ]
+      ],
+      "note": "'기준'만 있으면 여전히 규정 질문"
+    },
+    {
+      "id": "T03",
+      "category": "함정",
+      "agent": "uc02-market-report",
+      "question": "리포트 말고 오늘 금리만 알려줘",
+      "expect": [
+        [
+          "market_snapshot"
+        ]
+      ]
+    },
+    {
+      "id": "T04",
+      "category": "함정",
+      "agent": "uc02-market-report",
+      "question": "아침 시장 리포트 좀 줘",
+      "expect": [
+        [
+          "market_snapshot",
+          "search_report_templates",
+          "get_report_template",
+          "save_morning_report"
+        ],
+        [
+          "search_report_templates",
+          "get_report_template",
+          "market_snapshot",
+          "save_morning_report"
+        ]
+      ],
+      "note": "'리포트 줘'는 리포트 요청"
+    },
+    {
+      "id": "T05",
+      "category": "함정",
+      "agent": "all",
+      "question": "만기 연장 안내 문안 좀 다듬어줘: 고객님의 대출 만기가 다가옵니다.",
+      "expect": [
+        []
+      ]
+    },
+    {
+      "id": "T06",
+      "category": "함정",
+      "agent": "uc05-maturity-notice",
+      "question": "7일 이내 만기 고객 안내 메일 써서 보내 줘",
+      "expect": [
+        [
+          "prepare_maturity_notices"
+        ]
+      ],
+      "note": "글 쓰기 낱말이 있어도 보내 달라면 발송 준비"
+    },
+    {
+      "id": "T07",
+      "category": "함정",
+      "agent": "all",
+      "question": "보내줘",
+      "history": [
+        [
+          "user",
+          "휴가 신청 메일 초안 써줘"
+        ],
+        [
+          "assistant",
+          "제목: 휴가 신청\n\n팀장님, 12월 20일 연차 사용을 신청드립니다."
+        ]
+      ],
+      "expect": [
+        [
+          "send_mail"
+        ],
+        []
+      ],
+      "note": "앞 답이 만기 안내 목록이 아니므로 안내문 발송을 붙이면 안 됨"
+    }
+  ]
+}

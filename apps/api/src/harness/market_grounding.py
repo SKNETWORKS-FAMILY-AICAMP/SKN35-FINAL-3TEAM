@@ -36,9 +36,17 @@ def base_date_args(question: str, today: date | None = None) -> dict | None:
     return {}
 
 
+_REPORT = re.compile(r"리포트|보고서|브리핑|양식|서식|저장")
+# '줘·주세요'는 리포트 낱말 바로 뒤에 올 때만 ("리포트 줘"). 예전에는 어디에 있어도 세서 "환율만 보여줘, 리포트는 필요 없어"를
+# 리포트 요청으로 봤다 (2026-12-10 라우팅 평가 M08)
+_REPORT_ASK = re.compile(r"만들|작성|생성|저장|뽑|(?:리포트|보고서|브리핑)\s*(?:좀\s*)?(?:줘|주세요|부탁)")
+_NO_REPORT = re.compile(r"(?:리포트|보고서|브리핑)\S*\s*(?:필요\s*없|말고|빼고|안\s*(?:만들|해)|만들지\s*마|하지\s*마)"
+                        r"|(?:환율|금리|시세|숫자|수치)만\s*(?:보여|알려|조회|확인)")
+
+
 def wants_report(question: str) -> bool:
     """조회만이 아니라 리포트를 만들어 저장해 달라는 요청인가."""
-    return bool(re.search(r"리포트|보고서|브리핑|양식|서식|저장", question) and re.search(r"만들|작성|생성|저장|줘|주세요", question))
+    return bool(_REPORT.search(question) and _REPORT_ASK.search(question) and not _NO_REPORT.search(question))
 
 
 def template_query(question: str) -> str:

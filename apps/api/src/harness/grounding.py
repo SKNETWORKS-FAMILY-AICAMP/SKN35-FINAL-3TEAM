@@ -33,7 +33,7 @@ _CITATION = re.compile(r"근거\s*[:：]|제\s*\d+\s*(?:조|절|항|장)")
 # "근거: 검색 결과 없음" 처럼 근거가 없다는 줄 (모델이 규칙을 어기고 자주 붙인다)
 _EMPTY_CITATION = re.compile(r"^\s*근거\s*[:：][^\n]*(?:없음|없습니다|없다|찾지 못)[^\n]*$", re.M)
 _RULE_QUESTION = re.compile(
-    r"규정|내규|지침|규칙|절차|조항|조문|매뉴얼|기준|추심|설명의무|고객확인|누가\s*승인|승인\s*권|어떻게\s*(?:적|써|작성|처리|해야)|해야\s*(?:해|하나|돼|합니까|하나요)"
+    r"규정|내규|지침|규칙|절차|조항|조문|매뉴얼|기준(?!\s*(?:금리|환율|가격|일|시각))|추심|설명의무|고객확인|누가\s*승인|승인\s*권|어떻게\s*(?:적|써|작성|처리|해야)|해야\s*(?:해|하나|돼|합니까|하나요)"
 )
 # 검색어를 뽑을 때 떼어 낼 조사·어미 (간단한 근사. 형태소 분석기는 쓰지 않는다)
 _SUFFIX = re.compile(r"(?:은|는|이|가|을|를|에|의|와|과|로|으로|에서|도|만|해|해요|해줘|할|할까|하나요|인가요|야|요|\?)+$")
@@ -136,6 +136,14 @@ class RequireSearch(LookupRule):
 
 
 _LOAN_QUESTION = re.compile(r"만기")
+# 글 쓰기 요청 ("안내 문구 예시 써 줘"): 고객 목록을 조회하지 않는다. 보내 달라는 말이 같이 있으면 실제 발송 요청이다
+# (2026-12-10 라우팅 평가 L07: '만기 + 고객' 낱말만 보고 만기 대출 조회를 넣음)
+_WRITING = re.compile(r"문구|문안|예시|초안|템플릿|샘플|다듬|고쳐|번역|써\s*줘|써\s*주")
+_SEND_ASK = re.compile(r"보내|발송|전송")
+
+
+def writing_only(question: str) -> bool:
+    return bool(_WRITING.search(question) and not _SEND_ASK.search(question))
 _LOAN_TARGET = re.compile(r"대출|고객|여신|건")
 _DAYS = re.compile(r"(?<!\d)(\d{1,3})\s*일")
 
@@ -152,7 +160,7 @@ class LoanLookup(LookupRule):
 
     def needed(self, question: str, answer: str, used_other_tools: bool = False) -> bool:
         return bool(_LOAN_QUESTION.search(question) and _LOAN_TARGET.search(question)
-                    and not _RULE_QUESTION.search(question))
+                    and not _RULE_QUESTION.search(question) and not writing_only(question))
 
     def arguments(self, question: str) -> dict:
         found = _DAYS.search(question)
@@ -180,7 +188,8 @@ class NoticeLookup(LookupRule):
 
     def needed(self, question: str, answer: str, used_other_tools: bool = False) -> bool:
         return bool(_LOAN_QUESTION.search(question) and _NOTICE_QUESTION.search(question)
-                    and _NOTICE_ACTION.search(question) and not _RULE_QUESTION.search(question))
+                    and _NOTICE_ACTION.search(question) and not _RULE_QUESTION.search(question)
+                    and not writing_only(question))
 
     def arguments(self, question: str) -> dict:
         found = _DAYS.search(question)
@@ -245,3 +254,15 @@ class MarketLookup(LookupRule):
 
 
 DEFAULT_RULES: tuple[LookupRule, ...] = (RequireSearch(), NoticeLookup(), DocumentRule(), LoanLookup(), MarketLookup())
+
+
+def last_prepare_args(history: list[Message]) -> dict | None:
+    """바로 앞 질문의 답에서 안내문 준비(prepare_maturity_notices)를 했으면 그 인자. 더 이전 대화의 목록은 보지 않는다.
+    history 는 이번 질문을 넣기 전의 대화다."""
+    last_user = max((i for i, m in enumerate(history) if m.role == "user"), default=-1)
+    found = None
+    for message in history[last_user + 1:]:
+        for call in message.tool_calls:
+            if call.tool_name == "prepare_maturity_notices":
+                found = dict(call.arguments)
+    return found

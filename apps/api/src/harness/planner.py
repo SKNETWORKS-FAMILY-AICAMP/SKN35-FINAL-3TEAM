@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 
 from contracts.harness import LLMClient, Message, ToolSpec
 from harness.attachment_grounding import refers_to_attachment
-from harness.grounding import LookupRule, NoticeLookup, RequireSearch
+from harness.grounding import LookupRule, NoticeLookup, RequireSearch, last_prepare_args
 from harness.market_grounding import wants_report
 
 log = logging.getLogger(__name__)
@@ -67,9 +67,13 @@ _SMALLTALK = re.compile(r"^(?:안녕|반가|고마|감사|수고)")
 _YES = re.compile(r"^\s*(?:응|어|네|넵|예|그래|좋아|ㅇㅇ|오케이|ok)(?:[\s.!,~]|$)", re.I)
 
 
-def notice_follow_up(question: str, by_name: dict) -> bool:
-    """고객 안내 목록을 본 뒤의 발송 요청인가: 보내 달라(또는 "응")는 말이고, 처음 요청(만기·안내·메일이 다 있는 말)은 아니다."""
+def notice_follow_up(question: str, by_name: dict, history: list[Message] | None = None) -> bool:
+    """고객 안내 목록을 본 뒤의 발송 요청인가: 보내 달라(또는 "응")는 말이고, 처음 요청(만기·안내·메일이 다 있는 말)은 아니다.
+    history 를 주면 바로 앞 답에서 안내 목록을 실제로 보여 줬을 때만이다 (2026-12-10 라우팅 평가 E03: 만기와 상관없는
+    "팀장님께 메일 보내줘"에도 안내문 준비·발송을 붙였다). history 가 None 이면 대화를 모르는 호출이라 낱말로만 본다."""
     if not {"prepare_maturity_notices", "send_maturity_notice"} <= by_name.keys() or _DRAFT.search(question):
+        return False
+    if history is not None and last_prepare_args(history) is None:
         return False
     if not (_SEND_VERB.search(question) or _YES.match(question)):
         return False
@@ -194,11 +198,11 @@ async def make_plan(
     except Exception:
         log.warning("플래너 LLM 호출 실패, 규칙으로 계획을 만듭니다", exc_info=True)
     plan = Plan(steps or [], "llm" if steps is not None else "fallback", question=rewritten)
-    return check_plan(plan, question, specs, rules, limit=limit, files=files)
+    return check_plan(plan, question, specs, rules, limit=limit, files=files, history=history)
 
 
 def check_plan(plan: Plan, question: str, specs: list[ToolSpec], rules: tuple[LookupRule, ...], *, limit: int,
-               files: list[dict] | None = None) -> Plan:
+               files: list[dict] | None = None, history: list[Message] | None = None) -> Plan:
     """LLM 계획을 검사·보정한다 (모듈 설명 2번). plan 을 고쳐서 돌려준다."""
     by_name = {s.name: s for s in specs}
     asks_action = bool(_ASKS_ACTION.search(question))
@@ -281,7 +285,7 @@ def check_plan(plan: Plan, question: str, specs: list[ToolSpec], rules: tuple[Lo
         add(step)
     ordered.sort(key=lambda s: s.tool != "parse_doc")  # 첨부 읽기가 맨 앞 (나머지 순서는 그대로)
     planned = {s.tool for s in ordered}
-    if notice_follow_up(question, by_name):
+    if notice_follow_up(question, by_name, history):
         # 목록을 본 뒤의 "보내 줘·홍*동에게만 보내 줘": 목록을 같은 조건으로 다시 확인하고 바로 보낸다.
         # 앞 대화에 목록이 없으면 보내지 않는다 (harness/steps.py bind_send_maturity_notice).
         # (2026-11-25 실측: "홍*동 고객에게만 보내 줘"에 플래너가 발송 단계를 넣지 않아, 모델이 "자동 발송"이라고만 답함)

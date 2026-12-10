@@ -60,8 +60,8 @@ def test_parse_plan_reads_json_inside_text_and_rejects_garbage():
     assert parse_plan('{"steps": []}') == []
 
 
-def check(tools, question, specs):
-    return check_plan(Plan([PlanStep(t) for t in tools]), question, specs, DEFAULT_RULES, limit=6)
+def check(tools, question, specs, history=None):
+    return check_plan(Plan([PlanStep(t) for t in tools]), question, specs, DEFAULT_RULES, limit=6, history=history)
 
 
 def test_check_plan_drops_unknown_duplicate_and_unrequested_write_steps():
@@ -86,6 +86,10 @@ def test_check_plan_puts_required_steps_first():
     assert check(["market_snapshot", "save_morning_report"], "2026-11-18 환율 조회", specs).tools == ["market_snapshot"]
     # 리포트를 만들어 달라는데 계획에 저장이 없으면 넣는다
     assert check(["market_snapshot"], "금리·환율 리포트 만들어줘", specs).tools[-1] == "save_morning_report"
+    assert check(["market_snapshot"], "오늘 아침 리포트 좀 줘", specs).tools[-1] == "save_morning_report"
+    # 리포트를 원하지 않는다는 말 (2026-12-10 라우팅 평가 M08: '보여줘'의 '줘'를 리포트 요청으로 봤다)
+    for question in ("환율만 보여줘, 리포트는 필요 없어", "리포트 말고 환율 알려줘", "환율만 보여줘"):
+        assert check(["market_snapshot", "save_morning_report"], question, specs).tools == ["market_snapshot"], question
 
 
 def test_notice_mail_is_sent_only_after_the_list_was_shown():
@@ -98,6 +102,20 @@ def test_notice_mail_is_sent_only_after_the_list_was_shown():
     assert check([], "홍*동 고객에게만 보내 줘", specs).tools == both
     assert check([], "네", specs).tools == both
     assert check([], "초안만 보내 줘", specs).tools == []
+
+
+def test_follow_up_send_needs_the_list_shown_in_the_previous_answer():
+    """2026-12-10 라우팅 평가 E03: 만기와 상관없는 메일 발송에 안내문 준비·발송을 붙였다."""
+    from contracts.harness import LLMToolCall
+
+    specs = [spec("prepare_maturity_notices"), spec("send_maturity_notice", "send"), spec("send_mail", "send")]
+    shown = [Message("user", "7일 이내 만기 고객에게 안내 메일 보내 줘"),
+             Message("assistant", "", tool_calls=(LLMToolCall("c1", "prepare_maturity_notices", {"days": 7}),)),
+             Message("tool", "{}", tool_call_id="c1"), Message("assistant", "이대로 보낼까요?")]
+    both = ["prepare_maturity_notices", "send_maturity_notice"]
+    assert check([], "응 보내 줘", specs, shown).tools == both
+    assert check(["send_mail"], "박종원 팀장님께 회의 자료 확인 부탁드린다고 메일 보내줘", specs, []).tools == ["send_mail"]
+    assert check([], "보내 줘", specs, [Message("user", "안녕"), Message("assistant", "안녕하세요")]).tools == []
 
 
 async def test_notice_send_binds_only_after_a_shown_list_and_picks_named_customers():
