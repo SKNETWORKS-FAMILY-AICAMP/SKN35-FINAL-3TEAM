@@ -11,6 +11,7 @@ import base64
 import re
 from datetime import datetime, timezone
 from email.utils import format_datetime
+from html import escape as html_escape
 from typing import Any
 
 # 가상 회사 직원 (사번 ↔ 메일 주소). 실제 인물이 아니다.
@@ -60,6 +61,7 @@ def make_message(
         "threadId": thread_id,
         "internalDate": str(int(sent_at.timestamp() * 1000)),
         "labelIds": labels or ["INBOX"],
+        "snippet": html_escape(re.sub(r"<[^>]+>", "", body))[:150],  # Gmail 미리보기 (HTML 이스케이프됨)
         "sizeEstimate": size if size is not None else 500 + len(body.encode("utf-8")),
         "payload": {
             "mimeType": "multipart/alternative",

@@ -58,6 +58,8 @@ def runner(script=(), rows=None, *, read=True, blocked=False, revoke=False, chan
 def test_server_enables_mode_for_existing_regulation_agents_and_frequency_questions():
     assert regulation_request("추심 연락 일주일에 몇 번?", names={"search_doc", "get_doc_chunk"})
     assert regulation_request("삭제 사유 알려줘", names={"search_doc", "get_doc_chunk"}, custom=True)
+    # 규정 안내 템플릿에 계산 도구가 붙어도 문서 전용 에이전트로 본다
+    assert regulation_request("삭제 사유 알려줘", names={"search_doc", "get_doc_chunk", "parse_doc", "calculate"}, custom=True)
     assert regulation_request("규정 알려줘", names=set(), custom=True, role="규정 안내")
     assert not regulation_request("안녕하세요", names={"search_doc"}, custom=True)
     assert not regulation_request("이 글 요약해줘", names={"parse_doc"}, custom=True)

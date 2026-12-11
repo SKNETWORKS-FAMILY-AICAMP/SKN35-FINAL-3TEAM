@@ -60,8 +60,8 @@ def test_parse_plan_reads_json_inside_text_and_rejects_garbage():
     assert parse_plan('{"steps": []}') == []
 
 
-def check(tools, question, specs):
-    return check_plan(Plan([PlanStep(t) for t in tools]), question, specs, DEFAULT_RULES, limit=6)
+def check(tools, question, specs, history=None):
+    return check_plan(Plan([PlanStep(t) for t in tools]), question, specs, DEFAULT_RULES, limit=6, history=history)
 
 
 def test_check_plan_drops_unknown_duplicate_and_unrequested_write_steps():
@@ -86,6 +86,10 @@ def test_check_plan_puts_required_steps_first():
     assert check(["market_snapshot", "save_morning_report"], "2026-11-18 환율 조회", specs).tools == ["market_snapshot"]
     # 리포트를 만들어 달라는데 계획에 저장이 없으면 넣는다
     assert check(["market_snapshot"], "금리·환율 리포트 만들어줘", specs).tools[-1] == "save_morning_report"
+    assert check(["market_snapshot"], "오늘 아침 리포트 좀 줘", specs).tools[-1] == "save_morning_report"
+    # 리포트를 원하지 않는다는 말 (2026-12-10 라우팅 평가 M08: '보여줘'의 '줘'를 리포트 요청으로 봤다)
+    for question in ("환율만 보여줘, 리포트는 필요 없어", "리포트 말고 환율 알려줘", "환율만 보여줘"):
+        assert check(["market_snapshot", "save_morning_report"], question, specs).tools == ["market_snapshot"], question
 
 
 def test_notice_mail_is_sent_only_after_the_list_was_shown():
@@ -98,6 +102,20 @@ def test_notice_mail_is_sent_only_after_the_list_was_shown():
     assert check([], "홍*동 고객에게만 보내 줘", specs).tools == both
     assert check([], "네", specs).tools == both
     assert check([], "초안만 보내 줘", specs).tools == []
+
+
+def test_follow_up_send_needs_the_list_shown_in_the_previous_answer():
+    """2026-12-10 라우팅 평가 E03: 만기와 상관없는 메일 발송에 안내문 준비·발송을 붙였다."""
+    from contracts.harness import LLMToolCall
+
+    specs = [spec("prepare_maturity_notices"), spec("send_maturity_notice", "send"), spec("send_mail", "send")]
+    shown = [Message("user", "7일 이내 만기 고객에게 안내 메일 보내 줘"),
+             Message("assistant", "", tool_calls=(LLMToolCall("c1", "prepare_maturity_notices", {"days": 7}),)),
+             Message("tool", "{}", tool_call_id="c1"), Message("assistant", "이대로 보낼까요?")]
+    both = ["prepare_maturity_notices", "send_maturity_notice"]
+    assert check([], "응 보내 줘", specs, shown).tools == both
+    assert check(["send_mail"], "박종원 팀장님께 회의 자료 확인 부탁드린다고 메일 보내줘", specs, []).tools == ["send_mail"]
+    assert check([], "보내 줘", specs, [Message("user", "안녕"), Message("assistant", "안녕하세요")]).tools == []
 
 
 async def test_notice_send_binds_only_after_a_shown_list_and_picks_named_customers():
@@ -256,15 +274,17 @@ async def test_maturity_report_steps_use_rule_arguments_when_model_skips_the_too
     log = []
     runner, llm = harness([
         plan_reply("loans_maturing", "fill_document"),
-        {"tool_calls": [{"id": "l1", "name": "loans_maturing", "arguments": {"days": 30}}]},
+        # 만기 조회 인자(days)는 업무 설정(config/domains/loans.yaml)대로 코드가 질문에서 뽑는다 (LLM 호출 없음)
         {"content": "정리표는 곧 만들겠습니다."},  # 문서 단계에서 툴을 안 부름
         {"content": "30일 이내 만기 대출 6건으로 정리표를 만들었습니다. 화면의 PDF·DOCX 버튼으로 받으세요."},
     ], [tool("loans_maturing", LOANS, log=log), tool("fill_document", '{"created": true}', "write", log)])
     result = await runner.run("30일 이내 만기 대출 정리표 만들어줘", KIM, "s")
     assert log == ["loans_maturing", "fill_document"]
+    looked = [m for m in result.messages if m.tool_calls][0].tool_calls[0]
+    assert looked.arguments == {"days": 30}
     made = [m for m in result.messages if m.tool_calls][-1].tool_calls[0]
     assert made.arguments == {"form_id": "maturity-report", "params": {"days": 30}}
-    assert [t.name for t in llm.calls[2][1]] == ["fill_document"]
+    assert [t.name for t in llm.calls[1][1]] == ["fill_document"]
     assert "6건" in result.final_message.content
 
 
@@ -272,21 +292,20 @@ async def test_denied_step_stops_the_plan_with_server_text():
     log = []
     runner, llm = harness([
         plan_reply("loans_maturing", "fill_document"),
-        {"tool_calls": [{"id": "l1", "name": "loans_maturing", "arguments": {"days": 30}}]},
         {"tool_calls": [{"id": "f1", "name": "fill_document", "arguments": {"form_id": "maturity-report"}}]},
     ], [tool("loans_maturing", LOANS, log=log), tool("fill_document", "", "write", log)],
         checker=ScriptedChecker({"fill_document": Decision.DENY}))
     result = await runner.run("만기 대출 정리표 만들어줘", KIM, "s")
-    assert result.stop_reason == "denied" and log == ["loans_maturing"] and len(llm.calls) == 3
+    assert result.stop_reason == "denied" and log == ["loans_maturing"] and len(llm.calls) == 2
 
 
 # ── 금리·환율 리포트 (실제 시장 툴) ─────────────────────────
 
-def market_harness(script, service, bridge, names=None):  # noqa: F811
+def market_harness(script, service, bridge, names=None, **options):  # noqa: F811
     llm = ScriptedLLM(script)
     tools = market_tools(service, bridge, *([names] if names else []))
     return create_harness(llm=llm, tools=SimpleToolRegistry(tools), checker=ScriptedChecker({}),
-                          approver=FixedApprover(True), audit=MemoryAudit(), max_turns=6, planner=True), llm
+                          approver=FixedApprover(True), audit=MemoryAudit(), max_turns=6, planner=True, **options), llm
 
 
 async def test_market_report_plan_fills_template_snapshot_and_save_from_results(service, bridge):  # noqa: F811
@@ -302,10 +321,22 @@ async def test_market_report_plan_fills_template_snapshot_and_save_from_results(
     assert len(llm.calls) == 2  # 계획 + 요약 (인자는 모두 코드가 앞 단계 결과에서 채움)
 
 
-async def test_market_lookup_only_shows_server_table_after_plan(service, bridge):  # noqa: F811
-    runner, llm = market_harness([plan_reply("market_snapshot")], service, bridge)
-    result = await runner.run("2026-11-18 환율 조회", MARKET_KIM, "s")
-    assert "1,338.80" in result.final_message.content and len(llm.calls) == 1
+async def test_market_lookup_only_answers_the_asked_item_from_the_bundle(service, bridge):  # noqa: F811
+    """조회만 물으면 서버 표 전체가 아니라 물은 항목으로 답한다 (항목은 질문에서 코드가 고른다, 숫자는 조회 결과와 대조)."""
+    runner, llm = market_harness([plan_reply("market_snapshot"), {"content": "2026-11-18 달러 환율은 1,338.80원입니다."}],
+                                 service, bridge, lookup_rules=DEFAULT_RULES)
+    result = await runner.run("2026-11-18 달러 환율 얼마야?", MARKET_KIM, "s")
+    looked = json.loads(next(m.content for m in result.messages if m.role == "tool"))
+    assert looked["kind"] == "data_bundle" and [i["key"] for i in looked["items"]] == ["USD"]
+    assert result.final_message.content.endswith("2026-11-18 달러 환율은 1,338.80원입니다.") and len(llm.calls) == 2
+
+
+async def test_market_answer_with_unknown_numbers_falls_back_to_the_bundle_table(service, bridge):  # noqa: F811
+    wrong = {"content": "달러 환율은 1,400.00원입니다."}
+    runner, _ = market_harness([plan_reply("market_snapshot"), wrong, wrong], service, bridge, lookup_rules=DEFAULT_RULES)
+    result = await runner.run("2026-11-18 달러 환율 얼마야?", MARKET_KIM, "s")
+    assert "1,400" not in result.final_message.content and "1,338.80" in result.final_message.content
+    assert "답 문장을 조회 결과와 맞춰 확인하지 못해" in result.final_message.content
 
 
 @pytest.mark.parametrize("question,expected", [
@@ -330,7 +361,7 @@ async def test_market_month_day_report_uses_that_date(service, bridge):  # noqa:
     runner, _ = market_harness([plan_reply("market_snapshot", "save_morning_report"), {"content": ""}], service, bridge)
     result = await runner.run("11월 18일 금리 환율 리포트 만들어서 보여줘", MARKET_KIM, "s")
     snapshot = json.loads(next(m.content for m in result.messages if m.role == "tool" and '"snapshot_id"' in m.content))
-    assert snapshot["base_date"] == "2026-11-18"
+    assert snapshot["as_of"] == "2026-11-18"
 
 
 async def test_market_relative_date_is_asked_not_guessed(service, bridge):  # noqa: F811

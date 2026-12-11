@@ -6,10 +6,8 @@
 규칙 하나 = LookupRule: 어떤 툴(tool)인지, 어떤 질문·답이면 필요한지(needed), 질문에서 인자를 어떻게 뽑는지(arguments),
 어떤 툴이 성공하면 조회한 것으로 보는지(grounded_tools).
   - 사내 문서 RequireSearch  search_doc      규정을 묻거나 답에 "근거:"·조항 표시가 있을 때
-  - 고객 안내 NoticeLookup   prepare_maturity_notices  만기 고객 안내 메일을 준비·발송해 달라고 할 때 (UC-05-1)
-  - 양식 문서 DocumentRule   fill_document   정리표·문서를 만들어 달라고 할 때 (UC-03 정리표)
-  - 만기 대출 LoanLookup     loans_maturing  만기 대출 건수·목록을 물을 때 (UC-03). 없으면 안내문 준비 툴로
-  - 금리·환율 MarketLookup   market_snapshot 금리·환율 수치를 물을 때 (UC-02)
+  - 양식 문서 DocumentRule   fill_document   정리표·문서를 만들어 달라고 할 때 (양식은 업무 설정 outputs)
+  - 업무 조회 DomainLookup   업무 설정(config/domains/*.yaml)의 lookups (만기 대출·고객 안내·금리·환율 등, harness/domains.py)
 에이전트에 그 툴이 있을 때만 적용한다.
 
 어떻게 강제하나 (하네스 runner.py, 규칙마다 run 당 한 번):
@@ -28,13 +26,12 @@ import uuid
 from dataclasses import dataclass, field
 
 from contracts.harness import LLMToolCall, Message
+from harness.domains import RULE_QUESTION, Unclear, domain_lookups, extract_args, output_for, writing_only  # noqa: F401
 
 _CITATION = re.compile(r"근거\s*[:：]|제\s*\d+\s*(?:조|절|항|장)")
 # "근거: 검색 결과 없음" 처럼 근거가 없다는 줄 (모델이 규칙을 어기고 자주 붙인다)
 _EMPTY_CITATION = re.compile(r"^\s*근거\s*[:：][^\n]*(?:없음|없습니다|없다|찾지 못)[^\n]*$", re.M)
-_RULE_QUESTION = re.compile(
-    r"규정|내규|지침|규칙|절차|조항|조문|매뉴얼|기준|추심|설명의무|고객확인|누가\s*승인|승인\s*권|어떻게\s*(?:적|써|작성|처리|해야)|해야\s*(?:해|하나|돼|합니까|하나요)"
-)
+_RULE_QUESTION = RULE_QUESTION
 # 검색어를 뽑을 때 떼어 낼 조사·어미 (간단한 근사. 형태소 분석기는 쓰지 않는다)
 _SUFFIX = re.compile(r"(?:은|는|이|가|을|를|에|의|와|과|로|으로|에서|도|만|해|해요|해줘|할|할까|하나요|인가요|야|요|\?)+$")
 _STOP = {"누가", "어떻게", "언제", "무엇", "뭐", "왜", "건", "것", "좀", "알려줘", "알려", "주세요", "해야", "하는", "할", "때"}
@@ -135,70 +132,14 @@ class RequireSearch(LookupRule):
         return None
 
 
-_LOAN_QUESTION = re.compile(r"만기")
-_LOAN_TARGET = re.compile(r"대출|고객|여신|건")
-_DAYS = re.compile(r"(?<!\d)(\d{1,3})\s*일")
-
-
-@dataclass(frozen=True)
-class LoanLookup(LookupRule):
-    """내 담당 만기 대출 (UC-03). 건수·고객·만기일은 조회 결과로만 답한다."""
-
-    tool: str = "loans_maturing"
-    grounded_tools: frozenset[str] = field(default_factory=lambda: frozenset(
-        {"loans_maturing", "send_maturity_alert", "prepare_maturity_notices", "send_maturity_notice", "fill_document"}))
-    unavailable: str = "담당 대출을 조회하지 못해 만기 대출을 안내할 수 없습니다. 잠시 뒤 다시 요청해 주세요."
-    alternatives: tuple[str, ...] = ("prepare_maturity_notices",)  # UC-05 에이전트는 안내문 준비로 조회한다
-
-    def needed(self, question: str, answer: str, used_other_tools: bool = False) -> bool:
-        return bool(_LOAN_QUESTION.search(question) and _LOAN_TARGET.search(question)
-                    and not _RULE_QUESTION.search(question))
-
-    def arguments(self, question: str) -> dict:
-        found = _DAYS.search(question)
-        days = int(found.group(1)) if found else 30
-        return {"days": min(max(days, 1), 90)}
-
-    def nudge_text(self, tool: str) -> str:
-        return ("방금 답은 담당 대출을 조회하지 않고 쓴 것이라 쓸 수 없다. 건수·고객·만기일을 지어내지 말고 "
-                f"지금은 {tool} 툴만 호출하라. 기간(days)은 질문에 있으면 그 값, 없으면 30.")
-
-
-_NOTICE_QUESTION = re.compile(r"(?:안내|메일)")
-_NOTICE_ACTION = re.compile(r"준비|만들|보내|발송|작성")
-
-
-@dataclass(frozen=True)
-class NoticeLookup(LookupRule):
-    """고객 만기 안내 준비 (UC-05-1). 대출 목록만 보고 "준비하겠습니다"라고 답하지 않게, 안내문 준비 툴을 부르게 한다.
-    (실측: 커스텀 에이전트가 만기 대출 조회만 하고 안내문은 준비하지 않은 채 끝냄)"""
-
-    tool: str = "prepare_maturity_notices"
-    grounded_tools: frozenset[str] = field(default_factory=lambda: frozenset(
-        {"prepare_maturity_notices", "send_maturity_notice"}))
-    unavailable: str = "안내문을 준비하지 못했습니다. 잠시 뒤 다시 요청해 주세요."
-
-    def needed(self, question: str, answer: str, used_other_tools: bool = False) -> bool:
-        return bool(_LOAN_QUESTION.search(question) and _NOTICE_QUESTION.search(question)
-                    and _NOTICE_ACTION.search(question) and not _RULE_QUESTION.search(question))
-
-    def arguments(self, question: str) -> dict:
-        found = _DAYS.search(question)
-        return {"days": min(max(int(found.group(1)), 1), 90) if found else 7}
-
-    def nudge_text(self, tool: str) -> str:
-        return (f"방금 답은 안내문을 실제로 준비하지 않고 쓴 것이라 쓸 수 없다. 지금은 {tool} 툴만 호출하라. "
-                "기간(days)은 질문에 있으면 그 값, 없으면 7.")
-
-
 _DOC_QUESTION = re.compile(r"정리표|문서|PDF|pdf|워드|DOCX|docx|파일")
 _DOC_ACTION = re.compile(r"만들|작성|뽑|정리|받")
 
 
 @dataclass(frozen=True)
 class DocumentRule(LookupRule):
-    """양식 문서 만들기 (UC-03 정리표). 대출 조회만 하고 "문서로 제공합니다"라고 끝내지 않게 fill_document 를 부르게 한다.
-    (실측: 커스텀 에이전트가 조회만 하고 문서를 만들지 않음)"""
+    """양식 문서 만들기 (fill_document). 조회만 하고 "문서로 제공합니다"라고 끝내지 않게 fill_document 를 부르게 한다.
+    (실측: 커스텀 에이전트가 조회만 하고 문서를 만들지 않음). 어느 양식인지는 업무 설정의 outputs 가 정한다."""
 
     tool: str = "fill_document"
     grounded_tools: frozenset[str] = field(default_factory=lambda: frozenset({"fill_document"}))
@@ -206,42 +147,36 @@ class DocumentRule(LookupRule):
 
     def needed(self, question: str, answer: str, used_other_tools: bool = False) -> bool:
         return bool(_DOC_QUESTION.search(question) and _DOC_ACTION.search(question)
-                    and not _MARKET_QUESTION.search(question) and not _RULE_QUESTION.search(question))
+                    and not _RULE_QUESTION.search(question))
 
     def arguments(self, question: str) -> dict | None:
-        if not _LOAN_QUESTION.search(question):
-            return None  # 어떤 양식인지 모르면 직접 만들지 않는다
-        found = _DAYS.search(question)
-        return {"form_id": "maturity-report", "params": {"days": min(max(int(found.group(1)), 1), 90) if found else 30}}
+        """양식이 데이터를 직접 조회하는 산출 규칙(needs 없음)에 맞을 때만. 어떤 양식인지 모르면 직접 만들지 않는다."""
+        output = output_for(question, set())
+        if output is None or output.needs:
+            return None
+        params = extract_args(question, output.params)
+        return None if isinstance(params, Unclear) else {"form_id": output.form, "params": params}
 
     def nudge_text(self, tool: str) -> str:
         return (f"방금 답은 문서를 실제로 만들지 않고 쓴 것이라 쓸 수 없다. 지금은 {tool} 툴만 호출하라. "
                 "숫자·표는 넘기지 말고 양식 id 와 기간만 넘긴다.")
 
 
-_MARKET_QUESTION = re.compile(r"금리|환율")
-_CONCEPT = re.compile(r"이란|란\s*뭐|무슨\s*뜻|개념|의미|원리")
-_ISO_DAY = re.compile(r"(\d{4})[-년.]\s*(\d{1,2})[-월.]\s*(\d{1,2})")
+# 사내 문서·양식 문서는 공통 규칙, 업무 조회는 업무 설정(config/domains/*.yaml)에서 (harness/domains.py)
+DEFAULT_RULES: tuple = (RequireSearch(), DocumentRule(), *domain_lookups())
 
 
-@dataclass(frozen=True)
-class MarketLookup(LookupRule):
-    """금리·환율 수치 (UC-02). 수치는 시장 조회 결과로만 답한다."""
-
-    tool: str = "market_snapshot"
-    grounded_tools: frozenset[str] = field(default_factory=lambda: frozenset(
-        {"market_snapshot", "save_morning_report"}))
-    unavailable: str = "금리·환율을 조회하지 못해 수치를 안내할 수 없습니다. 잠시 뒤 다시 요청해 주세요."
-
-    def needed(self, question: str, answer: str, used_other_tools: bool = False) -> bool:
-        return bool(_MARKET_QUESTION.search(question) and not _CONCEPT.search(question))
-
-    def arguments(self, question: str) -> dict:
-        found = _ISO_DAY.search(question)
-        return {"base_date": f"{found[1]}-{int(found[2]):02d}-{int(found[3]):02d}"} if found else {}
-
-    def nudge_text(self, tool: str) -> str:
-        return f"방금 답은 시장 수치를 조회하지 않고 쓴 것이라 쓸 수 없다. 수치를 지어내지 말고 지금은 {tool} 툴만 호출하라."
+def last_call_args(history: list[Message], tool: str) -> dict | None:
+    """바로 앞 질문의 답에서 tool 을 불렀으면 그 인자. 더 이전 대화는 보지 않는다. history 는 이번 질문을 넣기 전의 대화다."""
+    last_user = max((i for i, m in enumerate(history) if m.role == "user"), default=-1)
+    found = None
+    for message in history[last_user + 1:]:
+        for call in message.tool_calls:
+            if call.tool_name == tool:
+                found = dict(call.arguments)
+    return found
 
 
-DEFAULT_RULES: tuple[LookupRule, ...] = (RequireSearch(), NoticeLookup(), DocumentRule(), LoanLookup(), MarketLookup())
+def last_prepare_args(history: list[Message]) -> dict | None:
+    """바로 앞 답에서 고객 안내문 준비(prepare_maturity_notices)를 했으면 그 인자."""
+    return last_call_args(history, "prepare_maturity_notices")

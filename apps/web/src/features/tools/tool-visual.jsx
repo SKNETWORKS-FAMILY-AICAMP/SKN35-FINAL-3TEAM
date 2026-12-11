@@ -14,7 +14,7 @@ const BY_NAME = {
   today: CalendarDays,
   get_review_case: ClipboardList, submit_review_request: ClipboardCheck,
   search_mail: MailSearch, read_mail: MailOpen, send_mail: Send,
-  market_snapshot: TrendingUp, loans_maturing: Landmark,
+  market_snapshot: TrendingUp, market_history: TrendingUp, loans_maturing: Landmark,
 };
 const BY_WORD = [
   [/mail|메일/i, Mail], [/doc|문서|규정|report|리포트/i, FileText], [/date|day|날짜|기한|만기/i, CalendarDays],

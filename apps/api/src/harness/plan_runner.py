@@ -33,7 +33,8 @@ from harness.planner import Plan, PlanStep, make_plan, require_regulation_steps
 from harness.progress import ANSWER, CHECK, PLAN, tool_kind
 from harness.regulation import (SELECT_PROMPT, UNAVAILABLE, compose_answer, followup_query, read_evidence,
                                 selected_quotes, selection_request, still_present)
-from harness.steps import AFTER, BIND, Args, Calls, Finish, Skip, StepContext, check_calculate, load
+from harness.bundle_text import bundle_markdown, is_bundle
+from harness.steps import Args, Calls, Finish, Skip, StepContext, after_for, bind_for, check_calculate, load
 
 if TYPE_CHECKING:
     from harness.runner import AgentRunner
@@ -44,6 +45,7 @@ MAX_STEPS = 6
 DOC_ONLY = frozenset({"search_doc", "get_doc_chunk"})
 MAX_CALLS_PER_STEP = 10  # 한 단계에서 같은 툴을 여러 번 부를 수 있다 (예: 고객마다 안내 메일)
 SKIPPED_CONTENT = "error: not executed: 앞선 도구 호출이 중단되어 실행하지 않았습니다"
+BUNDLE_FALLBACK = "답 문장을 조회 결과와 맞춰 확인하지 못해, 조회한 값을 그대로 보여 드립니다.\n\n"
 STEP_PROMPT = ("[계획 {index}/{total}단계] {goal}\n지금은 {tool} 도구만 호출한다. 인자는 직원 요청과 앞 단계 도구 결과에 있는 값만 쓰고 "
                "지어내지 않는다. /no_think")
 
@@ -68,6 +70,7 @@ class PlannedRun:
         self.succeeded: set[str] = set()
         self.wrote = False
         self.evidence_sources: list[str] = []  # 답 검사의 근거: 이번 요청에서 성공한 도구 결과 (+ 검증된 인자)
+        self.bundles: list[dict] = []  # 이번 요청에서 받은 데이터 묶음 (답이 검사에 걸리면 이 값을 그대로 보여 준다)
         self.plan: Plan | None = None
         self.focus = self.question  # 문서 검색·근거 고르기·답 쓰기에 쓰는 질문 (이어지는 질문이면 앞 대화 반영)
         self.notes: list[str] = []  # 건너뛴 단계의 이유 (최종 답 끝에 붙인다)
@@ -141,7 +144,7 @@ class PlannedRun:
         progress, prep = self.r.progress, (f"step:{index + 1}", tool_kind(spec), spec.label)
         await progress.step(*prep, "running", "실행 준비")
         ctx.llm_budget = max(0, self.r.max_turns - self.calls - 1)  # 답 쓰기 한 번은 남긴다
-        bind = BIND.get(step.tool)
+        bind = bind_for(step.tool)
         bound = await bind(ctx) if bind else None
         self.calls += ctx.llm_calls
         ctx.llm_calls = 0
@@ -175,7 +178,7 @@ class PlannedRun:
                 self.notes.append(f"{spec.label}은(는) 실행하지 않았습니다.")
             return None
 
-        after = AFTER.get(step.tool)
+        after = after_for(step.tool)
         for _ in range(2):  # after 가 같은 툴을 한 번 더 실행하라고 할 수 있다 (재검색)
             outcomes, denial = await self._execute(calls)
             if denial is not None:
@@ -218,6 +221,8 @@ class PlannedRun:
             calls = [LLMToolCall(c.call_id, c.tool_name, {**c.arguments, **forced}) for c in calls[:1]]
         if calls:
             return calls
+        if step.tool in ctx.fallback:
+            return [self._call(step.tool, ctx.fallback[step.tool])]
         for rule in self.r.rules:
             if step.tool in (rule.tool, *rule.alternatives):
                 args = rule.arguments(self.question)
@@ -238,6 +243,9 @@ class PlannedRun:
             if outcome.ok:
                 self.done.append(DoneTool(outcome.label, outcome.message.content, call.tool_name))
                 self.evidence_sources.append(outcome.message.content)
+                found = load(outcome.message.content)
+                if is_bundle(found):
+                    self.bundles.append(found)
                 # 성공한 작업의 식별자·수치 인자는 완료 답변에 쓸 수 있다. 검색어·메일 본문은 근거로 섞지 않는다
                 if call.tool_name not in {"search_doc", "get_doc_chunk", "parse_doc"}:
                     verified = {k: v for k, v in call.arguments.items()
@@ -285,7 +293,11 @@ class PlannedRun:
                         nudge = verdict.nudge()
                         continue
                     await progress.step(check_id, "check", CHECK, "error", "통과 못 함 · 안전한 문구로 바꿈")
-                    reply = Message("assistant", r._fallback(reply.content, verdict, doc_rule))
+                    if self.bundles and verdict.numbers and not verdict.completion:
+                        # 조회 결과(데이터 묶음)가 있으면 모델 문장 대신 그 값을 그대로 보여 준다 (숫자는 묶음 값 그대로)
+                        reply = Message("assistant", BUNDLE_FALLBACK + "\n\n".join(bundle_markdown(b) for b in self.bundles))
+                    else:
+                        reply = Message("assistant", r._fallback(reply.content, verdict, doc_rule))
                 else:
                     await progress.step(check_id, "check", CHECK, "done", "통과")
             return self._finish(reply.content)

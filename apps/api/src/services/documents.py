@@ -45,9 +45,10 @@ class DocumentForm:
     name: str
     title: str
     description: str
-    provider: str
+    provider: str  # 데이터를 직접 조회하는 함수 이름 (bundle_tools 를 쓰는 양식이면 빈 값)
     params: dict
     sections: list[dict]
+    bundle_tools: tuple[str, ...] = ()  # 이 조회 도구가 만든 데이터 묶음(bundle_id)으로 채우는 양식 (contracts/data.py)
     has_customer_info: bool = False
     version: int = 1
     page: str = "portrait"
@@ -60,7 +61,8 @@ class DocumentForm:
         """툴 설명에 넣을 한 줄: 양식 id, 넘길 인자, 모델이 쓸 칸."""
         params = ", ".join(f"{k}({v.get('label', k)}, {v.get('min')}~{v.get('max')})" for k, v in self.params.items())
         fields = ", ".join(f"{s['key']}({s['label']}, {s.get('max_chars', 500)}자 이내: {s.get('hint', '')})" for s in self.llm_sections)
-        return f"{self.form_id}({self.name}) — params: {params or '없음'}; fields: {fields or '없음'}"
+        source = f"; 먼저 {'/'.join(self.bundle_tools)} 로 조회해 받은 bundle_id 필요" if self.bundle_tools else ""
+        return f"{self.form_id}({self.name}) — params: {params or '없음'}; fields: {fields or '없음'}{source}"
 
 
 def load_forms(directory: Path) -> dict[str, DocumentForm]:
@@ -78,9 +80,12 @@ def load_forms(directory: Path) -> dict[str, DocumentForm]:
         keys = [s["key"] for s in raw["sections"]]
         if len(keys) != len(set(keys)) or raw["id"] in forms:
             raise ValueError(f"{where}: 칸 key 또는 양식 id 가 겹칩니다")
+        if bool(raw["source"].get("provider")) == bool(raw["source"].get("bundle")):
+            raise ValueError(f"{where}: source 에 provider 나 bundle 중 하나만 적으세요")
         forms[raw["id"]] = DocumentForm(
             form_id=raw["id"], name=raw["name"], title=raw["title"], description=raw.get("description", ""),
-            provider=raw["source"]["provider"], params=raw["source"].get("params", {}),
+            provider=raw["source"].get("provider", ""), params=raw["source"].get("params", {}),
+            bundle_tools=tuple(raw["source"].get("bundle", ())),
             sections=raw["sections"], has_customer_info=bool(raw.get("has_customer_info")),
             version=int(raw.get("version", 1)), page=raw.get("page", "portrait"),
         )
@@ -95,9 +100,21 @@ def _pick(data: dict, path: str):
 
 
 def cell_text(value, column: dict) -> str:
-    if column.get("format") == "d_day" and isinstance(value, int):
+    """칸 표시. format: d_day(D-3), number(1,320.00), signed(+3.20), percent(+0.24%). decimals 로 소수 자리."""
+    fmt = column.get("format")
+    if fmt == "d_day" and isinstance(value, int):
         return f"{-value}일 지남" if value < 0 else f"D-{value}"
+    if fmt in ("number", "signed", "percent") and isinstance(value, (int, float)) and not isinstance(value, bool):
+        decimals = column.get("decimals", 0 if isinstance(value, int) else 2)
+        text = f"{value:{'+' if fmt != 'number' else ''},.{decimals}f}"
+        return text + "%" if fmt == "percent" else text
     return "" if value is None else str(value)
+
+
+def _rows(value, section: dict) -> list:
+    """표 칸의 행. where: {"key": ["USD", ...]} 처럼 적으면 그 값인 행만 (한 묶음을 표 여러 개로 나눌 때)."""
+    where = section.get("where") or {}
+    return [row for row in value or [] if all(row.get(k) in allowed for k, allowed in where.items())]
 
 
 def keyvalue_text(value: dict) -> str:
@@ -119,12 +136,15 @@ def build_document(form: DocumentForm, data: dict, params: dict, fields: dict[st
             value = fields.get(s["key"], "")
         if kind == "text" and not value:
             continue  # 비운 문장 칸은 제목째 뺀다
-        if kind == "text" and s["fill"] == "data":
+        if kind == "text" and isinstance(value, list):  # 주의 사항 목록 등
+            value = "\n".join(str(v) for v in value)
+        if kind == "text" and s["fill"] == "data" and "\n" not in str(value):
             blocks.append({"type": "field", "label": s["label"], "value": str(value)})
             continue
         blocks.append({"type": "heading", "level": 2, "text": s["label"]})
         if kind == "table":
             columns = s["columns"]
+            value = _rows(value, s)
             if value:
                 blocks.append({"type": "table", "columns": [c["label"] for c in columns],
                                "rows": [[cell_text(item.get(c["key"]), c) for c in columns] for item in value],

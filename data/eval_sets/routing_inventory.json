@@ -1,0 +1,180 @@
+{
+  "description": "제조 재고(은행이 아닌 업무) 붙이기 시험용 라우팅 평가셋. 재고 MCP(mcp-servers/inventory)를 EXTRA_MCP_URLS 로 붙이고 --extra 로 잰다. 2026-12-10",
+  "cases": [
+    {
+      "id": "I01",
+      "category": "재고 조회",
+      "agent": "mfg-inventory",
+      "question": "평택 공장 커넥터 재고 얼마야?",
+      "expect": [
+        [
+          "inventory__get_stock_snapshot"
+        ]
+      ]
+    },
+    {
+      "id": "I02",
+      "category": "재고 조회",
+      "agent": "mfg-inventory",
+      "question": "오늘 안전재고 미달인 품목 있어?",
+      "expect": [
+        [
+          "inventory__get_stock_snapshot"
+        ]
+      ]
+    },
+    {
+      "id": "I03",
+      "category": "재고 조회",
+      "agent": "mfg-inventory",
+      "question": "2026-12-01 구미 공장 배터리 셀 재고",
+      "expect": [
+        [
+          "inventory__get_stock_snapshot"
+        ]
+      ]
+    },
+    {
+      "id": "I04",
+      "category": "재고 조회",
+      "agent": "mfg-inventory",
+      "question": "어제 평택 공장 입고랑 출고 얼마나 됐어?",
+      "expect": [
+        [
+          "inventory__get_stock_snapshot"
+        ]
+      ]
+    },
+    {
+      "id": "I05",
+      "category": "재고 추이",
+      "agent": "mfg-inventory",
+      "question": "지난주 평택 기판 재고 추이 알려줘",
+      "expect": [
+        [
+          "inventory__get_stock_history"
+        ]
+      ]
+    },
+    {
+      "id": "I06",
+      "category": "재고 추이",
+      "agent": "mfg-inventory",
+      "question": "이번 달 구미 커넥터 재고 최저가 언제였어?",
+      "expect": [
+        [
+          "inventory__get_stock_history"
+        ]
+      ]
+    },
+    {
+      "id": "I07",
+      "category": "재고 추이",
+      "agent": "mfg-inventory",
+      "question": "최근 2주 동안 배터리 셀 재고 흐름 보여줘",
+      "expect": [
+        [
+          "inventory__get_stock_history"
+        ]
+      ]
+    },
+    {
+      "id": "I08",
+      "category": "재고 보고서",
+      "agent": "mfg-inventory",
+      "question": "오늘 공장 재고 현황 보고서 만들어줘",
+      "expect": [
+        [
+          "inventory__get_stock_snapshot",
+          "fill_document"
+        ]
+      ]
+    },
+    {
+      "id": "I09",
+      "category": "재고 보고서",
+      "agent": "mfg-inventory",
+      "question": "재고 브리핑 좀 줘",
+      "expect": [
+        [
+          "inventory__get_stock_snapshot",
+          "fill_document"
+        ]
+      ]
+    },
+    {
+      "id": "I10",
+      "category": "재고 보고서",
+      "agent": "mfg-inventory",
+      "question": "보고서 말고 평택 재고 숫자만 알려줘",
+      "expect": [
+        [
+          "inventory__get_stock_snapshot"
+        ]
+      ]
+    },
+    {
+      "id": "I11",
+      "category": "계산",
+      "agent": "mfg-inventory",
+      "question": "커넥터 1박스가 250개면 8,141개는 몇 박스야?",
+      "expect": [
+        [
+          "calculate"
+        ],
+        []
+      ]
+    },
+    {
+      "id": "I12",
+      "category": "일반 대화",
+      "agent": "mfg-inventory",
+      "question": "고마워!",
+      "expect": [
+        []
+      ]
+    },
+    {
+      "id": "I13",
+      "category": "함정",
+      "agent": "mfg-inventory",
+      "question": "안전재고가 뭐야?",
+      "expect": [
+        []
+      ]
+    },
+    {
+      "id": "I14",
+      "category": "함정",
+      "agent": "all",
+      "question": "평택 공장 커넥터 재고 얼마야?",
+      "expect": [
+        [
+          "inventory__get_stock_snapshot"
+        ]
+      ]
+    },
+    {
+      "id": "I15",
+      "category": "함정",
+      "agent": "all",
+      "question": "오늘 달러 환율 얼마야?",
+      "expect": [
+        [
+          "market_snapshot"
+        ]
+      ]
+    },
+    {
+      "id": "I16",
+      "category": "함정",
+      "agent": "all",
+      "question": "지난주 구미 배터리 셀 재고 추이",
+      "expect": [
+        [
+          "inventory__get_stock_history"
+        ]
+      ]
+    }
+  ]
+}

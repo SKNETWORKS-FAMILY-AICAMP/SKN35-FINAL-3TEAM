@@ -103,12 +103,16 @@ def _result_text(result) -> str:
 class ExtraMCPTool:
     """외부 MCP 도구 하나. 받은 인자를 그대로 MCP 서버에 넘기고 결과를 돌려준다."""
 
-    def __init__(self, connection: ExtraMCPConnection, mcp_name: str, description: str, schema: dict):
+    def __init__(self, connection: ExtraMCPConnection, mcp_name: str, description: str, schema: dict,
+                 title: str | None = None, read_only: bool | None = None):
+        """title·read_only: MCP 서버가 도구에 붙인 이름(title)과 조회 전용 표시(annotations.readOnlyHint).
+        서버가 알려 주면 그대로 쓰고, 없으면 KO_LABELS·도구 이름으로 짐작한다."""
         self.connection, self.mcp_name = connection, mcp_name
         name = f"{connection.name}__{mcp_name}"
         params = schema if isinstance(schema, dict) and schema.get("type") == "object" else {"type": "object", "properties": {}}
-        label, ko_description = KO_LABELS.get(name, (f"{connection.name}: {mcp_name}", description or mcp_name))
-        self.spec = ToolSpec(name, ko_description[:1000], params, label, _effect(mcp_name), "외부 MCP")
+        label, ko_description = KO_LABELS.get(name, (title or f"{connection.name}: {mcp_name}", description or mcp_name))
+        effect = "read" if read_only else _effect(mcp_name)
+        self.spec = ToolSpec(name, ko_description[:1000], params, label, effect, "외부 MCP")
 
     async def run(self, call: ToolCall) -> ToolResult:
         try:
@@ -170,6 +174,7 @@ def build_extra_mcp_tools() -> list:
             log.warning("외부 MCP '%s'(%s) 도구 목록을 받지 못해 건너뜀: %s", name, url, type(exc).__name__)
             continue
         picked = [t for t in listed if only is None or t.name in only]
-        tools += [ExtraMCPTool(connection, t.name, t.description or "", t.input_schema) for t in picked]
+        tools += [ExtraMCPTool(connection, t.name, t.description or "", t.input_schema, getattr(t, "title", None),
+                               getattr(getattr(t, "annotations", None), "read_only_hint", None)) for t in picked]
         log.info("외부 MCP '%s': 도구 %d개 등록", name, len(picked))
     return tools

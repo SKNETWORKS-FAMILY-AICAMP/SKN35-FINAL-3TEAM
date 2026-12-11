@@ -32,7 +32,7 @@
 ## 권한 원칙
 - **메일함 주인 = 그 메일을 볼 수 있는 유일한 사람.** 검색 · 읽기는 요청자 본인의 OAuth 토큰으로 Gmail API 를 호출하므로 본인 메일함만 봅니다.
   다른 직원의 `thread_id` 를 알아도 본인 메일함에 없으므로 열 수 없습니다.
-- `search_mail` 은 Gmail 검색(`threads.list` 의 `q`)으로 **메일함 전체**에서 찾고, 최근 순으로 최대 `max_results`(기본 10 · 최대 20)개 스레드의 제목 · 보낸 사람 · 날짜만 가져옵니다(`format=metadata`, 본문 없음).
+- `search_mail` 은 Gmail 검색(`threads.list` 의 `q`)으로 **메일함 전체**에서 찾고, 최근 순으로 최대 `max_results`(기본 10 · 최대 20)개 스레드의 제목 · 보낸 사람 · 날짜 · 미리보기(마지막 메일의 Gmail `snippet`, 200자 이내) · Gmail 원문 링크를 가져옵니다(`format=metadata`, 전체 본문 없음).
   검색어를 비우면 최근 스레드입니다. `read_mail` 은 `threads.get(format=full)` 한 번으로 본문을 읽습니다.
 - 토큰 만료 · 읽기 권한(`gmail.readonly`) 없음은 "다시 연결" 안내로, 네트워크 오류는 "잠시 후 다시 시도"로 알려 줍니다. 빈 결과로 숨기지 않습니다.
 - (보관용 DB) 저장소(`store.py`)의 모든 함수는 `owner_user_id` 를 **필수**로 받습니다. 주인 조건 없이 메일을 읽는 함수가 없습니다.

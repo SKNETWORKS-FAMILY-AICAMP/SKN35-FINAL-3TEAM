@@ -68,9 +68,10 @@ def bridge(service):
     return MarketMCPConnection("http://127.0.0.1:8002/mcp", client_factory=lambda: Client(server))
 
 
-def market_tools(service, bridge, names=("market_snapshot", *LOCAL_TOOLS)):
+def market_tools(service, bridge, names=("market_snapshot", "market_history", *LOCAL_TOOLS)):
     """플랫폼 배치: 조회는 MCP(결과를 플랫폼 저장소에 보관), 양식·저장은 플랫폼 안에서."""
     tools = {"market_snapshot": MarketTool("market_snapshot", bridge, service.store),
+             "market_history": MarketTool("market_history", bridge),
              **{name: LocalReportTool(name, service) for name in LOCAL_TOOLS}}
     return [tools[name] for name in names]
 
@@ -160,7 +161,7 @@ async def test_live_provider_builds_fixed_url_and_sanitizes_key_errors():
 async def test_bridge_tools_and_identity_cannot_be_spoofed(service, bridge):
     tools = {tool.spec.name: tool for tool in market_tools(service, bridge)}
     snapshot = await tools["market_snapshot"].run(call("market_snapshot", {"base_date": "2026-11-18"}))
-    assert snapshot.ok and snapshot.data["mode"] == "db"
+    assert snapshot.ok and snapshot.data["kind"] == "data_bundle" and snapshot.data["snapshot_id"]
     saved = await tools["save_morning_report"].run(call("save_morning_report", {
         "snapshot_id": snapshot.data["snapshot_id"], "summary": "USD는 1,338.80원입니다.",
     }))
@@ -222,7 +223,8 @@ async def test_chat_runs_mcp_lookup_and_save_then_pins_server_report_text(servic
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         h = {"X-User-Id": "kim"}
         items = (await client.get("/api/templates", headers=h)).json()
-        assert next(t for t in items if t["template_id"] == "uc02-market-report")["available"]
+        # 금리·환율 템플릿은 공통 양식(fill_document)을 쓴다. 이 테스트는 양식 도구가 없을 때의 예전 리포트 경로
+        assert next(t for t in items if t["template_id"] == "uc02-market-report")["missing_tools"] == ["fill_document"]
         response = await client.post("/api/chat/messages", headers=h, json={"content": "2026-11-18 금리·환율 리포트 만들어줘"})
         body = response.json()
         assert response.status_code == 200
@@ -234,10 +236,10 @@ async def test_chat_runs_mcp_lookup_and_save_then_pins_server_report_text(servic
 
 
 def test_registration_and_disable(monkeypatch):
-    assert [t.spec.name for t in build_market_tools()] == ["market_snapshot"]
+    assert [t.spec.name for t in build_market_tools()] == ["market_snapshot", "market_history"]
     tools = build_market_tools(MarketService(None))
     assert {t.spec.name for t in tools} == {
-        "search_report_templates", "get_report_template", "market_snapshot", "save_morning_report"}
+        "search_report_templates", "get_report_template", "market_snapshot", "market_history", "save_morning_report"}
     assert all("requester_id" not in t.spec.parameters["properties"] for t in tools)
     monkeypatch.setenv("MARKET_MCP_URL", "")
     assert build_market_tools() == []
@@ -285,11 +287,12 @@ async def test_save_denial_does_not_create_report(bridge, service, tmp_path):
 async def test_snapshot_only_calls_llm_only_to_plan(bridge, tmp_path):
     from tests.fakes import FixedApprover, MemoryAudit, ScriptedChecker
     from harness import create_harness
-    model = ScriptedLLM([{"content": json.dumps({"steps": [{"tool": "market_snapshot"}]})}])
+    model = ScriptedLLM([{"content": json.dumps({"steps": [{"tool": "market_snapshot"}]})},
+                         {"content": "2026-11-18 USD 환율은 1,338.80원입니다."}])
     runner = create_harness(llm=model, tools=SimpleToolRegistry([MarketTool("market_snapshot", bridge)]),
         checker=ScriptedChecker({}), approver=FixedApprover(True), audit=MemoryAudit(), max_turns=3, planner=True)
     result = await runner.run("2026-11-18 환율 조회", KIM, "s")
-    assert "1,338.80" in result.final_message.content and len(model.calls) == 1  # 표는 서버가 만든다
+    assert "1,338.80" in result.final_message.content and len(model.calls) == 2  # 계획 + 답 (숫자는 조회 결과와 대조)
 
 
 async def test_connection_error_is_reported_without_retry_or_record(service):

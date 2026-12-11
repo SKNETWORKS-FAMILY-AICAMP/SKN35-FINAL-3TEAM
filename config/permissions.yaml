@@ -66,6 +66,9 @@ rules:
   - id: market-snapshot-read
     tool: market_snapshot
     decision: allow
+  - id: market-history-read
+    tool: market_history
+    decision: allow
   - id: market-report-save
     tool: save_morning_report
     decision: allow
@@ -121,6 +124,15 @@ rules:
     tool: send_maturity_notice
     decision: ask
     reason: 고객에게 만기 안내 메일이 발송됩니다. 상급자 승인이 필요합니다.
+
+  # 제조 재고 조회 (외부 MCP, 조회 전용·가상 데이터). 은행이 아닌 업무 붙이기 시험
+  - id: inventory-read
+    tool: inventory__get_stock_snapshot
+    decision: allow
+
+  - id: inventory-history-read
+    tool: inventory__get_stock_history
+    decision: allow
 
   # 양식으로 문서 만들기: 본인 문서함에만 저장된다. 표·숫자는 툴이 조회 권한 안에서 채운다
   - id: fill-document

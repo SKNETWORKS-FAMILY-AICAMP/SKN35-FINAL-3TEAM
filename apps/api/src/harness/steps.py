@@ -22,8 +22,10 @@ from typing import Any
 
 from contracts.harness import LLMClient, Message, ToolSpec
 from harness.attachment_grounding import extractive_reply, parse_record, pick_files, read_call
-from harness.grounding import RequireSearch
-from harness.market_grounding import CLARIFY_DATE, base_date_args, template_query
+from harness.domains import Unclear, extract_args, lookup_for, output_for
+from harness.grounding import RequireSearch, last_prepare_args
+from harness.bundle_text import bundle_markdown, is_bundle
+from harness.market_grounding import snapshot_view, template_query
 from harness.regulation import UNAVAILABLE, Evidence, candidates, read_evidence
 
 log = logging.getLogger(__name__)
@@ -78,6 +80,7 @@ class StepContext:
     recipients: Any = None
     forced: dict[str, dict] = field(default_factory=dict)  # 툴 → LLM 인자 위에 덮어쓸 값
     hints: dict[str, str] = field(default_factory=dict)  # 툴 → 단계 안내에 덧붙일 말
+    fallback: dict[str, dict] = field(default_factory=dict)  # 툴 → LLM 이 인자를 못 정했을 때 그대로 쓸 인자
     history: list[Message] = field(default_factory=list)  # 이번 질문 전까지의 대화 (지난 툴 호출 포함)
 
 
@@ -303,20 +306,6 @@ def after_get_report_template(ctx: StepContext, ok: bool, content: str, argument
     return None if ok else Finish("선택한 보고서 양식을 읽지 못했습니다. " + _error(content))
 
 
-async def bind_market_snapshot(ctx: StepContext):
-    args = base_date_args(ctx.question)
-    return Finish(CLARIFY_DATE) if args is None else Args(args)  # 날짜는 질문에서만 정한다 (추측 금지)
-
-
-def after_market_snapshot(ctx: StepContext, ok: bool, content: str, arguments: dict):
-    if not ok:
-        return Finish("시장 도구 실행을 완료하지 못했습니다.\n\n" + _error(content))
-    data = load(content)
-    if not ctx.later and isinstance(data, dict):  # 조회만 요청: 서버가 만든 표를 그대로 보여 준다 (LLM 호출 없음)
-        return Finish(data.get("text", data.get("markdown", "")))
-    return None
-
-
 async def bind_save_morning_report(ctx: StepContext):
     data = ctx.results.get("market_snapshot")
     if not isinstance(data, dict):
@@ -349,20 +338,9 @@ def after_save_morning_report(ctx: StepContext, ok: bool, content: str, argument
 _EXCLUDE = re.compile(r"빼고|제외")
 
 
-def _last_prepare_args(history: list[Message]) -> dict | None:
-    """바로 앞 질문의 답에서 안내문 준비를 했으면 그 인자. 더 이전 대화의 목록으로는 보내지 않는다."""
-    last_user = max((i for i, m in enumerate(history) if m.role == "user"), default=-1)
-    found = None
-    for message in history[last_user + 1:]:
-        for call in message.tool_calls:
-            if call.tool_name == "prepare_maturity_notices":
-                found = dict(call.arguments)
-    return found
-
-
 async def bind_prepare_maturity_notices(ctx: StepContext) -> Args | None:
     if "send_maturity_notice" in ctx.later:
-        previous = _last_prepare_args(ctx.history)
+        previous = last_prepare_args(ctx.history)
         if previous is not None:
             return Args(previous)
     return None
@@ -380,7 +358,7 @@ def _picked_notices(question: str, notices: list[dict]) -> list[dict]:
 
 
 async def bind_send_maturity_notice(ctx: StepContext) -> Calls | Finish:
-    if _last_prepare_args(ctx.history) is None:
+    if last_prepare_args(ctx.history) is None:
         return Finish("보낼 안내 목록을 먼저 확인해야 합니다. '7일 이내 만기 고객에게 안내 메일 보내 줘'처럼 요청하면 "
                       "보낼 고객 목록을 보여 드립니다.")
     data = ctx.results.get("prepare_maturity_notices")
@@ -425,7 +403,74 @@ def after_prepare_maturity_notices(ctx: StepContext, ok: bool, content: str, arg
     return Finish(notice_list_text(data)) if isinstance(data, dict) else None
 
 
+# ── 업무 설정의 조회 (config/domains, harness/domains.py) ─────────────
+# 인자는 질문에서 코드로 뽑는다 (날짜·기간·항목). 정할 수 없으면 되묻는다. 결과는 마지막 답 쓰기에서 LLM 이 읽고,
+# 답의 숫자는 조회 결과와 대조한다 (harness/answer_check.py).
+
+
+def bind_lookup(tool: str):
+    rule = lookup_for(tool)
+
+    async def bind(ctx: StepContext):
+        found = rule.bound(ctx.question)
+        if isinstance(found, Unclear):
+            return Finish(rule.clarify)
+        return Args(found) if rule.args else None
+    return bind
+
+
+def after_lookup(tool: str):
+    rule = lookup_for(tool)
+
+    def after(ctx: StepContext, ok: bool, content: str, arguments: dict):
+        return None if ok else Finish(rule.unavailable + "\n\n" + _error(content))
+    return after
+
+
+# ── 양식 문서 (fill_document) ────────────────────────────────
+# 업무 설정의 outputs 가 양식을 정한다. 조회 결과(데이터 묶음)가 필요한 양식이면 그 bundle_id 를 코드가 넘긴다
+# (숫자·표는 모델이 넘기지 않는다). 모델은 양식의 문장 칸(fields)만 쓴다.
+
+FILL_HINT = ("양식·데이터는 서버가 정했습니다. fields 에 양식의 문장 칸만 쓰세요. 숫자는 조회 결과에 있는 값만 그대로 쓰고, "
+             "전망·원인 추측은 쓰지 않습니다.")
+
+
+async def bind_fill_document(ctx: StepContext):
+    output = output_for(ctx.question, set(ctx.results))
+    if output is None:
+        return None  # 어떤 양식인지 LLM 이 정한다
+    forced: dict = {"form_id": output.form}
+    params = extract_args(ctx.question, output.params)
+    if isinstance(params, Unclear):
+        return Finish("문서에 넣을 기간·날짜를 질문에서 정하지 못했습니다. 날짜나 기간을 알려 주세요.")
+    if params:
+        forced["params"] = params
+    if output.needs:
+        data = ctx.results.get(output.needs)
+        bundle_id = data.get("bundle_id") if isinstance(data, dict) else None
+        if not bundle_id:
+            return Finish("조회 결과를 보관하지 못해 문서를 만들지 않았습니다. 잠시 뒤 다시 요청해 주세요.")
+        forced["bundle_id"] = bundle_id
+    ctx.forced["fill_document"] = forced
+    ctx.fallback["fill_document"] = forced
+    ctx.hints["fill_document"] = FILL_HINT + f" (양식 {output.form})"
+    return None
+
+
+def bind_for(tool: str):
+    if tool in BIND:
+        return BIND[tool]
+    return bind_lookup(tool) if lookup_for(tool) is not None else None
+
+
+def after_for(tool: str):
+    if tool in AFTER:
+        return AFTER[tool]
+    return after_lookup(tool) if lookup_for(tool) is not None else None
+
+
 BIND = {
+    "fill_document": bind_fill_document,
     "prepare_maturity_notices": bind_prepare_maturity_notices,
     "send_maturity_notice": bind_send_maturity_notice,
     "send_mail": bind_send_mail,
@@ -435,7 +480,6 @@ BIND = {
     "search_doc": bind_search_doc,
     "search_report_templates": bind_search_report_templates,
     "get_report_template": bind_get_report_template,
-    "market_snapshot": bind_market_snapshot,
     "save_morning_report": bind_save_morning_report,
 }
 AFTER = {
@@ -446,7 +490,6 @@ AFTER = {
     "search_doc": after_search_doc,
     "search_report_templates": after_search_report_templates,
     "get_report_template": after_get_report_template,
-    "market_snapshot": after_market_snapshot,
     "save_morning_report": after_save_morning_report,
 }
 
@@ -465,6 +508,8 @@ async def market_summary(llm: LLMClient, data: dict, selection: dict | None, *, 
     """시장 조회 결과로 3문장 요약을 쓴다. (요약, LLM 호출 수). 검사에 걸리면 한 번 다시 쓰고, 그래도 걸리는 문장은 뺀다."""
     calls = 0
     try:
+        if is_bundle(data):  # 시장 조회 결과가 데이터 묶음이면 예전 모양으로 본다 (요약 검사가 그 모양을 읽는다)
+            data = {**snapshot_view(data), "markdown": bundle_markdown(data)}
         body = data["markdown"]
         outline = ""
         if selection:

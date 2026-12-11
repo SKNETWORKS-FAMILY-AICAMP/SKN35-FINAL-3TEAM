@@ -41,15 +41,19 @@ def regulation_request(question: str, *, names: set[str], role: str = "", custom
     if "parse_doc" in names and "search_doc" not in names and re.search(r"첨부|업로드|\.(?:hwpx?|pdf|docx?)", question, re.I):
         return False
     # 기존 UC-01/사용자 정의 문서 전용 에이전트에도 DB 스키마 변경 없이 적용한다.
+    # 계산 도구는 첨부 표 계산용이라 문서 전용 여부를 가르지 않는다 (2026-12-10 템플릿에 추가)
+    names = names - {"calculate"}
     if custom and (("search_doc" in names and names <= DOC_TOOLS)
                    or (re.search(r"규정|내규|조문", role) and names <= DOC_TOOLS)):
         return True
     # '기준금리', '오늘 기준 만기'의 '기준'을 내규 질문으로 오인하지 않는다.
+    # 업무 설정(config/domains)의 조회·산출 규칙에 걸리는 질문이면 그 업무 질문이다 (업무마다 코드에 예외를 두지 않는다)
     explicit_rule = re.search(r"규정|내규|지침|절차|조항|조문|매뉴얼|추심", question)
     if not explicit_rule:
-        if "market_snapshot" in names and re.search(r"금리|환율", question):
+        from harness import domains
+        if domains.claims(question, names):
             return False
-        if names & {"loans_maturing", "prepare_maturity_notices"} and re.search(r"만기", question):
+        if "market_snapshot" in names and re.search(r"금리|환율", question):  # 개념 질문(기준금리란?)도 규정 검색으로 보내지 않는다
             return False
     from harness.grounding import RequireSearch
     return RequireSearch().needed(question, "")
