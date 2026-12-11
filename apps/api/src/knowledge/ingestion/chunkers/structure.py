@@ -282,6 +282,25 @@ def h_repeat(seg: Seg, r: int, c: int) -> bool:
     return bool(a) and c > 0 and a[r][c] is not None and a[r][c] == a[r][c - 1]
 
 
+def _flat(s: str) -> str:
+    """한 줄로: 칸 안 줄바꿈·공백을 공백 하나로 (열 이름·제목 줄처럼 줄 짝이 필요 없는 곳)."""
+    return " ".join((s or "").split())
+
+
+def pair_lines(vals: list[str]) -> list[list[str]]:
+    """한 행의 칸 값들 → 줄 짝을 맞춘 하위 행들 (1.3, 12-10).
+    파서가 칸 안 줄(문단)을 '\\n' 으로 남긴다. 여러 줄인 칸이 2개 이상이고 줄 수가 모두 같으면 i번째 줄끼리 짝으로 보고
+    하위 행 n개로 나눈다. 한 줄 칸은 하위 행마다 그대로 반복한다.
+      예: ['4시간이상\\n4시간미만', '20,000\\n10,000', '실비'] → ['4시간이상', '20,000', '실비'], ['4시간미만', '10,000', '실비']
+    짝이 안 맞으면(여러 줄 칸이 1개뿐이거나 줄 수가 다름) 나누지 않고 칸 안 줄을 공백으로 잇는다
+    — 칸이 좁아 문장을 끊어 쓴 경우를 짝으로 오해하지 않게."""
+    lines = [[x for x in (ln.strip() for ln in (v or "").split("\n")) if x] or [""] for v in vals]
+    multi = [len(x) for x in lines if len(x) > 1]
+    if len(multi) >= 2 and len(set(multi)) == 1:
+        return [[x[i] if len(x) > 1 else x[0] for x in lines] for i in range(multi[0])]
+    return [[_flat(" ".join(x)) for x in lines]]
+
+
 def table_rows_md(seg: Seg, rows: list[int], hdr_rows: list[int]) -> str:
     g = seg.grid
     if not g:
@@ -290,7 +309,8 @@ def table_rows_md(seg: Seg, rows: list[int], hdr_rows: list[int]) -> str:
     out = []
     show = hdr_rows + [r for r in rows if r not in hdr_rows]
     for k, r in enumerate(show):
-        out.append("| " + " | ".join("" if h_repeat(seg, r, c) else (g[r][c] or "").replace("\n", " ").replace("|", "/")
+        # 칸 안 줄바꿈은 <br> (1.3): 공백으로 바꾸면 '4시간이상 4시간미만 | 20,000 10,000' 처럼 줄 짝을 잃는다
+        out.append("| " + " | ".join("" if h_repeat(seg, r, c) else (g[r][c] or "").strip().replace("|", "/").replace("\n", "<br>")
                                      for c in range(nc)) + " |")
         if k == len(hdr_rows) - 1 or (not hdr_rows and k == 0):
             out.append("|" + "---|" * nc)
@@ -298,16 +318,24 @@ def table_rows_md(seg: Seg, rows: list[int], hdr_rows: list[int]) -> str:
 
 
 def table_rows_kv(seg: Seg, rows: list[int]) -> str:
-    """검색용: 행마다 '열이름: 값'. 2열 이름표 표는 '왼쪽: 오른쪽' (함정 8). 병합 칸 값은 행마다 채움(격자 펼침)."""
+    """검색용: 행마다 '열이름: 값'. 2열 이름표 표는 '왼쪽: 오른쪽' (함정 8). 병합 칸 값은 행마다 채움(격자 펼침).
+    칸 안 여러 줄은 pair_lines 로 줄 짝을 맞춰 하위 행으로 나눈다 (1.3) — 행 경계·source_spans 는 그대로."""
     g = seg.grid
     if not g:
         return ""
     nr, nc = len(g), len(g[0])
     H = seg.header_rows
-    left_short = nc == 2 and all(len((g[r][0] or "").strip()) <= 15 for r in range(nr))
+    left_short = nc == 2 and all(len(_flat(g[r][0])) <= 15 for r in range(nr))
     if left_short:
-        return "\n".join((g[r][0] or "").strip() if h_repeat(seg, r, 1) else f"{(g[r][0] or '').strip()}: {(g[r][1] or '').strip()}"
-                         for r in rows if (g[r][0] or g[r][1]))
+        out = []
+        for r in rows:
+            if not (g[r][0] or g[r][1]):
+                continue
+            if h_repeat(seg, r, 1):
+                out.append(_flat(g[r][0]))
+                continue
+            out.extend(f"{a}: {b}" for a, b in pair_lines([g[r][0], g[r][1]]))
+        return "\n".join(out)
     def full_width(r):            # 한 칸이 가로 전체를 덮은 머리행(서식 맨 위 제목 등): 열 이름이 아니라 제목 한 줄
         return nc > 1 and all(h_repeat(seg, r, c) for c in range(1, nc))
 
@@ -315,20 +343,21 @@ def table_rows_kv(seg: Seg, rows: list[int]) -> str:
     for c in range(nc):
         parts = []
         for r in range(H):
-            v = (g[r][c] or "").strip()
+            v = _flat(g[r][c])
             if v and v not in parts and not full_width(r):
                 parts.append(v)
         names.append(" ".join(parts) or f"열{c + 1}")
     out = []
     for r in rows:
         if r < H:
-            if full_width(r) and (g[r][0] or "").strip():
-                out.append((g[r][0] or "").strip())
+            if full_width(r) and _flat(g[r][0]):
+                out.append(_flat(g[r][0]))
             continue
-        cells = [f"{names[c]}: {(g[r][c] or '').strip()}" for c in range(nc)
-                 if (g[r][c] or "").strip() and not h_repeat(seg, r, c)]
-        if cells:
-            out.append("; ".join(cells))
+        kept = [c for c in range(nc) if (g[r][c] or "").strip() and not h_repeat(seg, r, c)]
+        for sub in pair_lines([g[r][c] for c in kept]):
+            cells = [f"{names[c]}: {v}" for c, v in zip(kept, sub) if v]
+            if cells:
+                out.append("; ".join(cells))
     return "\n".join(out)
 
 

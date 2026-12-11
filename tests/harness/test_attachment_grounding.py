@@ -208,3 +208,33 @@ def test_preview_source_is_distinct_from_unread_search_result():
     payload = {"matches": [{"title": "규정", "location": "제2조", "preview": "보존 기간은 7년"}]}
     source = sources([Message("tool", json.dumps(payload, ensure_ascii=False))])[0]
     assert source.previewed and not source.opened
+
+
+def test_rounded_calculation_results_count_as_evidence():
+    from harness.attachment_grounding import evidence_problem
+
+    records = [{"text": "판교 45300000000 39800000000", "filename": "a.xlsx"},
+               {"text": '{"results": [{"result": "13.819095"}]}', "filename": "calculate"}]
+    assert evidence_problem("판교지점 증가율은 13.82%입니다.", records, "증가율") is None
+    assert evidence_problem("판교지점 증가율은 13.8%입니다.", records, "증가율") is None
+    assert evidence_problem("판교지점 증가율은 14%입니다.", records, "증가율") is not None  # 정수로 줄이면 근거 없음
+    assert evidence_problem("판교지점 증가율은 13.84%입니다.", records, "증가율") is not None
+    assert evidence_problem("<tool_call>\n<function=parse_doc>", records, "증가율") is not None
+
+
+async def test_unmatched_question_rereads_attachment_from_the_start():
+    from harness.steps import Args, StepContext, after_parse_doc
+
+    ctx = StepContext("결산 어때?", None, {}, later=[], reading=[{"file_id": "f1", "filename": "결산.pdf"}])
+    empty = json.dumps({"text": "", "read_status": {}})
+    verdict = after_parse_doc(ctx, True, empty, {"file_id": "f1", "query": "결산 어때?"})
+    assert isinstance(verdict, Args) and verdict.arguments["query"] == "" and ctx.records == []
+    again = after_parse_doc(ctx, True, empty, {"file_id": "f1", "query": "결산 어때?"})
+    assert not isinstance(again, Args)  # 다시 읽기는 한 번만
+
+
+def test_numbers_in_the_cited_file_name_are_not_unknown():
+    from harness.attachment_grounding import evidence_problem
+
+    records = [{"text": "| 계정과목 | 7월 |\n| 이자수익 | 1250000000 |", "filename": "2026_3분기_결산.xlsx"}]
+    assert evidence_problem("7월 이자수익은 1,250,000,000원입니다 (2026_3분기_결산.xlsx).", records, "이자수익") is None

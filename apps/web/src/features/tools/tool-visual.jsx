@@ -9,7 +9,7 @@ import { EFFECT } from '../../lib/format';
 import { Badge, EmptyState, SearchInput } from '../../ui';
 
 const BY_NAME = {
-  add: Plus, subtract: Minus, multiply: Asterisk,
+  add: Plus, subtract: Minus, multiply: Asterisk, calculate: Calculator,
   search_doc: FileSearch, get_doc_chunk: BookOpenText, parse_doc: FileUp, fill_document: FileText,
   today: CalendarDays,
   get_review_case: ClipboardList, submit_review_request: ClipboardCheck,

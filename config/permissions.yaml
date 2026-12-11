@@ -147,6 +147,10 @@ rules:
   - id: arithmetic-multiply
     tool: multiply
     decision: allow
+  # 식 계산 (첨부 표의 합계·증감률 등). 읽기만 하고 바깥에 남기는 것이 없다
+  - id: calculate
+    tool: calculate
+    decision: allow
 
   # 문서 검색은 누구나. 권한 필터(scope·보안등급)는 검색 툴 안에서 강제한다 (SYS-03).
   - id: search-docs
