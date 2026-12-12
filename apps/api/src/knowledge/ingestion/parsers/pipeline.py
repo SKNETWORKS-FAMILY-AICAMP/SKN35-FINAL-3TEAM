@@ -241,6 +241,9 @@ class DocParser:
             fix_doc(doc, quotes, tflog)
             log["text_fidelity"] = {"words": tflog.words, "items": tflog.items, "cells": tflog.cells,
                                     "circled": tflog.circled, "skipped": len(tflog.skipped)}
+        # ⑤ 목차 점선(탭 리더가 PDF 에서 점 글자로 남은 것) → 탭 (pdf/leaders.py, 12-11)
+        from knowledge.ingestion.parsers.pdf.leaders import strip_leaders
+        log["leaders"] = strip_leaders(doc)
         return log
 
     # ---- 결과 만들기 ---------------------------------------------------------

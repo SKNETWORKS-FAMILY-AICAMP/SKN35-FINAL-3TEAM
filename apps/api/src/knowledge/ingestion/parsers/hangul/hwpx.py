@@ -79,6 +79,31 @@ def _caption_paras(tbl, outline) -> tuple[list, list]:
     return before, after
 
 
+def _direct_cells(tbl):
+    return [tc for tr in tbl if _local(tr.tag) == "tr" for tc in tr if _local(tc.tag) == "tc"]
+
+
+def _cells_in_order(tbl):
+    """칸을 행→열 순서로 (cellAddr 기준)."""
+    def key(tc):
+        a = next((e for e in tc if _local(e.tag) == "cellAddr"), None)
+        return (int(a.get("rowAddr", 0)), int(a.get("colAddr", 0))) if a is not None else (0, 0)
+    return sorted(_direct_cells(tbl), key=key)
+
+
+def _is_box_with_tables(tbl) -> bool:
+    """표 모양의 '상자'(한 행·한 열이거나 글이 든 칸이 2개 이하)이고 칸 안에 표가 들어 있으면 True. (12-11)
+    왜: 보도자료는 "주요 내용"·"참고" 같은 상자(1칸·1열 표) 안에 일정표·숫자표를 넣는다. 예전에는 상자를 표 하나로만
+        내서 안쪽 표가 칸 글자에 묻혀 표로 안 나왔다 (v6 개발셋 k250080.hwpx: 상자 안 일정표 2개 누락, 표 Con 0.50).
+        같은 문서를 PDF 로 읽으면 이 표들이 나온다. 상자를 풀면 안쪽 표는 표로, 상자 글은 문단으로 나간다.
+    안쪽 표가 없는 상자는 지금처럼 표 하나로 둔다 (바뀌는 범위를 좁게). 데이터 표 칸 속 작은 표도 그대로."""
+    cells = _direct_cells(tbl)
+    if not any(_local(e.tag) == "tbl" for tc in cells for e in tc.iter()):
+        return False
+    nonempty = sum(1 for tc in cells if _cell_text(tc))
+    return tbl.get("rowCnt") == "1" or tbl.get("colCnt") == "1" or nonempty <= 2
+
+
 def _xml(z, name):
     return etree.fromstring(z.read(name), _PARSER)
 
@@ -137,7 +162,12 @@ def read_hwpx(data: bytes) -> dict:
                     #   HWP 바이너리 경로(syhwp)도 캡션을 문단으로 낸다
                     before, after = _caption_paras(ch, outline)
                     blocks.extend(before)
-                    blocks.append(table_block(ch))
+                    if _is_box_with_tables(ch):
+                        # (12-11) 상자를 풀어 칸 안 문단·표를 차례대로 낸다 — 아래 _is_box_with_tables 설명
+                        for tc in _cells_in_order(ch):
+                            walk(next((e for e in tc if _local(e.tag) == "subList"), tc), where)
+                    else:
+                        blocks.append(table_block(ch))
                     blocks.extend(after)
                 continue  # 칸 안의 중첩 표 글자는 칸 글자에 이미 들어 있다 (별도 표로 내지 않음 — DOCX office/docx.py 와 같은 기준)
             if t == "p" and where == "body":

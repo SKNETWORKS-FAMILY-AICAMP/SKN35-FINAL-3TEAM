@@ -89,3 +89,31 @@ def test_hwpx_table_caption_becomes_paragraph():
     b = read_hwpx(buf.getvalue())["blocks"]
     assert [x["type"] for x in b] == ["para", "table", "table", "para"]
     assert b[0]["text"] == "* 억원" and b[3]["text"] == "표 2"
+
+
+def test_hwpx_box_with_inner_table_is_unwrapped():
+    """(12-11) 1칸 상자 안에 표가 있으면 상자를 풀어 글은 문단, 안쪽 표는 표로. 안쪽 표 없는 상자는 그대로 표."""
+    import io
+    import zipfile
+    from knowledge.ingestion.parsers.hangul.hwpx import read_hwpx
+    ns = 'xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section"'
+
+    def tc(r, c, inner):
+        return (f'<hp:tc><hp:subList>{inner}</hp:subList>'
+                f'<hp:cellAddr colAddr="{c}" rowAddr="{r}"/><hp:cellSpan colSpan="1" rowSpan="1"/></hp:tc>')
+
+    p = lambda s: f'<hp:p><hp:run><hp:t>{s}</hp:t></hp:run></hp:p>'  # noqa: E731
+    inner = ('<hp:p><hp:run><hp:tbl rowCnt="2" colCnt="2">'
+             f'<hp:tr>{tc(0, 0, p("구 분"))}{tc(0, 1, p("일 시"))}</hp:tr>'
+             f'<hp:tr>{tc(1, 0, p("1회차"))}{tc(1, 1, p("12.7."))}</hp:tr></hp:tbl></hp:run></hp:p>')
+    box = f'<hp:p><hp:run><hp:tbl rowCnt="1" colCnt="1"><hp:tr>{tc(0, 0, p("◈ 설명회 개최") + inner)}</hp:tr></hp:tbl></hp:run></hp:p>'
+    plain = f'<hp:p><hp:run><hp:tbl rowCnt="1" colCnt="1"><hp:tr>{tc(0, 0, p("참고"))}</hp:tr></hp:tbl></hp:run></hp:p>'
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("Contents/header.xml", '<hh:head xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head"/>')
+        z.writestr("Contents/section0.xml", f"<hs:sec {ns}>{box}{plain}</hs:sec>")
+    b = read_hwpx(buf.getvalue())["blocks"]
+    assert [x["type"] for x in b] == ["para", "table", "table"]
+    assert b[0]["text"] == "◈ 설명회 개최"
+    assert (b[1]["rows"], b[1]["cols"]) == (2, 2) and b[1]["cells"][0][4] == "구 분"
+    assert b[2]["cells"][0][4] == "참고"
