@@ -1,1 +1,107 @@
-"""권한 검사 → (ASK 면) interrupt() 승인 → 실행 → 감사 로그."""
+"""권한 검사 → (ASK 면) interrupt() 승인 → 실행 → 감사 로그.
+
+우리 툴(guarded_tools 에 이름이 있는 툴)만 검사한다. deepagents 가 붙이는 내부 툴
+(task, write_todos, 가상 파일시스템)은 그래프 state 안에서만 움직이므로 검사하지 않는다.
+서브에이전트에는 메인 미들웨어가 물려지지 않으므로, 조립 함수가 서브에이전트마다 이 미들웨어를 꽂는다.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Iterable
+from typing import Any
+
+from langchain.agents.middleware import AgentMiddleware, ToolCallRequest
+from langchain_core.messages import ToolMessage
+from langgraph.types import Command, interrupt
+
+from core.run_context import RunContext
+from permission.contracts import (
+    ApprovalOutcome,
+    AuditLogger,
+    AuditRecord,
+    Decision,
+    PermissionChecker,
+    PermissionResult,
+    ToolCall,
+)
+
+APPROVAL_OUTCOMES: frozenset[str] = frozenset(ApprovalOutcome.__args__)  # type: ignore[attr-defined]
+
+DENIED_TEXT = "권한 정책에 따라 실행하지 않았습니다. 이유: {reason}"
+NOT_APPROVED_TEXT = {
+    "rejected": "사용자가 실행을 거절했습니다.",
+    "timeout": "승인 대기 시간이 지나 실행하지 않았습니다.",
+}
+
+
+def _outcome(resume: Any) -> ApprovalOutcome:
+    """interrupt 재개 값 → approved | rejected | timeout. 알 수 없는 값은 거절로 본다."""
+    value = resume.get("outcome") if isinstance(resume, dict) else resume
+    return value if value in APPROVAL_OUTCOMES else "rejected"
+
+
+class PermissionMiddleware(AgentMiddleware):
+    name = "permission"
+
+    def __init__(self, checker: PermissionChecker, audit: AuditLogger, guarded_tools: Iterable[str]) -> None:
+        super().__init__()
+        self.checker = checker
+        self.audit = audit
+        self.guarded_tools = frozenset(guarded_tools)
+
+    async def awrap_tool_call(
+        self,
+        request: ToolCallRequest,
+        handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command]],
+    ) -> ToolMessage | Command:
+        name = request.tool_call["name"]
+        if name not in self.guarded_tools:
+            return await handler(request)
+
+        ctx = request.runtime.context
+        if not isinstance(ctx, RunContext):
+            raise RuntimeError("RunContext 없이 우리 툴을 실행할 수 없습니다 (권한 검사 주체를 알 수 없음)")
+
+        tool_meta = (request.tool.metadata or {}) if request.tool else {}
+        call = ToolCall(
+            call_id=request.tool_call["id"],
+            tool_name=name,
+            arguments=dict(request.tool_call["args"]),
+            principal=ctx.principal,
+            session_id=ctx.session_id,
+            agent_id=ctx.agent_id,
+            run_id=ctx.run_id,
+            context={"tool": {"effect": tool_meta.get("effect")}},
+        )
+        result = await self.checker.check(call)
+
+        if result.decision is Decision.DENY:
+            await self.audit.log(AuditRecord(call=call, result=result))
+            return self._refusal(call, DENIED_TEXT.format(reason=result.reason))
+
+        approval: ApprovalOutcome | None = None
+        if result.decision is Decision.ASK:
+            approval = _outcome(interrupt(self._approval_request(call, result, tool_meta)))
+            if approval != "approved":
+                await self.audit.log(AuditRecord(call=call, result=result, approval=approval))
+                return self._refusal(call, NOT_APPROVED_TEXT[approval])
+
+        response = await handler(request)
+        ok = not (isinstance(response, ToolMessage) and response.status == "error")
+        await self.audit.log(AuditRecord(call=call, result=result, approval=approval, executed=True, tool_ok=ok))
+        return response
+
+    @staticmethod
+    def _approval_request(call: ToolCall, result: PermissionResult, tool_meta: dict) -> dict:
+        return {
+            "type": "approval",
+            "call_id": call.call_id,
+            "tool": call.tool_name,
+            "display_name": tool_meta.get("display_name", call.tool_name),
+            "arguments": call.arguments,
+            "reason": result.reason,
+        }
+
+    @staticmethod
+    def _refusal(call: ToolCall, text: str) -> ToolMessage:
+        return ToolMessage(content=text, tool_call_id=call.call_id, name=call.tool_name, status="error")
