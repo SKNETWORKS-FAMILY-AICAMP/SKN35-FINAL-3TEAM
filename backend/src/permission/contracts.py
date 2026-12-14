@@ -66,6 +66,7 @@ class PermissionResult:
     decision: Decision
     reason: str = ""  # DENY/ASK 일 때 사람이 읽을 이유 (LLM·사용자에게 그대로 보여줌)
     rule_id: str | None = None  # 어떤 정책 규칙에 걸렸는지 (없으면 기본값 적용)
+    approver: str | None = None  # 지정 승인자의 로그인 ID
 
 
 @runtime_checkable

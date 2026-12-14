@@ -276,7 +276,7 @@ async def test_label_is_highest_grade_and_reaches_permission_check():
     model = scripted(call_tool("read_mail", {}, "c1"), call_tool("send_mail", {"to": "x"}, "c2"), AIMessage(content="끝"))
     state = await run_once(tools, None, model=model, doc_grades=grades, checker=checker)
     assert state["doc_label"] == 3 and state["doc_sources"] == ["d1", "d2"]
-    labels = {c.tool_name: c.context.get("label") for c in checker.calls}
+    labels = {c.tool_name: c.context["envelope"]["label"] for c in checker.calls}
     assert labels == {"read_mail": None, "send_mail": 3}
 
 
@@ -314,7 +314,7 @@ async def test_subagent_label_reaches_main_agent():
     )
     state = await run_once(tools, None, model=model, doc_grades=grades, checker=checker, spec=spec)
     assert state["doc_label"] == 3
-    assert [c.context.get("label") for c in checker.calls if c.tool_name == "send_mail"] == [3]
+    assert [c.context["envelope"]["label"] for c in checker.calls if c.tool_name == "send_mail"] == [3]
 
 
 # ── 툴 시간 제한 ────────────────────────────────────────────

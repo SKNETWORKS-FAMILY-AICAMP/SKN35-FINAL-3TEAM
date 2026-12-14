@@ -1,0 +1,154 @@
+"""공용 실행기: 실행 → 승인 대기함 → 결정 → 이어 가기. 실제 DB 의 되돌리는 트랜잭션 안에서 돈다.
+
+마지막 시험은 실제 Postgres 체크포인터를 쓰고, 다른 그래프 인스턴스로 이어 가서 서버 재시작을 흉내 낸다.
+체크포인터 표는 트랜잭션 밖이라 시험이 끝나면 그 thread 를 지운다.
+"""
+
+from __future__ import annotations
+
+import uuid
+
+import pytest
+from langchain_core.messages import AIMessage
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Interrupt
+from sqlalchemy import text
+
+from agents.deep.builder import AgentSpec, SubAgentSpec, build_agent
+from app.services.runs import ApprovalError, DbApprovalStore, Runner, ticket_from_interrupt
+from core.middleware.stack import GuardDeps, load_middleware_config, middleware_factory
+from core.run_context import RunContext
+from permission.contracts import Principal
+from permission.store import build_permission_stores, load_permission_config
+from tests.conftest import needs_db
+from tests.fakes import make_tools, scripted, test_catalog
+
+ALICE = RunContext(principal=Principal(user_id="t-alice", attributes={"security_grade": 2}), session_id="s")
+
+
+def test_workflow_approval_ticket():
+    ticket = ticket_from_interrupt(Interrupt(value={"type": "workflow_approval", "title": "송금 확인", "approver": "boss"},
+                                             id="i1"), "th", ALICE)
+    assert (ticket.kind, ticket.title, ticket.approver, ticket.requester) == ("workflow_step", "송금 확인", "boss", "t-alice")
+    with pytest.raises(ValueError):
+        ticket_from_interrupt(Interrupt(value={"type": "other"}, id="i2"), "th", ALICE)
+
+
+@pytest.fixture
+async def sessions(db_sessions):
+    async with db_sessions() as s:
+        dept = await s.scalar(text("INSERT INTO dept (name) VALUES ('시험부') RETURNING id"))
+        for login in ("t-alice", "t-eve"):
+            await s.execute(text("INSERT INTO users (login_id, name, dept_id) VALUES (:l, :l, :d)"), {"l": login, "d": dept})
+        await s.execute(text("""INSERT INTO policy_rule (policy_rule_id, priority, tool, decision, reason)
+            VALUES ('ask-send', 10, 'send_mail', 'ask', '메일은 보내기 전에 확인합니다'),
+                   ('allow-all', 20, '*', 'allow', NULL)"""))
+        await s.commit()
+    return db_sessions
+
+
+def ai_calls(*calls):
+    """AI 메시지 하나에 툴 호출 여러 개 (병렬 호출)."""
+    return AIMessage(content="", tool_calls=[{"name": n, "args": a, "id": i, "type": "tool_call"} for n, a, i in calls])
+
+
+def setup_agent(sessions, model, executed, *, spec=None, checkpointer=None):
+    stores = build_permission_stores(load_permission_config(), sessions)
+    tools = make_tools(executed)
+    deps = GuardDeps(checker=stores.checker, audit=stores.audit, tools=tools, doc_grades=stores.doc_grades)
+    graph = build_agent(spec or AgentSpec(name="m", system_prompt="", tools=("send_mail",)), tools=tools,
+                        resolve_model=lambda _: model,
+                        middleware=middleware_factory(load_middleware_config(), deps, test_catalog()),
+                        checkpointer=checkpointer or InMemorySaver())
+    return graph, Runner(DbApprovalStore(sessions)), DbApprovalStore(sessions)
+
+
+async def approval_rows(sessions, thread):
+    async with sessions() as s:
+        return (await s.execute(text("SELECT id, kind, status, title, tool_name, resumed_at IS NOT NULL "
+                                     "FROM approval_request WHERE thread_id = :t ORDER BY id"), {"t": thread})).all()
+
+
+INPUT = {"messages": [{"role": "user", "content": "메일 보내"}]}
+
+
+@needs_db
+@pytest.mark.parametrize(("outcome", "sent", "reply"), [("approved", ["send_mail"], "보냈어요"), ("rejected", [], "안 보냈어요")])
+async def test_approve_or_reject_then_resume(sessions, outcome, sent, reply):
+    executed: list[str] = []
+    model = scripted(ai_calls(("send_mail", {"to": "x"}, "c1")), AIMessage(content=reply))
+    graph, runner, store = setup_agent(sessions, model, executed)
+
+    first = await runner.start(graph, thread_id="th-1", ctx=ALICE, inputs=INPUT)
+    assert first.status == "waiting" and len(first.approvals) == 1 and executed == []
+    [(approval_id, kind, status, title, tool, resumed)] = await approval_rows(sessions, "th-1")
+    assert (kind, status, title, tool, resumed) == ("tool", "pending", "메일 보내기 실행 승인", "send_mail", False)
+
+    with pytest.raises(ApprovalError, match="권한"):
+        await store.decide(approval_id, "t-eve", "approved")  # 요청자가 아닌 사람
+    decided = await store.decide(approval_id, "t-alice", outcome)
+    assert decided.thread_id == "th-1" and list(decided.resume.values()) == [{"outcome": outcome}]
+    with pytest.raises(ApprovalError, match="이미"):
+        await store.decide(approval_id, "t-alice", outcome)
+
+    done = await runner.resume(graph, thread_id="th-1", ctx=ALICE, decisions=decided.resume)
+    assert (done.status, done.reply, executed) == ("completed", reply, sent)
+    assert (await approval_rows(sessions, "th-1"))[0][2:] == (outcome, "메일 보내기 실행 승인", "send_mail", True)
+    async with sessions() as s:
+        audit = (await s.execute(text("SELECT approval, executed FROM audit_log WHERE tool_name = 'send_mail'"))).all()
+    assert [tuple(r) for r in audit] == [(outcome, outcome == "approved")]
+
+
+@needs_db
+async def test_parallel_approvals_resume_once_after_all_decided(sessions):
+    executed: list[str] = []
+    model = scripted(ai_calls(("send_mail", {"to": "a"}, "c1"), ("send_mail", {"to": "b"}, "c2")), AIMessage(content="끝"))
+    graph, runner, store = setup_agent(sessions, model, executed)
+
+    first = await runner.start(graph, thread_id="th-2", ctx=ALICE, inputs=INPUT)
+    assert first.status == "waiting" and len(first.approvals) == 2
+    a, b = first.approvals
+    assert (await store.decide(a, "t-alice", "approved")).resume is None  # 하나 남음 → 아직 이어 가지 않음
+    decided = await store.decide(b, "t-alice", "rejected")
+    assert sorted(v["outcome"] for v in decided.resume.values()) == ["approved", "rejected"]
+
+    done = await runner.resume(graph, thread_id="th-2", ctx=ALICE, decisions=decided.resume)
+    assert done.status == "completed" and executed == ["send_mail"]
+
+
+@needs_db
+async def test_subagent_approval_goes_through_inbox(sessions):
+    executed: list[str] = []
+    spec = AgentSpec(name="m", system_prompt="", tools=(), subagents=(
+        SubAgentSpec(name="mailer", description="메일 담당", system_prompt="", tools=("send_mail",)),))
+    model = scripted(ai_calls(("task", {"subagent_type": "mailer", "description": "x 에게 메일"}, "c1")),
+                     ai_calls(("send_mail", {"to": "x"}, "c2")), AIMessage(content="보냄"), AIMessage(content="끝"))
+    graph, runner, store = setup_agent(sessions, model, executed, spec=spec)
+
+    first = await runner.start(graph, thread_id="th-3", ctx=ALICE, inputs=INPUT)
+    assert first.status == "waiting" and len(first.approvals) == 1
+    decided = await store.decide(first.approvals[0], "t-alice", "approved")
+    done = await runner.resume(graph, thread_id="th-3", ctx=ALICE, decisions=decided.resume)
+    assert (done.status, done.reply, executed) == ("completed", "끝", ["send_mail"])
+
+
+@needs_db
+async def test_postgres_checkpointer_resumes_on_new_graph_instance(sessions):
+    """멈춘 뒤 서버가 다시 떠도(새 그래프 인스턴스) 체크포인터에서 이어 간다."""
+    from core.checkpoint import open_checkpointer
+
+    thread = f"t-{uuid.uuid4()}"
+    executed: list[str] = []
+    model = scripted(ai_calls(("send_mail", {"to": "x"}, "c1")), AIMessage(content="보냈어요"))
+    async with open_checkpointer(min_size=1, max_size=2) as saver:
+        try:
+            graph, runner, store = setup_agent(sessions, model, executed, checkpointer=saver)
+            first = await runner.start(graph, thread_id=thread, ctx=ALICE, inputs=INPUT)
+            decided = await store.decide(first.approvals[0], "t-alice", "approved")
+
+            restarted, runner2, _ = setup_agent(sessions, model, executed, checkpointer=saver)
+            done = await runner2.resume(restarted, thread_id=thread, ctx=ALICE, decisions=decided.resume)
+            assert (done.status, done.reply, executed) == ("completed", "보냈어요", ["send_mail"])
+            assert [m.type for m in done.state["messages"]] == ["human", "ai", "tool", "ai"]
+        finally:
+            await saver.adelete_thread(thread)

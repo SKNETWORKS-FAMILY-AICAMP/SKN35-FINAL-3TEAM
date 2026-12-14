@@ -32,6 +32,12 @@ NOT_APPROVED_TEXT = {
     "rejected": "사용자가 실행을 거절했습니다.",
     "timeout": "승인 대기 시간이 지나 실행하지 않았습니다.",
 }
+ROLE_EFFECTS = {
+    "lookup": ("read",),
+    "maker": ("read", "write"),
+    "checker": ("read",),
+    "executor": ("read", "write", "send"),
+}
 
 
 def _outcome(resume: Any) -> ApprovalOutcome:
@@ -71,8 +77,14 @@ class PermissionMiddleware(AgentMiddleware):
             session_id=ctx.session_id,
             agent_id=ctx.agent_id,
             run_id=ctx.run_id,
-            # label: 이번 실행에서 읽은 문서의 최고 등급 (label.py). 발송 툴 판정에 쓴다. 아직 안 읽었으면 None
-            context={"tool": {"effect": tool_meta.get("effect")}, "label": request.state.get("doc_label")},
+            # envelope: 이번 실행이 읽은 문서의 최고 등급·근거 (label.py). 발송 툴 판정에 쓴다 (contracts.ToolCall.context)
+            context={
+                "tool": {"effect": tool_meta.get("effect"), "domain": tool_meta.get("domain")},
+                "envelope": {"label": request.state.get("doc_label"),
+                             "sources": request.state.get("doc_sources") or [],
+                             "held": ctx.verification_held},
+                "agent": {"role": ctx.workflow_role, "effects": ROLE_EFFECTS.get(ctx.workflow_role)},
+            },
         )
         result = await self.checker.check(call)
 
@@ -104,6 +116,7 @@ class PermissionMiddleware(AgentMiddleware):
             "display_name": tool_meta.get("display_name", call.tool_name),
             "arguments": call.arguments,
             "reason": result.reason,
+            "approver": result.approver,
         }
 
     @staticmethod

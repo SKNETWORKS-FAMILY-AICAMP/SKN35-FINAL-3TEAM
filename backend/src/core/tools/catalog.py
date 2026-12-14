@@ -4,6 +4,7 @@ from collections.abc import Iterable
 from datetime import date
 from pathlib import Path
 
+import yaml
 from langchain_core.tools import BaseTool
 
 from app.services.bundles import BundleRecordingTool, RecordBundleStore
@@ -44,6 +45,20 @@ async def build_tools(
     loan_as_of: date | None = None,
 ) -> dict[str, BaseTool]:
     """Build once at app startup. Business datasets are supplied by the caller."""
+    registry_path = config_dir / "tools.yaml"
+    if not registry_path.is_file():
+        registry_path = CONFIG / "tools.yaml"
+    registry_config = yaml.safe_load(registry_path.read_text(encoding="utf-8"))
+    tool_settings = registry_config["tools"]
+    mcp_settings = registry_config["mcp_servers"]
+
+    def enabled(tool: Tool) -> bool:
+        entry = tool_settings.get(tool.spec.name)
+        if entry is None:
+            return tool.spec.domain == "외부 MCP"
+        server = entry.get("mcp_server")
+        return entry["enabled"] and (server is None or mcp_settings[server]["enabled"])
+
     fixtures = data_dir / "fixtures"
     upload_dir = data_dir / "uploads"
     parser = ParseDocTool(upload_dir, uploads=UploadStore(upload_dir), keep_original=True)
@@ -57,7 +72,7 @@ async def build_tools(
         documents, {"loans_maturing": lambda principal, params: loans.maturing(principal, params["days"])}, bundles
     )
 
-    gmail = build_gmail_tools(account_resolver=gmail_accounts)
+    gmail = build_gmail_tools(account_resolver=gmail_accounts) if mcp_settings["gmail"]["enabled"] else []
     mailer = next((tool for tool in gmail if tool.spec.name == "send_mail"), None)
     docs = list(doc_tools) if doc_tools is not None else [
         SearchDocsTool(fixtures / "doc_chunks.json"),
@@ -68,12 +83,13 @@ async def build_tools(
         *docs, parser, GetReviewCaseTool(reviews), SubmitReviewRequestTool(reviews),
         LoansMaturingTool(loans), SendMaturityAlertTool(loans, inbox),
         PrepareMaturityNoticesTool(loans, notices), fill,
-        *gmail, *build_drive_tools(parse=parser.parse_bytes),
+        *gmail, *(build_drive_tools(parse=parser.parse_bytes) if mcp_settings["drive"]["enabled"] else []),
         *build_market_tools(report_service(documents, config_dir / "report_templates")),
-        *await build_extra_mcp_tools(),
+        *(await build_extra_mcp_tools() if mcp_settings["extra"]["enabled"] else []),
     ]
-    if mailer is not None:
+    if mailer is not None and enabled(mailer):
         tools.append(SendMaturityNoticeTool(loans, mailer, notices, inbox))
+    tools = [tool for tool in tools if enabled(tool)]
     fill.show_forms({tool.spec.name for tool in tools})
     return tool_registry(
         BundleRecordingTool(tool, bundles) if tool.spec.effect == "read" else tool for tool in tools

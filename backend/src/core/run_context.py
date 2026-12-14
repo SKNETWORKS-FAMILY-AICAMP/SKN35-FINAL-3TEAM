@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
 
 from permission.contracts import Principal
 
@@ -16,3 +17,5 @@ class RunContext:
     session_id: str
     agent_id: str | None = None
     run_id: str | None = None
+    workflow_role: Literal["lookup", "maker", "checker", "executor"] | None = None
+    verification_held: bool = False
