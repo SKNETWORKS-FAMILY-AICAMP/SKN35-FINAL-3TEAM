@@ -13,15 +13,13 @@ EXTRA_MCP_URLS 에 "이름=주소" 를 쉼표로 적으면, 서버가 뜰 때 �
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import os
 import re
 
-
 from core.tools.contracts import ToolResult, ToolSpec
-from core.tools.mcp_session import mcp_session, validate_mcp_url
+from core.tools.mcp_client import McpReply, McpServer
 from permission.contracts import ToolCall
 
 log = logging.getLogger(__name__)
@@ -31,17 +29,6 @@ _READ_PREFIXES = ("get", "list", "read", "search", "describe", "find", "trace", 
                   "next", "previous", "country", "validate", "query", "generate", "capture", "discover")
 _SPEC_RE = re.compile(r"^\s*([a-z][a-z0-9_-]*)\s*(?:\[([^\]]*)\])?\s*=\s*(\S+)\s*$")
 _MAX_RESULT_CHARS = 12000  # LLM 에 돌려줄 결과 길이 상한 (긴 웹 페이지 등)
-
-
-class ExtraMCPConnection:
-    """MCP 서버 하나에 대한 Streamable HTTP 연결. 호출마다 새로 연결한다 (시장 MCP 연결과 같은 방식)."""
-
-    def __init__(self, name: str, url: str, timeout: float = 60):
-        validate_mcp_url(url, f"EXTRA_MCP_URLS ({name})")
-        self.name, self.url, self.timeout = name, url, timeout
-
-    def session(self):
-        return mcp_session(self.url, timeout=self.timeout)
 
 
 _READ_NAMES = {"add_business_days"}  # 이름은 add 로 시작하지만 날짜 계산만 한다
@@ -74,47 +61,38 @@ def _effect(tool_name: str) -> str:
     return "read" if name in _READ_NAMES or name.startswith(_READ_PREFIXES) else "write"
 
 
-def _result_text(result) -> str:
-    """MCP 결과 블록을 LLM 에 줄 텍스트로 바꾼다. 이미지 등은 개수만 알린다."""
-    parts, others = [], 0
-    for block in result.content:
-        if getattr(block, "type", "") == "text":
-            parts.append(block.text)
-        else:
-            others += 1
-    text = "\n".join(parts)
-    if not text and result.structured_content is not None:
-        text = json.dumps(result.structured_content, ensure_ascii=False)
-    if others:
-        text += f"\n(텍스트가 아닌 결과 {others}개: 이미지 등)"
+def _result_text(reply: McpReply) -> str:
+    """LLM 에 줄 텍스트. 이미지 등은 개수만 알린다."""
+    text = reply.text or (reply.content if reply.data is not None else "")
+    if reply.others:
+        text += f"\n(텍스트가 아닌 결과 {reply.others}개: 이미지 등)"
     return text[:_MAX_RESULT_CHARS]
 
 
 class ExtraMCPTool:
     """외부 MCP 도구 하나. 받은 인자를 그대로 MCP 서버에 넘기고 결과를 돌려준다."""
 
-    def __init__(self, connection: ExtraMCPConnection, mcp_name: str, description: str, schema: dict,
+    def __init__(self, server_name: str, server: McpServer, mcp_name: str, description: str, schema: dict,
                  title: str | None = None, read_only: bool | None = None):
         """title·read_only: MCP 서버가 도구에 붙인 이름(title)과 조회 전용 표시(annotations.readOnlyHint).
         서버가 알려 주면 그대로 쓰고, 없으면 KO_LABELS·도구 이름으로 짐작한다."""
-        self.connection, self.mcp_name = connection, mcp_name
-        name = f"{connection.name}__{mcp_name}"
+        self.server_name, self.server, self.mcp_name = server_name, server, mcp_name
+        name = f"{server_name}__{mcp_name}"
         params = schema if isinstance(schema, dict) and schema.get("type") == "object" else {"type": "object", "properties": {}}
-        label, ko_description = KO_LABELS.get(name, (title or f"{connection.name}: {mcp_name}", description or mcp_name))
+        label, ko_description = KO_LABELS.get(name, (title or f"{server_name}: {mcp_name}", description or mcp_name))
         effect = _effect(mcp_name) if read_only is None else ("read" if read_only else "write")
         self.spec = ToolSpec(name, ko_description[:1000], params, label, effect, "외부 MCP")
 
     async def run(self, call: ToolCall) -> ToolResult:
         try:
-            async with self.connection.session() as client:
-                result = await client.call_tool(self.mcp_name, dict(call.arguments or {}))
+            reply = await self.server.call(self.mcp_name, dict(call.arguments or {}))
         except Exception as exc:
             log.warning("외부 MCP 호출 실패 (%s): %s", self.spec.name, type(exc).__name__)
-            return ToolResult(call.call_id, False, f"외부 MCP 서버 '{self.connection.name}'에 연결하지 못했습니다. 서버 실행 상태를 확인해 주세요.")
-        text = _result_text(result)
-        if result.is_error:
+            return ToolResult(call.call_id, False, f"외부 MCP 서버 '{self.server_name}'에 연결하지 못했습니다. 서버 실행 상태를 확인해 주세요.")
+        text = _result_text(reply)
+        if not reply.ok:
             return ToolResult(call.call_id, False, text or "외부 MCP 서버가 요청을 거부했습니다.")
-        return ToolResult(call.call_id, True, text, data=result.structured_content)
+        return ToolResult(call.call_id, True, text, data=reply.data)
 
 
 def _parse_env(raw: str) -> list[tuple[str, set[str] | None, str]]:
@@ -130,23 +108,18 @@ def _parse_env(raw: str) -> list[tuple[str, set[str] | None, str]]:
     return out
 
 
-async def _list_tools(connection: ExtraMCPConnection):
-    async with connection.session() as client:
-        return (await client.list_tools()).tools
-
-
 async def build_extra_mcp_tools() -> list:
     """EXTRA_MCP_URLS 의 서버마다 도구 목록을 받아 앱 도구로 만든다. 비어 있으면 []."""
     tools: list = []
     for name, only, url in _parse_env(os.environ.get("EXTRA_MCP_URLS", "")):
         try:
-            connection = ExtraMCPConnection(name, url)
-            listed = await _list_tools(connection)
+            server = McpServer(url, setting=f"EXTRA_MCP_URLS ({name})", timeout=60)
+            listed = await server.list_tools()
         except Exception as exc:
             log.warning("외부 MCP '%s' 도구 목록을 받지 못해 건너뜀: %s", name, type(exc).__name__)
             continue
         picked = [t for t in listed if only is None or t.name in only]
-        tools += [ExtraMCPTool(connection, t.name, t.description or "", t.input_schema, getattr(t, "title", None),
+        tools += [ExtraMCPTool(name, server, t.name, t.description or "", t.input_schema, getattr(t, "title", None),
                                getattr(getattr(t, "annotations", None), "read_only_hint", None)) for t in picked]
         log.info("외부 MCP '%s': 도구 %d개 등록", name, len(picked))
     return tools

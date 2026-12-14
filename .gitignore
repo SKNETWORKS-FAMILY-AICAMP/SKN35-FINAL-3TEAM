@@ -55,6 +55,11 @@ logs/
 presentations/
 runbooks/
 eval/
+# OAuth 클라이언트·직원 토큰 (위치와 상관없이 제외)
+.secrets/
+
+# 프론트 설치 파일
+node_modules/
 
 # 로컬 PostgreSQL 데이터 폴더
 data/pgdata/
