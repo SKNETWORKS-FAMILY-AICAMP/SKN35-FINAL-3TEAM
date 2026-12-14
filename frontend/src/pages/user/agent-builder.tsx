@@ -4,7 +4,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bot, Check } from 'lucide-react'
 import { useState } from 'react'
-import { useParams, useSearchParams } from 'react-router'
+import { Link, useParams, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { api } from '@/api/client'
 import { useCan, useCatalog } from '@/api/hooks'
@@ -21,6 +21,7 @@ import { NlEdit } from '@/features/agents/nl-edit'
 import { KnowledgeStep, ModelStep, RoleStep, SafetyStep, SpecSummary, STEPS, TeamStep, ToolsStep, type StepKey } from '@/features/agents/spec-steps'
 import { ChatPanel } from '@/features/chat/chat-panel'
 import { cn, errorMessage, formatTime, SCOPE } from '@/lib/utils'
+import { config } from '@/config'
 
 interface Draft {
   name: string
@@ -32,13 +33,39 @@ const toDraft = (a: AgentDetail): Draft => ({ name: a.name, description: a.descr
 
 export default function AgentBuilderPage() {
   const agentId = Number(useParams().agentId)
-  const catalog = useCatalog().data
+  const catalogQuery = useCatalog()
+  const catalog = catalogQuery.data
   const q = useQuery({ queryKey: ['agent', agentId], queryFn: () => api.agents.get(agentId), retry: false })
   const agent = q.data
   useCrumb(agent?.name)
   if (q.error) return <LoadError message={errorMessage(q.error)} back="/agents" onRetry={q.refetch} />
+  if (agent && !config.useMock && !agent.can_edit) return <ReadOnlyAgent agent={agent} />
+  if (catalogQuery.error) return <LoadError message={errorMessage(catalogQuery.error)} back="/agents" onRetry={catalogQuery.refetch} />
   if (!agent || !catalog) return <QueryStatus query={{ ...q, isPending: true }} kind="page" />
   return <Builder key={agent.id} agent={agent} catalog={catalog} />
+}
+
+function ReadOnlyAgent({ agent }: { agent: AgentDetail }) {
+  const qc = useQueryClient()
+  const promotion = useMutation({
+    mutationFn: () => api.agents.requestShare(agent.id, { requested_scope: 'company' }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['agent', agent.id] })
+      qc.invalidateQueries({ queryKey: ['share-requests'] })
+      toast.success('소속 팀장에게 전사 공유 승인을 요청했습니다.')
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  })
+  return <Panel className="mx-auto mt-8 max-w-2xl space-y-4">
+    <h1 className="text-xl font-bold">{agent.name} <Badge variant="outline">{SCOPE[agent.scope]}</Badge></h1>
+    <p className="text-sm text-muted-foreground">제작자 {agent.owner.name}</p>
+    {agent.description && <p>{agent.description}</p>}
+    <div className="flex gap-2">
+      {agent.latest_version_no && <Button asChild><Link to={`/chat/${agent.id}`}>대화하기</Link></Button>}
+      {agent.scope === 'dept' && agent.can_request_share &&
+        <Button variant="outline" disabled={promotion.isPending} onClick={() => promotion.mutate()}>전사 공유 요청</Button>}
+    </div>
+  </Panel>
 }
 
 function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
@@ -89,7 +116,11 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
   })
   const share = useMutation({
     mutationFn: () => api.agents.requestShare(agentId, { requested_scope: shareScope, comment: note || undefined }),
-    onSuccess: () => { setDialog(null); setNote(''); toast.success('공유를 요청했어요. 관리자가 처리하면 범위가 바뀌어요.') },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['agent', agentId] })
+      qc.invalidateQueries({ queryKey: ['share-requests'] })
+      setDialog(null); setNote(''); toast.success('공유 승인을 요청했어요.')
+    },
     onError: (e) => toast.error(errorMessage(e)),
   })
 
@@ -106,7 +137,8 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
         {(dirty || agent.has_unpublished_changes) && <Badge variant="secondary">{dirty ? '저장 안 한 변경' : '배포 안 한 변경'}</Badge>}
         <div className="ml-auto flex shrink-0 gap-2">
           <Button variant="ghost" onClick={() => setDialog('versions')}>버전 {agent.versions.length}</Button>
-          {can('agents.share') && <Button variant="outline" disabled={!agent.latest_version_no} onClick={() => setDialog('share')}>공유 요청</Button>}
+          {can('agents.share') && (config.useMock || agent.can_request_share) &&
+            <Button variant="outline" disabled={!agent.latest_version_no} onClick={() => setDialog('share')}>공유 요청</Button>}
           {can('agents.edit') && <Button variant="outline" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>저장</Button>}
           {can('agents.publish') && <Button onClick={() => setDialog('publish')}>배포</Button>}
         </div>
@@ -137,7 +169,7 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
             {step === 'knowledge' && <KnowledgeStep {...stepProps} />}
             {step === 'team' && <TeamStep {...stepProps} />}
             {step === 'safety' && <SafetyStep {...stepProps} />}
-            {step === 'test' && (
+            {step === 'test' && config.useMock && (
               <div className="h-[460px] overflow-hidden rounded-xl border">
                 <ChatPanel
                   placeholder="저장한 초안으로 테스트해요 (변경은 먼저 저장돼요)"
@@ -148,6 +180,9 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
                 />
               </div>
             )}
+            {step === 'test' && !config.useMock && (agent.latest_version_no
+              ? <Button asChild><Link to={`/chat/${agent.id}`}>배포 버전 실행</Link></Button>
+              : <p className="text-sm text-muted-foreground">먼저 에이전트를 배포해 주세요.</p>)}
             <div className="mt-6 flex justify-between">
               <Button variant="secondary" size="lg" disabled={stepIndex === 0} onClick={() => goStep(STEPS[stepIndex - 1].key)}>이전</Button>
               {stepIndex < STEPS.length - 1
@@ -169,10 +204,10 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
             <div className="mt-3"><SpecSummary spec={draft.draft_spec} catalog={catalog} onStep={goStep} /></div>
             <Button className="mt-3 w-full" onClick={() => goStep('test')}>바로 테스트해 보기</Button>
           </Panel>
-          <Panel className="p-5">
+          {config.useMock && <Panel className="p-5">
             <div className="mb-2 font-bold">AI로 수정</div>
             <NlEdit spec={draft.draft_spec} onApply={setSpec} />
-          </Panel>
+          </Panel>}
         </aside>
       </div>
 

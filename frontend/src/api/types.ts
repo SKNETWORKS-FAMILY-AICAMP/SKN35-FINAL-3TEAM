@@ -12,6 +12,7 @@ export interface UserRef {
 
 // GET /api/me
 export interface Me extends UserRef {
+  login_id?: string
   job: string | null
   security_grade: number
   roles: string[]
@@ -140,7 +141,22 @@ export interface AgentDetail extends AgentSummary {
   draft_spec: AgentSpec
   versions: AgentVersionSummary[] // 최신이 앞
   has_unpublished_changes: boolean // 초안이 최신 버전과 다른지
+  can_edit?: boolean
+  can_request_share?: boolean
 }
+
+export interface HomeAgent {
+  id: number
+  name: string
+  description: string | null
+  scope: AgentScope
+  creator_id: number
+  creator_name: string
+  latest_version_no: number | null
+  updated_at: ISODate
+}
+
+export type HomeAgents = Record<AgentScope, HomeAgent[]>
 
 // POST /api/agents
 // 시작 방법: 빈 에이전트(아무것도 없음) · 말로 설명(draft_spec) · 추천 템플릿(from_template_id) · 다른 에이전트 복사(from_agent_id)
@@ -561,6 +577,8 @@ export interface ShareRequest {
   decided_at: ISODate | null
   decided_by: UserRef | null
   decision_comment: string | null
+  can_decide?: boolean
+  stage?: 'dept_head' | 'admin' | null
 }
 
 // POST /api/admin/share-requests/:id/decision

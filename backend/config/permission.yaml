@@ -2,7 +2,7 @@
 # 정책 규칙 자체는 DB 표 policy_rule 에 있다 (관리자 화면에서 바꾼다).
 
 # 맞는 규칙이 없을 때의 결정: allow | deny | ask
-default_decision: ask
+default_decision: deny
 
 # 규칙을 DB 에서 다시 읽는 간격(초). 규칙을 바꾸면 늦어도 이 시간 안에 반영된다
 policy_cache_seconds: 30

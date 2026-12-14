@@ -28,7 +28,8 @@ export default function SharesPage() {
       qc.invalidateQueries({ queryKey: ['agents'] })
       setDeciding(null)
       setComment('')
-      toast.success(r.status === 'approved' ? `${r.agent.name} 을(를) ${SCOPE[r.requested_scope]}에 공유했어요.` : '거절했어요.')
+      toast.success(r.status === 'pending' ? '1차 승인했습니다. 관리자 최종 승인 대기 중입니다.'
+        : r.status === 'approved' ? `${r.agent.name} 을(를) ${SCOPE[r.requested_scope]}에 공유했어요.` : '거절했어요.')
     },
     onError: (e) => toast.error(errorMessage(e)),
   })
@@ -61,7 +62,9 @@ export default function SharesPage() {
                 <TableCell className="max-w-72 whitespace-normal text-sm">{r.comment ?? '-'}</TableCell>
                 <TableCell>{formatTime(r.requested_at)}</TableCell>
                 <TableCell className="text-right">
-                  {r.status === 'pending' ? (
+                  {r.status === 'pending' && r.can_decide === false ? (
+                    <span className="text-sm text-muted-foreground">{r.stage === 'admin' ? '관리자 승인 대기' : '팀장 승인 대기'}</span>
+                  ) : r.status === 'pending' ? (
                     <>
                       <Button size="sm" onClick={() => setDeciding({ req: r, outcome: 'approved' })}>승인</Button>{' '}
                       <Button size="sm" variant="outline" onClick={() => setDeciding({ req: r, outcome: 'rejected' })}>거절</Button>
