@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -7,7 +7,9 @@ from sqlalchemy import func, select
 
 from app.routers.auth import CurrentUser, Database
 from app.services.agent_execution import AgentExecution
-from app.services.agent_sharing import Scope, can_use_agent, decide_share, request_share, require_agent_edit, visible_share_requests
+from app.services.agent_sharing import (
+    Scope, can_use_agent, decide_share, request_share, require_agent_edit, visible_agents, visible_share_requests,
+)
 from core.run_context import RunContext
 from db.models import Agent, AgentShareRequest, AgentVersion, ChatSession, User, UserRole
 from permission.contracts import Principal
@@ -23,6 +25,20 @@ class AgentIn(BaseModel):
 class AgentPatch(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=100)
     draft_spec: dict | None = None
+
+
+class AgentSummary(BaseModel):
+    id: int
+    name: str
+    scope: Literal["personal", "dept", "company"]
+    created_by: str
+    creator_name: str
+
+
+class AgentLists(BaseModel):
+    personal: list[AgentSummary] = Field(default_factory=list)
+    dept: list[AgentSummary] = Field(default_factory=list)
+    company: list[AgentSummary] = Field(default_factory=list)
 
 
 class ShareIn(BaseModel):
@@ -70,6 +86,14 @@ async def shares_out(session: Database, shares: list[AgentShareRequest]):
         "comment": share.comment, "dept_approved_comment": share.dept_approved_comment,
         "decision_comment": share.decision_comment,
     } for share in shares]
+
+
+@router.get("/agents", response_model=AgentLists)
+async def list_agents(user: CurrentUser, session: Database):
+    groups = {"personal": [], "dept": [], "company": []}
+    for row in await visible_agents(session, user):
+        groups[row["scope"]].append(row)
+    return groups
 
 
 @router.post("/agents", status_code=201)

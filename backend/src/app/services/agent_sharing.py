@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 from typing import Literal
 
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models import Agent, AgentAssignment, AgentShareRequest, AgentVersion, Dept, User, UserRole
@@ -72,16 +72,30 @@ async def _pending(session: AsyncSession, agent_id: int) -> bool:
     ).limit(1)) is not None
 
 
+def _visible_to(actor: User):
+    assigned_dept = select(AgentAssignment.agent_id).where(
+        AgentAssignment.agent_id == Agent.id, AgentAssignment.dept_id == actor.dept_id,
+    ).exists()
+    return and_(Agent.status == "active", or_(
+        and_(Agent.scope == "personal", Agent.owner_user_id == actor.id),
+        and_(Agent.scope == "dept", assigned_dept),
+        Agent.scope == "company",
+    ))
+
+
+async def visible_agents(session: AsyncSession, actor: User):
+    rows = await session.execute(
+        select(Agent.id, Agent.name, Agent.scope, User.login_id.label("created_by"), User.name.label("creator_name"))
+        .join(User, User.id == Agent.owner_user_id)
+        .where(_visible_to(actor))
+        .order_by(Agent.updated_at.desc(), Agent.id.desc())
+    )
+    return rows.mappings().all()
+
+
 async def can_use_agent(session: AsyncSession, agent_id: int, login_id: str) -> bool:
     actor = await _active_user(session, login_id)
-    agent = await session.get(Agent, agent_id)
-    if agent is None or agent.status != "active":
-        return False
-    if agent.scope == "personal":
-        return agent.owner_user_id == actor.id
-    if agent.scope == "company":
-        return True
-    return await session.get(AgentAssignment, (agent_id, actor.dept_id)) is not None
+    return await session.scalar(select(Agent.id).where(Agent.id == agent_id, _visible_to(actor))) is not None
 
 
 async def visible_share_requests(session: AsyncSession, login_id: str) -> list[AgentShareRequest]:
