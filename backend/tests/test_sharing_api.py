@@ -16,9 +16,9 @@ from tests.conftest import needs_db
 @needs_db
 @pytest.mark.parametrize("already_shared", [False, True], ids=["personal", "department-promotion"])
 async def test_company_share_removes_creators_edit_permission(db_sessions, already_shared):
-    creator = "demo.credit-risk.associate"
-    head = "demo.credit-risk.head"
-    admin = "demo.platform.admin"
+    creator = "G1002"
+    head = "G1001"
+    admin = "admin"
     password = token_urlsafe(24)
     async with db_sessions() as session:
         await seed_demo_org(session)
@@ -47,6 +47,10 @@ async def test_company_share_removes_creators_edit_permission(db_sessions, alrea
                 assert login.status_code == 200
                 assert "HttpOnly" in login.headers["set-cookie"]
                 assert (await browser.get("/api/auth/me")).json()["login_id"] == login_id
+            assert (await owner.get("/api/admin/policy-rules")).status_code == 403
+            assert (await platform.get("/api/admin/policy-rules")).status_code == 200
+            assert (await platform.get("/api/admin/audit-logs")).status_code == 200
+            assert (await platform.get("/api/users", params={"q": "G1002"})).json()[0]["name"] == "김도영"
 
             agent = await owner.post("/api/agents", json={"name": "공유 권한 검증", "draft_spec": {"name": "credit"}})
             assert agent.status_code == 201

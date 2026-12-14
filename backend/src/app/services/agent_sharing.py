@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 from typing import Literal
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models import Agent, AgentAssignment, AgentShareRequest, AgentVersion, Dept, User, UserRole
@@ -85,7 +85,10 @@ def _visible_to(actor: User):
 
 async def visible_agents(session: AsyncSession, actor: User):
     rows = await session.execute(
-        select(Agent.id, Agent.name, Agent.scope, User.login_id.label("created_by"), User.name.label("creator_name"))
+        select(Agent.id, Agent.name, Agent.scope, Agent.description, Agent.updated_at,
+               User.login_id.label("created_by"), User.name.label("creator_name"), User.id.label("creator_id"),
+               select(func.max(AgentVersion.version_no)).where(AgentVersion.agent_id == Agent.id)
+               .correlate(Agent).scalar_subquery().label("latest_version_no"))
         .join(User, User.id == Agent.owner_user_id)
         .where(_visible_to(actor))
         .order_by(Agent.updated_at.desc(), Agent.id.desc())
@@ -111,18 +114,23 @@ async def visible_share_requests(session: AsyncSession, login_id: str) -> list[A
     return list((await session.scalars(query)).all())
 
 
+async def can_manage_agent(session: AsyncSession, agent: Agent, actor: User) -> bool:
+    if agent.scope == "personal":
+        return agent.owner_user_id == actor.id
+    if agent.scope == "company":
+        return await _has_role(session, actor.id, "admin")
+    if agent.scope == "dept" and await _has_role(session, actor.id, "dept_head"):
+        dept = await session.get(Dept, actor.dept_id)
+        assignment = await session.get(AgentAssignment, (agent.id, actor.dept_id))
+        return dept is not None and dept.head_user_id == actor.id and assignment is not None
+    return False
+
+
 async def require_agent_edit(session: AsyncSession, agent_id: int, login_id: str) -> Agent:
     """Call while mutating the agent, its published versions, or its sharing settings."""
     actor = await _active_user(session, login_id)
     agent = await _agent(session, agent_id)
-    allowed = agent.scope == "personal" and agent.owner_user_id == actor.id
-    if agent.scope == "company":
-        allowed = await _has_role(session, actor.id, "admin")
-    elif agent.scope == "dept" and await _has_role(session, actor.id, "dept_head"):
-        dept = await session.get(Dept, actor.dept_id)
-        assignment = await session.get(AgentAssignment, (agent_id, actor.dept_id))
-        allowed = dept is not None and dept.head_user_id == actor.id and assignment is not None
-    if not allowed:
+    if not await can_manage_agent(session, agent, actor):
         raise ShareDenied("이 에이전트를 관리할 권한이 없습니다.")
     if await _pending(session, agent_id):
         raise ShareError("공유 결재가 끝날 때까지 에이전트를 변경할 수 없습니다.")

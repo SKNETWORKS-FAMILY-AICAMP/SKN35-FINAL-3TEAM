@@ -4,8 +4,14 @@ import type { LucideIcon } from 'lucide-react'
 import { Bot, KeyRound, LayoutTemplate, ListChecks, MessageSquare, Share2, ShieldCheck, Sparkles, Stamp, Workflow } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { matchPath, Navigate, Route, Routes, useLocation } from 'react-router'
+import { toast } from 'sonner'
+import { api, ApiRequestError } from '@/api/client'
 import { useCan, useMe, usePendingApprovals } from '@/api/hooks'
+import type { Me } from '@/api/types'
+import { QueryStatus } from '@/components/layout'
 import { Shell } from '@/components/shell'
+import { config } from '@/config'
+import { errorMessage } from '@/lib/utils'
 import AuditPage from '@/pages/admin/audit'
 import PermissionsPage from '@/pages/admin/permissions'
 import PoliciesPage from '@/pages/admin/policies'
@@ -15,6 +21,8 @@ import AgentBuilderPage from '@/pages/user/agent-builder'
 import AgentsPage from '@/pages/user/agents'
 import ApprovalsPage from '@/pages/user/approvals'
 import ChatPage from '@/pages/user/chat'
+import LiveRunPage from '@/pages/user/live-run'
+import LoginPage from '@/pages/login'
 import NewPage from '@/pages/user/new'
 import WorkflowEditorPage from '@/pages/user/workflow-editor'
 import WorkflowsPage from '@/pages/user/workflows'
@@ -28,8 +36,8 @@ const BRAND = '에이전트 빌더'
 
 const USER_GROUPS: Group[] = [
   { title: '업무', screens: [
-    { path: '/chat', route: '/chat/:sessionId?', name: '작업 채팅', icon: MessageSquare, perm: 'chat', element: <ChatPage /> },
-    { path: '/approvals', name: '승인함', icon: Stamp, perm: 'approvals', element: <ApprovalsPage /> },
+    { path: '/chat', route: '/chat/:sessionId?', name: '작업 채팅', icon: MessageSquare, perm: 'chat', element: config.useMock ? <ChatPage /> : <LiveRunPage /> },
+    { path: '/approvals', name: '승인함', icon: Stamp, perm: 'approvals', element: config.useMock ? <ApprovalsPage /> : <SharesPage /> },
   ] },
   { title: '에이전트', screens: [
     { path: '/new', name: '새로 만들기', icon: Sparkles, perm: 'new', element: <NewPage /> },
@@ -60,31 +68,46 @@ const menu = (groups: Group[]) =>
 const screens = (groups: Group[]) => groups.flatMap((g) => g.screens.map((s) => ({ ...s, group: g.title })))
 
 export function App() {
-  const me = useMe().data
+  const query = useMe()
+  if (!config.useMock && !query.data) {
+    if (query.error instanceof ApiRequestError && query.error.status === 401) return <LoginPage />
+    return <QueryStatus query={query} kind="page" className="m-8" />
+  }
+  return <Workspace me={query.data} />
+}
+
+function Workspace({ me }: { me?: Me }) {
   const { ready, can } = useCan()
   const pending = usePendingApprovals().data?.length ?? 0
   const { pathname } = useLocation()
   const admin = !!me?.is_admin && pathname.startsWith('/admin')
-  const allowed = (s: Screen) => !s.perm || can(s.perm)
+  const liveAdminPages = ['/admin/shares', '/admin/policies', '/admin/audit']
+  const allowed = (s: Screen) => (config.useMock || !s.path.startsWith('/admin') || liveAdminPages.includes(s.path))
+    && (!s.perm || can(s.perm))
   const userGroups = USER_GROUPS.map((g) => ({ ...g, screens: g.screens.filter(allowed) })).filter((g) => g.screens.length)
+  const adminGroups = ADMIN_GROUPS.map((g) => ({ ...g, screens: g.screens.filter(allowed) })).filter((g) => g.screens.length)
   const visible = [...screens(USER_GROUPS), ...(me?.is_admin ? screens(ADMIN_GROUPS) : [])]
   const current = visible.find((s) => matchPath(s.route ?? s.path, pathname))
-  const userHome = userGroups[0]?.screens[0].path ?? '/'
+  const userHome = config.useMock ? userGroups[0]?.screens[0].path ?? '/' : '/agents'
 
   return (
     <Shell
       brand={BRAND}
       subtitle={admin ? '관리자 콘솔' : '사내 업무 에이전트'}
       home={admin ? ADMIN_HOME : userHome}
-      groups={menu(admin ? ADMIN_GROUPS : userGroups)}
-      counts={can('approvals') ? { '/approvals': pending } : {}}
+      groups={menu(admin ? adminGroups : userGroups)}
+      counts={config.useMock && can('approvals') ? { '/approvals': pending } : {}}
       switchTo={me?.is_admin ? (admin ? { to: userHome, label: '업무 화면으로' } : { to: ADMIN_HOME, label: '관리자 콘솔' }) : undefined}
       crumbs={current ? [current.group, current.name] : [BRAND]}
       me={me}
+      onLogout={config.useMock ? undefined : () => {
+        void api.logout().then(() => window.location.assign('/login')).catch((error) => toast.error(errorMessage(error)))
+      }}
     >
       {ready && (
         <Routes>
-          <Route path="/" element={userHome === '/' ? <Notice text="쓸 수 있는 화면이 없어요. 관리자에게 화면 권한을 요청해 주세요." /> : <Navigate to={userHome} replace />} />
+          <Route path="/" element={userHome === '/' ? <Notice text="쓸 수 있는 화면이 없어요. 관리자에게 화면 권한을 요청해 주세요." /> : <Navigate to={!config.useMock && me?.is_admin ? ADMIN_HOME : userHome} replace />} />
+          {!config.useMock && <Route path="/login" element={<Navigate to={me?.is_admin ? ADMIN_HOME : userHome} replace />} />}
           {me?.is_admin && <Route path="/admin" element={<Navigate to={ADMIN_HOME} replace />} />}
           {visible.map((s) => (
             <Route key={s.path} path={s.route ?? s.path}

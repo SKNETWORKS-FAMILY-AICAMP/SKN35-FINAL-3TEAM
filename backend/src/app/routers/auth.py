@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.auth import COOKIE, SESSION_LIFETIME, token_digest, user_for_session, verify_password
 from db.engine import get_session
-from db.models import LoginSession, User, UserRole
+from db.models import Dept, LoginSession, User, UserRole
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 Database = Annotated[AsyncSession, Depends(get_session)]
@@ -65,7 +65,10 @@ async def login(body: LoginIn, request: Request, response: Response, session: Da
 @router.get("/me")
 async def me(user: CurrentUser, session: Database):
     roles = (await session.scalars(select(UserRole.role).where(UserRole.user_id == user.id))).all()
-    return {"login_id": user.login_id, "name": user.name, "dept_id": user.dept_id, "roles": roles}
+    dept = await session.get(Dept, user.dept_id)
+    return {"id": user.id, "login_id": user.login_id, "name": user.name, "dept_id": user.dept_id,
+            "dept_name": dept.name if dept else None, "job": user.job, "security_grade": user.security_grade,
+            "is_admin": "admin" in roles, "roles": roles}
 
 
 @router.post("/logout", status_code=204)

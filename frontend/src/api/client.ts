@@ -38,20 +38,49 @@ const post = <R>(p: string, b?: unknown) => request<R>('POST', p, b ?? {})
 const put = <R>(p: string, b: unknown) => request<R>('PUT', p, b)
 const del = (p: string) => request<void>('DELETE', p)
 
+function agentSummary(agent: T.HomeAgent): T.AgentSummary {
+  return { ...agent, status: 'active', owner: { id: agent.creator_id, name: agent.creator_name, dept_name: null } }
+}
+
+type LiveDetail = T.HomeAgent & Pick<T.AgentDetail, 'versions' | 'has_unpublished_changes' | 'can_edit' | 'can_request_share'> & {
+  draft_spec: T.AgentSpec | null
+}
+
+async function getAgent(id: number): Promise<T.AgentDetail> {
+  if (config.useMock) return get<T.AgentDetail>(`/agents/${id}`)
+  const agent = await get<LiveDetail>(`/agents/${id}`)
+  return { ...agent, ...agentSummary(agent), draft_spec: agent.draft_spec ??
+    { name: agent.name, system_prompt: '', model_id: null, tools: [], subagents: [], middleware: [] } }
+}
+
+type LiveShare = Omit<T.ShareRequest, 'decided_by'> & { decider: T.UserRef | null }
+const shareOut = (record: LiveShare): T.ShareRequest => ({ ...record, decided_by: record.decider })
+
 export const api = {
-  me: () => get<T.Me>('/me'), // GET /api/me
+  me: () => get<T.Me>(config.useMock ? '/me' : '/auth/me'),
+  login: (login_id: string, password: string) => post('/auth/login', { login_id, password }),
+  logout: () => post<void>('/auth/logout'),
   catalog: () => get<T.Catalog>('/catalog'), // GET /api/catalog
   users: (q: string) => get<T.UserSearchResponse>(`/users${qs({ q })}`), // GET /api/users?q=
 
   agents: {
     list: (view: 'mine' | 'usable') => get<T.AgentSummary[]>(`/agents${qs({ view })}`), // GET /api/agents?view=
+    home: () => get<T.HomeAgents>('/agents'),
     create: (b: T.CreateAgentRequest) => post<T.AgentDetail>('/agents', b), // POST /api/agents
-    get: (id: number) => get<T.AgentDetail>(`/agents/${id}`), // GET /api/agents/:id
-    saveDraft: (id: number, b: T.SaveAgentDraftRequest) => put<T.AgentDetail>(`/agents/${id}`, b), // PUT /api/agents/:id
-    publish: (id: number, b: T.PublishRequest) => post<T.AgentVersionSummary>(`/agents/${id}/versions`, b), // POST /api/agents/:id/versions
+    get: getAgent,
+    saveDraft: async (id: number, b: T.SaveAgentDraftRequest) => {
+      if (config.useMock) return put<T.AgentDetail>(`/agents/${id}`, b)
+      await request('PATCH', `/agents/${id}`, b)
+      return getAgent(id)
+    },
+    publish: (id: number, b: T.PublishRequest) =>
+      post<T.AgentVersionSummary>(`/agents/${id}/${config.useMock ? 'versions' : 'publish'}`, b),
     versions: (id: number) => get<T.AgentVersionSummary[]>(`/agents/${id}/versions`), // GET /api/agents/:id/versions
     draftEdit: (b: T.DraftEditRequest) => post<T.DraftEditResponse>('/agents/draft-edit', b), // POST /api/agents/draft-edit
-    requestShare: (id: number, b: T.ShareRequestCreate) => post<T.ShareRequest>(`/agents/${id}/share-requests`, b), // POST /api/agents/:id/share-requests
+    requestShare: (id: number, b: T.ShareRequestCreate) => post<T.ShareRequest>(`/agents/${id}/share-requests`,
+      config.useMock ? b : { scope: b.requested_scope, comment: b.comment }),
+    run: (id: number, message: string) => post<{ reply: string | null; status: 'waiting' | 'completed'; approval_ids: number[] }>(
+      `/agents/${id}/run`, { message }),
     testRun: (id: number, b: T.TestRunRequest) => post<T.RunStarted>(`/agents/${id}/test-runs`, b), // POST /api/agents/:id/test-runs
   },
 
@@ -90,8 +119,17 @@ export const api = {
     updateRule: (id: string, b: T.PolicyRule) => put<T.PolicyRule>(`/admin/policy-rules/${encodeURIComponent(id)}`, b), // PUT /api/admin/policy-rules/:id
     deleteRule: (id: string) => del(`/admin/policy-rules/${encodeURIComponent(id)}`), // DELETE /api/admin/policy-rules/:id
     auditLogs: (q: T.AuditLogQuery) => get<T.Page<T.AuditLog>>(`/admin/audit-logs${qs(q)}`), // GET /api/admin/audit-logs
-    shareRequests: (status: 'pending' | 'done') => get<T.ShareRequest[]>(`/admin/share-requests${qs({ status })}`), // GET /api/admin/share-requests?status=
-    decideShare: (id: number, b: T.ShareDecisionRequest) => post<T.ShareRequest>(`/admin/share-requests/${id}/decision`, b), // POST /api/admin/share-requests/:id/decision
+    shareRequests: async (status: 'pending' | 'done') => {
+      if (config.useMock) return get<T.ShareRequest[]>(`/admin/share-requests${qs({ status })}`)
+      const shares = await get<LiveShare[]>('/share-requests')
+      return shares.filter((share) => (share.status === 'pending') === (status === 'pending')).map(shareOut)
+    },
+    decideShare: async (id: number, b: T.ShareDecisionRequest) => {
+      if (config.useMock) return post<T.ShareRequest>(`/admin/share-requests/${id}/decision`, b)
+      return shareOut(await post<LiveShare>(`/share-requests/${id}/decision`, {
+        approved: b.outcome === 'approved', comment: b.comment,
+      }))
+    },
     templates: () => get<T.AgentTemplate[]>('/admin/templates'), // GET /api/admin/templates
     createTemplate: (b: T.TemplateSaveRequest) => post<T.AgentTemplate>('/admin/templates', b), // POST /api/admin/templates
     updateTemplate: (id: number, b: T.TemplateSaveRequest) => put<T.AgentTemplate>(`/admin/templates/${id}`, b), // PUT /api/admin/templates/:id

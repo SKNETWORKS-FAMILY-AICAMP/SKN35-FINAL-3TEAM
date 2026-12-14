@@ -8,6 +8,6 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [react(), tailwindcss()],
     resolve: { alias: { '@': path.resolve(import.meta.dirname, 'src') } },
-    server: env.API_PROXY_TARGET ? { proxy: { '/api': env.API_PROXY_TARGET } } : undefined,
+    server: { proxy: { '/api': env.API_PROXY_TARGET || 'http://127.0.0.1:8000' } },
   }
 })

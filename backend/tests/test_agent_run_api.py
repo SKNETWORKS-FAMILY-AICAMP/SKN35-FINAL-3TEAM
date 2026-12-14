@@ -31,8 +31,8 @@ from tests.fakes import call_tool, scripted
 
 @needs_db
 async def test_shared_agent_runs_with_callers_department(db_sessions, tmp_path):
-    creator_login = "demo.credit-risk.associate"
-    other_login = "demo.digital-it.associate"
+    creator_login = "G1002"
+    other_login = "H1002"
     password = token_urlsafe(24)
     async with db_sessions() as session:
         await seed_demo_org(session)

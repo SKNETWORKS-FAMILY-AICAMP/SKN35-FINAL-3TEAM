@@ -17,6 +17,7 @@ import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
 import { cn, DECISION, errorMessage } from '@/lib/utils'
+import { config } from '@/config'
 
 const OPS: ConditionOp[] = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in', 'not_in', 'contains']
 const ANY_TOOL = '*'
@@ -121,7 +122,7 @@ export default function PoliciesPage() {
   return (
     <div>
       <PageHeader title="정책 규칙" description="툴을 부를 때마다 위에서부터 보고 처음 맞는 규칙으로 허용·거부·승인 필요를 정해요. 맞는 규칙이 없으면 기본 결정을 따라요.">
-        <Button onClick={() => setEditing({ rule: blank(), isNew: true })}><Plus /> 새 규칙</Button>
+        {config.useMock && <Button onClick={() => setEditing({ rule: blank(), isNew: true })}><Plus /> 새 규칙</Button>}
       </PageHeader>
       <div className="px-8 pb-8">
         <QueryStatus query={q} className="mb-3" />
@@ -146,10 +147,12 @@ export default function PoliciesPage() {
                 <TableCell className="min-w-44 font-mono text-xs whitespace-normal [overflow-wrap:anywhere]">
                   {(r.conditions ?? []).map((c, i) => <div key={i}>{c.attr} {c.op} {c.value_from ?? showValue(c.value)}</div>)}
                 </TableCell>
-                <TableCell><Switch checked={r.enabled} onCheckedChange={(on) => update.mutate({ ...r, enabled: on })} /></TableCell>
+                <TableCell><Switch checked={r.enabled} disabled={!config.useMock} onCheckedChange={(on) => update.mutate({ ...r, enabled: on })} /></TableCell>
                 <TableCell className="text-right whitespace-nowrap">
-                  <Button size="sm" variant="outline" onClick={() => setEditing({ rule: r, isNew: false })}>편집</Button>{' '}
-                  <Button size="sm" variant="ghost" onClick={() => confirm(`${r.policy_rule_id} 규칙을 지울까요?`) && remove.mutate(r.policy_rule_id)}>지우기</Button>
+                  {config.useMock && <>
+                    <Button size="sm" variant="outline" onClick={() => setEditing({ rule: r, isNew: false })}>편집</Button>{' '}
+                    <Button size="sm" variant="ghost" onClick={() => confirm(`${r.policy_rule_id} 규칙을 지울까요?`) && remove.mutate(r.policy_rule_id)}>지우기</Button>
+                  </>}
                 </TableCell>
               </TableRow>
             ))}

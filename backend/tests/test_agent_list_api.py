@@ -13,7 +13,7 @@ from tests.conftest import needs_db
 
 @needs_db
 async def test_home_list_only_shows_agents_available_to_signed_in_employee(db_sessions):
-    logins = ("demo.credit-risk.associate", "demo.digital-it.associate")
+    logins = ("G1002", "H1002")
     password = token_urlsafe(24)
     password_hash = hash_password(password)
     async with db_sessions() as session:
@@ -56,7 +56,7 @@ async def test_home_list_only_shows_agents_available_to_signed_in_employee(db_se
                 visible = {scope: {item["id"] for item in items if item["id"] in fixture_ids}
                            for scope, items in response.json().items()}
                 assert visible == {"personal": {own.id}, "dept": {department.id}, "company": {company.id}}
-                assert all(set(item) == {"id", "name", "scope", "created_by", "creator_name"}
+                assert all(set(item) == {"id", "name", "scope", "created_by", "creator_name", "creator_id", "description", "updated_at", "latest_version_no"}
                            for items in response.json().values() for item in items)
     finally:
         app.dependency_overrides.pop(get_session)

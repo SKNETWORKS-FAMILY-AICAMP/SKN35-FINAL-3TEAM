@@ -1,7 +1,7 @@
 // 앱 틀 (기존 Agent Argus 화면): 왼쪽 묶음 메뉴(접으면 아이콘만) + 위쪽 경로·승인 알림·다크 모드·계정 줄.
 // 메뉴 묶음은 app.tsx 가 정해서 넘긴다 (업무 화면 / 관리자 콘솔).
 import type { LucideIcon } from 'lucide-react'
-import { ArrowLeftRight, Bell, ChevronRight, Moon, PanelLeftClose, PanelLeftOpen, Sun } from 'lucide-react'
+import { ArrowLeftRight, Bell, ChevronRight, LogOut, Moon, PanelLeftClose, PanelLeftOpen, Sun } from 'lucide-react'
 import { createContext, Fragment, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Link, NavLink } from 'react-router'
 import type { Me } from '@/api/types'
@@ -45,7 +45,7 @@ function Avatar({ name, small }: { name: string; small?: boolean }) {
   )
 }
 
-export function Shell({ brand, subtitle, home, groups, counts, switchTo, crumbs, me, children }: {
+export function Shell({ brand, subtitle, home, groups, counts, switchTo, crumbs, me, onLogout, children }: {
   brand: string
   subtitle: string
   home: string
@@ -54,6 +54,7 @@ export function Shell({ brand, subtitle, home, groups, counts, switchTo, crumbs,
   switchTo?: { to: string; label: string } // 업무 화면 ↔ 관리자 콘솔
   crumbs: string[]
   me?: Me
+  onLogout?: () => void
   children: ReactNode
 }) {
   const [folded, setCollapsed] = useState(readCollapsed)
@@ -170,6 +171,9 @@ export function Shell({ brand, subtitle, home, groups, counts, switchTo, crumbs,
                 <Avatar name={me.name} small />
                 <span className="grid">{me.name}<small className="text-[11.5px] font-medium text-muted-foreground">{me.dept_name}</small></span>
               </span>
+            )}
+            {onLogout && (
+              <Button variant="ghost" size="icon" onClick={onLogout} title="로그아웃" aria-label="로그아웃"><LogOut /></Button>
             )}
           </div>
         </header>

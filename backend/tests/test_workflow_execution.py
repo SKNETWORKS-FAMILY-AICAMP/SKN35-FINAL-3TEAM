@@ -36,7 +36,7 @@ class WorkflowModel(ScriptedChatModel):
 
 @needs_db
 async def test_published_workflow_passes_results_and_uses_callers_department(db_sessions, tmp_path):
-    login_ids = ("demo.credit-risk.associate", "demo.digital-it.associate")
+    login_ids = ("G1002", "H1002")
     async with db_sessions() as session:
         await seed_demo_org(session)
         await seed_department_policy(session)

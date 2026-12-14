@@ -7,7 +7,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from app.routers import agents, auth
+from app.routers import admin, agents, auth
 from app.services.agent_execution import AgentExecution
 from app.services.agent_sharing import ShareDenied, ShareError, ShareNotFound
 from app.services.runs import DbApprovalStore, Runner
@@ -50,6 +50,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="Agent Argus API", lifespan=lifespan)
 app.include_router(auth.router)
 app.include_router(agents.router)
+app.include_router(admin.router)
 
 
 @app.exception_handler(ShareError)

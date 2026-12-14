@@ -19,6 +19,7 @@ import { Label } from '@/components/ui/label'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { cn, errorMessage, SCOPE } from '@/lib/utils'
+import { config } from '@/config'
 
 type Way = 'text' | 'workflow' | 'template'
 const WAYS: { key: Way; title: string; body: string; icon: ReactNode; tone: string; badge?: string }[] = [
@@ -28,6 +29,34 @@ const WAYS: { key: Way; title: string; body: string; icon: ReactNode; tone: stri
 ]
 
 export default function NewPage() {
+  return config.useMock ? <MockNewPage /> : <LiveNewPage />
+}
+
+function LiveNewPage() {
+  const [name, setName] = useState('')
+  const [prompt, setPrompt] = useState('')
+  const done = useCreateAgent()
+  const create = useMutation({
+    mutationFn: () => api.agents.create({ name: name.trim(), draft_spec: {
+      name: name.trim(), system_prompt: prompt.trim(), model_id: null, tools: [], subagents: [], middleware: [],
+    } }),
+    ...done(),
+  })
+  return <div className="mx-auto max-w-3xl">
+    <PageHeader title="개인 에이전트 만들기" />
+    <Panel className="mx-8 space-y-4">
+      <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); create.mutate() }}>
+        <div className="space-y-1.5"><Label htmlFor="new-name">이름</Label>
+          <Input id="new-name" required maxLength={100} value={name} onChange={(event) => setName(event.target.value)} /></div>
+        <div className="space-y-1.5"><Label htmlFor="new-prompt">지시문</Label>
+          <Textarea id="new-prompt" rows={5} value={prompt} onChange={(event) => setPrompt(event.target.value)} /></div>
+        <Button disabled={!name.trim() || create.isPending}>초안 만들기</Button>
+      </form>
+    </Panel>
+  </div>
+}
+
+function MockNewPage() {
   const [params, setParams] = useSearchParams()
   const { can } = useCan()
   const ways = WAYS.filter((w) => can(`new.${w.key}`)) // 화면 권한 new.text · new.workflow · new.template

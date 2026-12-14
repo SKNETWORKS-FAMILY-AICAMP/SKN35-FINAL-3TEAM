@@ -5,21 +5,25 @@ import { Link, useNavigate } from 'react-router'
 import { toast } from 'sonner'
 import { api } from '@/api/client'
 import { useCan } from '@/api/hooks'
-import type { AgentSummary } from '@/api/types'
+import type { AgentScope } from '@/api/types'
+import { config } from '@/config'
 import { PageHeader, QueryStatus } from '@/components/layout'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { errorMessage, formatTime, SCOPE } from '@/lib/utils'
 
-function AgentCards({ view }: { view: 'mine' | 'usable' }) {
+function AgentCards({ view }: { view: 'mine' | 'usable' | AgentScope }) {
   const navigate = useNavigate()
   const qc = useQueryClient()
   const { can } = useCan()
-  const q = useQuery({ queryKey: ['agents', view], queryFn: () => api.agents.list(view) })
-  const data = q.data ?? []
+  const mock = useQuery({ queryKey: ['agents', view], queryFn: () => api.agents.list(view === 'mine' ? 'mine' : 'usable'),
+    enabled: config.useMock })
+  const live = useQuery({ queryKey: ['agents', 'home'], queryFn: api.agents.home, enabled: !config.useMock })
+  const q = config.useMock ? mock : live
+  const data = config.useMock ? mock.data ?? [] : live.data?.[view as AgentScope] ?? []
   const startChat = useMutation({
-    mutationFn: (a: AgentSummary) => api.chat.create({ agent_id: a.id }),
+    mutationFn: (a: { id: number }) => api.chat.create({ agent_id: a.id }),
     onSuccess: (s) => {
       qc.invalidateQueries({ queryKey: ['chat-sessions'] })
       navigate(`/chat/${s.id}`)
@@ -41,11 +45,15 @@ function AgentCards({ view }: { view: 'mine' | 'usable' }) {
             <Badge variant="outline">{SCOPE[a.scope]}</Badge>
           </div>
           <div className="mt-3 text-xs text-muted-foreground">
-            {a.latest_version_no ? `게시 v${a.latest_version_no}` : '게시 전'} · {a.owner.name} · {formatTime(a.updated_at)}
+            {a.latest_version_no ? `게시 v${a.latest_version_no}` : '게시 전'} · {'owner' in a ? a.owner.name : a.creator_name} · {formatTime(a.updated_at)}
           </div>
           <div className="mt-4 flex gap-2">
             {view === 'mine' && can('agents.edit') && <Button variant="secondary" className="flex-1" asChild><Link to={`/agents/${a.id}`}>편집</Link></Button>}
-            {can('agents.run') && <Button className="flex-1" disabled={!a.latest_version_no || startChat.isPending} onClick={() => startChat.mutate(a)}>대화하기</Button>}
+            {!config.useMock && <Button variant="secondary" className="flex-1" asChild>
+              <Link to={`/agents/${a.id}`}>{view === 'personal' ? '편집' : '상세'}</Link>
+            </Button>}
+            {can('agents.run') && <Button className="flex-1" disabled={!a.latest_version_no || startChat.isPending}
+              onClick={() => config.useMock ? startChat.mutate(a) : navigate(`/chat/${a.id}`)}>대화하기</Button>}
           </div>
         </div>
       ))}
@@ -55,18 +63,19 @@ function AgentCards({ view }: { view: 'mine' | 'usable' }) {
 
 export default function AgentsPage() {
   const { can } = useCan()
+  const tabs = config.useMock
+    ? [{ id: 'mine', title: '내가 만든' }, { id: 'usable', title: '쓸 수 있는' }] as const
+    : [{ id: 'personal', title: '내 에이전트' }, { id: 'dept', title: '부서 공유' }, { id: 'company', title: '전사 공유' }] as const
   return (
     <div className="mx-auto max-w-6xl">
       <PageHeader title="에이전트" description="지시문·모델·도구·팀원을 골라 나만의 에이전트를 만들어요.">
         {can('new') && <Button size="lg" asChild><Link to="/new"><Plus /> 새로 만들기</Link></Button>}
       </PageHeader>
-      <Tabs defaultValue="mine" className="px-8 pb-8">
+      <Tabs defaultValue={tabs[0].id} className="px-8 pb-8">
         <TabsList variant="line">
-          <TabsTrigger value="mine">내가 만든</TabsTrigger>
-          <TabsTrigger value="usable">쓸 수 있는</TabsTrigger>
+          {tabs.map((tab) => <TabsTrigger key={tab.id} value={tab.id}>{tab.title}</TabsTrigger>)}
         </TabsList>
-        <TabsContent value="mine" className="mt-3"><AgentCards view="mine" /></TabsContent>
-        <TabsContent value="usable" className="mt-3"><AgentCards view="usable" /></TabsContent>
+        {tabs.map((tab) => <TabsContent key={tab.id} value={tab.id} className="mt-3"><AgentCards view={tab.id} /></TabsContent>)}
       </Tabs>
     </div>
   )

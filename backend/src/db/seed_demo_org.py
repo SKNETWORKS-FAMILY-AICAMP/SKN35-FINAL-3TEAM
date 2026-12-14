@@ -1,6 +1,7 @@
 """Seed the approved demo roster. From backend: uv run python -m src.db.seed_demo_org."""
 
 import asyncio
+import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -29,7 +30,17 @@ POSITIONS = (
     ("staff-1", "사원", 1, "member"),
     ("staff-2", "사원", 1, "member"),
 )
-PLATFORM_ADMIN = ("demo.platform.admin", "김관리", "플랫폼 관리자", 1, "admin")
+PLATFORM_ADMIN = ("admin", "김관리", "플랫폼 관리자", 1, "admin")
+DEPARTMENT_PREFIXES = {
+    "personal-banking": "A", "personal-credit": "B", "corporate-banking": "C", "wealth-management": "D",
+    "sales-planning": "E", "investment-banking": "F", "credit-risk": "G", "digital-it": "H",
+    "compliance": "I", "management-support": "J",
+}
+
+
+def demo_login_ids() -> tuple[str, ...]:
+    return tuple(f"{prefix}{number}" for prefix in DEPARTMENT_PREFIXES.values()
+                 for number in range(1001, 1005)) + (PLATFORM_ADMIN[0],)
 
 
 async def seed_demo_org(session: AsyncSession) -> tuple[int, int]:
@@ -44,14 +55,18 @@ async def seed_demo_org(session: AsyncSession) -> tuple[int, int]:
             await session.flush()
 
         people = [
-            (f"demo.{code}.{slot}", name, position, grade, role)
-            for name, (slot, position, grade, role) in zip(names, POSITIONS, strict=True)
+            (f"{DEPARTMENT_PREFIXES[code]}{number}", f"demo.{code}.{slot}", name, position, grade, role)
+            for number, (name, (slot, position, grade, role)) in enumerate(zip(names, POSITIONS, strict=True), 1001)
         ]
         if code == "digital-it":
-            people.append(PLATFORM_ADMIN)
+            admin_id, *admin_details = PLATFORM_ADMIN
+            people.append((admin_id, "demo.platform.admin", *admin_details))
 
-        for login_id, name, position, grade, role in people:
-            user = await session.scalar(select(User).where(User.login_id == login_id))
+        for login_id, old_id, name, position, grade, role in people:
+            users = (await session.scalars(select(User).where(User.login_id.in_((login_id, old_id))))).all()
+            if len(users) > 1:
+                raise ValueError(f"이전 ID와 새 ID가 모두 사용 중입니다: {old_id}, {login_id}")
+            user = users[0] if users else None
             if user is None:
                 user = User(login_id=login_id, name=name, dept_id=department.id,
                             position=position, security_grade=grade)
@@ -61,6 +76,8 @@ async def seed_demo_org(session: AsyncSession) -> tuple[int, int]:
                 name, department.id, position, grade
             ):
                 raise ValueError(f"기존 사용자 정보가 시드와 다릅니다: {login_id}")
+            else:
+                user.login_id = login_id
 
             if role == "dept_head":
                 if department.head_user_id not in (None, user.id):
@@ -85,4 +102,6 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    loop = asyncio.SelectorEventLoop if sys.platform == "win32" else None
+    with asyncio.Runner(loop_factory=loop) as runner:
+        runner.run(main())
