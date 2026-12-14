@@ -6,6 +6,7 @@
 
 import json
 import os
+from dataclasses import asdict
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -46,6 +47,13 @@ def draft_from_published(spec: Mapping[str, Any]) -> dict:
     presets = load_subagents()
     subagents = [item if isinstance(item, str) else item.get("name") for item in spec.get("subagents") or []]
     return {**spec, "subagents": [name for name in subagents if name in presets]}
+
+
+def expand_subagents(spec: Mapping[str, Any]) -> dict:
+    """초안 → 실행·게시용 spec. 기본 서브에이전트 id 를 설정으로 푼다. 없는 id 면 KeyError."""
+    presets = load_subagents()
+    return {**spec, "subagents": [asdict(presets[item].spec) if isinstance(item, str) else item
+                                  for item in spec.get("subagents") or []]}
 
 
 def _load_config(path: str | Path | None = None) -> dict:

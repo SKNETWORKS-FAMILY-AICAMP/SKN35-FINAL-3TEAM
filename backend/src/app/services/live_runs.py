@@ -1,6 +1,7 @@
 """실행을 요청 밖(뒤)에서 돌리고 진행을 스레드 이벤트로 흘린다. 화면은 GET /api/threads/:id/events (SSE) 로 받는다.
 
-- 스레드 = chat_session.id 또는 workflow_run.id. 이벤트 모양은 프론트 src/api/types.ts 의 StreamEvent.
+- 스레드 = chat_session.id 또는 workflow_run.id, 빌더 시험 대화는 test-<에이전트 id>-<임의값> (DB 에 남기지 않음).
+  이벤트 모양은 프론트 src/api/types.ts 의 StreamEvent.
 - 새 실행을 시작하면 그 스레드의 이벤트 기록을 비우고, 승인 뒤 이어 가면 이어 붙인다. 도는 중에 늦게 연결한 화면은 기록을 처음부터 받고,
   끊겼다 다시 붙은 화면은 마지막으로 받은 id 뒤의 것만 받는다 (SSE id 줄, ?after=).
 - 기록과 구독은 이 서버 프로세스 메모리에 있다. 워커를 여럿 띄우면 Redis 같은 공용 큐로 바꿔야 한다.
@@ -26,6 +27,7 @@ from langgraph.graph.state import CompiledStateGraph
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.agent_drafts import expand_subagents
 from app.services.agent_execution import AgentExecution
 from app.services.agent_sharing import ShareNotFound
 from app.services.auth import principal_for
@@ -36,6 +38,20 @@ from db.engine import session_scope
 from db.models import Agent, AgentVersion, ApprovalRequest, ChatSession, Dept, User, Workflow, WorkflowRun
 
 logger = logging.getLogger(__name__)
+
+TEST_PREFIX = "test-"
+
+
+def new_test_thread(agent_id: int) -> str:
+    """빌더 시험 대화 스레드 id. UUID 가 아니라 작업 파일·감사 기록의 session_id 로는 남지 않는다."""
+    return f"{TEST_PREFIX}{agent_id}-{uuid.uuid4().hex}"
+
+
+def test_agent_id(thread_id: str) -> int | None:
+    if not thread_id.startswith(TEST_PREFIX):
+        return None
+    head = thread_id[len(TEST_PREFIX):].split("-", 1)[0]
+    return int(head) if head.isdigit() else None
 
 MAX_EVENTS = 500  # 스레드마다 남겨 둘 이벤트 수 (늦게 연결한 화면에 다시 보낼 것)
 KEEPALIVE_SECONDS = 15  # 이 시간 동안 이벤트가 없으면 빈 줄을 보내 연결을 살려 둔다
@@ -112,7 +128,12 @@ async def approvals_out(session: AsyncSession, approvals: Sequence[ApprovalReque
         select(WorkflowRun.id, Workflow.name).join(Workflow, Workflow.id == WorkflowRun.workflow_id)
         .where(WorkflowRun.id.in_(threads)))}
 
+    test_agents = {aid for aid in (test_agent_id(a.thread_id) for a in approvals) if aid}
+    agents = dict((await session.execute(select(Agent.id, Agent.name).where(Agent.id.in_(test_agents)))).all())
+
     def source(thread_id: str) -> dict:
+        if (agent_id := test_agent_id(thread_id)) is not None:
+            return {"type": "test", "name": f"{agents.get(agent_id, '에이전트')} 시험"}
         if thread_id in runs:
             return {"type": "workflow", "name": runs[thread_id]}
         return {"type": "chat", "name": chats.get(thread_id, "대화")}
@@ -147,11 +168,20 @@ async def chat_history(graph: CompiledStateGraph, session_id: str) -> list[dict]
 Kind = Literal["chat", "workflow"]
 
 
+@dataclass(frozen=True)
+class TestThread:
+    """빌더 시험 대화: 누가 어느 에이전트 초안으로 시험하는지. 서버를 다시 켜면 사라진다."""
+    user_id: int
+    agent_id: int
+    ctx: RunContext
+
+
 @dataclass
 class LiveRuns:
     execution: AgentExecution
     events: ThreadEvents = field(default_factory=ThreadEvents)
     sessions: SessionFactory = session_scope
+    tests: dict[str, TestThread] = field(default_factory=dict)
     _tasks: set[asyncio.Task] = field(default_factory=set)
 
     def _spawn(self, work: Coroutine[Any, Any, None]) -> None:
@@ -164,6 +194,15 @@ class LiveRuns:
         go = lambda: self.execution.runner.start(graph, thread_id=session_id, ctx=ctx,  # noqa: E731
                                                  inputs={"messages": [("user", text)]})
         self._spawn(self._drive(session_id, "chat", go, reset=True))
+
+    def start_test(self, thread_id: str, test: TestThread, graph, text: str) -> None:
+        """저장한 초안으로 시험 실행. 대화 목록에는 남기지 않고, 이어 갈 때(승인 뒤)도 그때의 초안으로 다시 만든다."""
+        self.tests[thread_id] = test
+        self.start_chat(thread_id, graph, test.ctx, text)
+
+    def test_owner(self, thread_id: str) -> int | None:
+        test = self.tests.get(thread_id)
+        return test.user_id if test else None
 
     def start_workflow(self, prepared: PreparedRun, message: str) -> None:
         thread_id = str(prepared.run_id)
@@ -185,6 +224,12 @@ class LiveRuns:
         await self._drive(thread_id, kind, go, ends=ends)
 
     async def _reopen(self, thread_id: str) -> tuple[Kind, Any, RunContext, tuple[str, ...]]:
+        if (test := self.tests.get(thread_id)) is not None:
+            async with self.sessions() as session:
+                agent = await session.get(Agent, test.agent_id)
+            if agent is None:
+                raise ShareNotFound("시험하던 에이전트가 지워졌습니다.")
+            return "chat", self.execution.build(expand_subagents(agent.draft_spec)), test.ctx, ()
         key = as_uuid(thread_id)
         async with self.sessions() as session:
             is_run = key is not None and await session.get(WorkflowRun, key) is not None
@@ -221,7 +266,7 @@ class LiveRuns:
             for approval in await approvals_out(session, approvals):
                 publish({"type": "approval_required", "message_id": message_id if kind == "chat" else None,
                          "approval": approval})
-            if kind == "chat" and (chat := await session.get(ChatSession, as_uuid(thread_id))):
+            if kind == "chat" and (key := as_uuid(thread_id)) and (chat := await session.get(ChatSession, key)):
                 chat.updated_at = datetime.now(timezone.utc)
                 await session.commit()
         if kind == "workflow":

@@ -1,5 +1,4 @@
 from datetime import datetime, timezone
-from dataclasses import asdict
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -8,7 +7,11 @@ from sqlalchemy import func, select
 
 from agents.deep.subagents import load_subagents
 from app.routers.auth import CurrentUser, Database
-from app.services.agent_drafts import DraftError, draft_edit, draft_from_published, draft_model_id, new_spec, spec_ready
+from app.routers.runs import Live
+from app.services.agent_drafts import (
+    DraftError, draft_edit, draft_from_published, draft_model_id, expand_subagents, new_spec, spec_ready,
+)
+from app.services.live_runs import TestThread, new_test_thread, test_agent_id
 from app.services.agent_execution import AgentExecution
 from app.services.auth import principal_for
 from app.services.agent_sharing import (
@@ -239,18 +242,41 @@ async def publish_agent(agent_id: int, user: CurrentUser, session: Database, bod
     agent = await require_agent_edit(session, agent_id, user.login_id)
     latest = await session.scalar(select(func.max(AgentVersion.version_no)).where(AgentVersion.agent_id == agent_id))
     version = (latest or 0) + 1
-    spec = dict(agent.draft_spec)
-    if any(isinstance(item, str) for item in spec.get("subagents") or []):
-        presets = load_subagents()
-        try:
-            spec["subagents"] = [asdict(presets[item].spec) if isinstance(item, str) else item
-                                 for item in spec["subagents"]]
-        except KeyError as error:
-            raise HTTPException(422, "등록되지 않은 서브에이전트입니다.") from error
+    try:
+        spec = expand_subagents(agent.draft_spec)
+    except KeyError as error:
+        raise HTTPException(422, "등록되지 않은 서브에이전트입니다.") from error
     session.add(AgentVersion(agent_id=agent_id, version_no=version, spec=spec, published_by=user.id,
                              note=body.note if body else None))
     await session.commit()
     return {"agent_id": agent_id, "version_no": version}
+
+
+class TestRunIn(BaseModel):
+    message: str = Field(min_length=1, max_length=8000)
+    thread_id: str | None = None
+
+
+@router.post("/agents/{agent_id}/test-runs", status_code=202)
+async def test_run_agent(
+    agent_id: int, body: TestRunIn, user: CurrentUser, session: Database,
+    execution: Annotated[AgentExecution, Depends(get_agent_execution)], live: Live,
+):
+    """저장한 초안으로 시험 대화. 배포 전에도 되고 대화 목록에는 남지 않는다. 진행은 /api/threads/:id/events."""
+    agent = await require_agent_edit(session, agent_id, user.login_id)
+    try:
+        graph = execution.build(expand_subagents(agent.draft_spec))
+    except (KeyError, ValueError) as error:
+        raise HTTPException(422, "초안의 모델·도구·서브에이전트를 확인해 주세요.") from error
+    except RuntimeError as error:
+        raise HTTPException(503, "에이전트 모델의 서버 설정을 확인해 주세요.") from error
+    # 이어 가는 대화는 내 것일 때만. 서버를 다시 켜 잊었거나 남의 것이면 새 시험 대화로 시작한다
+    thread_id = body.thread_id
+    if not (thread_id and test_agent_id(thread_id) == agent_id and live.test_owner(thread_id) == user.id):
+        thread_id = new_test_thread(agent_id)
+    ctx = RunContext(await principal_for(session, user), session_id=thread_id, agent_id=str(agent_id), run_id=thread_id)
+    live.start_test(thread_id, TestThread(user.id, agent_id, ctx), graph, body.message)
+    return {"thread_id": thread_id}
 
 
 @router.post("/agents/{agent_id}/run")

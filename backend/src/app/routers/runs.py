@@ -81,7 +81,9 @@ async def decide(approval_id: int, body: DecisionIn, user: CurrentUser, session:
     return {"approval": out, "resumed": decided.resume is not None}
 
 
-async def _can_watch(session: Database, user: User, thread_id: str) -> bool:
+async def _can_watch(session: Database, user: User, thread_id: str, live: LiveRuns) -> bool:
+    if live.test_owner(thread_id) == user.id:
+        return True
     key = as_uuid(thread_id)
     if key is not None:
         if await session.scalar(select(ChatSession.id).where(ChatSession.id == key, ChatSession.user_id == user.id)):
@@ -95,7 +97,7 @@ async def _can_watch(session: Database, user: User, thread_id: str) -> bool:
 @router.get("/threads/{thread_id}/events")
 async def thread_events(thread_id: str, user: CurrentUser, session: Database, live: Live, after: int | None = None):
     """after: 다시 연결할 때 마지막으로 받은 이벤트 id (SSE id 줄)."""
-    if not await _can_watch(session, user, thread_id):
+    if not await _can_watch(session, user, thread_id, live):
         raise HTTPException(404, "실행을 찾을 수 없습니다.")
 
     async def lines():
