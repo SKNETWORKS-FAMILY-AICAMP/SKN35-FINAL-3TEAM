@@ -1,0 +1,100 @@
+// 화면 목록과 앱 틀. 메뉴 묶음·이름·아이콘·주소를 여기 한 곳에서 정하고, 왼쪽 메뉴·위쪽 경로 줄·라우트가 모두 이 목록을 읽는다.
+// 관리자 콘솔(/admin/*)은 메뉴 묶음 전체를 관리자용으로 바꿔 끼운다.
+import type { LucideIcon } from 'lucide-react'
+import { Bot, KeyRound, LayoutTemplate, ListChecks, MessageSquare, Share2, ShieldCheck, Sparkles, Stamp, Workflow } from 'lucide-react'
+import type { ReactNode } from 'react'
+import { matchPath, Navigate, Route, Routes, useLocation } from 'react-router'
+import { useCan, useMe, usePendingApprovals } from '@/api/hooks'
+import { Shell } from '@/components/shell'
+import AuditPage from '@/pages/admin/audit'
+import PermissionsPage from '@/pages/admin/permissions'
+import PoliciesPage from '@/pages/admin/policies'
+import SharesPage from '@/pages/admin/shares'
+import TemplatesAdminPage from '@/pages/admin/templates'
+import AgentBuilderPage from '@/pages/user/agent-builder'
+import AgentsPage from '@/pages/user/agents'
+import ApprovalsPage from '@/pages/user/approvals'
+import ChatPage from '@/pages/user/chat'
+import NewPage from '@/pages/user/new'
+import WorkflowEditorPage from '@/pages/user/workflow-editor'
+import WorkflowsPage from '@/pages/user/workflows'
+
+// icon 이 없는 화면은 메뉴에 안 나오는 상세 화면. 경로 줄에는 목록 이름 뒤에 상세 화면이 useCrumb 으로 준 이름이 붙는다
+// perm 은 화면 권한 키 (GET /api/page-permissions). 권한이 없으면 메뉴에서 빠지고 주소로 와도 막힌다. 관리자 화면은 is_admin 으로만 가른다
+type Screen = { path: string; route?: string; name: string; icon?: LucideIcon; perm?: string; element: ReactNode }
+type Group = { title: string; screens: Screen[] }
+
+const BRAND = '에이전트 빌더'
+
+const USER_GROUPS: Group[] = [
+  { title: '업무', screens: [
+    { path: '/chat', route: '/chat/:sessionId?', name: '작업 채팅', icon: MessageSquare, perm: 'chat', element: <ChatPage /> },
+    { path: '/approvals', name: '승인함', icon: Stamp, perm: 'approvals', element: <ApprovalsPage /> },
+  ] },
+  { title: '에이전트', screens: [
+    { path: '/new', name: '새로 만들기', icon: Sparkles, perm: 'new', element: <NewPage /> },
+    { path: '/agents', name: '에이전트 목록', icon: Bot, perm: 'agents', element: <AgentsPage /> },
+    { path: '/agents/:agentId', name: '에이전트 목록', perm: 'agents', element: <AgentBuilderPage /> },
+    { path: '/workflows', name: '워크플로', icon: Workflow, perm: 'workflows', element: <WorkflowsPage /> },
+    { path: '/workflows/:workflowId', name: '워크플로', perm: 'workflows', element: <WorkflowEditorPage /> },
+  ] },
+]
+
+const ADMIN_GROUPS: Group[] = [
+  { title: '에이전트 운영', screens: [
+    { path: '/admin/shares', name: '공유 요청 승인', icon: Share2, element: <SharesPage /> },
+    { path: '/admin/templates', name: '추천 템플릿', icon: LayoutTemplate, element: <TemplatesAdminPage /> },
+  ] },
+  { title: '보안·감사', screens: [
+    { path: '/admin/permissions', name: '화면 권한', icon: KeyRound, element: <PermissionsPage /> },
+    { path: '/admin/policies', name: '정책 규칙', icon: ShieldCheck, element: <PoliciesPage /> },
+    { path: '/admin/audit', name: '감사 로그', icon: ListChecks, element: <AuditPage /> },
+  ] },
+]
+
+const ADMIN_HOME = ADMIN_GROUPS[0].screens[0].path
+
+const menu = (groups: Group[]) =>
+  groups.map((g) => ({ title: g.title, pages: g.screens.flatMap((s) => (s.icon ? [{ path: s.path, name: s.name, icon: s.icon }] : [])) }))
+
+const screens = (groups: Group[]) => groups.flatMap((g) => g.screens.map((s) => ({ ...s, group: g.title })))
+
+export function App() {
+  const me = useMe().data
+  const { ready, can } = useCan()
+  const pending = usePendingApprovals().data?.length ?? 0
+  const { pathname } = useLocation()
+  const admin = !!me?.is_admin && pathname.startsWith('/admin')
+  const allowed = (s: Screen) => !s.perm || can(s.perm)
+  const userGroups = USER_GROUPS.map((g) => ({ ...g, screens: g.screens.filter(allowed) })).filter((g) => g.screens.length)
+  const visible = [...screens(USER_GROUPS), ...(me?.is_admin ? screens(ADMIN_GROUPS) : [])]
+  const current = visible.find((s) => matchPath(s.route ?? s.path, pathname))
+  const userHome = userGroups[0]?.screens[0].path ?? '/'
+
+  return (
+    <Shell
+      brand={BRAND}
+      subtitle={admin ? '관리자 콘솔' : '사내 업무 에이전트'}
+      home={admin ? ADMIN_HOME : userHome}
+      groups={menu(admin ? ADMIN_GROUPS : userGroups)}
+      counts={can('approvals') ? { '/approvals': pending } : {}}
+      switchTo={me?.is_admin ? (admin ? { to: userHome, label: '업무 화면으로' } : { to: ADMIN_HOME, label: '관리자 콘솔' }) : undefined}
+      crumbs={current ? [current.group, current.name] : [BRAND]}
+      me={me}
+    >
+      {ready && (
+        <Routes>
+          <Route path="/" element={userHome === '/' ? <Notice text="쓸 수 있는 화면이 없어요. 관리자에게 화면 권한을 요청해 주세요." /> : <Navigate to={userHome} replace />} />
+          {me?.is_admin && <Route path="/admin" element={<Navigate to={ADMIN_HOME} replace />} />}
+          {visible.map((s) => (
+            <Route key={s.path} path={s.route ?? s.path}
+              element={allowed(s) ? s.element : <Notice text={`'${s.name}' 화면을 쓸 권한이 없어요. 필요하면 관리자에게 요청해 주세요.`} />} />
+          ))}
+          <Route path="*" element={<Notice text="없는 화면이에요." />} />
+        </Routes>
+      )}
+    </Shell>
+  )
+}
+
+const Notice = ({ text }: { text: string }) => <div className="p-8 text-muted-foreground">{text}</div>
