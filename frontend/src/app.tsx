@@ -1,12 +1,13 @@
 // 화면 목록과 앱 틀. 메뉴 묶음·이름·아이콘·주소를 여기 한 곳에서 정하고, 왼쪽 메뉴·위쪽 경로 줄·라우트가 모두 이 목록을 읽는다.
 // 관리자 콘솔(/admin/*)은 메뉴 묶음 전체를 관리자용으로 바꿔 끼운다.
 import type { LucideIcon } from 'lucide-react'
-import { Bot, KeyRound, LayoutTemplate, ListChecks, MessageSquare, Share2, ShieldCheck, Sparkles, Stamp, Workflow } from 'lucide-react'
+import { Bot, KeyRound, LayoutTemplate, ListChecks, MessageSquare, Plug, Share2, ShieldCheck, Sparkles, Stamp, Workflow } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { matchPath, Navigate, Route, Routes, useLocation } from 'react-router'
 import { useCan, useMe, usePendingApprovals } from '@/api/hooks'
 import { Shell } from '@/components/shell'
 import AuditPage from '@/pages/admin/audit'
+import McpServersPage from '@/pages/admin/mcp-servers'
 import PermissionsPage from '@/pages/admin/permissions'
 import PoliciesPage from '@/pages/admin/policies'
 import SharesPage from '@/pages/admin/shares'
@@ -44,6 +45,7 @@ const ADMIN_GROUPS: Group[] = [
   { title: '에이전트 운영', screens: [
     { path: '/admin/shares', name: '공유 요청 승인', icon: Share2, element: <SharesPage /> },
     { path: '/admin/templates', name: '추천 템플릿', icon: LayoutTemplate, element: <TemplatesAdminPage /> },
+    { path: '/admin/mcp', name: 'MCP 서버', icon: Plug, element: <McpServersPage /> },
   ] },
   { title: '보안·감사', screens: [
     { path: '/admin/permissions', name: '화면 권한', icon: KeyRound, element: <PermissionsPage /> },

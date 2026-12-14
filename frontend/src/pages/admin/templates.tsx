@@ -1,5 +1,5 @@
 // 관리자: 추천 템플릿. 사용자는 '새로 만들기 → 템플릿 고르기'에서 켠 템플릿만 본다.
-// 편집 칸은 빌더 단계(역할·두뇌·도구·팀원·안전장치)를 그대로 쓴다. 등록 안 된 도구를 쓰면 서버가 '준비 중'으로 표시한다.
+// 편집 칸은 빌더 단계(프롬프트·모델·도구·서브에이전트·미들웨어)를 그대로 쓴다. 등록 안 된 도구를 쓰면 서버가 '준비 중'으로 표시한다.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus } from 'lucide-react'
 import { useState } from 'react'
@@ -8,7 +8,7 @@ import { api } from '@/api/client'
 import { useCatalog } from '@/api/hooks'
 import type { AgentTemplate, Catalog, TemplateSaveRequest } from '@/api/types'
 import { PageHeader, QueryStatus } from '@/components/layout'
-import { ModelStep, RoleStep, SafetyStep, STEPS, TeamStep, ToolsStep, type StepKey } from '@/features/agents/spec-steps'
+import { KnowledgeStep, ModelStep, RoleStep, SafetyStep, STEPS, TeamStep, ToolsStep, type StepKey } from '@/features/agents/spec-steps'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -25,7 +25,7 @@ const blank = (catalog: Catalog): TemplateSaveRequest => ({
 })
 const toSave = ({ name, description, example, spec, enabled }: AgentTemplate): TemplateSaveRequest => ({ name, description, example, spec, enabled })
 
-// 편집 탭: 소개(이름·예시·공개) + 빌더 단계 중 시험·게시를 뺀 것
+// 편집 탭: 소개(이름·예시·공개) + 빌더 단계 중 테스트·배포를 뺀 것
 const TABS: { key: 'intro' | Exclude<StepKey, 'test'>; title: string }[] = [
   { key: 'intro', title: '소개' },
   ...STEPS.filter((s) => s.key !== 'test').map((s) => ({ key: s.key as Exclude<StepKey, 'test'>, title: s.title })),
@@ -83,6 +83,7 @@ function TemplateSheet({ id, initial, catalog, onClose }: { id: number | null; i
           {tab === 'role' && <RoleStep spec={spec} onChange={setSpec} description={form.description} onDescription={(d) => setForm({ ...form, description: d })} />}
           {tab === 'model' && <ModelStep spec={spec} catalog={catalog} onChange={setSpec} />}
           {tab === 'tools' && <ToolsStep spec={spec} catalog={catalog} onChange={setSpec} />}
+          {tab === 'knowledge' && <KnowledgeStep spec={spec} catalog={catalog} onChange={setSpec} />}
           {tab === 'team' && <TeamStep spec={spec} catalog={catalog} onChange={setSpec} />}
           {tab === 'safety' && <SafetyStep spec={spec} catalog={catalog} onChange={setSpec} />}
         </div>

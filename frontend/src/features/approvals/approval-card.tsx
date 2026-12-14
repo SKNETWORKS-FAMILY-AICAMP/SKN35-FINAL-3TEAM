@@ -1,4 +1,4 @@
-// 승인 카드: 채팅 안 툴 승인과 승인 대기함이 같이 쓴다.
+// 승인 카드: 채팅 안 도구 승인과 승인 대기함이 같이 쓴다.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { toast } from 'sonner'
@@ -19,7 +19,7 @@ const STATUS: Record<ApprovalStatus, { label: string; variant: 'secondary' | 'ou
   timeout: { label: '시간 초과', variant: 'outline' },
 }
 
-const SOURCE = { chat: '채팅', test: '시험 채팅', workflow: '워크플로' }
+const SOURCE = { chat: '채팅', test: '테스트 채팅', workflow: '워크플로' }
 const ARG_MAX = 300 // 값이 길면 이만큼만 보이고 '전체 보기'로 편다
 
 function showValue(value: unknown) {
@@ -28,7 +28,7 @@ function showValue(value: unknown) {
   return JSON.stringify(value, null, 2)
 }
 
-// 툴 인자: 항목 이름 · 값 (기존 화면의 ArgList). 긴 값은 접어 둔다.
+// 도구 인자: 항목 이름 · 값 (기존 화면의 ArgList). 긴 값은 접어 둔다.
 function ArgList({ args }: { args: Record<string, unknown> }) {
   const [open, setOpen] = useState<string[]>([])
   const entries = Object.entries(args)
@@ -89,7 +89,7 @@ export function ApprovalCard({ approval: initial, compact }: { approval: Approva
       </CardHeader>
       <CardContent className="space-y-2 text-sm">
         {approval.reason && <p className="text-muted-foreground">{approval.reason}</p>}
-        {approval.tool_name && <p className="text-[13px]">툴: <b>{tools?.find((t) => t.id === approval.tool_name)?.display_name ?? approval.tool_name}</b> <code className="text-xs text-muted-foreground">{approval.tool_name}</code></p>}
+        {approval.tool_name && <p className="text-[13px]">도구: <b>{tools?.find((t) => t.id === approval.tool_name)?.display_name ?? approval.tool_name}</b> <code className="text-xs text-muted-foreground">{approval.tool_name}</code></p>}
         <ArgList args={approval.payload} />
         {approval.decided_by && (
           <p className="text-muted-foreground">{approval.decided_by.name} 님이 {formatTime(approval.decided_at)}에 결정</p>

@@ -16,7 +16,7 @@ export default function ApprovalsPage() {
 
   return (
     <div>
-      <PageHeader title="승인 대기함" description="툴 실행과 워크플로 승인 칸이 여기 모여요. 승인자가 정해지지 않은 건은 요청한 본인이 결정해요." />
+      <PageHeader title="승인 대기함" description="도구 실행과 워크플로의 사람 승인 노드가 여기 모여요. 승인자가 정해지지 않은 건은 요청한 본인이 결정해요." />
       <div className="flex items-center justify-between px-8">
         <Tabs value={box} onValueChange={(v) => setBox(v as ApprovalBox)}>
           <TabsList variant="line">

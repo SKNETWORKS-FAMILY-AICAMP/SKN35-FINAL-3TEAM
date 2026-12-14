@@ -33,7 +33,7 @@ export default function AuditPage() {
 
   return (
     <div>
-      <PageHeader title="감사 로그" description="툴 호출마다 누가, 어떤 규칙으로, 어떻게 판정됐는지 남아요. 긴 인자와 개인정보는 가려서 저장돼요." />
+      <PageHeader title="감사 로그" description="도구 호출마다 누가, 어떤 규칙으로, 어떻게 판정됐는지 남아요. 긴 인자와 개인정보는 가려서 저장돼요." />
       <div className="flex flex-wrap gap-2 px-8 pb-4">
         <Select value={filter.user_id ? String(filter.user_id) : ALL} onValueChange={(v) => set('user_id', v)}>
           <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
@@ -45,7 +45,7 @@ export default function AuditPage() {
         <Select value={filter.tool_name ?? ALL} onValueChange={(v) => set('tool_name', v)}>
           <SelectTrigger className="w-48"><SelectValue /></SelectTrigger>
           <SelectContent>
-            <SelectItem value={ALL}>모든 툴</SelectItem>
+            <SelectItem value={ALL}>모든 도구</SelectItem>
             {tools.map((t) => <SelectItem key={t.id} value={t.id}>{t.display_name}</SelectItem>)}
           </SelectContent>
         </Select>
@@ -67,7 +67,7 @@ export default function AuditPage() {
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead>시각</TableHead><TableHead>사용자</TableHead><TableHead>에이전트</TableHead><TableHead>툴</TableHead>
+              <TableHead>시각</TableHead><TableHead>사용자</TableHead><TableHead>에이전트</TableHead><TableHead>도구</TableHead>
               <TableHead>판정</TableHead><TableHead>규칙</TableHead><TableHead>승인</TableHead><TableHead>실행</TableHead>
             </TableRow>
           </TableHeader>

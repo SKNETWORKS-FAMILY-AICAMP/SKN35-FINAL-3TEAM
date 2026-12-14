@@ -67,6 +67,7 @@ export const api = {
   },
 
   permissions: () => get<T.MyPermissions>('/page-permissions'), // GET /api/page-permissions
+  documents: (q: string) => get<T.KnowledgeDoc[]>(`/documents${qs({ q })}`), // GET /api/documents?q=
 
   approvals: {
     list: (box: T.ApprovalBox, status: 'pending' | 'done') => get<T.Approval[]>(`/approvals${qs({ box, status })}`), // GET /api/approvals?box=&status=
@@ -96,6 +97,11 @@ export const api = {
     createTemplate: (b: T.TemplateSaveRequest) => post<T.AgentTemplate>('/admin/templates', b), // POST /api/admin/templates
     updateTemplate: (id: number, b: T.TemplateSaveRequest) => put<T.AgentTemplate>(`/admin/templates/${id}`, b), // PUT /api/admin/templates/:id
     deleteTemplate: (id: number) => del(`/admin/templates/${id}`), // DELETE /api/admin/templates/:id
+    mcpServers: () => get<T.McpServer[]>('/admin/mcp-servers'), // GET /api/admin/mcp-servers
+    createMcpServer: (b: T.McpServerSaveRequest) => post<T.McpServer>('/admin/mcp-servers', b), // POST /api/admin/mcp-servers (등록하면 바로 연결해 도구 목록을 받는다)
+    updateMcpServer: (id: string, b: T.McpServerSaveRequest) => put<T.McpServer>(`/admin/mcp-servers/${encodeURIComponent(id)}`, b), // PUT /api/admin/mcp-servers/:id
+    deleteMcpServer: (id: string) => del(`/admin/mcp-servers/${encodeURIComponent(id)}`), // DELETE /api/admin/mcp-servers/:id
+    refreshMcpServer: (id: string) => post<T.McpServer>(`/admin/mcp-servers/${encodeURIComponent(id)}/refresh`, {}), // POST /api/admin/mcp-servers/:id/refresh
     pagePermissions: () => get<T.PagePermissionTable>('/admin/page-permissions'), // GET /api/admin/page-permissions
     setPagePermission: (key: string, b: T.PagePermissionUpdate) => put<T.PagePermissionItem>(`/admin/page-permissions/${encodeURIComponent(key)}`, b), // PUT /api/admin/page-permissions/:key
   },

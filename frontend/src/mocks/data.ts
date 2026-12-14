@@ -14,34 +14,29 @@ const [kim, park, lee, choi] = users
 export const me: T.Me = { ...kim, job: '여신', security_grade: 3, roles: ['staff', 'admin'], is_admin: true }
 
 const tool = (id: string, display_name: string, effect: T.ToolEffect, category: string, description: string): T.ToolOption => ({
-  id, display_name, effect, needs_approval: effect !== 'read', category, description,
+  id, display_name, effect, needs_approval: effect !== 'read', category, description, mcp_server: null,
 })
 
-export const catalog: T.Catalog = {
+// 카탈로그의 고정 부분. 도구 목록은 내장 도구 + 켠 MCP 서버의 켠 도구 (handlers 의 catalogNow 가 합친다)
+export const catalog: Omit<T.Catalog, 'mcp_servers'> = {
   default_model: 'raon',
   models: [
-    { id: 'raon', label: 'Raon-1-mini (사내)', external: false, max_doc_grade: null, small: true },
-    { id: 'openai', label: 'OpenAI', external: true, max_doc_grade: null, small: false },
+    { id: 'raon', label: 'Raon-1-mini (사내)', external: false, max_doc_grade: null, small: true,
+      params: { temperature: { min: 0, max: 1, step: 0.1, default: 0.2 }, max_tokens: { min: 256, max: 8192, step: 256, default: 2048 } } },
+    { id: 'openai', label: 'OpenAI', external: true, max_doc_grade: null, small: false,
+      params: { temperature: { min: 0, max: 2, step: 0.1, default: 0.7 }, max_tokens: { min: 256, max: 32768, step: 256, default: 4096 },
+        reasoning_effort: { choices: ['low', 'medium', 'high'], default: 'medium' } } },
   ],
   tools: [
     // 사내 문서
-    tool('search_doc', '내규·지침 검색', 'read', '사내 문서', '내규·지침에서 관련 조문을 찾는다'),
-    tool('get_doc_chunk', '내규 조문 열람', 'read', '사내 문서', '찾은 조문의 원문을 연다'),
+    { ...tool('search_doc', '내규·지침 검색', 'read', '사내 문서', '내규·지침에서 관련 조문을 찾는다'), uses_knowledge: true },
+    { ...tool('get_doc_chunk', '내규 조문 열람', 'read', '사내 문서', '찾은 조문의 원문을 연다'), uses_knowledge: true },
     tool('parse_doc', '첨부서류 판독', 'read', '사내 문서', '올린 PDF·이미지 서류를 읽어 항목을 뽑는다'),
     tool('fill_document', '업무서식 작성', 'write', '사내 문서', '정해진 양식에 값을 채워 문서를 만든다'),
     // 시장·보고
     tool('search_report_templates', '보고서 서식 검색', 'read', '시장·보고', '보고서 양식을 찾는다'),
     tool('get_report_template', '보고서 서식 열람', 'read', '시장·보고', '양식 내용을 연다'),
     tool('save_morning_report', '일일 시장동향 보고 등록', 'write', '시장·보고', '오늘 시장동향 보고를 등록한다'),
-    tool('market_snapshot', '고시환율·기준금리 조회', 'read', '시장·보고', '오늘 고시환율과 기준금리를 가져온다'),
-    tool('market_history', '환율·기준금리 기간 추이 조회', 'read', '시장·보고', '기간별 환율·금리 추이를 가져온다'),
-    // 메일·드라이브
-    tool('search_mail', '메일함 검색', 'read', '메일·드라이브', '내 메일함에서 메일을 찾는다'),
-    tool('read_mail', '메일 열람', 'read', '메일·드라이브', '메일 본문과 첨부를 연다'),
-    tool('send_mail', '메일 발송', 'send', '메일·드라이브', '내 계정으로 메일을 보낸다'),
-    tool('search_drive', 'Drive 검색', 'read', '메일·드라이브', 'Drive에서 파일을 찾는다'),
-    tool('list_drive_files', 'Drive 폴더 보기', 'read', '메일·드라이브', '폴더 안 파일 목록을 본다'),
-    tool('read_drive_file', 'Drive 파일 읽기', 'read', '메일·드라이브', 'Drive 파일 내용을 읽는다'),
     // 여신
     tool('loans_maturing', '만기도래 여신 조회', 'read', '여신', '기간 안에 만기가 오는 여신을 찾는다'),
     tool('send_maturity_alert', '만기도래 알림 등록', 'write', '여신', '담당자 알림함에 만기 알림을 남긴다'),
@@ -67,7 +62,7 @@ export const catalog: T.Catalog = {
   ],
   middleware: [
     { key: 'todo_list', label: '할 일 목록 (write_todos)', params: [] },
-    { key: 'tool_call_limit', label: '툴 호출 횟수 제한', params: ['tool_name', 'run_limit'] },
+    { key: 'tool_call_limit', label: '도구 호출 횟수 제한', params: ['tool_name', 'run_limit'] },
   ],
 }
 
@@ -83,14 +78,14 @@ export const agents: T.AgentDetail[] = [
     versions: [
       { version_no: 3, note: '근거 조문 형식 정리', published_by: kim, published_at: ago(60 * 24) },
       { version_no: 2, note: null, published_by: kim, published_at: ago(60 * 24 * 5) },
-      { version_no: 1, note: '첫 게시', published_by: kim, published_at: ago(60 * 24 * 9) },
+      { version_no: 1, note: '첫 배포', published_by: kim, published_at: ago(60 * 24 * 9) },
     ],
   },
   {
     id: 102, name: '메일 요약·회신', description: '메일함을 정리하고 회신 초안을 보낸다', owner: kim, scope: 'personal', status: 'active',
     latest_version_no: 1, updated_at: ago(90), has_unpublished_changes: true,
     draft_spec: spec('메일 요약·회신', '받은 메일을 요약하고, 요청하면 회신을 보낸다. 보내기 전에 받는 사람을 다시 확인한다.', ['search_mail', 'read_mail', 'send_mail'], ['mail-drive-reader']),
-    versions: [{ version_no: 1, note: '첫 게시', published_by: kim, published_at: ago(60 * 30) }],
+    versions: [{ version_no: 1, note: '첫 배포', published_by: kim, published_at: ago(60 * 30) }],
   },
   {
     id: 103, name: '시장동향 보고', description: '고시환율·기준금리로 아침 보고를 만든다', owner: lee, scope: 'dept', status: 'active',
@@ -134,7 +129,7 @@ export const approvals: T.Approval[] = [
     id: 501, kind: 'tool', thread_id: 's-9', source: { type: 'chat', name: '거래처 회신 (메일 요약·회신)' },
     requester: lee, approver: kim, tool_name: 'send_mail', title: '메일 발송 — 거래처 담당자에게 회신',
     payload: { to: ['partner@example.com'], subject: '요청하신 서류 회신', body: '안녕하세요. 요청하신 서류를 첨부합니다.' },
-    reason: '외부로 메일을 보내는 툴은 팀장 승인이 필요합니다.', status: 'pending', created_at: ago(12), decided_at: null, decided_by: null,
+    reason: '외부로 메일을 보내는 도구는 팀장 승인이 필요합니다.', status: 'pending', created_at: ago(12), decided_at: null, decided_by: null,
   },
   {
     id: 502, kind: 'workflow_step', thread_id: 'run-7', source: { type: 'workflow', name: '만기 안내 일괄 발송' },
@@ -151,7 +146,7 @@ export const approvals: T.Approval[] = [
   {
     id: 504, kind: 'tool', thread_id: 's-7', source: { type: 'chat', name: '보고 등록' },
     requester: kim, approver: null, tool_name: 'save_morning_report', title: '일일 시장동향 보고 등록',
-    payload: { date: '2026-12-13' }, reason: '쓰기 툴은 승인 후 실행합니다.',
+    payload: { date: '2026-12-13' }, reason: '쓰기 도구는 승인 후 실행합니다.',
     status: 'approved', created_at: ago(60 * 26), decided_at: ago(60 * 25), decided_by: kim,
   },
 ]
@@ -161,29 +156,41 @@ const emptyGraph = (): T.WorkflowGraph => ({ inputs: [], nodes: [], edges: [] })
 export const workflows: T.WorkflowDetail[] = [
   {
     id: 'wf-1', name: '만기 안내 일괄 발송', latest_release_no: 1, updated_at: ago(60 * 3),
-    releases: [{ release_no: 1, note: '첫 게시', published_by: kim, published_at: ago(60 * 20) }],
+    releases: [{ release_no: 1, note: '첫 배포', published_by: kim, published_at: ago(60 * 20) }],
     draft_graph: {
       inputs: [{ key: 'month', type: 'string', description: '대상 월 (예: 2027-01)' }],
       nodes: [
-        { id: 'n1', type: 'agent', position: { x: 40, y: 120 }, data: {
+        { id: 'start', type: 'start', position: { x: 40, y: 160 }, data: { label: '매월 1일 아침', trigger: { type: 'schedule', cron: '0 9 1 * *' } } },
+        { id: 'n1', type: 'agent', position: { x: 340, y: 160 }, data: {
           label: '만기 대상 정리', agent_id: 103, version_no: 2, task: '{{input.month}} 만기 도래 여신을 조회해 안내 대상 목록을 만든다.',
           outputs: [{ key: 'count', type: 'number', description: '대상 건수' }, { key: 'list_file', type: 'file', description: '대상 목록 파일' }],
+          retry: 1, on_error: 'stop',
         } },
-        { id: 'n2', type: 'condition', position: { x: 340, y: 120 }, data: {
+        { id: 'n2', type: 'condition', position: { x: 640, y: 160 }, data: {
           label: '대상이 있나', match: 'all', rules: [{ attr: 'n1.count', op: 'gt', value: 0 }],
         } },
-        { id: 'n3', type: 'approval', position: { x: 620, y: 40 }, data: {
-          label: '발송 전 확인', approver_user_id: 4, message: '{{n1.count}}건 안내문을 보냅니다.',
+        { id: 'n3', type: 'approval', position: { x: 940, y: 60 }, data: {
+          label: '발송 전 확인', approver_user_id: 4, message: '{{n1.count}}건 안내문을 보냅니다.', timeout_hours: 24,
         } },
-        { id: 'n4', type: 'agent', position: { x: 900, y: 40 }, data: {
+        { id: 'n4', type: 'agent', position: { x: 1240, y: 60 }, data: {
           label: '안내문 발송', agent_id: 102, version_no: 1, task: '{{n1.list_file}} 의 고객에게 만기 안내문을 보낸다.',
           outputs: [{ key: 'sent', type: 'number', description: '보낸 건수' }],
         } },
+        { id: 'n5', type: 'notify', position: { x: 1540, y: 60 }, data: {
+          label: '담당자에게 결과 알림', channel: 'inbox', to_user_ids: [], title: '{{input.month}} 만기 안내 발송 완료', message: '{{n4.sent}}건 보냈어요.',
+        } },
+        { id: 'n6', type: 'end', position: { x: 1840, y: 60 }, data: { label: '발송 완료', outputs: [{ key: 'sent', value: '{{n4.sent}}' }] } },
+        { id: 'n7', type: 'end', position: { x: 1240, y: 300 }, data: { label: '대상 없음', outputs: [{ key: 'sent', value: '0' }] } },
+        { id: 'n8', type: 'note', position: { x: 340, y: -20 }, data: { label: '메모', text: '반려되면 실행을 멈춰요. 반려 갈래에 알림을 이으면 담당자에게 알릴 수 있어요.' } },
       ],
       edges: [
+        { id: 'e0', source: 'start', target: 'n1' },
         { id: 'e1', source: 'n1', target: 'n2' },
         { id: 'e2', source: 'n2', target: 'n3', branch: 'true' },
-        { id: 'e3', source: 'n3', target: 'n4' },
+        { id: 'e3', source: 'n3', target: 'n4', branch: 'approved' },
+        { id: 'e4', source: 'n4', target: 'n5' },
+        { id: 'e5', source: 'n5', target: 'n6' },
+        { id: 'e6', source: 'n2', target: 'n7', branch: 'false' },
       ],
     },
   },
@@ -195,7 +202,7 @@ export const policyRules: T.PolicyRule[] = [
     conditions: [{ attr: 'envelope.label', op: 'gte', value: 4 }, { attr: 'recipient.external', op: 'eq', value: true }],
     reason: '4등급 이상 문서는 외부로 보낼 수 없습니다.', enabled: true },
   { policy_rule_id: 'ask-send', priority: 50, tool: '*', decision: 'ask', roles: [],
-    conditions: [{ attr: 'tool.effect', op: 'eq', value: 'send' }], reason: '발송 툴은 승인 후 실행합니다.', enabled: true },
+    conditions: [{ attr: 'tool.effect', op: 'eq', value: 'send' }], reason: '발송 도구는 승인 후 실행합니다.', enabled: true },
   { policy_rule_id: 'allow-read', priority: 90, tool: '*', decision: 'allow', roles: [],
     conditions: [{ attr: 'tool.effect', op: 'eq', value: 'read' }], reason: null, enabled: true },
   { policy_rule_id: 'deny-review-non-loan', priority: 20, tool: 'submit_review_request', decision: 'deny', roles: [],
@@ -213,7 +220,7 @@ export const auditLogs: T.AuditLog[] = Array.from({ length: 57 }, (_, i) => {
     session_id: `s-${i % 5}`, run_id: null, tool_name: toolName,
     arguments: toolName === 'send_mail' ? { to: ['[가림]@example.com'], subject: '회신' } : { query: '외화 대출 한도' },
     context: { 'tool.effect': effect, 'envelope.label': (i % 5) + 1 },
-    decision, reason: decision === 'allow' ? null : decision === 'deny' ? '4등급 이상 문서는 외부로 보낼 수 없습니다.' : '발송 툴은 승인 후 실행합니다.',
+    decision, reason: decision === 'allow' ? null : decision === 'deny' ? '4등급 이상 문서는 외부로 보낼 수 없습니다.' : '발송 도구는 승인 후 실행합니다.',
     rule_id: decision === 'allow' ? 'allow-read' : decision === 'deny' ? 'deny-external-send-grade4' : 'ask-send',
     approval: decision === 'ask' ? (i % 3 === 0 ? 'rejected' : 'approved') : null,
     executed: decision === 'allow' || (decision === 'ask' && i % 3 !== 0), tool_ok: decision === 'deny' ? null : true,
@@ -255,9 +262,41 @@ export const pagePermissions: T.PagePermissionTable = {
     row('chat', '작업 채팅 보기'), row('chat.send', '메시지 보내기'),
     row('approvals', '승인함 보기'),
     row('new', '새로 만들기 보기'), row('new.text', '말로 설명해 만들기'), row('new.template', '템플릿·공개 에이전트로 만들기'), row('new.workflow', '워크플로 만들기', [2, 3, 4, 5]),
-    row('agents', '에이전트 목록 보기'), row('agents.run', '대화하기'), row('agents.edit', '편집·초안 저장'), row('agents.publish', '게시', [2, 3, 4, 5]),
+    row('agents', '에이전트 목록 보기'), row('agents.run', '대화하기'), row('agents.edit', '편집·저장'), row('agents.publish', '배포', [2, 3, 4, 5]),
     row('agents.share', '공유 요청', [3, 4, 5]),
-    row('workflows', '워크플로 보기', [2, 3, 4, 5]), row('workflows.edit', '편집·초안 저장', [2, 3, 4, 5]), row('workflows.publish', '게시', [3, 4, 5]),
+    row('workflows', '워크플로 보기', [2, 3, 4, 5]), row('workflows.edit', '편집·저장', [2, 3, 4, 5]), row('workflows.publish', '배포', [3, 4, 5]),
     row('workflows.run', '실행', [2, 3, 4, 5]),
   ],
 }
+
+// 관리자가 등록한 MCP 서버 (tools.yaml 의 mcp_servers 와 EXTRA_MCP_URLS 를 화면으로 옮긴 것)
+const mcpTool = (id: string, name: string, display_name: string, effect: T.ToolEffect, description: string): T.McpTool =>
+  ({ id, name, display_name, effect, description, enabled: true })
+export const mcpServers: T.McpServer[] = [
+  { id: 'gmail', label: 'Gmail', url: 'https://mcp.internal/gmail/mcp', token_env: 'GMAIL_MCP_TOKEN', enabled: true, status: 'connected', error: null, checked_at: ago(5),
+    tools: [mcpTool('search_mail', 'search_mail', '메일함 검색', 'read', '내 메일함에서 메일을 찾는다'), mcpTool('read_mail', 'read_mail', '메일 열람', 'read', '메일 본문과 첨부를 연다'),
+      mcpTool('send_mail', 'send_mail', '메일 발송', 'send', '내 계정으로 메일을 보낸다')] },
+  { id: 'drive', label: 'Google Drive', url: 'https://mcp.internal/drive/mcp', token_env: 'GDRIVE_MCP_TOKEN', enabled: true, status: 'connected', error: null, checked_at: ago(5),
+    tools: [mcpTool('search_drive', 'search_drive', 'Drive 검색', 'read', 'Drive에서 파일을 찾는다'), mcpTool('list_drive_files', 'list_drive_files', 'Drive 폴더 보기', 'read', '폴더 안 파일 목록을 본다'),
+      mcpTool('read_drive_file', 'read_drive_file', 'Drive 파일 읽기', 'read', 'Drive 파일 내용을 읽는다')] },
+  { id: 'market', label: '시장 데이터', url: 'https://mcp.internal/market/mcp', token_env: 'MARKET_MCP_TOKEN', enabled: true, status: 'connected', error: null, checked_at: ago(5),
+    tools: [mcpTool('market_snapshot', 'market_snapshot', '고시환율·기준금리 조회', 'read', '오늘 고시환율과 기준금리를 가져온다'),
+      mcpTool('market_history', 'market_history', '환율·기준금리 기간 추이 조회', 'read', '기간별 환율·금리 추이를 가져온다')] },
+  { id: 'fetch', label: '웹 페이지 읽기', url: 'http://127.0.0.1:9105/mcp', token_env: null, enabled: true, status: 'connected', error: null, checked_at: ago(30),
+    tools: [mcpTool('fetch__fetch', 'fetch', '웹 페이지 읽기', 'read', '인터넷 주소의 웹 페이지 본문을 마크다운으로 가져온다')] },
+  { id: 'excel', label: '엑셀', url: 'http://127.0.0.1:9103/mcp', token_env: null, enabled: true, status: 'error', error: '연결할 수 없어요 (connection refused)', checked_at: ago(12),
+    tools: [mcpTool('excel__create_workbook', 'create_workbook', '엑셀 파일 만들기', 'write', '빈 엑셀 파일(xlsx)을 새로 만든다'),
+      mcpTool('excel__write_range', 'write_range', '엑셀에 값 쓰기', 'write', '지정한 시트·칸부터 표 형태의 값을 쓴다')] },
+]
+
+// 지식(RAG)으로 고를 수 있는 사내 문서 (doc 표). 서버가 사용자 권한·등급으로 걸러 준다
+export const documents: T.KnowledgeDoc[] = [
+  { id: 501, title: '여신업무 취급 세칙', category: '내규', security_grade: 2, owner_dept: '여신기획부', updated_at: ago(60 * 24 * 20) },
+  { id: 502, title: '외화대출 취급 지침', category: '내규', security_grade: 2, owner_dept: '외환사업부', updated_at: ago(60 * 24 * 41) },
+  { id: 503, title: '여신 만기 관리 매뉴얼', category: '매뉴얼', security_grade: 1, owner_dept: '여신기획부', updated_at: ago(60 * 24 * 7) },
+  { id: 504, title: '고객 안내문 작성 가이드', category: '매뉴얼', security_grade: 1, owner_dept: '소비자보호부', updated_at: ago(60 * 24 * 3) },
+  { id: 505, title: '기업 운전자금대출 상품설명서', category: '상품', security_grade: 1, owner_dept: '기업금융부', updated_at: ago(60 * 24 * 60) },
+  { id: 506, title: '금융소비자보호법 주요 조문', category: '법령', security_grade: 1, owner_dept: '준법감시부', updated_at: ago(60 * 24 * 90) },
+  { id: 507, title: '여신심사 기준 개정 안내', category: '공문', security_grade: 3, owner_dept: '여신심사부', updated_at: ago(60 * 24 * 2) },
+  { id: 508, title: '내부통제 운영 규정', category: '내규', security_grade: 3, owner_dept: '준법감시부', updated_at: ago(60 * 24 * 15) },
+]

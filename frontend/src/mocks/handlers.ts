@@ -66,18 +66,18 @@ async function playAgentRun(opts: {
   emit(threadId, { type: 'run_started', thread_id: threadId })
   await sleep(STEP_MS)
   if (spec.middleware.some((m) => m.key === 'todo_list')) await step({ id: 'todo', kind: 'todo', label: '할 일 정리', status: 'done', detail: '1. 자료 찾기 2. 정리해서 답하기' })
-  const sub = db.catalog.subagents.find((s) => spec.subagents.includes(s.id))
+  const sub = catalogNow().subagents.find((s) => spec.subagents.includes(s.id))
   if (sub) {
     await step({ id: 'sub', kind: 'subagent', label: sub.label, status: 'running' })
     await step({ id: 'sub', kind: 'subagent', label: sub.label, status: 'done' })
   }
-  const readTool = db.catalog.tools.find((t) => spec.tools.includes(t.id) && t.effect === 'read')
+  const readTool = catalogNow().tools.find((t) => spec.tools.includes(t.id) && t.effect === 'read')
   if (readTool) {
     await step({ id: 'read', kind: 'tool', label: readTool.display_name, status: 'running', detail: `"${text.slice(0, 20)}"` })
     await step({ id: 'read', kind: 'tool', label: readTool.display_name, status: 'done', detail: `"${text.slice(0, 20)}"` })
   }
 
-  const actTool = db.catalog.tools.find((t) => spec.tools.includes(t.id) && t.needs_approval)
+  const actTool = catalogNow().tools.find((t) => spec.tools.includes(t.id) && t.needs_approval)
   const wantsAction = /보내|발송|등록|의뢰|작성/.test(text)
   if (!actTool || !wantsAction) {
     // 마크다운(제목·목록·표·굵게)이 화면에서 어떻게 보이는지 확인할 수 있게 섞어 둔다
@@ -102,7 +102,7 @@ async function playAgentRun(opts: {
   const approval = openApproval({
     kind: 'tool', thread_id: threadId, source, requester: db.me, approver: null, tool_name: actTool.id,
     title: `${actTool.display_name} — ${text.slice(0, 30)}`, payload: { request: text, tool: actTool.id },
-    reason: `${actTool.effect === 'send' ? '발송' : '쓰기'} 툴은 승인 후 실행합니다.`,
+    reason: `${actTool.effect === 'send' ? '발송' : '쓰기'} 도구는 승인 후 실행합니다.`,
   })
   emit(threadId, { type: 'approval_required', message_id: messageId, approval })
   emit(threadId, { type: 'run_finished', status: 'waiting' })
@@ -136,59 +136,126 @@ function evalRule(rule: T.ConditionRule, values: Record<string, unknown>) {
   }
 }
 
+// 노드 종류마다 흉내만 낸다: 에이전트·반복·도구·하위 워크플로는 그럴듯한 출력, 분기는 규칙대로, 병렬은 동시에, 사람 승인·승인 필요 도구는 승인 대기함에서 멈춘다
 async function playWorkflow(threadId: string, wf: T.WorkflowDetail, inputs: Record<string, unknown>) {
   const g = wf.draft_graph
   const values: Record<string, unknown> = Object.fromEntries(Object.entries(inputs).map(([k, v]) => [`input.${k}`, v]))
-  const targets = new Set(g.edges.map((e) => e.target))
+  const fill = (s: string) => s.replace(/\{\{(.+?)\}\}/g, (_, k: string) => String(values[k.trim()] ?? ''))
+  const exits = (id: string, branch?: string) => g.edges.filter((e) => e.source === id && (branch === undefined || e.branch === branch))
+  const arrived = new Map<string, number>() // 합치기 노드에 닿은 갈래 수
+  const done = (id: string, output?: Record<string, unknown>) => {
+    Object.entries(output ?? {}).forEach(([k, v]) => (values[`${id}.${k}`] = v))
+    emit(threadId, { type: 'node', node_id: id, status: 'done', output })
+  }
+  const skip = (edges: T.WorkflowEdge[]) => edges.forEach((e) => emit(threadId, { type: 'node', node_id: e.target, status: 'skipped' }))
+  const walk = async (ids: string[]) => { for (const id of ids) await visit(id) }
+  const next = (id: string, branch?: string) => walk(exits(id, branch).map((e) => e.target))
 
-  const runFrom = async (ids: string[]): Promise<void> => {
-    for (const id of ids) {
-      const node = g.nodes.find((n) => n.id === id)
-      if (!node) continue
-      emit(threadId, { type: 'node', node_id: id, status: 'running' })
-      await sleep(STEP_MS * 2)
-      const out = g.edges.filter((e) => e.source === id)
-      if (node.type === 'agent') {
-        const output = Object.fromEntries(node.data.outputs.map((f) => [f.key,
-          f.type === 'number' ? 3 : f.type === 'boolean' ? true : f.type === 'file' ? `/runs/${threadId}/${f.key}.md` : `${node.data.label} 결과`]))
-        Object.entries(output).forEach(([k, v]) => (values[`${id}.${k}`] = v))
-        emit(threadId, { type: 'node', node_id: id, status: 'done', output })
-        await runFrom(out.map((e) => e.target))
-      } else if (node.type === 'condition') {
-        const hits = node.data.rules.map((r) => evalRule(r, values))
-        const ok = node.data.match === 'all' ? hits.every(Boolean) : hits.some(Boolean)
-        emit(threadId, { type: 'node', node_id: id, status: 'done', output: { result: ok } })
-        for (const e of out) if ((e.branch ?? 'true') !== String(ok)) emit(threadId, { type: 'node', node_id: e.target, status: 'skipped' })
-        await runFrom(out.filter((e) => (e.branch ?? 'true') === String(ok)).map((e) => e.target))
-      } else {
-        const approver = db.users.find((u) => u.id === node.data.approver_user_id) ?? null
-        const approval = openApproval({
-          kind: 'workflow_step', thread_id: threadId, source: { type: 'workflow', name: wf.name }, requester: db.me, approver,
-          tool_name: null, title: `${node.data.label} — ${wf.name}`,
-          payload: { message: node.data.message.replace(/\{\{(.+?)\}\}/g, (_, k) => String(values[k.trim()] ?? '')) }, reason: null,
-        })
-        emit(threadId, { type: 'node', node_id: id, status: 'waiting' })
-        emit(threadId, { type: 'approval_required', message_id: null, approval })
-        emit(threadId, { type: 'run_finished', status: 'waiting' })
-        continuations.set(approval.id, async (outcome) => {
-          emit(threadId, { type: 'run_started', thread_id: threadId })
-          emit(threadId, { type: 'node', node_id: id, status: outcome === 'approved' ? 'done' : 'failed' })
-          if (outcome !== 'approved') return emit(threadId, { type: 'run_finished', status: 'cancelled' })
-          try {
-            await runFrom(out.map((e) => e.target))
-            emit(threadId, { type: 'run_finished', status: 'completed' })
-          } catch {
-            /* 다음 승인 칸에서 다시 멈춤 */
-          }
-        })
-        throw new Error('waiting') // 이 갈래는 승인 뒤에 이어 간다
+  // 승인 대기함에 올리고 멈춘다. 결정이 나면 then 이 고른 선으로 이어 간다 (null 이면 실행 중단)
+  const hold = (id: string, o: { title: string; message: string; approver: T.UserRef | null; tool_name?: string; then: (ok: boolean) => T.WorkflowEdge[] | null }): never => {
+    const approval = openApproval({
+      kind: o.tool_name ? 'tool' : 'workflow_step', thread_id: threadId, source: { type: 'workflow', name: wf.name }, requester: db.me,
+      approver: o.approver, tool_name: o.tool_name ?? null, title: o.title, payload: { message: o.message },
+      reason: o.tool_name ? '쓰기·발송 도구는 승인 후 실행합니다.' : null,
+    })
+    emit(threadId, { type: 'node', node_id: id, status: 'waiting' })
+    emit(threadId, { type: 'approval_required', message_id: null, approval })
+    emit(threadId, { type: 'run_finished', status: 'waiting' })
+    continuations.set(approval.id, async (outcome) => {
+      emit(threadId, { type: 'run_started', thread_id: threadId })
+      const to = o.then(outcome === 'approved')
+      if (!to) return emit(threadId, { type: 'run_finished', status: 'cancelled' })
+      try {
+        await walk(to.map((e) => e.target))
+        emit(threadId, { type: 'run_finished', status: 'completed' })
+      } catch {
+        /* 다음 승인에서 다시 멈춤 */
       }
+    })
+    throw new Error('waiting') // 이 갈래는 승인 뒤에 이어 간다
+  }
+
+  const visit = async (id: string): Promise<void> => {
+    const n = g.nodes.find((x) => x.id === id)
+    if (!n || n.type === 'note') return
+    if (n.type === 'merge') {
+      const count = (arrived.get(id) ?? 0) + 1
+      arrived.set(id, count)
+      if (count !== (n.data.wait === 'all' ? g.edges.filter((e) => e.target === id).length : 1)) return // 다른 갈래를 기다린다
+    }
+    emit(threadId, { type: 'node', node_id: id, status: 'running' })
+    await sleep(STEP_MS * (n.type === 'agent' || n.type === 'loop' ? 2 : 1))
+    switch (n.type) {
+      case 'start': case 'merge': case 'parallel':
+        done(id)
+        if (n.type === 'parallel') return void (await Promise.all(exits(id).map((e) => visit(e.target))))
+        return next(id)
+      case 'end':
+        return done(id, Object.fromEntries(n.data.outputs.map((o) => [o.key, fill(o.value)])))
+      case 'agent':
+        done(id, Object.fromEntries(n.data.outputs.map((f) => [f.key,
+          f.type === 'number' ? 3 : f.type === 'boolean' ? true : f.type === 'file' ? `/runs/${threadId}/${f.key}.md` : `${n.data.label} 결과`])))
+        return next(id)
+      case 'loop':
+        done(id, { results: `/runs/${threadId}/${id}_results.json`, count: 3 })
+        return next(id)
+      case 'condition': {
+        const hits = n.data.rules.map((r) => evalRule(r, values))
+        const b = String(n.data.match === 'all' ? hits.every(Boolean) : hits.some(Boolean))
+        done(id, { result: b === 'true' })
+        skip(exits(id).filter((e) => e.branch !== b))
+        return next(id, b)
+      }
+      case 'switch': {
+        const b = n.data.cases.find((c) => evalRule({ attr: n.data.attr, op: c.op, value: c.value }, values))?.id ?? 'default'
+        done(id, { branch: b })
+        skip(exits(id).filter((e) => e.branch !== b))
+        return next(id, b)
+      }
+      case 'wait':
+        done(id, { waited: n.data.mode === 'duration' ? `${n.data.minutes}분` : fill(n.data.until) })
+        return next(id)
+      case 'transform':
+        done(id, Object.fromEntries(n.data.assignments.map((a) => [a.key, a.type === 'number' ? Number(fill(a.value)) : fill(a.value)])))
+        return next(id)
+      case 'subworkflow':
+        done(id, { result: `${db.workflows.find((w) => w.id === n.data.workflow_id)?.name ?? n.data.workflow_id} v${n.data.release_no} 결과` })
+        return next(id)
+      case 'notify':
+        done(id, { sent: Math.max(1, n.data.to_user_ids.length), channel: n.data.channel })
+        return next(id)
+      case 'tool': {
+        const tool = catalogNow().tools.find((t) => t.id === n.data.tool_id)
+        const result = { result: `${tool?.display_name ?? n.data.tool_id} 결과` }
+        if (!tool?.needs_approval) { done(id, result); return next(id) }
+        return hold(id, {
+          title: `${tool.display_name} — ${wf.name}`, approver: null, tool_name: tool.id,
+          message: n.data.args.map((a) => `${a.key}: ${fill(a.value)}`).join(', '),
+          then: (ok) => {
+            if (!ok) { emit(threadId, { type: 'node', node_id: id, status: 'failed' }); return null }
+            done(id, result)
+            return exits(id)
+          },
+        })
+      }
+      case 'approval':
+        return hold(id, {
+          title: `${n.data.label} — ${wf.name}`, message: fill(n.data.message),
+          approver: db.users.find((u) => u.id === n.data.approver_user_id) ?? null,
+          then: (ok) => {
+            const b = ok ? 'approved' : 'rejected'
+            if (!ok && !exits(id, b).length) { emit(threadId, { type: 'node', node_id: id, status: 'failed' }); return null } // 반려 갈래가 없으면 멈춘다
+            done(id, { decision: b })
+            skip(exits(id).filter((e) => e.branch !== b))
+            return exits(id, b)
+          },
+        })
     }
   }
 
   emit(threadId, { type: 'run_started', thread_id: threadId })
   try {
-    await runFrom(g.nodes.filter((n) => !targets.has(n.id)).map((n) => n.id))
+    await walk(g.nodes.filter((n) => n.type !== 'note' && !g.edges.some((e) => e.target === n.id)).map((n) => n.id))
     emit(threadId, { type: 'run_finished', status: 'completed' })
   } catch {
     /* 승인 대기로 멈춤 */
@@ -201,27 +268,27 @@ function mockDraftEdit(spec: T.AgentSpec, instruction: string): T.DraftEditRespo
   const changes: string[] = []
   const remove = /빼|제거|없애/.test(instruction)
   const fresh = !spec.system_prompt.trim() // 말로 설명해 새로 만드는 경우
-  for (const t of db.catalog.tools) {
+  for (const t of catalogNow().tools) {
     if (!instruction.includes(t.display_name)) continue
     next.tools = remove ? next.tools.filter((x) => x !== t.id) : [...new Set([...next.tools, t.id])]
-    changes.push(`툴 '${t.display_name}' ${remove ? '뺌' : '추가'}`)
+    changes.push(`도구 '${t.display_name}' ${remove ? '뺌' : '추가'}`)
   }
-  for (const s of db.catalog.subagents) {
+  for (const s of catalogNow().subagents) {
     const head = s.label.split(/[·\s]/)[0] // 새로 만들 때는 이름 첫 낱말로 느슨하게 맞춘다 (예: '시장 데이터' → '시장')
     if (!instruction.includes(fresh ? head : s.label)) continue
     next.subagents = remove ? next.subagents.filter((x) => x !== s.id) : [...new Set([...next.subagents, s.id])]
     changes.push(`서브에이전트 '${s.label}' ${remove ? '뺌' : '추가'}`)
   }
-  for (const m of db.catalog.models) {
+  for (const m of catalogNow().models) {
     if (instruction.includes(m.label.split(' ')[0])) { next.model_id = m.id; changes.push(`모델을 ${m.label}(으)로`) }
   }
   if (fresh) {
     next.system_prompt = `너는 은행 직원을 돕는 에이전트다.\n할 일: ${instruction.trim()}`
     next.middleware = [{ key: 'todo_list', params: {} }]
-    changes.unshift('설명으로 지시문을 만듦')
+    changes.unshift('설명으로 시스템 프롬프트를 만듦')
   } else if (!changes.length) {
     next.system_prompt = `${next.system_prompt.trim()}\n- ${instruction.trim()}`.trim()
-    changes.push('지시문에 한 줄 추가')
+    changes.push('시스템 프롬프트에 한 줄 추가')
   }
   return { spec: next, summary: `목 응답: ${changes.join(', ')}` }
 }
@@ -236,13 +303,17 @@ function mockWorkflowDraft(prompt: string): T.WorkflowDraftResponse {
       outputs: [{ key: 'summary', type: 'string', description: '결과 요약' }] },
   }))
   const edges: T.WorkflowEdge[] = []
+  const approve = nodes.length === 2 && /승인|확인|검토/.test(prompt)
   if (nodes.length === 2) {
-    if (/승인|확인|검토/.test(prompt)) {
-      nodes.push({ id: 'n3', type: 'approval', position: { x: 340, y: 120 }, data: { label: '진행 전 확인', approver_user_id: null, message: '{{n1.summary}}' } })
-      edges.push({ id: 'e1', source: 'n1', target: 'n3' }, { id: 'e2', source: 'n3', target: 'n2' })
+    if (approve) {
+      nodes.push({ id: 'n3', type: 'approval', position: { x: 340, y: 120 }, data: { label: '진행 전 확인', approver_user_id: null, message: '{{n1.summary}}', timeout_hours: null } })
+      edges.push({ id: 'e1', source: 'n1', target: 'n3' }, { id: 'e2', source: 'n3', target: 'n2', branch: 'approved' })
     } else edges.push({ id: 'e1', source: 'n1', target: 'n2' })
   }
-  return { graph: { inputs: [], nodes, edges }, summary: `목 응답: 딥에이전트 ${nodes.filter((n) => n.type === 'agent').length}개${nodes.length > 2 ? '와 승인 칸' : ''}으로 초안을 만들었어요.` }
+  const last = nodes.length === 2 || approve ? 'n2' : 'n1'
+  nodes.push({ id: 'n9', type: 'end', position: { x: 0, y: 0 }, data: { label: '종료', outputs: [{ key: 'summary', value: `{{${last}.summary}}` }] } })
+  edges.push({ id: 'e9', source: last, target: 'n9' })
+  return { graph: { inputs: [], nodes, edges }, summary: `목 응답: 딥에이전트 ${chosen.length}개${approve ? '와 사람 승인 노드' : ''}로 초안을 만들었어요.` }
 }
 
 // ── 핸들러 ──
@@ -250,18 +321,38 @@ const u = (p: string) => apiUrl(p)
 const findAgent = (id: unknown) => db.agents.find((a) => a.id === Number(id))
 const findWorkflow = (id: unknown) => db.workflows.find((w) => w.id === id)
 const summary = ({ draft_spec: _d, versions: _v, has_unpublished_changes: _h, ...rest }: T.AgentDetail): T.AgentSummary => rest
+// 카탈로그 = 고정 부분 + 켠 MCP 서버의 켠 도구 (관리자가 MCP 서버를 바꾸면 바로 반영)
+const catalogNow = (): T.Catalog => {
+  const on = db.mcpServers.filter((s) => s.enabled)
+  return {
+    ...db.catalog,
+    tools: [
+      ...db.catalog.tools,
+      ...on.flatMap((s) => s.tools.filter((t) => t.enabled).map((t): T.ToolOption => ({
+        id: t.id, display_name: t.display_name, effect: t.effect, needs_approval: t.effect !== 'read',
+        category: s.label, description: t.description, mcp_server: s.id,
+      }))),
+    ],
+    mcp_servers: on.map((s) => ({ id: s.id, label: s.label, status: s.status, tool_count: s.tools.filter((t) => t.enabled).length })),
+  }
+}
 const canDecide = (a: T.Approval) => (a.approver ?? a.requester).id === db.me.id
 // 템플릿이 쓸 수 있는 상태인지: 모델·도구·서브에이전트가 모두 카탈로그에 있어야 한다
 const withReady = (t: T.AgentTemplate): T.AgentTemplate => ({
   ...t,
-  ready: db.catalog.models.some((m) => m.id === t.spec.model_id)
-    && t.spec.tools.every((id) => db.catalog.tools.some((x) => x.id === id))
-    && t.spec.subagents.every((id) => db.catalog.subagents.some((x) => x.id === id)),
+  ready: catalogNow().models.some((m) => m.id === t.spec.model_id)
+    && t.spec.tools.every((id) => catalogNow().tools.some((x) => x.id === id))
+    && t.spec.subagents.every((id) => catalogNow().subagents.some((x) => x.id === id)),
 })
 
 export const handlers = [
   http.get(u('/me'), () => HttpResponse.json(db.me)),
-  http.get(u('/catalog'), () => HttpResponse.json(db.catalog)),
+  http.get(u('/catalog'), () => HttpResponse.json(catalogNow())),
+  http.get(u('/documents'), ({ request }) => {
+    const q = (new URL(request.url).searchParams.get('q') ?? '').trim()
+    const mine = db.documents.filter((d) => d.security_grade <= db.me.security_grade) // 목: 내 등급 이하만
+    return HttpResponse.json(q ? mine.filter((d) => [d.title, d.category, d.owner_dept].some((v) => v.includes(q))) : mine)
+  }),
   http.get(u('/users'), ({ request }) => {
     const q = new URL(request.url).searchParams.get('q') ?? ''
     return HttpResponse.json(db.users.filter((x) => x.name.includes(q) || (x.dept_name ?? '').includes(q)))
@@ -287,16 +378,16 @@ export const handlers = [
   http.post(u('/agents'), async ({ request }) => {
     const b = (await request.json()) as T.CreateAgentRequest
     const from = b.from_agent_id ? findAgent(b.from_agent_id) : undefined
-    if (b.from_agent_id && !from?.latest_version_no) return fail(404, '복사할 에이전트가 없거나 게시 전입니다.')
+    if (b.from_agent_id && !from?.latest_version_no) return fail(404, '복사할 에이전트가 없거나 배포 전입니다.')
     const template = b.from_template_id ? db.templates.find((t) => t.id === b.from_template_id && t.enabled) : undefined
     if (b.from_template_id && !template) return fail(404, '템플릿이 없거나 꺼져 있습니다.')
     if (template && !withReady(template).ready) return fail(409, '아직 준비 중인 템플릿입니다.')
-    const base = from?.draft_spec ?? template?.spec ?? b.draft_spec // 목에서는 최신 게시본 대신 초안을 복사
+    const base = from?.draft_spec ?? template?.spec ?? b.draft_spec // 목에서는 최신 배포 버전 대신 초안을 복사
     const agent: T.AgentDetail = {
       id: Math.max(...db.agents.map((a) => a.id)) + 1, name: b.name, description: b.description ?? null, owner: db.me, scope: 'personal',
       status: 'active', latest_version_no: null, updated_at: now(), versions: [], has_unpublished_changes: true,
       draft_spec: base ? { ...structuredClone(base), name: b.name }
-        : { name: b.name, system_prompt: '', model_id: db.catalog.default_model, tools: [], subagents: [], middleware: [] },
+        : { name: b.name, system_prompt: '', model_id: catalogNow().default_model, tools: [], subagents: [], middleware: [] },
     }
     db.agents.unshift(agent)
     return HttpResponse.json(agent, { status: 201 })
@@ -316,7 +407,7 @@ export const handlers = [
   http.post(u('/agents/:id/versions'), async ({ params, request }) => {
     const a = findAgent(params.id)
     if (!a) return fail(404, '에이전트가 없습니다.')
-    if (!a.draft_spec.system_prompt.trim()) return fail(422, '지시문을 적어야 게시할 수 있습니다.')
+    if (!a.draft_spec.system_prompt.trim()) return fail(422, '시스템 프롬프트를 적어야 배포할 수 있습니다.')
     const b = (await request.json()) as T.PublishRequest
     const v: T.AgentVersionSummary = { version_no: (a.latest_version_no ?? 0) + 1, note: b.note || null, published_by: db.me, published_at: now() }
     a.versions.unshift(v)
@@ -331,7 +422,7 @@ export const handlers = [
   http.post(u('/agents/:id/share-requests'), async ({ params, request }) => {
     const a = findAgent(params.id)
     if (!a) return fail(404, '에이전트가 없습니다.')
-    if (!a.latest_version_no) return fail(422, '게시한 버전이 있어야 공유를 요청할 수 있습니다.')
+    if (!a.latest_version_no) return fail(422, '배포한 버전이 있어야 공유를 요청할 수 있습니다.')
     const b = (await request.json()) as T.ShareRequestCreate
     const r: T.ShareRequest = {
       id: Math.max(...db.shareRequests.map((x) => x.id)) + 1, agent: { id: a.id, name: a.name, latest_version_no: a.latest_version_no },
@@ -346,7 +437,7 @@ export const handlers = [
     if (!a) return fail(404, '에이전트가 없습니다.')
     const b = (await request.json()) as T.TestRunRequest
     const threadId = b.thread_id ?? uid('test')
-    void playAgentRun({ threadId, agent: a, text: b.message, source: { type: 'test', name: `${a.name} 시험` } })
+    void playAgentRun({ threadId, agent: a, text: b.message, source: { type: 'test', name: `${a.name} 테스트` } })
     return HttpResponse.json({ thread_id: threadId }, { status: 202 })
   }),
 
@@ -355,7 +446,7 @@ export const handlers = [
   http.post(u('/chat/sessions'), async ({ request }) => {
     const b = (await request.json()) as T.CreateChatSessionRequest
     const a = findAgent(b.agent_id)
-    if (!a?.latest_version_no) return fail(422, '게시된 에이전트만 대화할 수 있습니다.')
+    if (!a?.latest_version_no) return fail(422, '배포된 에이전트만 대화할 수 있습니다.')
     const s: T.ChatSession = { id: uid('s'), agent_id: a.id, agent_name: a.name, agent_version_no: a.latest_version_no, title: null, updated_at: now(), agent_removed: false }
     db.chatSessions.unshift(s)
     db.chatMessages[s.id] = []
@@ -421,7 +512,7 @@ export const handlers = [
   http.post(u('/workflows/:id/releases'), async ({ params, request }) => {
     const w = findWorkflow(params.id)
     if (!w) return fail(404, '워크플로가 없습니다.')
-    if (!w.draft_graph.nodes.length) return fail(422, '칸이 하나도 없는 워크플로는 게시할 수 없습니다.')
+    if (!w.draft_graph.nodes.length) return fail(422, '노드가 하나도 없는 워크플로는 배포할 수 없습니다.')
     const b = (await request.json()) as T.PublishRequest
     const r: T.WorkflowReleaseSummary = { release_no: (w.latest_release_no ?? 0) + 1, note: b.note || null, published_by: db.me, published_at: now() }
     w.releases.unshift(r)
@@ -436,7 +527,7 @@ export const handlers = [
   http.post(u('/workflows/:id/runs'), async ({ params, request }) => {
     const w = findWorkflow(params.id)
     if (!w) return fail(404, '워크플로가 없습니다.')
-    if (!w.latest_release_no) return fail(422, '게시본이 있어야 실행할 수 있습니다.')
+    if (!w.latest_release_no) return fail(422, '배포 버전이 있어야 실행할 수 있습니다.')
     const b = (await request.json()) as T.StartWorkflowRunRequest
     const threadId = uid('run')
     void playWorkflow(threadId, w, b.inputs)
@@ -525,5 +616,40 @@ export const handlers = [
     const b = (await request.json()) as T.PagePermissionUpdate
     item.grades = [...new Set(b.grades)].filter((g) => db.pagePermissions.grades.includes(g)).sort()
     return HttpResponse.json(item)
+  }),
+
+  // MCP 서버 (관리자)
+  http.get(u('/admin/mcp-servers'), () => HttpResponse.json(db.mcpServers)),
+  http.post(u('/admin/mcp-servers'), async ({ request }) => {
+    const b = (await request.json()) as T.McpServerSaveRequest
+    if (!/^[a-z][a-z0-9_-]*$/.test(b.id)) return fail(422, 'id 는 영문 소문자로 시작하고 영문·숫자·-·_ 만 써요.')
+    if (db.mcpServers.some((s) => s.id === b.id)) return fail(409, '같은 id 의 서버가 있어요.')
+    // 목업은 실제로 연결하지 않는다. 진짜 서버는 등록할 때 연결해 도구 목록을 받아 온다
+    const s: T.McpServer = { id: b.id, label: b.label, url: b.url, token_env: b.token_env, enabled: b.enabled, status: 'error',
+      error: '목업이라 실제 서버에 연결하지 않았어요.', checked_at: now(), tools: [] }
+    db.mcpServers.push(s)
+    return HttpResponse.json(s, { status: 201 })
+  }),
+  http.put(u('/admin/mcp-servers/:id'), async ({ params, request }) => {
+    const s = db.mcpServers.find((x) => x.id === params.id)
+    if (!s) return fail(404, 'MCP 서버가 없어요.')
+    const b = (await request.json()) as T.McpServerSaveRequest
+    Object.assign(s, { label: b.label, url: b.url, token_env: b.token_env, enabled: b.enabled })
+    for (const t of b.tools ?? []) Object.assign(s.tools.find((x) => x.id === t.id) ?? {}, { effect: t.effect, enabled: t.enabled })
+    if (!s.enabled) s.status = 'disabled'
+    else if (s.status === 'disabled') s.status = 'connected'
+    return HttpResponse.json(s)
+  }),
+  http.delete(u('/admin/mcp-servers/:id'), ({ params }) => {
+    const i = db.mcpServers.findIndex((x) => x.id === params.id)
+    if (i < 0) return fail(404, 'MCP 서버가 없어요.')
+    db.mcpServers.splice(i, 1)
+    return new HttpResponse(null, { status: 204 })
+  }),
+  http.post(u('/admin/mcp-servers/:id/refresh'), ({ params }) => {
+    const s = db.mcpServers.find((x) => x.id === params.id)
+    if (!s) return fail(404, 'MCP 서버가 없어요.')
+    s.checked_at = now() // 목업: 상태는 그대로 (오류인 서버는 계속 오류)
+    return HttpResponse.json(s)
   }),
 ]

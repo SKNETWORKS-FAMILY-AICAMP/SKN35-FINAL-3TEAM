@@ -26,14 +26,14 @@ export function NlEdit({ spec, onApply }: { spec: AgentSpec; onApply: (s: AgentS
     <div className="flex flex-col gap-3">
       <Textarea
         rows={3}
-        placeholder={'예: 메일 발송 툴을 빼 줘\n예: 답은 항상 표로 정리하라고 지시문에 넣어 줘'}
+        placeholder={'예: 메일 발송 도구를 빼 줘\n예: 답은 항상 표로 정리하라고 시스템 프롬프트에 넣어 줘'}
         value={instruction}
         onChange={(e) => setInstruction(e.target.value)}
       />
       <Button className="self-end" onClick={() => edit.mutate()} disabled={!instruction.trim() || edit.isPending}>
         {edit.isPending ? '고치는 중…' : '고치기'}
       </Button>
-      <p className="text-xs text-muted-foreground">고친 내용은 단계마다 바로 들어가요. 확인한 뒤 초안 저장을 눌러 주세요.</p>
+      <p className="text-xs text-muted-foreground">고친 내용은 단계마다 바로 들어가요. 확인한 뒤 저장을 눌러 주세요.</p>
       <ul className="max-h-60 space-y-2 overflow-auto text-sm">
         {history.map((h, i) => (
           <li key={i} className="rounded-xl bg-muted p-2.5">

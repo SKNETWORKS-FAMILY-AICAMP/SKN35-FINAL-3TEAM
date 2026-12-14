@@ -19,13 +19,13 @@ npm run dev
 
 | 경로 | 화면 |
 | --- | --- |
-| `/new` | 만들기 시작: 말로 설명하기 / 워크플로로 잇기 / 템플릿(관리자 추천 템플릿 또는 공개된 에이전트 복사) |
+| `/new` | 만들기 시작: AI로 생성 / 워크플로로 잇기(바로 만들어 캔버스로) / 템플릿(관리자 추천 템플릿 또는 공개된 에이전트 복사) |
 | `/chat/:sessionId?` | 게시된 에이전트와 대화. 진행 상황(툴·서브에이전트·할 일)과 툴 승인 카드 |
 | `/agents` | 내가 만든 / 쓸 수 있는 딥에이전트 |
-| `/agents/:id?step=` | 단계형 빌더: 역할 → 두뇌(모델) → 도구 → 팀원(서브에이전트) → 안전장치 → 시험·게시. 오른쪽에 미리보기와 말로 고치기 |
-| `/workflows`, `/workflows/:id` | 워크플로 편집기: 단계 목록(기본)과 캔버스 토글. 게시된 딥에이전트(버전 고정)·승인 칸·조건 칸을 잇기, 말로 초안(모델 선택), 게시·실행 |
+| `/agents/:id?step=` | 단계형 빌더: 프롬프트 → 모델(파라미터) → 도구(사내·MCP, 실행 전 승인) → 지식(RAG 문서) → 서브에이전트 → 미들웨어 → 테스트·배포. 오른쪽에 미리보기와 AI로 수정 |
+| `/workflows`, `/workflows/:id?view=` | 워크플로 편집기: 목록과 캔버스 토글. 시작·종료, 에이전트(버전 고정), 흐름 제어(사람 승인·조건 분기·다중 분기·병렬/합치기·반복·대기), 도구·변수 설정·하위 워크플로·알림, 메모 노드. 실행 취소·복사·복제·자동 정렬·오른쪽 클릭 메뉴, 빈 워크플로에서 AI로 초안 생성, 배포·실행 |
 | `/approvals` | 승인 대기함: 내가 결정할 / 내가 요청한 |
-| `/admin/shares`, `/admin/templates` | 관리자: 공유 요청 승인, 추천 템플릿 (`me.is_admin` 일 때만 보임) |
+| `/admin/shares`, `/admin/templates`, `/admin/mcp` | 관리자: 공유 요청 승인, 추천 템플릿, MCP 서버 (`me.is_admin` 일 때만 보임) |
 | `/admin/permissions`, `/admin/policies`, `/admin/audit` | 관리자: 화면 권한(등급 × 화면·기능), 정책 규칙, 감사 로그 |
 
 사용자 화면은 화면 권한(`GET /api/page-permissions`)에 따라 메뉴에서 빠지고, 주소로 와도 막힌다. 버튼(보내기·게시·공유 요청·실행 등)도 같은 권한 키로 숨긴다. 상세 화면은 경로 줄 끝에 에이전트·워크플로·대화 이름을 붙인다.
@@ -42,7 +42,7 @@ src/
   components/shell.tsx 앱 틀: 왼쪽 메뉴·위쪽 경로 줄(useCrumb)·다크 모드
   components/layout.tsx 페이지 머리말·카드·불러오는 중 뼈대와 실패 시 다시 시도(QueryStatus)
   components/ui/      shadcn/ui 부품 (크기·선은 이전 프론트에 맞춤)
-  features/           화면에서 다시 쓰는 덩어리 (채팅 패널, 승인 카드, 빌더 단계, 워크플로 단계 목록·칸·설정 패널)
+  features/           화면에서 다시 쓰는 덩어리 (채팅 패널, 승인 카드, 빌더 단계, 워크플로 노드 종류·단계 목록·설정 패널)
   pages/user, admin/  라우트 화면
   mocks/              목 데이터와 핸들러
   lib/theme.ts        라이트/다크 모드 (이 브라우저에 기억)
@@ -61,7 +61,7 @@ API 모양은 `src/api/types.ts` 와 `src/api/client.ts` 가 기준이다. 필�
   - 연결보다 먼저 일어난 이벤트(시작 직후)가 빠지지 않게, 연결하면 지금 돌고 있는 실행의 이벤트를 처음부터 다시 보내 주거나 연결될 때까지 모아 두었다가 보내 줘야 한다.
   - 승인 대기로 멈춘 실행이 승인 후 이어지면 같은 스레드로 `run_started` 부터 다시 흘려보낸다. 다른 사람이 승인해도 마찬가지.
 - **승인** `POST /api/approvals/:id/decision` 은 승인자(비었으면 요청자 본인)만 할 수 있다. 아니면 403. 이미 결정된 건은 409.
-- **워크플로 그래프** `WorkflowGraph` 가 `workflow.draft_graph`, `workflow_release.graph` 에 저장할 모양이다. 칸은 `agent`(agent_id + version_no 고정), `approval`, `condition` 세 가지. 조건 연산자는 정책 규칙과 같은 `eq/ne/gt/gte/lt/lte/in/not_in/contains`. 칸 사이 값은 `outputs` 의 구조화 출력(짧은 값)과 `type: file`(공유 파일 경로)을 섞어 쓰고, `{{input.key}}`, `{{칸id.key}}` 로 참조한다.
+- **워크플로 그래프** `WorkflowGraph` 가 `workflow.draft_graph`, `workflow_release.graph` 에 저장할 모양이다. 노드 종류와 데이터 모양은 `types.ts` 의 `WorkflowNode` (아래 '워크플로 노드' 참고). 조건 연산자는 정책 규칙과 같은 `eq/ne/gt/gte/lt/lte/in/not_in/contains`. 노드 사이 값은 `outputs` 의 구조화 출력(짧은 값)과 `type: file`(공유 파일 경로)을 섞어 쓰고, `{{input.key}}`, `{{노드id.key}}` 로 참조한다.
 - **오류** 응답 본문은 `{ "detail": "사용자에게 보일 문장" }`.
 
 ### 만들기 화면 (시안 C) 에서 더 바라는 것
@@ -73,3 +73,26 @@ API 모양은 `src/api/types.ts` 와 `src/api/client.ts` 가 기준이다. 필�
 - **추천 템플릿** `AgentTemplate`: `GET /api/templates`(켠 것만) · `GET/POST /api/admin/templates` · `PUT/DELETE /api/admin/templates/:id`. 저장할 표가 아직 없어요 (이름·설명·예시 요청·spec·켜기). `ready` 는 서버가 spec 의 모델·툴·서브에이전트가 지금 카탈로그에 다 있는지로 계산해 주세요. 준비 중인 템플릿으로 만들기 요청은 409.
 - **화면 권한** `GET /api/page-permissions` → `{ "chat": true, "chat.send": false, ... }` (지금 사용자 등급 기준). 관리: `GET /api/admin/page-permissions` → `{ grades, items: [{ key, page, label, grades }] }`, `PUT /api/admin/page-permissions/:key { grades }`. 이것도 표가 아직 없어요. 키 목록과 기본값은 `src/mocks/data.ts` 의 `pagePermissions` 를 보세요. 화면은 숨기기만 하니 API 도 같은 키로 막아 주세요.
 - **도구 묶음·설명**: 카탈로그 툴에 `category`(업무 분류), `description`(한 줄 설명) 을 내려 주시면 빌더 도구 단계에서 검색·묶음으로 보여요. 없으면 '기타'로 묶여요 (tools.yaml 은 툴 담당과 맞출 것).
+
+### 모델 파라미터·MCP·지식·도구별 승인 (지금은 목업)
+화면 용어는 업계 용어로 맞췄다 (노드·프롬프트·서브에이전트·미들웨어·배포·사람 승인·조건 분기). API 필드 이름은 그대로.
+- **AgentSpec 에 더할 것** (모두 선택): `model_params { temperature, max_tokens, reasoning_effort }` (바꾼 값만), `knowledge: doc.id[]` (agent_knowledge 로 저장해도 되고 버전에 같이 굳혀도 돼요. 문서 검색 도구가 이 안에서만 찾게), `interrupt_on: 도구 id[]` (실행 전 승인을 받을 읽기 도구. 쓰기·발송은 지금처럼 늘 승인).
+- **카탈로그에 더할 것**: 모델 `params`(조정할 수 있는 값의 범위·기본값, models.yaml), 도구 `mcp_server`(MCP 서버 id, 내장이면 null)·`uses_knowledge`(고정 문서 안에서 찾는 도구), 최상위 `mcp_servers [{ id, label, status, tool_count }]`.
+- **문서** `GET /api/documents?q=` → `KnowledgeDoc[]` (doc 표: id·title·category·security_grade·소유 부서·updated_at). 사용자 권한·등급으로 걸러 주세요.
+- **MCP 서버 관리** `GET/POST /api/admin/mcp-servers`, `PUT/DELETE /api/admin/mcp-servers/:id`, `POST /api/admin/mcp-servers/:id/refresh`. 지금 `tools.yaml` 의 `mcp_servers` 와 `EXTRA_MCP_URLS` 를 DB 로 옮기는 셈이에요. 토큰은 값 대신 환경변수 이름(`token_env`)만 주고받아요. 도구별 효과(read/write/send)·켜기를 관리자가 고칠 수 있게 해 주세요 (extra_mcp.py 의 이름 짐작을 덮어씀). 툴 담당과 맞출 것.
+
+### 워크플로 노드 (지금은 목업 실행)
+다른 워크플로 빌더(Dify·n8n·OpenAI Agent Builder)에 있는 노드를 맞췄다. 분기는 모두 규칙으로만 판단한다 (모델 판단 분기 없음). 실행 엔진(LangGraph 바깥 그래프)이 아래를 돌려 주세요. 목업 동작은 `src/mocks/handlers.ts` 의 `playWorkflow`.
+- **시작** `start`: 워크플로마다 하나. `trigger` = `manual` / `chat` / `schedule { cron }` (workflow_run.trigger 와 같은 셋). 예약은 배포 버전으로 돌려 주세요. 입력 변수는 지금처럼 `graph.inputs`. 시작 노드가 없는 예전 그래프는 화면이 시작 노드를 붙여 읽어요.
+- **종료** `end { outputs: [{ key, value }] }`: 실행 결과. 갈래마다 따로 둘 수 있어요. 하위 워크플로로 불리면 이 값을 `result` 로 돌려줘요.
+- **갈래** 선의 `branch` 가 나가는 갈래예요: 조건 `true/false`, 다중 분기 `case id`·`default`, 사람 승인 `approved/rejected`. 승인에 반려 갈래가 없으면 반려 때 실행을 멈춰요. `approval.timeout_hours` 가 지나면 반려로 처리해 주세요.
+- **다중 분기** `switch { attr, cases: [{ id, op, value }] }`: 위에서부터 처음 맞는 case, 없으면 `default`.
+- **병렬** `parallel` 뒤 갈래를 동시에, **합치기** `merge { wait: all|any }` 로 모아요.
+- **반복** `loop { items, agent_id, version_no, task, concurrency, outputs }`: 목록 값(`items` 경로)의 항목마다 에이전트를 돌리고 `{{item}}` 에 항목을 넣어요. 결과는 `results`(목록)·`count`.
+- **대기** `wait { mode: duration, minutes } | { mode: until, until }`: 체크포인터로 멈췄다가 이어 가 주세요.
+- **도구** `tool { tool_id, args: [{ key, value }] }`: 모델 없이 도구 하나를 바로 불러요. 권한 미들웨어(정책·승인)를 그대로 거쳐 주세요. 도구 인자 스키마를 카탈로그에 내려 주면 칸을 자동으로 채울 수 있어요 (툴 담당과 맞출 것).
+- **변수 설정** `transform { assignments: [{ key, type, value }] }`: 템플릿으로 값을 만들어요.
+- **하위 워크플로** `subworkflow { workflow_id, release_no, inputs }`: 배포된 다른 워크플로를 버전 고정으로 불러요. 자기 자신을 부르는 순환은 배포할 때 막아 주세요.
+- **알림** `notify { channel: inbox|mail, to_user_ids, title, message }`: 받는 사람이 비면 실행한 사람. 메일은 발송이라 정책을 거쳐요. 알림함은 아직 API 가 없어요 (승인 알림과 같은 곳이면 좋아요).
+- **메모** `note { text }`: 화면용. 실행에서 무시해 주세요.
+- **실패 처리**: 에이전트·반복·도구·하위 워크플로에 `retry`(다시 할 횟수)·`on_error: stop|continue`.

@@ -1,4 +1,4 @@
-// 대화 패널: 채팅 화면과 빌더의 시험 채팅이 같이 쓴다.
+// 대화 패널: 채팅 화면과 빌더의 테스트 채팅이 같이 쓴다.
 // 메시지를 보내면 실행이 시작되고, 진행은 스레드 이벤트(SSE)로 받아 그린다.
 import { useQueryClient } from '@tanstack/react-query'
 import { Bot, CheckCircle2, CircleDashed, Hourglass, Loader2, XCircle } from 'lucide-react'
@@ -18,7 +18,7 @@ const STEP_ICON: Record<RunStep['status'], React.ReactNode> = {
   failed: <XCircle className="size-3.5 text-destructive" />,
   waiting: <Hourglass className="size-3.5 text-warning" />,
 }
-const STEP_KIND = { tool: '툴', subagent: '서브에이전트', todo: '할 일' }
+const STEP_KIND = { tool: '도구', subagent: '서브에이전트', todo: '할 일' }
 
 function Steps({ steps }: { steps: RunStep[] }) {
   return (
@@ -37,7 +37,7 @@ function Steps({ steps }: { steps: RunStep[] }) {
 const NO_MESSAGES: ChatMessage[] = []
 
 export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESSAGES, send, placeholder, disabled }: {
-  threadId?: string | null // 없으면 첫 send 가 돌려준 thread_id 를 쓴다 (시험 채팅)
+  threadId?: string | null // 없으면 첫 send 가 돌려준 thread_id 를 쓴다 (테스트 채팅)
   initialMessages?: ChatMessage[] // 처음 한 번만 읽는다. 대화가 바뀌면 key 로 새로 그린다
   send: (text: string, threadId: string | null) => Promise<RunStarted>
   placeholder?: string

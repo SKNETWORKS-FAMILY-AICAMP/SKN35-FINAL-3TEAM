@@ -41,7 +41,7 @@ function AgentCards({ view }: { view: 'mine' | 'usable' }) {
             <Badge variant="outline">{SCOPE[a.scope]}</Badge>
           </div>
           <div className="mt-3 text-xs text-muted-foreground">
-            {a.latest_version_no ? `게시 v${a.latest_version_no}` : '게시 전'} · {a.owner.name} · {formatTime(a.updated_at)}
+            {a.latest_version_no ? `배포 v${a.latest_version_no}` : '배포 전'} · {a.owner.name} · {formatTime(a.updated_at)}
           </div>
           <div className="mt-4 flex gap-2">
             {view === 'mine' && can('agents.edit') && <Button variant="secondary" className="flex-1" asChild><Link to={`/agents/${a.id}`}>편집</Link></Button>}
@@ -57,7 +57,7 @@ export default function AgentsPage() {
   const { can } = useCan()
   return (
     <div className="mx-auto max-w-6xl">
-      <PageHeader title="에이전트" description="지시문·모델·도구·팀원을 골라 나만의 에이전트를 만들어요.">
+      <PageHeader title="에이전트" description="시스템 프롬프트·모델·도구·서브에이전트를 골라 나만의 에이전트를 만들어요.">
         {can('new') && <Button size="lg" asChild><Link to="/new"><Plus /> 새로 만들기</Link></Button>}
       </PageHeader>
       <Tabs defaultValue="mine" className="px-8 pb-8">

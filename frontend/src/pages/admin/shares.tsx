@@ -89,7 +89,7 @@ export default function SharesPage() {
               <DialogHeader>
                 <DialogTitle>{deciding.req.agent.name} 공유를 {deciding.outcome === 'approved' ? '승인' : '거절'}할까요?</DialogTitle>
                 <DialogDescription>
-                  {deciding.outcome === 'approved' ? `${SCOPE[deciding.req.requested_scope]} 사용자가 이 에이전트의 게시 버전을 쓸 수 있게 돼요.` : '요청자에게 사유가 전달돼요.'}
+                  {deciding.outcome === 'approved' ? `${SCOPE[deciding.req.requested_scope]} 사용자가 이 에이전트의 배포 버전을 쓸 수 있게 돼요.` : '요청자에게 사유가 전달돼요.'}
                 </DialogDescription>
               </DialogHeader>
               <Textarea placeholder="메모 (선택)" value={comment} onChange={(e) => setComment(e.target.value)} />

@@ -28,6 +28,27 @@ export interface ModelOption {
   external: boolean // 회사 밖으로 나가는 모델
   max_doc_grade: number | null
   small: boolean
+  params?: ModelParamOptions // 빌더에서 조정할 수 있는 파라미터와 범위. 없으면 조정 칸을 숨긴다
+}
+
+// 모델마다 조정할 수 있는 파라미터 (models.yaml 에서 내려 준다). 범위·기본값은 서버가 정한다
+export interface ModelParamOptions {
+  temperature?: NumberRange
+  max_tokens?: NumberRange
+  reasoning_effort?: { choices: string[]; default: string } // 추론 모델만
+}
+export interface NumberRange {
+  min: number
+  max: number
+  step: number
+  default: number
+}
+
+// AgentSpec.model_params: 사용자가 바꾼 값만 담는다 (없으면 모델 기본값)
+export interface ModelParams {
+  temperature?: number
+  max_tokens?: number
+  reasoning_effort?: string
 }
 
 export interface ToolOption {
@@ -37,7 +58,18 @@ export interface ToolOption {
   needs_approval: boolean // effect 가 approval_required_effects 에 들면 true
   category?: string | null // 업무 분류 (예: 사내 문서·메일·여신). 빌더에서 묶어 보이고 검색한다
   description?: string | null // 한 줄 설명. 빌더에서 도구 이름 아래 보인다
+  mcp_server?: string | null // 이 도구를 주는 MCP 서버 id. 사내 내장 도구면 null
+  uses_knowledge?: boolean // 지식(고정 문서) 안에서 찾는 문서 검색 도구
 }
+
+// 빌더에서 보는 MCP 서버 (관리자가 등록·켠 것). 주소·토큰은 내려 주지 않는다
+export interface McpServerOption {
+  id: string
+  label: string
+  status: McpStatus
+  tool_count: number
+}
+export type McpStatus = 'connected' | 'error' | 'disabled'
 
 export interface SubagentOption {
   id: string // subagents.yaml 의 키
@@ -59,6 +91,7 @@ export interface Catalog {
   tools: ToolOption[]
   subagents: SubagentOption[]
   middleware: MiddlewareOption[]
+  mcp_servers: McpServerOption[]
 }
 
 // ── 딥에이전트 (agent, agent_version) ──
@@ -76,6 +109,9 @@ export interface AgentSpec {
   tools: string[]
   subagents: string[] // 기본 서브에이전트 id
   middleware: MiddlewareChoice[]
+  model_params?: ModelParams // temperature·최대 출력 토큰·추론 강도
+  knowledge?: number[] // 지식(RAG): 고정한 doc.id. 문서 검색 도구가 이 안에서만 찾는다 (agent_knowledge). 비면 권한 안의 전체 문서
+  interrupt_on?: string[] // 실행 전 승인을 받을 읽기 도구 id. 쓰기·발송 도구는 늘 승인이라 여기 넣지 않는다
 }
 
 export type AgentScope = 'personal' | 'dept' | 'company'
@@ -95,7 +131,7 @@ export interface AgentSummary {
   owner: UserRef
   scope: AgentScope
   status: 'active' | 'disabled'
-  latest_version_no: number | null // 게시한 적 없으면 null
+  latest_version_no: number | null // 배포한 적 없으면 null
   updated_at: ISODate
 }
 
@@ -111,9 +147,9 @@ export interface AgentDetail extends AgentSummary {
 export interface CreateAgentRequest {
   name: string
   description?: string
-  draft_spec?: AgentSpec // 말로 설명하기: draft-edit 로 받은 초안을 그대로 저장
+  draft_spec?: AgentSpec // AI로 생성: draft-edit 로 받은 초안을 그대로 저장
   from_template_id?: number // 템플릿 고르기: 관리자 추천 템플릿의 spec 을 복사해 내 개인 초안으로
-  from_agent_id?: number // 에이전트 목록의 '내 것으로 복사': 쓸 수 있는 에이전트의 최신 게시 버전 spec 을 복사
+  from_agent_id?: number // 에이전트 목록의 '내 것으로 복사': 쓸 수 있는 에이전트의 최신 배포 버전 spec 을 복사
 }
 
 // ── 추천 템플릿 (관리자가 만든다) ──
@@ -161,20 +197,20 @@ export interface PagePermissionUpdate {
   grades: number[]
 }
 
-// PUT /api/agents/:id (초안 저장)
+// PUT /api/agents/:id (저장)
 export interface SaveAgentDraftRequest {
   name: string
   description: string | null
   draft_spec: AgentSpec
 }
 
-// POST /api/agents/:id/versions (게시: 지금 초안을 새 버전으로 굳힌다)
+// POST /api/agents/:id/versions (배포: 지금 초안을 새 버전으로 굳힌다)
 export interface PublishRequest {
   note?: string
 }
 
 // POST /api/agents/draft-edit (자연어로 고치기. 저장은 하지 않고 고친 초안만 돌려준다)
-// 말로 설명해 새로 만들 때도 쓴다: 빈 spec + 설명을 보내면 지시문·모델·툴·서브에이전트를 채운 초안이 온다
+// 말로 설명해 새로 만들 때도 쓴다: 빈 spec + 설명을 보내면 시스템 프롬프트·모델·도구·서브에이전트를 채운 초안이 온다
 export interface DraftEditRequest {
   spec: AgentSpec
   instruction: string
@@ -190,7 +226,7 @@ export interface ShareRequestCreate {
   comment?: string
 }
 
-// POST /api/agents/:id/test-runs (저장한 초안으로 시험 실행. thread_id 를 넘기면 이어서 대화)
+// POST /api/agents/:id/test-runs (저장한 초안으로 테스트 실행. thread_id 를 넘기면 이어서 대화)
 export interface TestRunRequest {
   message: string
   thread_id?: string
@@ -215,10 +251,10 @@ export interface ChatSession {
 
 // POST /api/chat/sessions
 export interface CreateChatSessionRequest {
-  agent_id: number // 최신 게시 버전으로 시작한다
+  agent_id: number // 최신 배포 버전으로 시작한다
 }
 
-// 대화 중 진행 상황 한 줄 (툴 호출·서브에이전트·할 일)
+// 대화 중 진행 상황 한 줄 (도구 호출·서브에이전트·할 일)
 export interface RunStep {
   id: string
   kind: 'tool' | 'subagent' | 'todo'
@@ -256,7 +292,7 @@ export interface Approval {
   approver: UserRef | null // null 이면 요청자 본인이 결정
   tool_name: string | null
   title: string
-  payload: Record<string, unknown> // interrupt 값 (툴 인자 등)
+  payload: Record<string, unknown> // interrupt 값 (도구 인자 등)
   reason: string | null // 왜 승인이 필요한지 (정책 규칙의 reason)
   status: ApprovalStatus
   created_at: ISODate
@@ -281,8 +317,8 @@ export interface ApprovalDecisionResponse {
 
 export type ConditionOp = 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte' | 'in' | 'not_in' | 'contains' // 정책 규칙과 같은 연산자
 
-// 칸 data 는 React Flow 가 Record<string, unknown> 을 요구해서 interface 대신 type 으로 둔다.
-// 칸 사이로 넘기는 값. 짧은 값은 구조화 출력, 긴 산출물은 공유 파일(type: file → 파일 경로)
+// 노드 data 는 React Flow 가 Record<string, unknown> 을 요구해서 interface 대신 type 으로 둔다.
+// 노드 사이로 넘기는 값. 짧은 값은 구조화 출력, 긴 산출물은 공유 파일(type: file → 파일 경로)
 export interface FieldDef {
   key: string
   type: 'string' | 'number' | 'boolean' | 'file'
@@ -294,42 +330,106 @@ export interface XY {
   y: number
 }
 
-export type AgentNodeData = {
+// 실패했을 때: 몇 번 다시 하고(retry), 그래도 안 되면 멈출지(stop) 다음으로 갈지(continue). 실행하는 노드(에이전트·반복·도구·하위 워크플로)에 붙는다
+export type RunPolicy = {
+  retry?: number
+  on_error?: 'stop' | 'continue'
+}
+
+// 템플릿 값: {{input.key}}, {{노드id.key}} 를 넣을 수 있는 글
+export interface KeyValue {
+  key: string
+  value: string
+}
+
+// ── 시작·끝 ──
+export type Trigger = { type: 'manual' } | { type: 'chat' } | { type: 'schedule'; cron: string } // workflow_run.trigger 와 같은 세 가지
+export type StartNodeData = { label: string; trigger: Trigger } // 워크플로마다 하나. 입력 변수는 graph.inputs
+export type EndNodeData = { label: string; outputs: KeyValue[] } // 워크플로 결과로 내보낼 값. 갈래마다 따로 둘 수 있다
+
+// ── 에이전트·사람 ──
+export type AgentNodeData = RunPolicy & {
   label: string
   agent_id: number
   version_no: number // 버전 고정 참조
-  task: string // 이 칸에서 할 일. {{input.key}}, {{node_id.key}} 로 앞 값을 넣는다
-  outputs: FieldDef[] // 이 칸이 돌려줄 구조화 출력
+  task: string // 프롬프트. {{input.key}}, {{node_id.key}} 로 앞 값을 넣는다
+  outputs: FieldDef[] // 이 노드가 돌려줄 구조화 출력
 }
 
+// 나가는 갈래: approved(승인) / rejected(반려). 반려 갈래를 잇지 않으면 반려 때 실행을 멈춘다
 export type ApprovalNodeData = {
   label: string
   approver_user_id: number | null // null 이면 실행한 사람
   message: string // 승인자에게 보일 설명. {{…}} 참조 가능
+  timeout_hours?: number | null // 이 시간 안에 결정이 없으면 만료 (반려와 같이 처리)
 }
 
+// ── 흐름 제어 (모두 규칙으로만 판단한다. 모델 판단 분기는 없다) ──
 export interface ConditionRule {
   attr: string // "input.key" 또는 "node_id.key"
   op: ConditionOp
   value: string | number | boolean
 }
 
+// 나가는 갈래: true(IF) / false(ELSE)
 export type ConditionNodeData = {
   label: string
   match: 'all' | 'any'
   rules: ConditionRule[]
 }
 
+// 다중 분기: 위에서부터 처음 맞는 case 로. 아무것도 안 맞으면 default. 나가는 갈래 = case id 또는 'default'
+export interface SwitchCase {
+  id: string
+  op: ConditionOp
+  value: string | number | boolean
+}
+export type SwitchNodeData = { label: string; attr: string; cases: SwitchCase[] }
+
+export type ParallelNodeData = { label: string } // 이어진 갈래를 모두 동시에 실행
+export type MergeNodeData = { label: string; wait: 'all' | 'any' } // 들어오는 갈래를 모두(all) 또는 먼저 끝난 하나(any) 기다렸다 다음으로
+
+// 반복: 목록의 항목마다 고른 에이전트를 실행한다. 항목은 {{item}}, 결과 목록은 {{노드id.results}}
+export type LoopNodeData = RunPolicy & {
+  label: string
+  items: string // 목록 값 경로 (예: n1.targets)
+  agent_id: number
+  version_no: number
+  task: string
+  concurrency: number // 동시에 몇 개씩
+  outputs: FieldDef[] // 항목 하나의 구조화 출력
+}
+
+export type WaitNodeData = { label: string; mode: 'duration'; minutes: number } | { label: string; mode: 'until'; until: string } // until: 시각 또는 {{…}}
+
+// ── 도구·데이터 ──
+// 도구 하나를 모델 없이 바로 부른다. 쓰기·발송 도구는 권한 미들웨어 승인을 그대로 거친다. 결과는 {{노드id.result}}
+export type ToolNodeData = RunPolicy & { label: string; tool_id: string; args: KeyValue[] }
+// 변수 설정: 값을 새 이름으로 만들거나 바꾼다. {{노드id.key}}
+export type TransformNodeData = { label: string; assignments: (KeyValue & { type: FieldDef['type'] })[] }
+// 배포된 다른 워크플로를 버전 고정으로 부른다. 결과는 {{노드id.result}}
+export type SubworkflowNodeData = RunPolicy & { label: string; workflow_id: string; release_no: number; inputs: KeyValue[] }
+// 알림: 알림함 또는 메일 (메일은 발송이라 정책에 따라 승인)
+export type NotifyNodeData = { label: string; channel: 'inbox' | 'mail'; to_user_ids: number[]; title: string; message: string } // to_user_ids 가 비면 실행한 사람
+
+// 메모: 캔버스 설명. 실행하지 않는다
+export type NoteNodeData = { label: string; text: string }
+
+type N<T extends string, D> = { id: string; type: T; position: XY; data: D }
 export type WorkflowNode =
-  | { id: string; type: 'agent'; position: XY; data: AgentNodeData }
-  | { id: string; type: 'approval'; position: XY; data: ApprovalNodeData }
-  | { id: string; type: 'condition'; position: XY; data: ConditionNodeData }
+  | N<'start', StartNodeData> | N<'end', EndNodeData>
+  | N<'agent', AgentNodeData> | N<'approval', ApprovalNodeData>
+  | N<'condition', ConditionNodeData> | N<'switch', SwitchNodeData> | N<'parallel', ParallelNodeData> | N<'merge', MergeNodeData>
+  | N<'loop', LoopNodeData> | N<'wait', WaitNodeData>
+  | N<'tool', ToolNodeData> | N<'transform', TransformNodeData> | N<'subworkflow', SubworkflowNodeData> | N<'notify', NotifyNodeData>
+  | N<'note', NoteNodeData>
+export type WorkflowNodeType = WorkflowNode['type']
 
 export interface WorkflowEdge {
   id: string
   source: string
   target: string
-  branch?: 'true' | 'false' // 조건 칸에서 나가는 선만
+  branch?: string // 나가는 갈래 (조건: true/false, 다중 분기: case id·default, 승인: approved/rejected). 하나뿐이면 없음
 }
 
 // workflow.draft_graph, workflow_release.graph 에 이 모양으로 저장한다
@@ -376,20 +476,20 @@ export interface WorkflowDraftResponse {
   summary: string
 }
 
-// POST /api/workflows/:id/runs → RunStarted (thread_id = workflow_run.id, 최신 게시본으로 돈다)
+// POST /api/workflows/:id/runs → RunStarted (thread_id = workflow_run.id, 최신 배포 버전으로 돈다)
 export interface StartWorkflowRunRequest {
   inputs: Record<string, string | number | boolean>
 }
 
 // ── 스트림 이벤트: GET /api/threads/:thread_id/events (SSE, data 에 JSON 한 줄) ──
-// 채팅·시험 채팅·워크플로 실행이 같은 이벤트를 쓴다.
+// 채팅·테스트 채팅·워크플로 실행이 같은 이벤트를 쓴다.
 
 export type StreamEvent =
   | { type: 'run_started'; thread_id: string }
   | { type: 'message_delta'; message_id: string; text: string } // AI 답 조각
   | { type: 'step'; message_id: string; step: RunStep } // 진행 상황 (같은 step.id 면 갱신)
   | { type: 'approval_required'; message_id: string | null; approval: Approval }
-  | { type: 'node'; node_id: string; status: 'running' | 'done' | 'waiting' | 'failed' | 'skipped'; output?: Record<string, unknown> } // 워크플로 칸
+  | { type: 'node'; node_id: string; status: 'running' | 'done' | 'waiting' | 'failed' | 'skipped'; output?: Record<string, unknown> } // 워크플로 노드
   | { type: 'run_finished'; status: 'completed' | 'waiting' | 'failed' | 'cancelled'; error?: string }
 
 // ── 관리자 ──
@@ -405,7 +505,7 @@ export interface PolicyCondition {
 export interface PolicyRule {
   policy_rule_id: string
   priority: number // 작은 것부터 보고 처음 맞는 규칙이 이긴다
-  tool: string // 툴 id 또는 "*"
+  tool: string // 도구 id 또는 "*"
   decision: 'allow' | 'deny' | 'ask'
   roles: string[] // 비면 모든 사용자
   conditions: PolicyCondition[] | null
@@ -474,4 +574,45 @@ export type UserSearchResponse = UserRef[]
 
 export interface ApiError {
   detail: string
+}
+
+// ── 지식 (RAG 문서) ──
+// GET /api/documents?q=&category= : 내가 볼 수 있는 사내 문서 (doc 표). 빌더 '지식' 단계에서 고른다
+export interface KnowledgeDoc {
+  id: number
+  title: string
+  category: string // 내규 | 매뉴얼 | 상품 | 법령 | 공문
+  security_grade: number
+  owner_dept: string
+  updated_at: ISODate
+}
+
+// ── MCP 서버 (관리자) ──
+// GET /api/admin/mcp-servers, POST, PUT /:id, DELETE /:id, POST /:id/refresh (도구 목록 다시 받기)
+export interface McpServer {
+  id: string // 도구 이름 앞에 붙는다 (서버id__도구)
+  label: string
+  url: string // Streamable HTTP 주소
+  token_env: string | null // 인증 토큰을 담은 서버 환경변수 이름. 토큰 값은 화면으로 오가지 않는다
+  enabled: boolean
+  status: McpStatus
+  error: string | null // status 가 error 일 때 이유
+  checked_at: ISODate | null
+  tools: McpTool[]
+}
+export interface McpTool {
+  id: string // 카탈로그 도구 id (AgentSpec.tools 에 저장). 추가 서버는 '서버id__도구이름'
+  name: string // 서버가 준 이름
+  description: string | null
+  display_name: string
+  effect: ToolEffect // 서버가 이름으로 짐작하고 관리자가 고칠 수 있다. 모르면 write
+  enabled: boolean // 끄면 빌더에 안 보인다
+}
+export interface McpServerSaveRequest {
+  id: string
+  label: string
+  url: string
+  token_env: string | null
+  enabled: boolean
+  tools?: Pick<McpTool, 'id' | 'effect' | 'enabled'>[] // 도구별 효과·켜기 고치기
 }

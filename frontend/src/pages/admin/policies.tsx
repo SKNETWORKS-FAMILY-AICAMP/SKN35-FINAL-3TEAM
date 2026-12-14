@@ -52,11 +52,11 @@ function RuleDialog({ rule, isNew, onClose }: { rule: PolicyRule; isNew: boolean
           <div className="space-y-1"><Label>규칙 ID</Label><Input disabled={!isNew} value={r.policy_rule_id} onChange={(e) => set('policy_rule_id', e.target.value)} /></div>
           <div className="space-y-1"><Label>우선순위 (작을수록 먼저)</Label><Input type="number" value={r.priority} onChange={(e) => set('priority', Number(e.target.value))} /></div>
           <div className="space-y-1">
-            <Label>툴</Label>
+            <Label>도구</Label>
             <Select value={r.tool} onValueChange={(v) => set('tool', v)}>
               <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
               <SelectContent>
-                <SelectItem value={ANY_TOOL}>모든 툴 (*)</SelectItem>
+                <SelectItem value={ANY_TOOL}>모든 도구 (*)</SelectItem>
                 {tools.map((t) => <SelectItem key={t.id} value={t.id}>{t.display_name} ({t.id})</SelectItem>)}
               </SelectContent>
             </Select>
@@ -120,7 +120,7 @@ export default function PoliciesPage() {
 
   return (
     <div>
-      <PageHeader title="정책 규칙" description="툴을 부를 때마다 위에서부터 보고 처음 맞는 규칙으로 허용·거부·승인 필요를 정해요. 맞는 규칙이 없으면 기본 결정을 따라요.">
+      <PageHeader title="정책 규칙" description="도구를 부를 때마다 위에서부터 보고 처음 맞는 규칙으로 허용·거부·승인 필요를 정해요. 맞는 규칙이 없으면 기본 결정을 따라요.">
         <Button onClick={() => setEditing({ rule: blank(), isNew: true })}><Plus /> 새 규칙</Button>
       </PageHeader>
       <div className="px-8 pb-8">
@@ -129,7 +129,7 @@ export default function PoliciesPage() {
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead>순위</TableHead><TableHead>규칙</TableHead><TableHead>툴</TableHead><TableHead>결정</TableHead>
+              <TableHead>순위</TableHead><TableHead>규칙</TableHead><TableHead>도구</TableHead><TableHead>결정</TableHead>
               <TableHead>조건</TableHead><TableHead>사용</TableHead><TableHead />
             </TableRow>
           </TableHeader>
@@ -153,7 +153,7 @@ export default function PoliciesPage() {
                 </TableCell>
               </TableRow>
             ))}
-            {q.isSuccess && !data.length && <TableRow><TableCell colSpan={7} className="py-8 text-center text-muted-foreground">규칙이 없어요. 모든 툴 호출이 기본 결정을 따라요.</TableCell></TableRow>}
+            {q.isSuccess && !data.length && <TableRow><TableCell colSpan={7} className="py-8 text-center text-muted-foreground">규칙이 없어요. 모든 도구 호출이 기본 결정을 따라요.</TableCell></TableRow>}
           </TableBody>
         </Table>
         </div>

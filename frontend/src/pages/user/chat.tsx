@@ -1,4 +1,4 @@
-// 채팅: 왼쪽 대화 목록, 오른쪽 게시된 에이전트와의 대화
+// 채팅: 왼쪽 대화 목록, 오른쪽 배포된 에이전트와의 대화
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus } from 'lucide-react'
 import { useState } from 'react'
