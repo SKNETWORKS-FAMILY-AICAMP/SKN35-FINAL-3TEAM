@@ -71,7 +71,8 @@ class PermissionMiddleware(AgentMiddleware):
             session_id=ctx.session_id,
             agent_id=ctx.agent_id,
             run_id=ctx.run_id,
-            context={"tool": {"effect": tool_meta.get("effect")}},
+            # label: 이번 실행에서 읽은 문서의 최고 등급 (label.py). 발송 툴 판정에 쓴다. 아직 안 읽었으면 None
+            context={"tool": {"effect": tool_meta.get("effect")}, "label": request.state.get("doc_label")},
         )
         result = await self.checker.check(call)
 

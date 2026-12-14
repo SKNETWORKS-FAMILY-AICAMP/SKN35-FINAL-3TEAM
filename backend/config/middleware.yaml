@@ -20,6 +20,15 @@ always:
     max_retries: 2
     effects: [read]
 
+  # 툴 1회 실행 제한 시간(초). 툴이 자기 timeout 을 가지면 그 값을 쓴다 (parse_doc 처럼 오래 걸리는 툴).
+  tool_timeout:
+    default_seconds: 30
+
+  # 문서 등급 라벨·외부 전송 검사 (core/middleware/label.py)
+  doc_label:
+    unknown_grade: 5          # 등급을 모르는 문서는 이 등급으로 본다 (가장 높은 등급)
+    withheld_text: 외부 모델에는 이 등급의 사내 문서를 보낼 수 없어 결과를 넘기지 않았습니다. 사내 모델로 바꿔 실행해 주세요.
+
   # 개인정보 가리기. apply_when: external = 외부 모델(models.yaml 의 external: true)일 때만, always = 항상
   pii:
     apply_when: external

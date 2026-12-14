@@ -14,14 +14,15 @@ from permission.contracts import AuditRecord, Decision, PermissionResult, ToolCa
 
 
 def test_catalog() -> ModelCatalog:
-    """테스트용 모델 목록: main(사내, 기본) · sub(사내) · ext(외부)."""
+    """테스트용 모델 목록: main(사내, 기본) · sub(사내) · ext · ext3(외부)."""
     common = {"label": "", "model_env": "", "api_key_env": ""}
     return ModelCatalog(
         default="main",
         models={
             "main": ModelSpec(id="main", **common),
             "sub": ModelSpec(id="sub", **common),
-            "ext": ModelSpec(id="ext", external=True, **common),
+            "ext": ModelSpec(id="ext", external=True, **common),  # 문서를 하나도 못 받는 외부 모델
+            "ext3": ModelSpec(id="ext3", external=True, max_doc_grade=3, **common),
         },
     )
 

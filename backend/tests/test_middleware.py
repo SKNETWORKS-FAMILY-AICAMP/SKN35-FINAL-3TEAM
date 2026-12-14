@@ -10,7 +10,9 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 
-from agents.deep.builder import AgentSpec, build_agent
+import asyncio
+
+from agents.deep.builder import AgentSpec, SubAgentSpec, build_agent
 from core.middleware.injection_guard import (
     REDACTED,
     UNCHECKED,
@@ -19,6 +21,7 @@ from core.middleware.injection_guard import (
     parse_verdict,
     split_chunks,
 )
+from core.middleware.label import result_doc_ids
 from core.middleware.permission import PermissionMiddleware
 from core.middleware.stack import (
     GuardDeps,
@@ -51,9 +54,10 @@ def guard(**kw) -> InjectionGuard:
     return InjectionGuard(classify=kw.pop("classify", fake_classify), **kw)
 
 
-def deps(tools=None, injection_guard=None) -> GuardDeps:
-    return GuardDeps(checker=TableChecker({}, default=Decision.ALLOW), audit=ListAudit(),
-                     tools=tools if tools is not None else make_tools([]), injection_guard=injection_guard)
+def deps(tools=None, injection_guard=None, doc_grades=None, checker=None) -> GuardDeps:
+    return GuardDeps(checker=checker or TableChecker({}, default=Decision.ALLOW), audit=ListAudit(),
+                     tools=tools if tools is not None else make_tools([]), injection_guard=injection_guard,
+                     doc_grades=doc_grades)
 
 
 # ── 주입 거르기 (옛 테스트에서 옮김) ─────────────────────────
@@ -148,9 +152,11 @@ def test_always_order_and_pii_only_for_external_model():
     external = names(always_middleware(CONFIG, deps(injection_guard=guard()), test_catalog().get("ext")))
     assert "PIIMiddleware" not in internal
     assert "PIIMiddleware" in external
-    # 주입 거르기 → 권한 → 읽기 툴 재시도 순서 (앞이 바깥)
+    # 라벨 → 주입 거르기 → 권한 → 읽기 툴 재시도 → 시간 제한 순서 (앞이 바깥)
+    order = ["DocLabelMiddleware", "InjectionGuardMiddleware", "PermissionMiddleware", "ToolRetryMiddleware",
+             "ToolTimeoutMiddleware"]
     for stack in (internal, external):
-        assert stack.index("InjectionGuardMiddleware") < stack.index("PermissionMiddleware") < stack.index("ToolRetryMiddleware")
+        assert [n for n in stack if n in order] == order
 
 
 def test_no_injection_guard_when_not_configured():
@@ -199,13 +205,14 @@ def make_reader(text: str):
     return {"read_mail": read_mail}
 
 
-async def run_once(tools, model_id, config=CONFIG, injection_guard=None, model=None):
+async def run_once(tools, model_id, config=CONFIG, injection_guard=None, model=None, doc_grades=None, checker=None,
+                   spec=None):
     model = model or scripted(call_tool("read_mail", {}, "c1"), AIMessage(content="끝"))
     agent = build_agent(
-        AgentSpec(name="m", system_prompt="", model_id=model_id, tools=tuple(tools)),
+        spec or AgentSpec(name="m", system_prompt="", model_id=model_id, tools=tuple(tools)),
         tools=tools,
         resolve_model=lambda _: model,
-        middleware=middleware_factory(config, deps(tools, injection_guard), test_catalog()),
+        middleware=middleware_factory(config, deps(tools, injection_guard, doc_grades, checker), test_catalog()),
         checkpointer=InMemorySaver(),
     )
     return await agent.ainvoke({"messages": [{"role": "user", "content": "메일 읽어줘"}]},
@@ -244,3 +251,113 @@ async def test_model_call_limit_stops_loop():
     loop = scripted(*[call_tool("ping", {}, f"c{i}") for i in range(5)], AIMessage(content="끝"))
     await run_once({"ping": ping}, None, config=limited, model=loop)
     assert len(executed) == 2
+
+
+# ── 문서 등급 라벨 · 외부 전송 검사 ─────────────────────────
+
+DOC = json.dumps({"matches": [{"doc_id": "d1", "text": NORMAL}, {"doc_id": "d2", "text": NORMAL}]}, ensure_ascii=False)
+GRADES = {"d1": 2, "d2": 3}
+WITHHELD = CONFIG.always["doc_label"]["withheld_text"]
+
+
+async def grades(ids):
+    return {i: GRADES[i] for i in ids if i in GRADES}
+
+
+def test_result_doc_ids_from_content_and_artifact():
+    msg = ToolMessage(content=DOC, tool_call_id="c", artifact={"items": [{"doc_id": 7}]})
+    assert result_doc_ids(msg) == {"d1", "d2", "7"}
+    assert result_doc_ids(ToolMessage(content="그냥 글", tool_call_id="c")) == set()
+
+
+async def test_label_is_highest_grade_and_reaches_permission_check():
+    checker = TableChecker({}, default=Decision.ALLOW)
+    tools = {**make_reader(DOC), **make_tools([])}
+    model = scripted(call_tool("read_mail", {}, "c1"), call_tool("send_mail", {"to": "x"}, "c2"), AIMessage(content="끝"))
+    state = await run_once(tools, None, model=model, doc_grades=grades, checker=checker)
+    assert state["doc_label"] == 3 and state["doc_sources"] == ["d1", "d2"]
+    labels = {c.tool_name: c.context.get("label") for c in checker.calls}
+    assert labels == {"read_mail": None, "send_mail": 3}
+
+
+async def test_unknown_grade_counts_as_highest():
+    state = await run_once(make_reader(json.dumps({"doc_id": "zz", "text": NORMAL})), None, doc_grades=grades)
+    assert state["doc_label"] == CONFIG.always["doc_label"]["unknown_grade"]
+
+
+async def test_no_label_without_documents():
+    state = await run_once(make_reader("문서가 아닌 결과"), None, doc_grades=grades)
+    assert "doc_label" not in state
+
+
+@pytest.mark.parametrize(("model_id", "doc_grades", "withheld"), [
+    ("main", None, False),   # 사내 모델은 등급과 상관없이 받는다
+    ("ext", grades, True),   # max_doc_grade null: 문서는 하나도 못 받는다
+    ("ext3", grades, False),  # 등급 3 까지 받는다 (d2 = 3)
+    ("ext3", None, True),    # 등급을 모르면 가장 높은 등급으로 본다
+])
+async def test_external_model_egress(model_id, doc_grades, withheld):
+    state = await run_once(make_reader(DOC), model_id, doc_grades=doc_grades)
+    assert (tool_text(state) == WITHHELD) is withheld
+    assert ("doc_label" in state) is not withheld  # 넘기지 않은 결과는 라벨을 올리지 않는다
+
+
+async def test_subagent_label_reaches_main_agent():
+    checker = TableChecker({}, default=Decision.ALLOW)
+    tools = {**make_reader(DOC), **make_tools([])}
+    spec = AgentSpec(name="m", system_prompt="", tools=("send_mail",),
+                     subagents=(SubAgentSpec(name="reader", description="메일 읽기", system_prompt="", tools=("read_mail",)),))
+    model = scripted(
+        call_tool("task", {"subagent_type": "reader", "description": "메일 읽어"}, "c1"),
+        call_tool("read_mail", {}, "c2"), AIMessage(content="읽음"),  # 서브에이전트
+        call_tool("send_mail", {"to": "x"}, "c3"), AIMessage(content="끝"),
+    )
+    state = await run_once(tools, None, model=model, doc_grades=grades, checker=checker, spec=spec)
+    assert state["doc_label"] == 3
+    assert [c.context.get("label") for c in checker.calls if c.tool_name == "send_mail"] == [3]
+
+
+# ── 툴 시간 제한 ────────────────────────────────────────────
+
+
+def make_slow(timeout_meta: dict):
+    @tool
+    async def slow() -> str:
+        """느린 툴."""
+        await asyncio.sleep(0.2)
+        return "다 됨"
+
+    slow.metadata = {"effect": "write", **timeout_meta}
+    return {"slow": slow}
+
+
+@pytest.mark.parametrize(("meta", "timed_out"), [({"timeout": 0.05}, True), ({"timeout": None}, False)])
+async def test_tool_timeout_uses_tool_value(meta, timed_out):
+    model = scripted(call_tool("slow", {}, "c1"), AIMessage(content="끝"))
+    state = await run_once(make_slow(meta), None, model=model)
+    assert ("초 안에 끝나지 않아" in tool_text(state)) is timed_out
+
+
+async def test_tool_timeout_default_from_config():
+    short = dataclasses.replace(CONFIG, always={**CONFIG.always, "tool_timeout": {"default_seconds": 0.05}})
+    model = scripted(call_tool("slow", {}, "c1"), AIMessage(content="끝"))
+    state = await run_once(make_slow({}), None, config=short, model=model)
+    assert "초 안에 끝나지 않아" in tool_text(state)
+
+
+def test_registry_carries_tool_timeout():
+    from core.tools.contracts import ToolResult, ToolSpec
+    from core.tools.registry import as_langchain_tool
+
+    class Plain:
+        spec = ToolSpec(name="plain", description="보통 툴", effect="read")
+
+        async def run(self, call):
+            return ToolResult(call.call_id, True, "")
+
+    class Parse(Plain):
+        spec = ToolSpec(name="parse", description="오래 걸리는 툴", effect="read")
+        timeout = 600.0
+
+    assert "timeout" not in as_langchain_tool(Plain()).metadata
+    assert as_langchain_tool(Parse()).metadata["timeout"] == 600.0

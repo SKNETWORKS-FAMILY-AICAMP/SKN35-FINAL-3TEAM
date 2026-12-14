@@ -50,12 +50,15 @@ def as_langchain_tool(tool: Tool) -> BaseTool:
             status="success" if result.ok else "error",
         )
 
+    metadata = {"display_name": spec.label, "effect": spec.effect, "domain": spec.domain}
+    if hasattr(tool, "timeout"):  # 툴만의 실행 제한시간(초). None 이면 제한 없음 (core/middleware/tool_timeout.py)
+        metadata["timeout"] = tool.timeout
     return BusinessTool(
         name=spec.name,
         description=spec.description,
         args_schema=spec.parameters,
         coroutine=invoke,
-        metadata={"display_name": spec.label, "effect": spec.effect, "domain": spec.domain},
+        metadata=metadata,
         on_not_approved=getattr(tool, "on_not_approved", None),
     )
 

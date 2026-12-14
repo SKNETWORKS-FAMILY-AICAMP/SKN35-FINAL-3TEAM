@@ -1,7 +1,8 @@
 """에이전트 하나에 붙일 미들웨어 묶음 만들기.
 
 순서 (앞이 바깥쪽):
-  A. 서버가 항상 거는 가드 — 모델 재시도 · 모델 호출 제한 · 개인정보 가리기 · 주입 거르기 · 권한 · 읽기 툴 재시도
+  A. 서버가 항상 거는 가드 — 모델 재시도 · 모델 호출 제한 · 개인정보 가리기 · 문서 등급 라벨(외부 전송 검사)
+     · 주입 거르기 · 권한 · 읽기 툴 재시도 · 툴 시간 제한
   B. 사용자가 빌더에서 고른 미들웨어 (config/middleware.yaml 의 selectable 안에서만)
 B 는 A 안쪽에 붙으므로 A 를 건너뛸 수 없다. 설정 값은 config/middleware.yaml 에서 읽는다 (MIDDLEWARE_CONFIG 로 위치 변경).
 """
@@ -26,7 +27,9 @@ from langchain.agents.middleware import (
 from langchain_core.tools import BaseTool
 
 from core.middleware.injection_guard import InjectionGuard, InjectionGuardMiddleware
+from core.middleware.label import DocGrades, DocLabelMiddleware
 from core.middleware.permission import PermissionMiddleware
+from core.middleware.tool_timeout import ToolTimeoutMiddleware
 from core.models import ModelCatalog, ModelSpec
 from permission.contracts import AuditLogger, PermissionChecker
 
@@ -61,6 +64,7 @@ class GuardDeps:
     audit: AuditLogger
     tools: Mapping[str, BaseTool]  # 우리 툴 전부 (이름 → 툴). 권한·주입 거르기·재시도 대상
     injection_guard: InjectionGuard | None = None  # None 이면 주입 거르기를 붙이지 않는다
+    doc_grades: DocGrades | None = None  # doc_id → 등급 조회. None 이면 모든 문서를 unknown_grade 로 본다
 
 
 def _pii(cfg: Mapping[str, Any], model: ModelSpec) -> list[AgentMiddleware]:
@@ -86,6 +90,8 @@ def always_middleware(config: MiddlewareConfig, deps: GuardDeps, model: ModelSpe
         ModelRetryMiddleware(**a["model_retry"]),
         ModelCallLimitMiddleware(**a["model_call_limit"]),
         *_pii(a["pii"], model),
+        # 라벨은 주입 거르기보다 바깥: 안쪽 미들웨어가 ToolMessage 를 그대로 받아 거를 수 있게
+        DocLabelMiddleware(deps.doc_grades, model, deps.tools, **a["doc_label"]),
     ]
     if deps.injection_guard is not None:
         stack.append(InjectionGuardMiddleware(deps.injection_guard, guarded_tools=deps.tools))
@@ -93,6 +99,7 @@ def always_middleware(config: MiddlewareConfig, deps: GuardDeps, model: ModelSpe
     retry = a["tool_retry"]
     if retry_tools := _tools_with_effect(deps.tools, retry["effects"]):
         stack.append(ToolRetryMiddleware(max_retries=retry["max_retries"], tools=retry_tools))
+    stack.append(ToolTimeoutMiddleware(a["tool_timeout"]["default_seconds"], deps.tools))
     return stack
 
 
