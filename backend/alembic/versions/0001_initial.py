@@ -64,6 +64,7 @@ def upgrade() -> None:
     sa.Column('tool_name', sa.String(length=100), nullable=True),
     sa.Column('arguments', postgresql.JSONB(astext_type=sa.Text()), nullable=True),
     sa.Column('principal_snapshot', postgresql.JSONB(astext_type=sa.Text()), nullable=True),
+    sa.Column('context', postgresql.JSONB(astext_type=sa.Text()), nullable=True),
     sa.Column('decision', sa.String(length=10), nullable=True),
     sa.Column('reason', sa.Text(), nullable=True),
     sa.Column('rule_id', sa.String(length=100), nullable=True),
@@ -129,9 +130,12 @@ def upgrade() -> None:
     sa.Column('priority', sa.Integer(), nullable=False),
     sa.Column('tool', sa.String(length=100), nullable=False),
     sa.Column('decision', sa.String(length=10), nullable=False),
+    sa.Column('roles', postgresql.ARRAY(sa.String(length=50)), server_default=sa.text("'{}'"), nullable=False),
     sa.Column('conditions', postgresql.JSONB(astext_type=sa.Text()), nullable=True),
     sa.Column('reason', sa.Text(), nullable=True),
     sa.Column('enabled', sa.Boolean(), server_default=sa.text('true'), nullable=False),
+    sa.CheckConstraint("decision = 'allow' OR coalesce(reason, '') <> ''", name='ck_policy_rule_reason'),
+    sa.CheckConstraint("decision IN ('allow', 'deny', 'ask')", name='ck_policy_rule_decision'),
     sa.PrimaryKeyConstraint('policy_rule_id')
     )
     op.create_table('market_value',

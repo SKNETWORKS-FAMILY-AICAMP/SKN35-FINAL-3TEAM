@@ -269,12 +269,18 @@ class ApprovalRequest(Base):
 # ── 권한·감사 ───────────────────────────────────────────
 
 class PolicyRule(Base):
+    """ABAC 규칙 (permission/checker.py). priority 가 작은 것부터 보고 처음 맞는 규칙이 이긴다."""
     __tablename__ = "policy_rule"
+    __table_args__ = (
+        CheckConstraint("decision IN ('allow', 'deny', 'ask')", name="ck_policy_rule_decision"),
+        CheckConstraint("decision = 'allow' OR coalesce(reason, '') <> ''", name="ck_policy_rule_reason"),
+    )
     policy_rule_id: Mapped[str] = mapped_column(String(100), primary_key=True)
     priority: Mapped[int] = mapped_column(Integer, nullable=False)
     tool: Mapped[str] = mapped_column(String(100), nullable=False)
     decision: Mapped[str] = mapped_column(String(10), nullable=False)  # allow | deny | ask
-    conditions: Mapped[dict | None] = mapped_column(JSONB)
+    roles: Mapped[list[str]] = mapped_column(ARRAY(String(50)), nullable=False, server_default=text("'{}'"))  # 비면 모든 사용자
+    conditions: Mapped[list | None] = mapped_column(JSONB)  # [{attr, op, value | value_from}, …] 모두 참이어야 맞음
     reason: Mapped[str | None] = mapped_column(Text)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
 
@@ -291,6 +297,7 @@ class AuditLog(Base):
     tool_name: Mapped[str | None] = mapped_column(String(100))
     arguments: Mapped[dict | None] = mapped_column(JSONB)
     principal_snapshot: Mapped[dict | None] = mapped_column(JSONB)
+    context: Mapped[dict | None] = mapped_column(JSONB)  # 판정에 쓴 맥락 (툴 효과·문서 라벨·받는 사람 …)
     decision: Mapped[str | None] = mapped_column(String(10))
     reason: Mapped[str | None] = mapped_column(Text)
     rule_id: Mapped[str | None] = mapped_column(String(100))  # 외래키 없음 (규칙을 지워도 기록은 남게)

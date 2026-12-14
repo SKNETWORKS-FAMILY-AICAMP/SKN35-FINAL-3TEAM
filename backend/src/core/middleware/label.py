@@ -2,7 +2,7 @@
 
 툴 결과(artifact 또는 JSON 본문)에 나온 doc_id 를 모아 등급을 찾는다.
   - 라벨: 이번 실행에서 모델이 읽은 사내 문서의 최고 등급을 상태(doc_label)에 둔다.
-    권한 미들웨어가 이 값을 ToolCall.context["label"] 로 넘겨, 발송 툴 판정에 쓸 수 있게 한다.
+    권한 미들웨어가 이 값을 ToolCall.context["envelope"]["label"] 로 넘겨, 발송 툴 판정에 쓸 수 있게 한다.
     서브에이전트가 읽은 문서도 상태로 메인에 올라온다 (max 로 합친다).
   - 외부 전송 검사: 외부 모델(models.yaml external: true)이면 max_doc_grade 를 넘는 문서가 든 툴 결과를
     모델에 넘기지 않는다. max_doc_grade 가 null 이면 문서가 든 결과는 모두 넘기지 않는다.
