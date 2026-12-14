@@ -84,6 +84,9 @@ class PermissionMiddleware(AgentMiddleware):
             approval = _outcome(interrupt(self._approval_request(call, result, tool_meta)))
             if approval != "approved":
                 await self.audit.log(AuditRecord(call=call, result=result, approval=approval))
+                on_not_approved = getattr(request.tool, "on_not_approved", None)
+                if on_not_approved is not None:
+                    await on_not_approved(call, approval)
                 return self._refusal(call, NOT_APPROVED_TEXT[approval])
 
         response = await handler(request)
