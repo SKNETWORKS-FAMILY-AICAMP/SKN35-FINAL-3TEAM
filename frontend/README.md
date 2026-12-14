@@ -58,7 +58,8 @@ src/
 - 워크플로는 **시작 → 에이전트 → … → 종료 순서로 잇기만** 돈다 (메모는 무시). 조건·분기·승인 노드·반복·도구·알림 등이 있으면 배포·실행할 때 422 로 어떤 노드가 문제인지 알려 준다. 에이전트 노드의 `task` 문구는 아직 안 쓰고 앞 단계 답을 그대로 넘긴다. 실행 입력은 첫 에이전트에게 한 덩어리 글로 들어간다.
 - 답은 끝난 뒤 한 번에 온다 (글자 단위 스트리밍·도구 단계 표시 없음). 워크플로 노드는 끝난 것만 알린다.
 - 진행 스트림은 서버 프로세스 메모리에 있다. 워커를 여럿 띄우거나 서버를 다시 켜면 그 전 이벤트는 안 보인다 (대화 내용·승인·실행 상태는 DB·체크포인터에 남는다).
-- 빌더 안 테스트 실행, AI로 워크플로 초안 만들기, 화면 권한, 추천 템플릿, MCP 서버, 지식 문서, 정책 규칙 고치기는 목업에서만 (실서버에선 숨긴다).
+- 빌더 안 테스트 실행, AI로 워크플로 초안 만들기, 화면 권한, MCP 서버, 지식 문서, 정책 규칙 고치기는 목업에서만 (실서버에선 숨긴다).
+- 에이전트 만들기 세 갈래(AI로 생성·템플릿·공개 에이전트 복사)와 빌더의 'AI로 수정', 추천 템플릿 관리는 실서버에서도 된다. 템플릿은 DB 에 `agent_template` 표(마이그레이션 0003)가 있어야 한다. AI 초안을 짜는 모델과 지시문은 `backend/config/agent_draft.yaml`.
 
 ## 백엔드에 바라는 것
 
@@ -75,12 +76,9 @@ API 모양은 `src/api/types.ts` 와 `src/api/client.ts` 가 기준이다. 필�
 - **오류** 응답 본문은 `{ "detail": "사용자에게 보일 문장" }`.
 
 ### 만들기 화면 (시안 C) 에서 더 바라는 것
-- `POST /api/agents` 에 `draft_spec`(말로 설명해 받은 초안) · `from_template_id`(추천 템플릿 spec 복사) · `from_agent_id`(공개된 에이전트의 최신 게시 버전 spec 복사) 를 받아 주세요.
-- `POST /api/agents/draft-edit` 는 빈 spec + 설명으로도 불려요 (새로 만들기). 지시문·모델·툴·서브에이전트를 채워 주세요.
 - `POST /api/workflows/draft-from-text` 에 `model_id`(초안 짜는 모델, 없으면 default_model) 를 받아 주세요.
 
-### 추천 템플릿·화면 권한·도구 설명 (지금은 목업)
-- **추천 템플릿** `AgentTemplate`: `GET /api/templates`(켠 것만) · `GET/POST /api/admin/templates` · `PUT/DELETE /api/admin/templates/:id`. 저장할 표가 아직 없어요 (이름·설명·예시 요청·spec·켜기). `ready` 는 서버가 spec 의 모델·툴·서브에이전트가 지금 카탈로그에 다 있는지로 계산해 주세요. 준비 중인 템플릿으로 만들기 요청은 409.
+### 화면 권한·도구 설명 (지금은 목업)
 - **화면 권한** `GET /api/page-permissions` → `{ "chat": true, "chat.send": false, ... }` (지금 사용자 등급 기준). 관리: `GET /api/admin/page-permissions` → `{ grades, items: [{ key, page, label, grades }] }`, `PUT /api/admin/page-permissions/:key { grades }`. 이것도 표가 아직 없어요. 키 목록과 기본값은 `src/mocks/data.ts` 의 `pagePermissions` 를 보세요. 화면은 숨기기만 하니 API 도 같은 키로 막아 주세요.
 - **도구 묶음·설명**: 카탈로그 툴에 `category`(업무 분류), `description`(한 줄 설명) 을 내려 주시면 빌더 도구 단계에서 검색·묶음으로 보여요. 없으면 '기타'로 묶여요 (tools.yaml 은 툴 담당과 맞출 것).
 

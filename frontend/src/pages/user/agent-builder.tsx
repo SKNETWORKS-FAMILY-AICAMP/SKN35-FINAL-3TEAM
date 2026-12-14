@@ -204,10 +204,10 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
             <div className="mt-3"><SpecSummary spec={draft.draft_spec} catalog={catalog} onStep={goStep} /></div>
             <Button className="mt-3 w-full" onClick={() => goStep('test')}>바로 테스트해 보기</Button>
           </Panel>
-          {config.useMock && <Panel className="p-5">
+          <Panel className="p-5">
             <div className="mb-2 font-bold">AI로 수정</div>
             <NlEdit spec={draft.draft_spec} onApply={setSpec} />
-          </Panel>}
+          </Panel>
         </aside>
       </div>
 
