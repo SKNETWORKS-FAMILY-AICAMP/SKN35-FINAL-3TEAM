@@ -53,6 +53,14 @@ async function getAgent(id: number): Promise<T.AgentDetail> {
     { name: agent.name, system_prompt: '', model_id: null, tools: [], subagents: [], middleware: [] } }
 }
 
+// 실서버 GET /api/agents 는 { personal, dept, company } 묶음이다. mine = 내가 만든 것, usable = 배포된 것 (워크플로·채팅에서 고를 수 있는)
+async function listAgents(view: 'mine' | 'usable'): Promise<T.AgentSummary[]> {
+  if (config.useMock) return get<T.AgentSummary[]>(`/agents${qs({ view })}`)
+  const [home, me] = await Promise.all([get<T.HomeAgents>('/agents'), get<T.Me>('/auth/me')])
+  const all = Object.values(home).flat().map(agentSummary)
+  return view === 'mine' ? all.filter((a) => a.owner.id === me.id) : all.filter((a) => a.latest_version_no)
+}
+
 type LiveShare = Omit<T.ShareRequest, 'decided_by'> & { decider: T.UserRef | null }
 const shareOut = (record: LiveShare): T.ShareRequest => ({ ...record, decided_by: record.decider })
 
@@ -64,7 +72,7 @@ export const api = {
   users: (q: string) => get<T.UserSearchResponse>(`/users${qs({ q })}`), // GET /api/users?q=
 
   agents: {
-    list: (view: 'mine' | 'usable') => get<T.AgentSummary[]>(`/agents${qs({ view })}`), // GET /api/agents?view=
+    list: listAgents, // GET /api/agents?view= (실서버는 범위별 묶음을 펼쳐서)
     home: () => get<T.HomeAgents>('/agents'),
     create: (b: T.CreateAgentRequest) => post<T.AgentDetail>('/agents', b), // POST /api/agents
     get: getAgent,
@@ -75,7 +83,8 @@ export const api = {
     },
     publish: (id: number, b: T.PublishRequest) =>
       post<T.AgentVersionSummary>(`/agents/${id}/${config.useMock ? 'versions' : 'publish'}`, b),
-    versions: (id: number) => get<T.AgentVersionSummary[]>(`/agents/${id}/versions`), // GET /api/agents/:id/versions
+    // GET /api/agents/:id/versions (실서버는 상세에 들어 있는 versions 를 쓴다)
+    versions: async (id: number) => (config.useMock ? get<T.AgentVersionSummary[]>(`/agents/${id}/versions`) : (await getAgent(id)).versions),
     draftEdit: (b: T.DraftEditRequest) => post<T.DraftEditResponse>('/agents/draft-edit', b), // POST /api/agents/draft-edit
     requestShare: (id: number, b: T.ShareRequestCreate) => post<T.ShareRequest>(`/agents/${id}/share-requests`,
       config.useMock ? b : { scope: b.requested_scope, comment: b.comment }),

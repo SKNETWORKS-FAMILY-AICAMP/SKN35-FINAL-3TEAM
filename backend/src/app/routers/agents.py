@@ -9,14 +9,14 @@ from sqlalchemy import func, select
 from agents.deep.subagents import load_subagents
 from app.routers.auth import CurrentUser, Database
 from app.services.agent_execution import AgentExecution
+from app.services.auth import principal_for
 from app.services.agent_sharing import (
     Scope, can_manage_agent, can_use_agent, decide_share, request_share, require_agent_edit, visible_agents, visible_share_requests,
 )
 from core.middleware.stack import load_middleware_config
 from core.models import load_catalog
 from core.run_context import RunContext
-from db.models import Agent, AgentShareRequest, AgentVersion, ChatSession, Dept, User, UserRole
-from permission.contracts import Principal
+from db.models import Agent, AgentShareRequest, AgentVersion, ChatSession, Dept, User
 
 router = APIRouter(prefix="/api", tags=["agent sharing"])
 
@@ -227,9 +227,7 @@ async def run_agent(
     except RuntimeError as error:
         raise HTTPException(503, "에이전트 모델의 서버 설정을 확인해 주세요.") from error
 
-    roles = tuple((await session.scalars(select(UserRole.role).where(UserRole.user_id == user.id))).all())
-    principal = Principal(user.login_id, roles, {"dept_id": user.dept_id, "position": user.position,
-                                                "security_grade": user.security_grade, "job": user.job})
+    principal = await principal_for(session, user)
     version_no = version.version_no
     chat = ChatSession(user_id=user.id, agent_id=agent_id, agent_version_no=version_no)
     session.add(chat)

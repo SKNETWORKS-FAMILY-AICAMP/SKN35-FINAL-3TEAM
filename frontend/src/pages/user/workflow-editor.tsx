@@ -14,6 +14,7 @@ import { useParams, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { api } from '@/api/client'
 import { useCan, useCatalog } from '@/api/hooks'
+import { config } from '@/config'
 import { LoadError, QueryStatus } from '@/components/layout'
 import { useCrumb } from '@/components/shell'
 import type { Approval, FieldDef, StreamEvent, WorkflowDetail, WorkflowGraph, WorkflowNodeType, XY } from '@/api/types'
@@ -413,7 +414,7 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
                       )
                     })}
                   </div>
-                  {nodes.length <= 1 && (
+                  {config.useMock && nodes.length <= 1 && (
                     <button type="button" className="mt-3 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-primary hover:underline" onClick={() => setDialog('draft')}>
                       <Sparkles className="size-3.5" /> AI로 초안 생성
                     </button>
@@ -439,7 +440,7 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
               </div>
             ))}
             <p className="text-xs text-muted-foreground">끌어다 놓고, 노드 오른쪽 점에서 다음 노드 왼쪽 점으로 이어요. 오른쪽 클릭으로 복제·삭제·붙여넣기.</p>
-            {editable && nodes.length <= 1 && (
+            {config.useMock && editable && nodes.length <= 1 && (
               <button type="button" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-primary hover:underline" onClick={() => setDialog('draft')}>
                 <Sparkles className="size-3.5" /> AI로 초안 생성
               </button>

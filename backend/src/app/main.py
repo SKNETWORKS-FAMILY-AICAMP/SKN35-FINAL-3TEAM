@@ -7,9 +7,10 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from app.routers import admin, agents, auth
+from app.routers import admin, agents, auth, chat, runs, workflows
 from app.services.agent_execution import AgentExecution
 from app.services.agent_sharing import ShareDenied, ShareError, ShareNotFound
+from app.services.live_runs import LiveRuns
 from app.services.runs import DbApprovalStore, Runner
 from core.checkpoint import open_checkpointer
 from core.middleware.injection_guard import InjectionGuard
@@ -25,6 +26,7 @@ async def lifespan(_app: FastAPI):
     root = Path(__file__).resolve().parents[3]
     load_dotenv(root / ".env")
     _app.state.agent_execution = None
+    _app.state.live_runs = None
     try:
         if not os.environ.get("DATABASE_URL"):
             yield
@@ -42,6 +44,7 @@ async def lifespan(_app: FastAPI):
                 checkpointer=checkpointer,
                 runner=Runner(DbApprovalStore()),
             )
+            _app.state.live_runs = LiveRuns(_app.state.agent_execution)
             yield
     finally:
         await dispose_engine()
@@ -51,6 +54,9 @@ app = FastAPI(title="Agent Argus API", lifespan=lifespan)
 app.include_router(auth.router)
 app.include_router(agents.router)
 app.include_router(admin.router)
+app.include_router(chat.router)
+app.include_router(runs.router)
+app.include_router(workflows.router)
 
 
 @app.exception_handler(ShareError)

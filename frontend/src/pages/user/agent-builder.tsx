@@ -4,10 +4,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bot, Check } from 'lucide-react'
 import { useState } from 'react'
-import { Link, useParams, useSearchParams } from 'react-router'
+import { useParams, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { api } from '@/api/client'
-import { useCan, useCatalog } from '@/api/hooks'
+import { useCan, useCatalog, useStartChat } from '@/api/hooks'
 import type { AgentDetail, AgentSpec, Catalog } from '@/api/types'
 import { LoadError, Panel, QueryStatus } from '@/components/layout'
 import { useCrumb } from '@/components/shell'
@@ -61,7 +61,7 @@ function ReadOnlyAgent({ agent }: { agent: AgentDetail }) {
     <p className="text-sm text-muted-foreground">제작자 {agent.owner.name}</p>
     {agent.description && <p>{agent.description}</p>}
     <div className="flex gap-2">
-      {agent.latest_version_no && <Button asChild><Link to={`/chat/${agent.id}`}>대화하기</Link></Button>}
+      {agent.latest_version_no && <ChatButton agentId={agent.id}>대화하기</ChatButton>}
       {agent.scope === 'dept' && agent.can_request_share &&
         <Button variant="outline" disabled={promotion.isPending} onClick={() => promotion.mutate()}>전사 공유 요청</Button>}
     </div>
@@ -181,7 +181,7 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
               </div>
             )}
             {step === 'test' && !config.useMock && (agent.latest_version_no
-              ? <Button asChild><Link to={`/chat/${agent.id}`}>배포 버전 실행</Link></Button>
+              ? <ChatButton agentId={agent.id}>배포 버전으로 대화</ChatButton>
               : <p className="text-sm text-muted-foreground">먼저 에이전트를 배포해 주세요.</p>)}
             <div className="mt-6 flex justify-between">
               <Button variant="secondary" size="lg" disabled={stepIndex === 0} onClick={() => goStep(STEPS[stepIndex - 1].key)}>이전</Button>
@@ -256,4 +256,9 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
       </Dialog>
     </div>
   )
+}
+
+function ChatButton({ agentId, children }: { agentId: number; children: string }) {
+  const startChat = useStartChat()
+  return <Button disabled={startChat.isPending} onClick={() => startChat.mutate(agentId)}>{children}</Button>
 }

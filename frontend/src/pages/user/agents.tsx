@@ -1,35 +1,25 @@
 // 에이전트 목록: 내가 만든 것 / 쓸 수 있는 것. 새로 만들기는 만들기 시작 화면(/new)으로.
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { Plus } from 'lucide-react'
-import { Link, useNavigate } from 'react-router'
-import { toast } from 'sonner'
+import { Link } from 'react-router'
 import { api } from '@/api/client'
-import { useCan } from '@/api/hooks'
+import { useCan, useStartChat } from '@/api/hooks'
 import type { AgentScope } from '@/api/types'
 import { config } from '@/config'
 import { PageHeader, QueryStatus } from '@/components/layout'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { errorMessage, formatTime, SCOPE } from '@/lib/utils'
+import { formatTime, SCOPE } from '@/lib/utils'
 
 function AgentCards({ view }: { view: 'mine' | 'usable' | AgentScope }) {
-  const navigate = useNavigate()
-  const qc = useQueryClient()
   const { can } = useCan()
   const mock = useQuery({ queryKey: ['agents', view], queryFn: () => api.agents.list(view === 'mine' ? 'mine' : 'usable'),
     enabled: config.useMock })
   const live = useQuery({ queryKey: ['agents', 'home'], queryFn: api.agents.home, enabled: !config.useMock })
   const q = config.useMock ? mock : live
   const data = config.useMock ? mock.data ?? [] : live.data?.[view as AgentScope] ?? []
-  const startChat = useMutation({
-    mutationFn: (a: { id: number }) => api.chat.create({ agent_id: a.id }),
-    onSuccess: (s) => {
-      qc.invalidateQueries({ queryKey: ['chat-sessions'] })
-      navigate(`/chat/${s.id}`)
-    },
-    onError: (e) => toast.error(errorMessage(e)),
-  })
+  const startChat = useStartChat()
 
   if (q.isPending || q.isError) return <QueryStatus query={q} kind="cards" />
   if (!data.length) return <p className="rounded-xl border bg-card py-12 text-center text-muted-foreground">없어요.</p>
@@ -53,7 +43,7 @@ function AgentCards({ view }: { view: 'mine' | 'usable' | AgentScope }) {
               <Link to={`/agents/${a.id}`}>{view === 'personal' ? '편집' : '상세'}</Link>
             </Button>}
             {can('agents.run') && <Button className="flex-1" disabled={!a.latest_version_no || startChat.isPending}
-              onClick={() => config.useMock ? startChat.mutate(a) : navigate(`/chat/${a.id}`)}>대화하기</Button>}
+              onClick={() => startChat.mutate(a.id)}>대화하기</Button>}
           </div>
         </div>
       ))}

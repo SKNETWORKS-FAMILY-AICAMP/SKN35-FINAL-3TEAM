@@ -9,7 +9,8 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from db.models import LoginSession, User
+from db.models import LoginSession, User, UserRole
+from permission.contracts import Principal
 
 SESSION_LIFETIME = timedelta(hours=8)
 COOKIE = "argus_session"
@@ -55,3 +56,10 @@ async def user_for_session(session: AsyncSession, token: str) -> User | None:
             User.is_active,
         )
     )
+
+
+async def principal_for(session: AsyncSession, user: User) -> Principal:
+    """권한 검사에 쓰는 실행자 정보. 실행·이어 가기 모두 처음 실행한 사람 것으로 만든다."""
+    roles = tuple((await session.scalars(select(UserRole.role).where(UserRole.user_id == user.id))).all())
+    return Principal(user.login_id, roles, {"dept_id": user.dept_id, "position": user.position,
+                                            "security_grade": user.security_grade, "job": user.job})

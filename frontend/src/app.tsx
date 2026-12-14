@@ -22,7 +22,6 @@ import AgentBuilderPage from '@/pages/user/agent-builder'
 import AgentsPage from '@/pages/user/agents'
 import ApprovalsPage from '@/pages/user/approvals'
 import ChatPage from '@/pages/user/chat'
-import LiveRunPage from '@/pages/user/live-run'
 import LoginPage from '@/pages/login'
 import NewPage from '@/pages/user/new'
 import WorkflowEditorPage from '@/pages/user/workflow-editor'
@@ -37,8 +36,10 @@ const BRAND = '에이전트 빌더'
 
 const USER_GROUPS: Group[] = [
   { title: '업무', screens: [
-    { path: '/chat', route: '/chat/:sessionId?', name: '작업 채팅', icon: MessageSquare, perm: 'chat', element: config.useMock ? <ChatPage /> : <LiveRunPage /> },
-    { path: '/approvals', name: '승인함', icon: Stamp, perm: 'approvals', element: config.useMock ? <ApprovalsPage /> : <SharesPage /> },
+    { path: '/chat', route: '/chat/:sessionId?', name: '작업 채팅', icon: MessageSquare, perm: 'chat', element: <ChatPage /> },
+    { path: '/approvals', name: '승인함', icon: Stamp, perm: 'approvals', element: <ApprovalsPage /> },
+    // 실서버: 팀장이 부서·전사 공유 요청을 결정하는 곳 (목업에선 관리자 화면에만 있다)
+    ...(config.useMock ? [] : [{ path: '/shares', name: '공유 요청', icon: Share2, perm: 'approvals', element: <SharesPage /> }]),
   ] },
   { title: '에이전트', screens: [
     { path: '/new', name: '새로 만들기', icon: Sparkles, perm: 'new', element: <NewPage /> },
@@ -98,7 +99,7 @@ function Workspace({ me }: { me?: Me }) {
       subtitle={admin ? '관리자 콘솔' : '사내 업무 에이전트'}
       home={admin ? ADMIN_HOME : userHome}
       groups={menu(admin ? adminGroups : userGroups)}
-      counts={config.useMock && can('approvals') ? { '/approvals': pending } : {}}
+      counts={can('approvals') ? { '/approvals': pending } : {}}
       switchTo={me?.is_admin ? (admin ? { to: userHome, label: '업무 화면으로' } : { to: ADMIN_HOME, label: '관리자 콘솔' }) : undefined}
       crumbs={current ? [current.group, current.name] : [BRAND]}
       me={me}
