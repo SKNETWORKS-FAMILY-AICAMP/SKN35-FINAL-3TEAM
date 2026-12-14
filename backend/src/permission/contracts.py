@@ -50,7 +50,7 @@ class ToolCall:
     principal: Principal
     session_id: str
     agent_id: str | None = None  # 어떤 에이전트로 실행 중인지 (None = 기본 에이전트). 감사 로그용
-    run_id: str | None = None  # 어떤 요청(agent_run) 안의 호출인지
+    run_id: str | None = None  # 어떤 실행(RunContext.run_id) 안의 호출인지
     # 판정에 쓰는 주체 밖 속성 (LLM 이 아니라 서버가 채운다). 표준 키:
     #   tool      {effect}                       툴 효과 (read · write · send)
     #   agent     {id, role, effects}            어떤 역할의 에이전트가 부르는가 (워크플로 역할 노드)

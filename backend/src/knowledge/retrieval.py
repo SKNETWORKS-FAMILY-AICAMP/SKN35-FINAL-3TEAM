@@ -27,10 +27,8 @@ from typing import NamedTuple
 from sqlalchemy import and_, case, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from db.models import Chunk, Doc, DocVersion
+from db.models import JOBS, Chunk, Doc, DocVersion
 from knowledge.keyword import KeywordIndex, rrf
-
-JOBS = ("여신", "수신", "외환", "준법", "감사", "경영지원")  # 직무 (2026-12-03 팀 결정, 마이그레이션 0024 와 같게)
 
 
 class Access(NamedTuple):

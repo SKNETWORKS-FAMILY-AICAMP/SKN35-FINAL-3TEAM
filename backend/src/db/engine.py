@@ -6,6 +6,7 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 _engine: AsyncEngine | None = None
@@ -18,7 +19,14 @@ def database_url() -> str:
         raise RuntimeError("DATABASE_URL 이 없습니다. .env.example 을 참고해 .env 에 넣으세요.")
     for prefix in ("postgresql://", "postgresql+asyncpg://"):
         if url.startswith(prefix):
-            return "postgresql+psycopg://" + url[len(prefix):]
+            url = "postgresql+psycopg://" + url[len(prefix):]
+            break
+    parsed = make_url(url)
+    if "ssl" in parsed.query:  # asyncpg 식 ssl=require → psycopg(libpq) 의 sslmode=require
+        query = dict(parsed.query)
+        query.setdefault("sslmode", query.pop("ssl"))
+        query.pop("ssl", None)
+        url = parsed.set(query=query).render_as_string(hide_password=False)
     return url
 
 
