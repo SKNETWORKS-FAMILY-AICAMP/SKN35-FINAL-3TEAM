@@ -1,0 +1,53 @@
+# 에이전트에 붙는 미들웨어 설정. core/middleware/stack.py 가 읽는다.
+# 위치는 MIDDLEWARE_CONFIG 환경변수로 바꿀 수 있다.
+#
+# always    : 서버가 모든 에이전트·서브에이전트에 항상 거는 가드. 사용자가 뺄 수 없다.
+#             권한(permission)과 주입 거르기(injection_guard)도 항상 붙는다 (주입 거르기 연결은 .env 의 INJECTION_GUARD_*).
+# selectable: 빌더에서 사용자가 고를 수 있는 미들웨어. 여기 없는 것은 고를 수 없다.
+#             항상 거는 가드 안쪽에 붙어서 가드를 건너뛸 수 없다.
+
+always:
+  # 한 번 실행에서 모델 호출 최대 횟수 (무한 루프·비용 방지). 옛 HARNESS_MAX_TURNS 와 같은 값에서 시작.
+  model_call_limit:
+    run_limit: 10
+
+  # 모델 서버 일시 오류 재시도
+  model_retry:
+    max_retries: 2
+
+  # 툴 일시 오류 재시도. 같은 동작이 두 번 일어나면 안 되는 쓰기·발송 툴은 재시도하지 않는다.
+  tool_retry:
+    max_retries: 2
+    effects: [read]
+
+  # 툴 1회 실행 제한 시간(초). 툴이 자기 timeout 을 가지면 그 값을 쓴다 (parse_doc 처럼 오래 걸리는 툴).
+  tool_timeout:
+    default_seconds: 30
+
+  # 문서 등급 라벨·외부 전송 검사 (core/middleware/label.py)
+  doc_label:
+    unknown_grade: 5          # 등급을 모르는 문서는 이 등급으로 본다 (가장 높은 등급)
+    withheld_text: 외부 모델에는 이 등급의 사내 문서를 보낼 수 없어 결과를 넘기지 않았습니다. 사내 모델로 바꿔 실행해 주세요.
+
+  # 개인정보 가리기. apply_when: external = 외부 모델(models.yaml 의 external: true)일 때만, always = 항상
+  pii:
+    apply_when: external
+    strategy: redact          # redact | mask | hash | block
+    apply_to_input: true      # 사용자 입력
+    apply_to_tool_results: true
+    types:                    # LangChain 기본 탐지기
+      - email
+      - credit_card
+    patterns:                 # 직접 정한 정규식 (이름: 정규식)
+      resident_id: '\d{6}-?[1-4]\d{6}'
+      phone: '01[016789]-?\d{3,4}-?\d{4}'
+
+selectable:
+  todo_list:
+    label: 할 일 목록 (write_todos)
+    class: TodoListMiddleware
+    params: []
+  tool_call_limit:
+    label: 툴 호출 횟수 제한
+    class: ToolCallLimitMiddleware
+    params: [tool_name, run_limit]

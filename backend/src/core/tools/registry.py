@@ -1,0 +1,83 @@
+"""Expose business tools as the BaseTool mapping consumed by build_agent."""
+
+from collections.abc import Awaitable, Callable, Iterable, Sequence
+from typing import Any
+
+from langchain.agents.middleware import AgentMiddleware
+from langchain.messages import ToolMessage
+from langchain.tools import ToolRuntime
+from langchain_core.tools import BaseTool, StructuredTool, ToolException
+from pydantic import Field
+
+from core.middleware.permission import PermissionMiddleware
+from core.run_context import RunContext
+from core.tools.contracts import Tool
+from permission.contracts import ApprovalOutcome, AuditLogger, PermissionChecker, ToolCall
+
+
+class BusinessTool(StructuredTool):
+    on_not_approved: Callable[[ToolCall, ApprovalOutcome], Awaitable[None]] | None = Field(
+        default=None, exclude=True, repr=False
+    )
+
+
+def as_langchain_tool(tool: Tool) -> BaseTool:
+    spec = tool.spec
+    properties = spec.parameters.get("properties", {})
+    if "runtime" in properties:
+        raise ValueError(f"{spec.name}: runtime is reserved for server context")
+
+    async def invoke(runtime: ToolRuntime, **arguments: Any) -> ToolMessage:
+        context = runtime.context
+        if not isinstance(context, RunContext) or runtime.tool_call_id is None:
+            raise ToolException("Tools require a server RunContext and tool call ID.")
+        call = ToolCall(
+            call_id=runtime.tool_call_id,
+            tool_name=spec.name,
+            arguments=arguments,
+            principal=context.principal,
+            session_id=context.session_id,
+            agent_id=context.agent_id,
+            run_id=context.run_id,
+            context={"tool": {"effect": spec.effect}},
+        )
+        result = await tool.run(call)
+        return ToolMessage(
+            name=spec.name,
+            tool_call_id=call.call_id,
+            content=result.content,
+            artifact=result.data,
+            status="success" if result.ok else "error",
+        )
+
+    metadata = {"display_name": spec.label, "effect": spec.effect, "domain": spec.domain}
+    if hasattr(tool, "timeout"):  # 툴만의 실행 제한시간(초). None 이면 제한 없음 (core/middleware/tool_timeout.py)
+        metadata["timeout"] = tool.timeout
+    return BusinessTool(
+        name=spec.name,
+        description=spec.description,
+        args_schema=spec.parameters,
+        coroutine=invoke,
+        metadata=metadata,
+        on_not_approved=getattr(tool, "on_not_approved", None),
+    )
+
+
+def tool_registry(tools: Iterable[Tool]) -> dict[str, BaseTool]:
+    registry: dict[str, BaseTool] = {}
+    for tool in tools:
+        name = tool.spec.name
+        if name in registry:
+            raise ValueError(f"Duplicate tool name: {name}")
+        registry[name] = as_langchain_tool(tool)
+    return registry
+
+
+def tool_guards(
+    tools: dict[str, BaseTool],
+    checker: PermissionChecker,
+    audit: AuditLogger,
+    *middleware: AgentMiddleware,
+) -> Callable[[], Sequence[AgentMiddleware]]:
+    """Apply the existing permission middleware to every registered tool."""
+    return lambda: [PermissionMiddleware(checker, audit, tools), *middleware]

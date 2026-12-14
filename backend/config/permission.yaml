@@ -1,0 +1,18 @@
+# 권한 검사·감사 로그 설정. permission/store.py 가 읽는다 (PERMISSION_CONFIG 로 위치 변경).
+# 정책 규칙 자체는 DB 표 policy_rule 에 있다 (관리자 화면에서 바꾼다).
+
+# 맞는 규칙이 없을 때의 결정: allow | deny | ask
+default_decision: deny
+
+# 규칙을 DB 에서 다시 읽는 간격(초). 규칙을 바꾸면 늦어도 이 시간 안에 반영된다
+policy_cache_seconds: 30
+
+audit:
+  # 인자 값이 길면(예: 메일 본문) 감사 로그에는 앞부분만 남긴다
+  max_chars: 500
+  # 감사 로그에 남기기 전에 가릴 값 (이름: 정규식). middleware.yaml 의 pii.patterns 와 맞춰 둔다
+  mask_patterns:
+    resident_id: '\d{6}-?[1-4]\d{6}'
+    phone: '01[016789]-?\d{3,4}-?\d{4}'
+    card: '\d{4}-?\d{4}-?\d{4}-?\d{4}'
+  mask_text: '[가림]'
