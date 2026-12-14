@@ -25,7 +25,10 @@ export const STEPS: { key: StepKey; title: string; sub?: string; question: strin
   { key: 'knowledge', title: '지식', sub: 'RAG', question: '어떤 문서를 참고할까요?', hint: '고른 문서 안에서만 찾아 답해요. 비워 두면 권한 안의 전체 사내 문서를 찾아요.', filled: (s) => !!s.knowledge?.length },
   { key: 'team', title: '서브에이전트', sub: 'Subagents', question: '어떤 서브에이전트에게 일을 나눌까요?', hint: '메인 에이전트가 맡길 일이 있는 서브에이전트만 골라요.', filled: (s) => s.subagents.length > 0 },
   { key: 'safety', title: '미들웨어', sub: 'Guardrails', question: '미들웨어를 더할까요?', hint: '권한 검사·문서 등급·개인정보 가리기·쓰기 전 승인은 늘 켜져 있어요. 여기서는 더할 것만 골라요.', filled: (s) => s.middleware.length > 0 },
-  { key: 'test', title: '테스트·배포', question: '테스트해 보고 배포해요', hint: '저장한 초안으로 대화해 봐요. 배포하면 채팅과 워크플로에서 쓸 수 있어요.' },
+  { key: 'test', title: '테스트·배포', question: '테스트해 보고 배포해요', hint: config.useMock
+    ? '저장한 초안으로 대화해 봐요. 배포하면 채팅과 워크플로에서 쓸 수 있어요.'
+    // 실서버엔 초안 테스트 실행 API 가 아직 없어 배포한 버전으로 대화한다
+    : '배포한 버전으로 대화해 봐요. 초안을 고쳤으면 다시 배포해야 대화에 반영돼요.' },
 ]
 
 const EFFECT: Record<ToolEffect, string> = { read: '읽기', write: '쓰기', send: '발송' }

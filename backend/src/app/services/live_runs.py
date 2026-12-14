@@ -1,7 +1,8 @@
 """실행을 요청 밖(뒤)에서 돌리고 진행을 스레드 이벤트로 흘린다. 화면은 GET /api/threads/:id/events (SSE) 로 받는다.
 
 - 스레드 = chat_session.id 또는 workflow_run.id. 이벤트 모양은 프론트 src/api/types.ts 의 StreamEvent.
-- 새 실행을 시작하면 그 스레드의 이벤트 기록을 비우고, 승인 뒤 이어 가면 이어 붙인다. 늦게 연결한 화면도 기록을 처음부터 받는다.
+- 새 실행을 시작하면 그 스레드의 이벤트 기록을 비우고, 승인 뒤 이어 가면 이어 붙인다. 도는 중에 늦게 연결한 화면은 기록을 처음부터 받고,
+  끊겼다 다시 붙은 화면은 마지막으로 받은 id 뒤의 것만 받는다 (SSE id 줄, ?after=).
 - 기록과 구독은 이 서버 프로세스 메모리에 있다. 워커를 여럿 띄우면 Redis 같은 공용 큐로 바꿔야 한다.
 - 지금 실행기(Runner)는 끝난 뒤 결과만 주므로 답은 한 번에(message_delta 하나), 워크플로 노드는 끝난 것만 알린다.
 """
@@ -10,7 +11,9 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import itertools
 import logging
+import time
 import uuid
 from collections import defaultdict
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Sequence
@@ -41,27 +44,40 @@ Event = dict[str, Any]
 
 
 class ThreadEvents:
+    """스레드마다 이벤트 기록과 구독. 이벤트마다 id 를 붙여, 끊겼다 다시 붙은 화면은 놓친 것만 받는다."""
+
     def __init__(self) -> None:
-        self._log: dict[str, list[Event]] = {}
-        self._subs: dict[str, set[asyncio.Queue[Event]]] = defaultdict(set)
+        self._log: dict[str, list[tuple[int, Event]]] = {}
+        self._subs: dict[str, set[asyncio.Queue[tuple[int, Event]]]] = defaultdict(set)
+        # 서버를 다시 켜도 앞서 준 id 보다 커지게 시각(마이크로초)에서 시작한다
+        self._ids = itertools.count(time.time_ns() // 1000)
 
     def publish(self, thread_id: str, event: Event, *, reset: bool = False) -> None:
         log = self._log.setdefault(thread_id, [])
         if reset:
             log.clear()
-        log.append(event)
+        item = (next(self._ids), event)
+        log.append(item)
         del log[:-MAX_EVENTS]
         for queue in self._subs[thread_id]:
-            queue.put_nowait(event)
+            queue.put_nowait(item)
 
-    async def stream(self, thread_id: str) -> AsyncIterator[Event | None]:
-        """기록을 먼저 주고, 이어서 새 이벤트를 준다. None 은 연결 유지용 (보낼 이벤트 없음)."""
-        queue: asyncio.Queue[Event] = asyncio.Queue()
-        backlog = list(self._log.get(thread_id, ()))  # 복사와 구독 사이에 await 가 없어 빠지거나 겹치는 이벤트가 없다
-        self._subs[thread_id].add(queue)
+    async def stream(self, thread_id: str, after: int | None = None) -> AsyncIterator[tuple[int, Event] | None]:
+        """기록 → 새 이벤트 순으로 준다. None 은 연결 유지용 (보낼 이벤트 없음).
+
+        after 가 없으면(처음 연결) 아직 도는 실행의 기록만 다시 준다: 끝난 실행은 대화 내용 API 가 이미 갖고 있다.
+        after 가 있으면(다시 연결) 그 id 뒤의 기록을 모두 준다.
+        """
+        queue: asyncio.Queue[tuple[int, Event]] = asyncio.Queue()
+        log = self._log.get(thread_id, [])
+        if after is None:
+            backlog = list(log) if log and log[-1][1]["type"] != "run_finished" else []
+        else:
+            backlog = [item for item in log if item[0] > after]
+        self._subs[thread_id].add(queue)  # 기록 복사와 구독 사이에 await 가 없어 빠지거나 겹치는 이벤트가 없다
         try:
-            for event in backlog:
-                yield event
+            for item in backlog:
+                yield item
             while True:
                 try:
                     yield await asyncio.wait_for(queue.get(), KEEPALIVE_SECONDS)
@@ -153,34 +169,37 @@ class LiveRuns:
         thread_id = str(prepared.run_id)
         go = lambda: self.execution.runner.start(prepared.graph, thread_id=thread_id, ctx=prepared.ctx,  # noqa: E731
                                                  inputs={"message": message})
-        self._spawn(self._drive(thread_id, "workflow", go, reset=True))
+        self._spawn(self._drive(thread_id, "workflow", go, reset=True, starts=prepared.starts, ends=prepared.ends))
 
     def resume(self, thread_id: str, decisions: dict) -> None:
         self._spawn(self._resume(thread_id, decisions))
 
     async def _resume(self, thread_id: str, decisions: dict) -> None:
         try:
-            kind, graph, ctx = await self._reopen(thread_id)
+            kind, graph, ctx, ends = await self._reopen(thread_id)
         except Exception:
             logger.exception("이어 갈 실행을 다시 만들지 못했습니다: %s", thread_id)
             self.events.publish(thread_id, {"type": "run_finished", "status": "failed", "error": "이어 갈 실행을 찾지 못했습니다."})
             return
         go = lambda: self.execution.runner.resume(graph, thread_id=thread_id, ctx=ctx, decisions=decisions)  # noqa: E731
-        await self._drive(thread_id, kind, go)
+        await self._drive(thread_id, kind, go, ends=ends)
 
-    async def _reopen(self, thread_id: str) -> tuple[Kind, Any, RunContext]:
+    async def _reopen(self, thread_id: str) -> tuple[Kind, Any, RunContext, tuple[str, ...]]:
         key = as_uuid(thread_id)
         async with self.sessions() as session:
             is_run = key is not None and await session.get(WorkflowRun, key) is not None
         if is_run:
             prepared = await reopen_workflow_run(key, self.execution, sessions=self.sessions)
-            return "workflow", prepared.graph, prepared.ctx
+            return "workflow", prepared.graph, prepared.ctx, prepared.ends
         graph, ctx = await reopen_chat(thread_id, self.execution, sessions=self.sessions)
-        return "chat", graph, ctx
+        return "chat", graph, ctx, ()
 
-    async def _drive(self, thread_id: str, kind: Kind, go: Callable[[], Awaitable[RunOutcome]], *, reset: bool = False) -> None:
+    async def _drive(self, thread_id: str, kind: Kind, go: Callable[[], Awaitable[RunOutcome]], *, reset: bool = False,
+                     starts: Sequence[str] = (), ends: Sequence[str] = ()) -> None:
         publish = lambda event: self.events.publish(thread_id, event)  # noqa: E731
         self.events.publish(thread_id, {"type": "run_started", "thread_id": thread_id}, reset=reset)
+        for node_id in starts:
+            publish({"type": "node", "node_id": node_id, "status": "done"})
         try:
             outcome = await go()
         except Exception:
@@ -207,6 +226,9 @@ class LiveRuns:
                 await session.commit()
         if kind == "workflow":
             await finish_workflow_run(uuid.UUID(thread_id), outcome, sessions=self.sessions)
+        if outcome.status == "completed":
+            for node_id in ends:
+                publish({"type": "node", "node_id": node_id, "status": "done"})
         publish({"type": "run_finished", "status": outcome.status})
 
 

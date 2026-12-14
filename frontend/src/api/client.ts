@@ -155,4 +155,6 @@ export const api = {
 }
 
 // GET /api/threads/:thread_id/events (SSE)
-export const threadEventsUrl = (threadId: string) => apiUrl(`/threads/${encodeURIComponent(threadId)}/events`)
+// after: 다시 연결할 때 마지막으로 받은 이벤트 id (그 뒤 것만 받는다)
+export const threadEventsUrl = (threadId: string, after?: string | null) =>
+  apiUrl(`/threads/${encodeURIComponent(threadId)}/events${after ? qs({ after }) : ''}`)

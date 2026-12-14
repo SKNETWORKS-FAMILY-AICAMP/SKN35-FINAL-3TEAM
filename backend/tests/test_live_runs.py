@@ -52,8 +52,8 @@ def test_editor_graph_becomes_sequential_engine_graph():
 
 
 def test_engine_rejects_nodes_it_cannot_run_yet():
-    branch = {"id": "c", "type": "condition", "position": {"x": 0, "y": 0}, "data": {"label": "c", "match": "all", "rules": []}}
-    with pytest.raises(UnsupportedGraph, match="condition"):
+    branch = {"id": "c", "type": "condition", "position": {"x": 0, "y": 0}, "data": {"label": "금액 확인", "match": "all", "rules": []}}
+    with pytest.raises(UnsupportedGraph, match="금액 확인"):
         engine_graph(editor_graph(agent_node("n1", 1), branch, edges=[("start", "n1"), ("n1", "c")]))
     with pytest.raises(UnsupportedGraph, match="순차"):
         engine_graph(editor_graph(agent_node("n1", 1), agent_node("n2", 2), agent_node("n3", 3),
@@ -73,12 +73,24 @@ async def test_thread_events_replay_then_follow_and_reset():
     events.publish("t", {"type": "old"})
     events.publish("t", {"type": "run_started"}, reset=True)  # 새 실행은 기록을 비운다
     stream = events.stream("t")
-    assert await anext(stream) == {"type": "run_started"}
+    first_id, first = await anext(stream)
+    assert first == {"type": "run_started"}
     pending = asyncio.ensure_future(anext(stream))
     await asyncio.sleep(0)
     events.publish("t", {"type": "run_finished"})
-    assert await pending == {"type": "run_finished"}
+    last_id, last = await pending
+    assert last == {"type": "run_finished"} and last_id > first_id
     await stream.aclose()
+
+    # 끝난 실행은 처음 연결에 다시 주지 않고, 다시 연결(after)하면 놓친 것만 준다
+    fresh = events.stream("t")
+    pending = asyncio.ensure_future(anext(fresh))
+    await asyncio.sleep(0)
+    assert not pending.done()
+    pending.cancel()
+    resumed = events.stream("t", after=first_id)
+    assert await anext(resumed) == (last_id, {"type": "run_finished"})
+    await resumed.aclose()
 
 
 def request_scoped(db_sessions):
@@ -108,9 +120,9 @@ async def events_until_finished(live: LiveRuns, thread_id: str, runs: int = 1) -
     """기록을 처음부터 받아 run_finished 가 runs 번 나올 때까지 모은다."""
     out = []
     async with asyncio.timeout(30):
-        async for event in live.events.stream(thread_id):
-            if event is not None:
-                out.append(event)
+        async for item in live.events.stream(thread_id, after=0):
+            if item is not None:
+                out.append(item[1])
                 if sum(e["type"] == "run_finished" for e in out) == runs:
                     return out
     return out
@@ -166,13 +178,13 @@ async def test_workflow_and_chat_run_in_background_and_stream_events(db_sessions
             thread = started.json()["thread_id"]
             events = await events_until_finished(live, thread)
             assert events[0]["type"] == "run_started" and events[-1] == {"type": "run_finished", "status": "completed"}
-            assert [e["node_id"] for e in events if e["type"] == "node"] == ["n1", "n2"]
+            assert [e["node_id"] for e in events if e["type"] == "node"] == ["start", "n1", "n2", "end"]
 
             bad = editor_graph(agent_node("n1", agents[0].id), {"id": "w", "type": "wait", "position": {"x": 0, "y": 0},
                                "data": {"label": "대기", "mode": "duration", "minutes": 1}}, edges=[("start", "n1")])
             await client.put(f"/api/workflows/{wid}", json={"name": "월간 보고", "draft_graph": bad})
             rejected = await client.post(f"/api/workflows/{wid}/releases", json={})
-            assert rejected.status_code == 422 and "wait" in rejected.json()["detail"]
+            assert rejected.status_code == 422 and "대기" in rejected.json()["detail"]
 
             chat = (await client.post("/api/chat/sessions", json={"agent_id": agents[0].id})).json()
             sent = await client.post(f"/api/chat/sessions/{chat['id']}/messages", json={"text": "이번 달 정리해 줘"})

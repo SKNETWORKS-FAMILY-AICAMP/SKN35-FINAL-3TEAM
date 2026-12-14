@@ -48,6 +48,7 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
   const [messages, setMessages] = useState(initialMessages)
   const [approvals, setApprovals] = useState<Record<number, Approval>>({})
   const [running, setRunning] = useState(false)
+  const [failure, setFailure] = useState<string | null>(null) // 마지막 실행이 실패했으면 그 이유
   const [text, setText] = useState('')
   const bottom = useRef<HTMLDivElement>(null)
 
@@ -65,10 +66,11 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
   useThreadEvents(threadId, (e: StreamEvent) => {
     switch (e.type) {
       case 'run_started':
+        setFailure(null)
         return setRunning(true)
       case 'run_finished':
         setRunning(false)
-        if (e.status === 'failed') toast.error(e.error ?? '실행이 실패했어요.')
+        if (e.status === 'failed') setFailure(e.error ?? '실행이 실패했어요.')
         return
       case 'message_delta':
         return updateAssistant(e.message_id, (m) => ({ ...m, content: m.content + e.text }))
@@ -93,6 +95,7 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
     setText('')
     setMessages((ms) => [...ms, { id: `local-${Date.now()}`, role: 'user', content: t, created_at: new Date().toISOString() }])
     setRunning(true)
+    setFailure(null)
     try {
       const r = await send(t, threadId)
       setThreadId(r.thread_id)
@@ -124,6 +127,11 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
             </div>
           </div>
         ))}
+        {failure && !running && (
+          <div role="alert" className="flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+            <XCircle className="size-4 shrink-0" /> {failure} 다시 보내 보세요.
+          </div>
+        )}
         {running && (
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
             <CircleDashed className="size-3.5 animate-spin" /> 실행 중…
