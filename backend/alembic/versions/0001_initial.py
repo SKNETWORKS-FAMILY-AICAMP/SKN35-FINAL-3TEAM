@@ -209,6 +209,7 @@ def upgrade() -> None:
     sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
     sa.Column('decided_at', sa.DateTime(timezone=True), nullable=True),
     sa.Column('decided_by', sa.BigInteger(), nullable=True),
+    sa.Column('resumed_at', sa.DateTime(timezone=True), nullable=True),
     sa.CheckConstraint("kind IN ('tool', 'workflow_step')", name='ck_approval_kind'),
     sa.CheckConstraint("status IN ('pending', 'approved', 'rejected', 'timeout')", name='ck_approval_status'),
     sa.ForeignKeyConstraint(['approver_user_id'], ['users.id'], ),

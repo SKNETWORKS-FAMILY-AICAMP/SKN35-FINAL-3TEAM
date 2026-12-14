@@ -264,6 +264,7 @@ class ApprovalRequest(Base):
     created_at: Mapped[datetime] = _now()
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     decided_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    resumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # 이 결정으로 실행을 이어 간 시각 (두 번 재개 방지)
 
 
 # ── 권한·감사 ───────────────────────────────────────────

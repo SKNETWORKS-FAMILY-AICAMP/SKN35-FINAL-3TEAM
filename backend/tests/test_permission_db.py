@@ -1,67 +1,44 @@
-"""권한 저장소를 실제 DB 에 붙여 본다. .env 의 DATABASE_URL 이 있을 때만 돈다.
-
-공용 DB 를 더럽히지 않도록 연결 하나에 바깥 트랜잭션을 열고, 저장소의 commit 은 savepoint 로 받은 뒤 끝에 모두 되돌린다.
-"""
+"""권한 저장소를 실제 DB 에 붙여 본다 (tests/conftest.py 의 되돌리는 트랜잭션 안에서)."""
 
 from __future__ import annotations
 
-import os
-from contextlib import asynccontextmanager
-from pathlib import Path
-
 import pytest
-from dotenv import load_dotenv
 from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from agents.deep.builder import AgentSpec, build_agent
 from core.middleware.stack import GuardDeps, load_middleware_config, middleware_factory
 from core.run_context import RunContext
 from permission.contracts import Decision, Principal
 from permission.store import build_permission_stores, load_permission_config
+from tests.conftest import needs_db
 from tests.fakes import call_tool, make_tools, scripted, test_catalog
 
-load_dotenv(Path(__file__).resolve().parents[2] / ".env")
-pytestmark = pytest.mark.skipif(not os.environ.get("DATABASE_URL"), reason="DATABASE_URL 없음 (실제 DB 시험 건너뜀)")
+pytestmark = needs_db
 
 
 @pytest.fixture
-async def sessions():
-    from db.engine import database_url
-
-    engine = create_async_engine(database_url())
-    async with engine.connect() as conn:
-        outer = await conn.begin()
-
-        @asynccontextmanager
-        async def factory():
-            async with AsyncSession(bind=conn, join_transaction_mode="create_savepoint", expire_on_commit=False) as s:
-                yield s
-
-        async with factory() as s:
-            dept = await s.scalar(text("INSERT INTO dept (name) VALUES ('시험부') RETURNING id"))
-            await s.execute(text("INSERT INTO users (login_id, name, dept_id, security_grade) "
-                                 "VALUES ('t-alice', '시험', :d, 2)"), {"d": dept})
-            user = await s.scalar(text("SELECT id FROM users WHERE login_id = 't-alice'"))
-            doc = await s.scalar(text("INSERT INTO doc (owner_user_id, owner_dept_id, title, category, security_grade) "
-                                      "VALUES (:u, :d, '시험 문서', '내규', 4) RETURNING id"), {"u": user, "d": dept})
-            await s.execute(text("""INSERT INTO policy_rule (policy_rule_id, priority, tool, decision, roles, conditions, reason)
-                VALUES ('deny-send-high-label', 10, 'send_mail', 'deny', '{}',
-                        '[{"attr": "envelope.label", "op": "gt", "value_from": "principal.security_grade"}]',
-                        '읽은 문서 등급이 본인 등급보다 높아 보낼 수 없습니다'),
-                       ('allow-all', 20, '*', 'allow', '{}', NULL, NULL),
-                       ('off', 0, '*', 'deny', '{}', NULL, '꺼진 규칙')"""))
-            await s.execute(text("UPDATE policy_rule SET enabled = false WHERE policy_rule_id = 'off'"))
-            await s.commit()
-        factory.doc_id = str(doc)
-        try:
-            yield factory
-        finally:
-            await outer.rollback()
-    await engine.dispose()
+async def sessions(db_sessions):
+    factory = db_sessions
+    async with factory() as s:
+        dept = await s.scalar(text("INSERT INTO dept (name) VALUES ('시험부') RETURNING id"))
+        await s.execute(text("INSERT INTO users (login_id, name, dept_id, security_grade) "
+                             "VALUES ('t-alice', '시험', :d, 2)"), {"d": dept})
+        user = await s.scalar(text("SELECT id FROM users WHERE login_id = 't-alice'"))
+        doc = await s.scalar(text("INSERT INTO doc (owner_user_id, owner_dept_id, title, category, security_grade) "
+                                  "VALUES (:u, :d, '시험 문서', '내규', 4) RETURNING id"), {"u": user, "d": dept})
+        await s.execute(text("""INSERT INTO policy_rule (policy_rule_id, priority, tool, decision, roles, conditions, reason)
+            VALUES ('deny-send-high-label', 10, 'send_mail', 'deny', '{}',
+                    '[{"attr": "envelope.label", "op": "gt", "value_from": "principal.security_grade"}]',
+                    '읽은 문서 등급이 본인 등급보다 높아 보낼 수 없습니다'),
+                   ('allow-all', 20, '*', 'allow', '{}', NULL, NULL),
+                   ('off', 0, '*', 'deny', '{}', NULL, '꺼진 규칙')"""))
+        await s.execute(text("UPDATE policy_rule SET enabled = false WHERE policy_rule_id = 'off'"))
+        await s.commit()
+    factory.doc_id = str(doc)
+    yield factory
 
 
 async def test_rules_audit_and_grades_from_db(sessions):
