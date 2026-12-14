@@ -4,45 +4,27 @@ from __future__ import annotations
 
 import pytest
 from langchain_core.messages import AIMessage, ToolMessage
-from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
 from agents.deep.builder import AgentSpec, SubAgentSpec, build_agent
-from core.middleware.permission import PermissionMiddleware
+from core.middleware.stack import GuardDeps, load_middleware_config, middleware_factory
 from core.run_context import RunContext
 from permission.contracts import Decision, Principal
-from tests.fakes import ListAudit, TableChecker, call_tool, scripted, tool_names
+from tests.fakes import ListAudit, TableChecker, call_tool, make_tools, scripted, test_catalog, tool_names
 
 PRINCIPAL = Principal(user_id="u1", roles=("teller",), attributes={"dept_id": "d1", "security_grade": 2})
-
-
-def make_tools(executed: list[str]):
-    @tool
-    def search_doc(query: str) -> str:
-        """사내 문서를 검색한다."""
-        executed.append("search_doc")
-        return f"결과: {query}"
-
-    @tool
-    def send_mail(to: str) -> str:
-        """메일을 보낸다."""
-        executed.append("send_mail")
-        return f"{to} 에게 보냄"
-
-    search_doc.metadata = {"effect": "read", "display_name": "문서 검색"}
-    send_mail.metadata = {"effect": "send", "display_name": "메일 보내기"}
-    return {t.name: t for t in (search_doc, send_mail)}
 
 
 def build(spec, models, table, executed):
     tools = make_tools(executed)
     checker, audit = TableChecker(table), ListAudit()
+    deps = GuardDeps(checker=checker, audit=audit, tools=tools)
     agent = build_agent(
         spec,
         tools=tools,
         resolve_model=lambda model_id: models[model_id],
-        guards=lambda: [PermissionMiddleware(checker, audit, guarded_tools=tools)],
+        middleware=middleware_factory(load_middleware_config(), deps, test_catalog()),
         checkpointer=InMemorySaver(),
     )
     return agent, checker, audit

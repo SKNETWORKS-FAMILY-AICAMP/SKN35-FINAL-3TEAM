@@ -7,8 +7,46 @@ from typing import Any
 
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
+from langchain_core.tools import BaseTool, tool
 
+from core.models import ModelCatalog, ModelSpec
 from permission.contracts import AuditRecord, Decision, PermissionResult, ToolCall
+
+
+def test_catalog() -> ModelCatalog:
+    """테스트용 모델 목록: main(사내, 기본) · sub(사내) · ext(외부)."""
+    common = {"label": "", "model_env": "", "api_key_env": ""}
+    return ModelCatalog(
+        default="main",
+        models={
+            "main": ModelSpec(id="main", **common),
+            "sub": ModelSpec(id="sub", **common),
+            "ext": ModelSpec(id="ext", external=True, **common),
+        },
+    )
+
+
+test_catalog.__test__ = False  # pytest 가 테스트로 모으지 않게
+
+
+def make_tools(executed: list[str]) -> dict[str, BaseTool]:
+    """실행 기록을 남기는 가짜 툴: search_doc(read) · send_mail(send)."""
+
+    @tool
+    def search_doc(query: str) -> str:
+        """사내 문서를 검색한다."""
+        executed.append("search_doc")
+        return f"결과: {query}"
+
+    @tool
+    def send_mail(to: str) -> str:
+        """메일을 보낸다."""
+        executed.append("send_mail")
+        return f"{to} 에게 보냄"
+
+    search_doc.metadata = {"effect": "read", "display_name": "문서 검색"}
+    send_mail.metadata = {"effect": "send", "display_name": "메일 보내기"}
+    return {t.name: t for t in (search_doc, send_mail)}
 
 
 class ScriptedChatModel(GenericFakeChatModel):
