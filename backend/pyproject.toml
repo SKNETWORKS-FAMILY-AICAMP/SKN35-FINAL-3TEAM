@@ -34,9 +34,13 @@ dependencies = [
 # 배포하는 패키지가 아니라 앱이다. src/ 아래 최상위 모듈(app·agents·core …)을 pythonpath 로 쓴다.
 package = false
 
+# MCP 서버는 별도 프로세스: uv run --package gmail-mcp gmail-mcp
+[tool.uv.workspace]
+members = ["mcp-servers/gmail", "mcp-servers/market", "mcp-servers/drive"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]
+pythonpath = ["src", "mcp-servers/gmail/src"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 

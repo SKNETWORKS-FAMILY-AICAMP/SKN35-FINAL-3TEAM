@@ -4,13 +4,10 @@ import json
 import logging
 import os
 import re
-from typing import Callable
-
-from mcp import Client
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from core.tools.contracts import ToolResult, ToolSpec
-from core.tools.mcp_session import mcp_session, validate_mcp_url
+from core.tools.mcp_client import McpServer, user_map_from_env
 from permission.contracts import Principal, ToolCall
 from app.services.mail_accounts import GmailAccountLink, GmailAccountResolver
 
@@ -44,16 +41,16 @@ MAIL_TOOLS = {
 }
 
 
-class GmailMCPConnection:
-    def __init__(self, url: str, *, token: str | None = None, user_map: dict[str, str] | None = None,
-                 timeout: float = 25, client_factory: Callable[[], Client] | None = None,
+class GmailTool:
+    def __init__(self, name: str, server: McpServer, *, user_map: dict[str, str] | None = None,
                  account_resolver: GmailAccountResolver | None = None) -> None:
-        validate_mcp_url(url, "GMAIL_MCP_URL")
-        self.url = url
-        self._token = token
+        display_name, description, model = MAIL_TOOLS[name]
+        self.spec = ToolSpec(name=name, display_name=display_name, description=description,
+                             effect="send" if name == "send_mail" else "read", domain="메일",
+                             parameters=model.model_json_schema())
+        self._model = model
+        self.server = server
         self.user_map = dict(user_map or {})
-        self.timeout = timeout
-        self._client_factory = client_factory
         self._account_resolver = account_resolver
 
     async def requester_id_for(self, principal: Principal) -> str | None:
@@ -70,19 +67,6 @@ class GmailMCPConnection:
             raise ValueError("로그인 사용자와 Gmail 계정 연결 정보가 맞지 않습니다.")
         return link.mailbox_user_id
 
-    def session(self):
-        return mcp_session(self.url, token=self._token, timeout=self.timeout, client_factory=self._client_factory)
-
-
-class GmailTool:
-    def __init__(self, name: str, connection: GmailMCPConnection) -> None:
-        display_name, description, model = MAIL_TOOLS[name]
-        self.spec = ToolSpec(name=name, display_name=display_name, description=description,
-                             effect="send" if name == "send_mail" else "read", domain="메일",
-                             parameters=model.model_json_schema())
-        self._model = model
-        self.connection = connection
-
     async def run(self, call: ToolCall) -> ToolResult:
         try:
             arguments = self._model.model_validate(call.arguments).model_dump()
@@ -90,7 +74,7 @@ class GmailTool:
             return ToolResult(call.call_id, False, "메일 도구의 입력 형식과 길이를 확인해 주세요.")
         # 이메일 주소나 발신자를 LLM/요청 body에서 받지 않는다. 매번 서버의 연결 정보를 조회한다.
         try:
-            requester_id = await self.connection.requester_id_for(call.principal)
+            requester_id = await self.requester_id_for(call.principal)
         except Exception as error:
             log.warning("Gmail account lookup failed: %s", type(error).__name__)
             return ToolResult(call.call_id, False, "로그인 사용자의 Gmail 연결 정보를 확인할 수 없습니다. 계정 연결 상태를 확인해 주세요.")
@@ -98,11 +82,7 @@ class GmailTool:
             return ToolResult(call.call_id, False, "본인 Gmail 계정이 연결되지 않았습니다. 계정을 연결한 뒤 다시 요청해 주세요.")
         arguments["requester_id"] = requester_id
         try:
-            async with self.connection.session() as client:
-                listing = await client.list_tools()
-                if self.spec.name not in {tool.name for tool in listing.tools}:
-                    return ToolResult(call.call_id, False, "Gmail MCP 서버에 해당 도구가 등록되어 있지 않습니다.")
-                response = await client.call_tool(self.spec.name, arguments)
+            reply = await self.server.call(self.spec.name, arguments)
         except Exception as error:
             # Do not retry writes: a lost response can follow a successful send.
             log.warning("Gmail MCP call failed (%s): %s", self.spec.name, type(error).__name__)
@@ -111,26 +91,16 @@ class GmailTool:
                 message += " 발송 여부가 불확실하므로 보낸편지함을 확인한 후 재시도해 주세요."
             return ToolResult(call.call_id, False, message)
 
-        text = "\n".join(block.text for block in response.content if getattr(block, "type", None) == "text")
-        payload = response.structured_content
-        if response.is_error:
-            return ToolResult(call.call_id, False, text or "Gmail MCP가 작업을 거부했습니다.")
-        content = json.dumps(payload, ensure_ascii=False) if payload is not None else text
-        if not content:
+        if not reply.ok:
+            return ToolResult(call.call_id, False, reply.text or "Gmail MCP가 작업을 거부했습니다.")
+        if not reply.content:
             return ToolResult(call.call_id, False, "Gmail MCP 결과가 비어 있습니다.")
-        return ToolResult(call.call_id, True, content, data=payload)
+        return ToolResult(call.call_id, True, reply.content, data=reply.data)
 
 
 def build_gmail_tools(*, account_resolver: GmailAccountResolver | None = None) -> list[GmailTool]:
-    url = os.environ.get("GMAIL_MCP_URL", "").strip()
-    if not url:
+    server = McpServer.from_env("GMAIL_MCP")
+    if server is None:
         return []
-    mapping = json.loads(os.environ.get("GMAIL_MCP_USER_MAP", "{}"))
-    if not isinstance(mapping, dict) or not all(
-        isinstance(key, str) and key and isinstance(value, str) and value
-        for key, value in mapping.items()
-    ):
-        raise ValueError("GMAIL_MCP_USER_MAP은 사용자 ID를 사번에 연결하는 JSON 객체여야 합니다.")
-    connection = GmailMCPConnection(url, token=os.environ.get("GMAIL_MCP_TOKEN"), user_map=mapping,
-                                    account_resolver=account_resolver)
-    return [GmailTool(name, connection) for name in MAIL_TOOLS]
+    user_map = user_map_from_env("GMAIL_MCP_USER_MAP")
+    return [GmailTool(name, server, user_map=user_map, account_resolver=account_resolver) for name in MAIL_TOOLS]
