@@ -1,0 +1,107 @@
+import json
+from dataclasses import replace
+
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langgraph.checkpoint.memory import InMemorySaver
+from sqlalchemy import select
+
+from agents.workflow.compiler import WorkflowGraph
+from app.services.agent_execution import AgentExecution
+from app.services.runs import DbApprovalStore, Runner
+from app.services.workflow_execution import run_workflow
+from core.middleware.stack import GuardDeps, load_middleware_config, middleware_factory
+from core.models import ModelCatalog, load_catalog
+from core.tools.get_review_case import GetReviewCaseTool
+from core.tools.registry import tool_registry
+from core.tools.review_store import ReviewStore
+from db.models import Agent, AgentVersion, AuditLog, User, Workflow, WorkflowRelease, WorkflowRun
+from db.seed_demo_org import seed_demo_org
+from db.seed_department_policy import seed_department_policy
+from permission.store import build_permission_stores, load_permission_config
+from tests.conftest import needs_db
+from tests.fakes import ScriptedChatModel, call_tool
+
+
+class WorkflowModel(ScriptedChatModel):
+    expected_input: str
+    tool_status: str | None = None
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        assert next(msg.text for msg in messages if isinstance(msg, HumanMessage)) == self.expected_input
+        results = [msg for msg in messages if isinstance(msg, ToolMessage)]
+        if results and self.tool_status:
+            assert results[-1].status == self.tool_status
+        return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+
+
+@needs_db
+async def test_published_workflow_passes_results_and_uses_callers_department(db_sessions, tmp_path):
+    login_ids = ("demo.credit-risk.associate", "demo.digital-it.associate")
+    async with db_sessions() as session:
+        await seed_demo_org(session)
+        await seed_department_policy(session)
+        users = [await session.scalar(select(User).where(User.login_id == login)) for login in login_ids]
+        agents = [Agent(owner_user_id=users[0].id, name=node, scope="company", draft_spec={}) for node in "ABC"]
+        session.add_all(agents)
+        await session.flush()
+        for agent, node in zip(agents, "ABC", strict=True):
+            session.add(AgentVersion(agent_id=agent.id, version_no=1, spec={
+                "name": node, "model_id": node, "system_prompt": f"Execute step {node}",
+                "tools": ["get_review_case"] if node == "B" else [],
+            }))
+        # A newer publication must not replace the version pinned in the release.
+        session.add(AgentVersion(agent_id=agents[1].id, version_no=2, spec={"name": "unusable"}))
+        graph = {
+            "nodes": [{"id": node, "kind": "agent", "agent_id": agent.id, "version_no": 1}
+                      for agent, node in zip(agents, "ABC", strict=True)],
+            "edges": [{"source": "A", "target": "B"}, {"source": "B", "target": "C"}],
+        }
+        workflows = [Workflow(owner_user_id=user.id, name="A to C", draft_graph={}) for user in users]
+        session.add_all(workflows)
+        await session.flush()
+        session.add_all([WorkflowRelease(workflow_id=workflow.id, release_no=1, graph=graph) for workflow in workflows])
+        await session.commit()
+
+    cases = tmp_path / "reviews.json"
+    cases.write_text(json.dumps([{
+        "case_id": "WF-REVIEW", "applicant_name": "company", "product_name": "credit",
+        "requested_amount": 100, "status": "review", "dept_id": users[0].dept_id,
+        "security_grade": 2, "submitted_docs": [], "missing_docs": [],
+    }]), encoding="utf-8")
+    tools = tool_registry([GetReviewCaseTool(ReviewStore(cases, tmp_path / "requests.sqlite3"))])
+    model = load_catalog().get(None)
+    catalog = ModelCatalog(default="A", models={node: replace(model, id=node) for node in "ABC"})
+    stores = build_permission_stores(load_permission_config(), db_sessions)
+    guards = GuardDeps(checker=stores.checker, audit=stores.audit, tools=tools, doc_grades=stores.doc_grades)
+    factory = middleware_factory(load_middleware_config(), guards, catalog)
+    saver = InMemorySaver()
+
+    for index, (user, workflow) in enumerate(zip(users, workflows, strict=True)):
+        report_input = "verified review" if index == 0 else "review access denied"
+        models = {
+            "A": WorkflowModel(expected_input="request", messages=iter(["analyzed request"])),
+            "B": WorkflowModel(expected_input="analyzed request", messages=iter([
+                call_tool("get_review_case", {"case_id": "WF-REVIEW"}, "review"), report_input,
+            ]), tool_status="success" if index == 0 else "error"),
+            "C": WorkflowModel(expected_input=report_input, messages=iter([f"report: {report_input}"])),
+        }
+        execution = AgentExecution(tools, models.__getitem__, factory, saver, Runner(DbApprovalStore(db_sessions)))
+        run_id, outcome = await run_workflow(workflow.id, 1, user.login_id, "request", execution,
+                                             sessions=db_sessions, models=catalog)
+        assert outcome.status == "completed"
+        assert outcome.state["outputs"] == {"A": "analyzed request", "B": report_input, "C": f"report: {report_input}"}
+        async with db_sessions() as session:
+            run = await session.get(WorkflowRun, run_id)
+            audit = (await session.scalars(select(AuditLog).where(AuditLog.run_id == run_id))).one()
+            assert (run.user_id, run.status, run.output["reply"]) == (user.id, "completed", f"report: {report_input}")
+            assert audit.user_id == user.id and audit.agent_id == agents[1].id
+            assert audit.principal_snapshot["dept_id"] == user.dept_id
+            assert (audit.decision, audit.executed) == (("allow", True) if index == 0 else ("deny", False))
+
+
+def test_order_is_defined_by_edges():
+    graph = WorkflowGraph.model_validate({
+        "nodes": [{"id": node, "kind": "agent", "agent_id": 1, "version_no": 1} for node in "CBA"],
+        "edges": [{"source": "B", "target": "C"}, {"source": "A", "target": "B"}],
+    })
+    assert [node.id for node in graph.ordered_nodes()] == list("ABC")

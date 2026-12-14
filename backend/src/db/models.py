@@ -153,6 +153,12 @@ class AgentShareRequest(Base):
     agent_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("agent.id", ondelete="CASCADE"), nullable=False)
     requester_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), nullable=False)
     approver_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), nullable=False)
+    version_no: Mapped[int | None] = mapped_column(Integer)  # 제출한 게시 버전
+    dept_approved_by: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("users.id", name="fk_agent_share_dept_approved_by")
+    )
+    dept_approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    dept_approved_comment: Mapped[str | None] = mapped_column(Text)
     requested_scope: Mapped[str] = mapped_column(String(20), nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'pending'"))
     comment: Mapped[str | None] = mapped_column(Text)

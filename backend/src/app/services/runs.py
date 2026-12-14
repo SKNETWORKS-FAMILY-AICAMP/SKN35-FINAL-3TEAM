@@ -71,6 +71,7 @@ def ticket_from_interrupt(item: Interrupt, thread_id: str, ctx: RunContext) -> A
             kind="tool", thread_id=thread_id, interrupt_id=item.id, requester=ctx.principal.user_id,
             title=f"{value.get('display_name') or value.get('tool')} 실행 승인", payload=dict(value),
             call_id=value.get("call_id"), tool_name=value.get("tool"), reason=value.get("reason"),
+            approver=value.get("approver"),
         )
     if kind == "workflow_approval":  # 워크플로 승인 칸
         return ApprovalTicket(

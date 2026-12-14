@@ -12,7 +12,7 @@ import re
 import uuid
 from collections.abc import Callable, Mapping
 from contextlib import AbstractAsyncContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models import AuditLog, Doc, PolicyRule as PolicyRuleRow
 from permission.checker import CachedPolicyChecker
-from permission.contracts import AuditRecord, Condition, Decision, PolicyRule
+from permission.contracts import AuditRecord, Condition, Decision, PermissionResult, PolicyRule, ToolCall
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "permission.yaml"
 SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
@@ -78,6 +78,58 @@ def db_rule_source(sessions: SessionFactory = _default_sessions):
             return [rule_from_row(r) for r in rows]
 
     return load
+
+
+class DepartmentPolicyChecker(CachedPolicyChecker):
+    """Resolve department-policy approvals using current staff and mail records."""
+
+    def __init__(self, sessions: SessionFactory, config: PermissionConfig) -> None:
+        super().__init__(db_rule_source(sessions), config.default_decision, config.policy_cache_seconds)
+        self.sessions = sessions
+
+    async def check(self, call: ToolCall) -> PermissionResult:
+        result = await super().check(call)
+        if result.decision is not Decision.ASK or result.rule_id not in {"org-internal-mail", "org-credit-submit"}:
+            return result
+        async with self.sessions() as session:
+            if result.rule_id == "org-internal-mail":
+                # Fail closed for unverified recipients and unknown document grades.
+                recipients = [address for key in ("to", "cc", "bcc") for address in (call.arguments.get(key) or [])]
+                if not recipients or any(not isinstance(address, str) for address in recipients):
+                    return PermissionResult(Decision.DENY, "내부 수신자를 확인할 수 없습니다.", "org-unverified-recipient")
+                grades = (await session.execute(text("""
+                    SELECT lower(m.email), min(u.security_grade)
+                    FROM mail_account m JOIN users u ON u.id = m.owner_user_id
+                    WHERE u.is_active AND lower(m.email) = ANY(:addresses)
+                    GROUP BY lower(m.email)
+                """), {"addresses": [address.strip().lower() for address in recipients]})).all()
+                recipient_grades = dict(grades)
+                if any(address.strip().lower() not in recipient_grades for address in recipients):
+                    return PermissionResult(Decision.DENY, "확인된 내부 메일 주소로만 발송할 수 있습니다.", "org-unverified-recipient")
+                envelope = call.context.get("envelope", {})
+                grade = envelope.get("label")
+                if (grade is not None and type(grade) is not int) or (
+                    grade is None and envelope.get("sources")
+                ) or (type(grade) is int and grade > min(recipient_grades.values())):
+                    return PermissionResult(Decision.DENY, "받는 사람의 문서 열람 등급을 확인해 주세요.", "org-recipient-grade")
+
+            approver = await session.scalar(text("""
+                SELECT candidate.login_id
+                FROM users requester
+                JOIN dept d ON d.id = requester.dept_id
+                JOIN users candidate ON candidate.is_active AND candidate.id <> requester.id
+                JOIN user_role r ON r.user_id = candidate.id
+                WHERE requester.is_active AND requester.login_id = :requester
+                  AND (
+                    (d.head_user_id IS DISTINCT FROM requester.id AND candidate.id = d.head_user_id
+                     AND candidate.dept_id = requester.dept_id AND r.role = 'dept_head')
+                    OR (d.head_user_id = requester.id AND r.role = 'admin')
+                  )
+                ORDER BY candidate.id LIMIT 1
+            """), {"requester": call.principal.user_id})
+        if approver is None:
+            return PermissionResult(Decision.DENY, "지정할 수 있는 상급 승인자가 없습니다.", "org-no-approver")
+        return replace(result, approver=approver)
 
 
 # ── 감사 로그 ───────────────────────────────────────────
@@ -183,7 +235,7 @@ class PermissionStores:
 def build_permission_stores(config: PermissionConfig, sessions: SessionFactory = _default_sessions) -> PermissionStores:
     """서버가 뜰 때 한 번 만든다. GuardDeps(checker, audit, doc_grades=…) 에 넣는다."""
     return PermissionStores(
-        checker=CachedPolicyChecker(db_rule_source(sessions), config.default_decision, config.policy_cache_seconds),
+        checker=DepartmentPolicyChecker(sessions, config),
         audit=DbAuditLogger(Clipper(config.audit_max_chars, config.mask_patterns, config.mask_text), sessions),
         doc_grades=db_doc_grades(sessions),
     )

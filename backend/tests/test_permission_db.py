@@ -44,7 +44,8 @@ async def sessions(db_sessions):
 async def test_rules_audit_and_grades_from_db(sessions):
     stores = build_permission_stores(load_permission_config(), sessions)
     rules = await stores.checker.rules()
-    assert [r.id for r in rules] == ["deny-send-high-label", "allow-all"]  # 꺼진 규칙은 빠지고 priority 순
+    fixture_ids = {"deny-send-high-label", "allow-all", "off"}
+    assert [r.id for r in rules if r.id in fixture_ids] == ["deny-send-high-label", "allow-all"]
     assert await stores.doc_grades([sessions.doc_id, "999999999", "abc"]) == {sessions.doc_id: 4}
 
 
