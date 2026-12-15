@@ -80,6 +80,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="Agent Argus API", lifespan=lifespan)
 app.include_router(auth.router)
+app.include_router(auth.users_router)
 app.include_router(connections.router)
 app.include_router(screen_roles.router)
 app.include_router(workflows.integration_router)

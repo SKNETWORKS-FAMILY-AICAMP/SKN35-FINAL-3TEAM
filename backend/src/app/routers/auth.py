@@ -3,9 +3,9 @@ import secrets
 from datetime import datetime, timezone
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.auth import COOKIE, hash_password, token_digest, user_for_session, verify_password
@@ -16,6 +16,7 @@ from db.models import Dept, LoginSession, PasswordReset, User, UserRole
 from permission.contracts import ADMIN
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+users_router = APIRouter(prefix="/api/users", tags=["auth"])  # 로그인한 직원 누구나 (화면 권한과 무관)
 Database = Annotated[AsyncSession, Depends(get_session)]
 
 
@@ -125,3 +126,12 @@ async def logout(request: Request, session: Database):
     response = Response(status_code=204)
     response.delete_cookie(COOKIE, httponly=True, secure=request.url.scheme == "https", samesite="strict")
     return response
+
+
+@users_router.get("")
+async def list_users(_user: CurrentUser, session: Database, q: Annotated[str, Query(max_length=100)] = ""):
+    """사람 찾기: 워크플로 승인자·알림 받는 사람 고르기, 감사 로그 거르기."""
+    users = await session.execute(select(User.id, User.name, Dept.name).join(Dept, Dept.id == User.dept_id).where(
+        User.is_active, or_(User.name.contains(q, autoescape=True), User.login_id.contains(q, autoescape=True)),
+    ).order_by(User.id).limit(100))
+    return [{"id": user_id, "name": name, "dept_name": department} for user_id, name, department in users]

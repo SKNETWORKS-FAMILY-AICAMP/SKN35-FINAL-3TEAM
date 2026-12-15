@@ -123,14 +123,6 @@ async def list_roles(session: Database):
     return [{"role": role, "active_user_count": count} for role, count in sorted({**builtin, **dict(custom.all())}.items())]
 
 
-@router.get("/users")
-async def list_users(session: Database, q: str = ""):
-    users = await session.execute(select(User.id, User.name, Dept.name).join(Dept, Dept.id == User.dept_id).where(
-        User.is_active, or_(User.name.contains(q, autoescape=True), User.login_id.contains(q, autoescape=True)),
-    ).order_by(User.id).limit(100))
-    return [{"id": user_id, "name": name, "dept_name": department} for user_id, name, department in users]
-
-
 @router.post("/admin/users/{user_id}/password-reset", status_code=201)
 async def issue_password_reset(user_id: int, actor: CurrentUser, session: Database, response: Response):
     user = await session.get(User, user_id, with_for_update=True)

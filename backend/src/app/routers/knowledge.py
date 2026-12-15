@@ -36,8 +36,8 @@ async def readable_documents(session, user, q: str = "", category: str | None = 
              .where(*doc_conditions(**access._asdict()), Doc.title.contains(q.strip(), autoescape=True)))
     if category:
         query = query.where(Doc.category == category)
-    return [{"id": doc.id, "title": doc.title, "category": doc.category, "security_grade": doc.security_grade,
-             "owner_dept": dept, "updated_at": at}
+    return [{"id": doc.id, "title": doc.title, "category": doc.category, "scope": doc.scope,
+             "security_grade": doc.security_grade, "owner_dept": dept, "updated_at": at}
             for doc, dept, at in await session.execute(query.order_by(Doc.title, Doc.id).limit(limit))]
 
 

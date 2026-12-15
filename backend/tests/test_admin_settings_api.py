@@ -71,8 +71,9 @@ async def test_policy_rules_and_knowledge_documents(db_sessions):
             assert (await admin.delete(url)).status_code == 404
 
             # 문서: 내 등급 안의 사용 중인 문서만
-            titles = [d["title"] for d in (await grade2.get("/api/knowledge/documents", params={"q": title})).json()]
-            assert titles == [title]
+            listed = (await grade2.get("/api/knowledge/documents", params={"q": title})).json()
+            assert [d["title"] for d in listed] == [title]
+            assert listed[0]["scope"] in {"company", "dept", "job", "personal"}  # 내 문서함이 부서·전사로 나눈다
     finally:
         app.dependency_overrides.pop(get_session, None)
 
