@@ -21,7 +21,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models import AuditLog, Doc, PolicyRule as PolicyRuleRow
-from permission.checker import CachedPolicyChecker
+from permission.checker import CachedPolicyChecker, rule_matches
 from permission.contracts import AuditRecord, Condition, Decision, PermissionResult, PolicyRule, ToolCall
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "permission.yaml"
@@ -73,7 +73,7 @@ def db_rule_source(sessions: SessionFactory = _default_sessions):
     async def load() -> list[PolicyRule]:
         async with sessions() as session:
             rows = await session.scalars(
-                select(PolicyRuleRow).where(PolicyRuleRow.enabled)
+                select(PolicyRuleRow).where(PolicyRuleRow.enabled, PolicyRuleRow.mode == "enforce")
                 .order_by(PolicyRuleRow.priority, PolicyRuleRow.policy_rule_id))
             return [rule_from_row(r) for r in rows]
 
@@ -86,6 +86,14 @@ class DepartmentPolicyChecker(CachedPolicyChecker):
     def __init__(self, sessions: SessionFactory, config: PermissionConfig) -> None:
         super().__init__(db_rule_source(sessions), config.default_decision, config.policy_cache_seconds)
         self.sessions = sessions
+
+    async def supplemental_rules(self, call: ToolCall) -> list[tuple[str, PolicyRule]]:
+        async with self.sessions() as session:
+            rows = await session.scalars(select(PolicyRuleRow).where(
+                PolicyRuleRow.enabled, PolicyRuleRow.mode.in_(("observe", "mask")),
+            ).order_by(PolicyRuleRow.priority, PolicyRuleRow.policy_rule_id))
+            matches = [(row.mode, rule_from_row(row)) for row in rows]
+        return [(mode, rule) for mode, rule in matches if rule_matches(rule, call)]
 
     async def check(self, call: ToolCall) -> PermissionResult:
         result = await super().check(call)
@@ -177,7 +185,7 @@ class DbAuditLogger:
     def row(self, record: AuditRecord, user_pk: int) -> dict[str, Any]:
         call, p = record.call, record.call.principal
         return {
-            "event_type": "tool_call",
+            "event_type": record.event_type,
             "call_id": call.call_id,
             "session_id": _as_uuid(call.session_id),
             "run_id": _as_uuid(call.run_id),

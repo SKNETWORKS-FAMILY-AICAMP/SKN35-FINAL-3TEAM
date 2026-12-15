@@ -79,9 +79,9 @@ def _max_input_grade(spec: dict, models: ModelCatalog) -> int | None:
     return min((model.max_doc_grade or 0 for model in used if model.external), default=None)
 
 
-async def _compile(session: AsyncSession, release: WorkflowRelease, login_id: str, execution: AgentExecution,
+async def _compile(session: AsyncSession, spec: dict, login_id: str, execution: AgentExecution,
                    models: ModelCatalog) -> CompiledStateGraph:
-    graph_spec = engine_graph(release.graph)
+    graph_spec = engine_graph(spec)
     agents = {}
     for node in graph_spec.ordered_nodes():
         if not await can_use_agent(session, node.agent_id, login_id):
@@ -105,6 +105,20 @@ class PreparedRun:
     ends: tuple[str, ...] = ()  # 편집기 종료 노드 (실행이 끝나면 완료로 알린다)
 
 
+async def prepare_run(session: AsyncSession, workflow_id: UUID, user: User, spec: dict, release_no: int,
+                      inputs: Mapping[str, Any], execution: AgentExecution, *, trigger: str,
+                      models: ModelCatalog | None = None) -> PreparedRun:
+    graph = await _compile(session, spec, user.login_id, execution, models or load_catalog())
+    principal = await principal_for(session, user)
+    run = WorkflowRun(workflow_id=workflow_id, release_no=release_no, user_id=user.id, trigger=trigger,
+                      graph_snapshot=spec if trigger == "test" else None, status="running", inputs=dict(inputs))
+    session.add(run)
+    await session.flush()
+    thread_id = str(run.id)
+    return PreparedRun(run.id, graph, RunContext(principal, session_id=thread_id, run_id=thread_id),
+                       *bookend_nodes(spec))
+
+
 async def open_workflow_run(
     workflow_id: UUID, release_no: int, login_id: str, inputs: Mapping[str, Any], execution: AgentExecution, *,
     sessions: SessionFactory = session_scope, models: ModelCatalog | None = None,
@@ -121,17 +135,10 @@ async def open_workflow_run(
         ))
         if release is None:
             raise ShareNotFound("실행할 수 있는 워크플로 게시본이 없습니다.")
-        graph = await _compile(session, release, login_id, execution, models)
-        principal = await principal_for(session, user)
-        run = WorkflowRun(workflow_id=workflow_id, release_no=release_no, user_id=user.id,
-                          trigger="manual", status="running", inputs=dict(inputs))
-        session.add(run)
-        await session.flush()
-        run_id = run.id
+        prepared = await prepare_run(session, workflow_id, user, release.graph, release_no, inputs,
+                                     execution, trigger="manual", models=models)
         await session.commit()
-    thread_id = str(run_id)
-    return PreparedRun(run_id, graph, RunContext(principal, session_id=thread_id, run_id=thread_id),
-                       *bookend_nodes(release.graph))
+    return prepared
 
 
 async def reopen_workflow_run(
@@ -144,13 +151,19 @@ async def reopen_workflow_run(
         if run is None:
             raise ShareNotFound("워크플로 실행을 찾을 수 없습니다.")
         user = await session.get(User, run.user_id)
-        release = await session.scalar(select(WorkflowRelease).where(
-            WorkflowRelease.workflow_id == run.workflow_id, WorkflowRelease.release_no == run.release_no))
-        graph = await _compile(session, release, user.login_id, execution, models)
+        if user is None or not user.is_active:
+            raise ShareDenied("활성 사용자를 찾을 수 없습니다.")
+        spec = run.graph_snapshot
+        if spec is None:
+            spec = await session.scalar(select(WorkflowRelease.graph).where(
+                WorkflowRelease.workflow_id == run.workflow_id, WorkflowRelease.release_no == run.release_no))
+        if spec is None:
+            raise ShareNotFound("워크플로 게시본을 찾을 수 없습니다.")
+        graph = await _compile(session, spec, user.login_id, execution, models)
         principal = await principal_for(session, user)
     thread_id = str(run_id)
     return PreparedRun(run_id, graph, RunContext(principal, session_id=thread_id, run_id=thread_id),
-                       *bookend_nodes(release.graph))
+                       *bookend_nodes(spec))
 
 
 async def finish_workflow_run(run_id: UUID, outcome: RunOutcome | None, *, sessions: SessionFactory = session_scope) -> None:

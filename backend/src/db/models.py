@@ -147,6 +147,47 @@ class AgentTemplate(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))  # 끄면 사용자 목록에서 빠진다
     updated_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
     updated_at: Mapped[datetime] = _now()
+    category: Mapped[str | None] = mapped_column(String(50))
+    department_id: Mapped[int | None] = mapped_column(ForeignKey("dept.id"))
+    display_order: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    recommended: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    banner: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    usage_count: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
+
+
+class PasswordReset(Base):
+    __tablename__ = "password_reset"
+    token_hash: Mapped[str] = mapped_column(CHAR(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ScreenRole(Base):
+    __tablename__ = "screen_role"
+    name: Mapped[str] = mapped_column(String(50), primary_key=True)
+    permissions: Mapped[dict] = mapped_column(JSONB, nullable=False)
+
+
+class ScreenRoleAssignment(Base):
+    __tablename__ = "screen_role_assignment"
+    role: Mapped[str] = mapped_column(ForeignKey("screen_role.name", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+
+
+class McpRegistration(Base):
+    __tablename__ = "mcp_registration"
+    name: Mapped[str] = mapped_column(String(50), primary_key=True)
+    profile: Mapped[str] = mapped_column(String(50), nullable=False)
+    registered_by: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+
+
+class McpProbe(Base):
+    __tablename__ = "mcp_probe"
+    id: Mapped[int] = _id()
+    server_name: Mapped[str] = mapped_column(String(50), index=True)
+    status: Mapped[str] = mapped_column(String(20))
+    latency_ms: Mapped[int | None] = mapped_column(Integer)
+    checked_at: Mapped[datetime] = _now()
 
 
 class AgentKnowledge(Base):
@@ -222,8 +263,9 @@ class WorkflowRun(Base):
     __tablename__ = "workflow_run"
     __table_args__ = (
         Index("idx_workflow_run_list", "workflow_id", "user_id", "started_at"),
-        CheckConstraint("trigger IN ('manual', 'chat', 'schedule')", name="ck_workflow_run_trigger"),
-        CheckConstraint("status IN ('running', 'waiting', 'completed', 'failed', 'cancelled')",
+        CheckConstraint("trigger IN ('manual', 'chat', 'schedule', 'mail', 'document', 'test')",
+                        name="ck_workflow_run_trigger"),
+        CheckConstraint("status IN ('queued', 'running', 'waiting', 'completed', 'failed', 'cancelled')",
                         name="ck_workflow_run_status"),
     )
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
@@ -238,6 +280,23 @@ class WorkflowRun(Base):
     error: Mapped[str | None] = mapped_column(Text)
     started_at: Mapped[datetime] = _now()
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    graph_snapshot: Mapped[dict | None] = mapped_column(JSONB)
+
+
+class WorkflowTrigger(Base):
+    __tablename__ = "workflow_trigger"
+    workflow_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workflow.id", ondelete="CASCADE"), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(20), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    configuration: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class WorkflowEvent(Base):
+    __tablename__ = "workflow_event"
+    workflow_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workflow.id", ondelete="CASCADE"), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(20), primary_key=True)
+    event_id: Mapped[str] = mapped_column(String(150), primary_key=True)
 
 
 # ── 대화 ────────────────────────────────────────────────
@@ -303,6 +362,7 @@ class PolicyRule(Base):
     conditions: Mapped[list | None] = mapped_column(JSONB)  # [{attr, op, value | value_from}, …] 모두 참이어야 맞음
     reason: Mapped[str | None] = mapped_column(Text)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    mode: Mapped[str] = mapped_column(String(10), server_default=text("'enforce'"))
 
 
 class AuditLog(Base):

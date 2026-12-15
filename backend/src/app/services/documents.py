@@ -252,6 +252,28 @@ class DocumentStore:
     async def list(self, owner_id: str) -> list[dict]:
         return await asyncio.to_thread(self._list, owner_id)
 
+    def _page(self, owner_id: str, q: str, kind: str | None, limit: int, offset: int) -> tuple[list[dict], int]:
+        conditions = ["owner_id = ?"]
+        args = [owner_id]
+        if q:
+            conditions.append("instr(lower(title), lower(?)) > 0")
+            args.append(q)
+        if kind:
+            conditions.append("kind = ?")
+            args.append(kind)
+        where = " AND ".join(conditions)
+        with closing(self._connect()) as connection:
+            connection.execute("BEGIN")
+            total = connection.execute(f"SELECT count(*) FROM documents WHERE {where}", args).fetchone()[0]
+            rows = connection.execute(
+                f"SELECT document_id, kind, title, created_at, has_customer_info FROM documents WHERE {where} "
+                "ORDER BY created_at DESC, document_id DESC LIMIT ? OFFSET ?", (*args, limit, offset),
+            ).fetchall()
+        return [dict(row) for row in rows], total
+
+    async def page(self, owner_id: str, q: str, kind: str | None, limit: int, offset: int) -> tuple[list[dict], int]:
+        return await asyncio.to_thread(self._page, owner_id, q, kind, limit, offset)
+
     def _get(self, owner_id: str, document_id: str) -> dict | None:
         with closing(self._connect()) as connection:
             row = connection.execute(

@@ -90,6 +90,7 @@ class AuditRecord:
     executed: bool = False
     tool_ok: bool | None = None  # executed 일 때 툴이 성공(ToolResult.ok)했는지. 실행 안 했으면 None
     timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    event_type: str = "tool_call"
 
 
 @runtime_checkable

@@ -43,6 +43,7 @@ async def build_tools(
     config_dir: Path = CONFIG,
     gmail_accounts: GmailAccountResolver | None = None,
     loan_as_of: date | None = None,
+    documents: DocumentStore | None = None,
 ) -> dict[str, BaseTool]:
     """Build once at app startup. Business datasets are supplied by the caller."""
     registry_path = config_dir / "tools.yaml"
@@ -66,7 +67,8 @@ async def build_tools(
     reviews = ReviewStore(fixtures / "review_cases.json", data_dir / "review_requests.sqlite3")
     notices = NoticeLog(data_dir / "customer_notices.sqlite3")
     inbox = InboxStore(data_dir / "inbox.sqlite3")
-    documents = DocumentStore(data_dir / "documents.sqlite3", load_forms(config_dir / "document_forms"))
+    if documents is None:
+        documents = DocumentStore(data_dir / "documents.sqlite3", load_forms(config_dir / "document_forms"))
     bundles = RecordBundleStore(documents)
     fill = FillDocumentTool(
         documents, {"loans_maturing": lambda principal, params: loans.maturing(principal, params["days"])}, bundles

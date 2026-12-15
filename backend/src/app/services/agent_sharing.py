@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 from typing import Literal
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models import Agent, AgentAssignment, AgentShareRequest, AgentVersion, Dept, User, UserRole
@@ -84,8 +84,12 @@ def _visible_to(actor: User):
 
 
 async def visible_agents(session: AsyncSession, actor: User):
+    published_spec = (select(AgentVersion.spec).where(AgentVersion.agent_id == Agent.id)
+                      .order_by(AgentVersion.version_no.desc()).limit(1).correlate(Agent).scalar_subquery())
+    own_draft = case((and_(Agent.owner_user_id == actor.id, Agent.scope == "personal"), Agent.draft_spec))
     rows = await session.execute(
         select(Agent.id, Agent.name, Agent.scope, Agent.description, Agent.updated_at,
+               own_draft.label("draft_spec"), published_spec.label("published_spec"),
                User.login_id.label("created_by"), User.name.label("creator_name"), User.id.label("creator_id"),
                select(func.max(AgentVersion.version_no)).where(AgentVersion.agent_id == Agent.id)
                .correlate(Agent).scalar_subquery().label("latest_version_no"))

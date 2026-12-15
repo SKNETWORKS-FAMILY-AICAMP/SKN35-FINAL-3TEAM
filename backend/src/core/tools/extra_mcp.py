@@ -118,7 +118,7 @@ async def build_extra_mcp_tools() -> list:
         except Exception as exc:
             log.warning("외부 MCP '%s' 도구 목록을 받지 못해 건너뜀: %s", name, type(exc).__name__)
             continue
-        picked = [t for t in listed if only is None or t.name in only]
+        picked = [t for t in listed if t.name != "account_connection_status" and (only is None or t.name in only)]
         tools += [ExtraMCPTool(name, server, t.name, t.description or "", t.input_schema, getattr(t, "title", None),
                                getattr(getattr(t, "annotations", None), "read_only_hint", None)) for t in picked]
         log.info("외부 MCP '%s': 도구 %d개 등록", name, len(picked))

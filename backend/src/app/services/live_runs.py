@@ -35,9 +35,18 @@ from app.services.runs import Runner, RunOutcome, SessionFactory
 from app.services.workflow_execution import PreparedRun, finish_workflow_run, reopen_workflow_run
 from core.run_context import RunContext
 from db.engine import session_scope
-from db.models import Agent, AgentVersion, ApprovalRequest, ChatSession, Dept, User, Workflow, WorkflowRun
+from db.models import Agent, AgentVersion, ApprovalRequest, AuditLog, ChatSession, Dept, User, Workflow, WorkflowRun
 
 logger = logging.getLogger(__name__)
+
+
+async def record_agent_run(sessions, user_id: int | None, agent_id: int | None, ok: bool, *, test: bool = False):
+    if user_id is None:
+        return
+    async with sessions() as session:
+        session.add(AuditLog(event_type="agent_test_finished" if test else "agent_run_finished",
+                             user_id=user_id, agent_id=agent_id, executed=True, tool_ok=ok))
+        await session.commit()
 
 TEST_PREFIX = "test-"
 
@@ -174,6 +183,7 @@ class TestThread:
     user_id: int
     agent_id: int
     ctx: RunContext
+    spec: dict | None = None
 
 
 @dataclass
@@ -193,7 +203,7 @@ class LiveRuns:
     def start_chat(self, session_id: str, graph, ctx: RunContext, text: str) -> None:
         go = lambda: self.execution.runner.start(graph, thread_id=session_id, ctx=ctx,  # noqa: E731
                                                  inputs={"messages": [("user", text)]})
-        self._spawn(self._drive(session_id, "chat", go, reset=True))
+        self._spawn(self._drive(session_id, "chat", go, reset=True, ctx=ctx))
 
     def start_test(self, thread_id: str, test: TestThread, graph, text: str) -> None:
         """저장한 초안으로 시험 실행. 대화 목록에는 남기지 않고, 이어 갈 때(승인 뒤)도 그때의 초안으로 다시 만든다."""
@@ -221,10 +231,12 @@ class LiveRuns:
             self.events.publish(thread_id, {"type": "run_finished", "status": "failed", "error": "이어 갈 실행을 찾지 못했습니다."})
             return
         go = lambda: self.execution.runner.resume(graph, thread_id=thread_id, ctx=ctx, decisions=decisions)  # noqa: E731
-        await self._drive(thread_id, kind, go, ends=ends)
+        await self._drive(thread_id, kind, go, ends=ends, ctx=ctx)
 
     async def _reopen(self, thread_id: str) -> tuple[Kind, Any, RunContext, tuple[str, ...]]:
         if (test := self.tests.get(thread_id)) is not None:
+            if test.spec is not None:
+                return "chat", self.execution.build(test.spec), test.ctx, ()
             async with self.sessions() as session:
                 agent = await session.get(Agent, test.agent_id)
             if agent is None:
@@ -240,7 +252,7 @@ class LiveRuns:
         return "chat", graph, ctx, ()
 
     async def _drive(self, thread_id: str, kind: Kind, go: Callable[[], Awaitable[RunOutcome]], *, reset: bool = False,
-                     starts: Sequence[str] = (), ends: Sequence[str] = ()) -> None:
+                     starts: Sequence[str] = (), ends: Sequence[str] = (), ctx: RunContext | None = None) -> None:
         publish = lambda event: self.events.publish(thread_id, event)  # noqa: E731
         self.events.publish(thread_id, {"type": "run_started", "thread_id": thread_id}, reset=reset)
         for node_id in starts:
@@ -251,6 +263,8 @@ class LiveRuns:
             logger.exception("실행 실패: %s", thread_id)
             if kind == "workflow":
                 await finish_workflow_run(uuid.UUID(thread_id), None, sessions=self.sessions)
+            elif ctx is not None:
+                await self._audit_chat(thread_id, ctx, False)
             publish({"type": "run_finished", "status": "failed", "error": "실행에 실패했습니다."})
             return
 
@@ -272,9 +286,20 @@ class LiveRuns:
         if kind == "workflow":
             await finish_workflow_run(uuid.UUID(thread_id), outcome, sessions=self.sessions)
         if outcome.status == "completed":
+            if kind == "chat" and ctx is not None:
+                await self._audit_chat(thread_id, ctx, True)
             for node_id in ends:
                 publish({"type": "node", "node_id": node_id, "status": "done"})
         publish({"type": "run_finished", "status": outcome.status})
+
+    async def _audit_chat(self, thread_id: str, ctx: RunContext, ok: bool):
+        try:
+            async with self.sessions() as session:
+                user_id = await session.scalar(select(User.id).where(User.login_id == ctx.principal.user_id))
+            agent_id = int(ctx.agent_id) if ctx.agent_id is not None else None
+            await record_agent_run(self.sessions, user_id, agent_id, ok, test=thread_id in self.tests)
+        except Exception:
+            logger.exception("Failed to record execution metrics for %s", thread_id)
 
 
 async def reopen_chat(session_id: str, execution: AgentExecution, *, sessions: SessionFactory = session_scope):

@@ -87,6 +87,12 @@ class PermissionMiddleware(AgentMiddleware):
             },
         )
         result = await self.checker.check(call)
+        supplemental = getattr(self.checker, "supplemental_rules", None)
+        matches = await supplemental(call) if supplemental is not None else ()
+        for mode, rule in matches:
+            if mode == "observe":
+                observation = PermissionResult(rule.decision, rule.reason, rule_id=rule.id)
+                await self.audit.log(AuditRecord(call=call, result=observation, event_type="policy_observed"))
 
         if result.decision is Decision.DENY:
             await self.audit.log(AuditRecord(call=call, result=result))
@@ -105,6 +111,12 @@ class PermissionMiddleware(AgentMiddleware):
         response = await handler(request)
         ok = not (isinstance(response, ToolMessage) and response.status == "error")
         await self.audit.log(AuditRecord(call=call, result=result, approval=approval, executed=True, tool_ok=ok))
+        masked = next((rule for mode, rule in matches if mode == "mask"), None)
+        if isinstance(response, ToolMessage) and masked is not None:
+            await self.audit.log(AuditRecord(call=call, result=PermissionResult(
+                Decision.ALLOW, masked.reason, rule_id=masked.id), event_type="policy_masked"))
+            return response.model_copy(update={"content": "정책에 따라 도구 응답을 가렸습니다.", "artifact": None,
+                                               "additional_kwargs": {}, "response_metadata": {}})
         return response
 
     @staticmethod
