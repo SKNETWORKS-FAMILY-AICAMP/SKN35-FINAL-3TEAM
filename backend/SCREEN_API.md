@@ -79,6 +79,21 @@
 | 다운로드 | `GET /api/documents/{document_id}/download?format=pdf` 또는 `format=docx`. 성공한 다운로드는 기존 저장소에 기록된다. 한국어 PDF 글꼴을 자동으로 찾지 못하는 서버는 `ARGUS_DOCUMENT_PDF_FONT`에 글꼴 경로를 설정한다. |
 | 내 문서 삭제 | `DELETE /api/documents/{document_id}`. 성공하면 `204`, 남의 문서나 없는 문서는 `404`. |
 
+### 관리자 문서 관리함
+
+관리자가 등록한 사내 지식 문서의 현재 버전과 적재 상태를 관리한다. 개인 첨부와 에이전트가 만든 내 문서함 문서는 이 목록에 포함하지 않는다. 화면 권한 키는 `admin_knowledge`다.
+
+| 동작 | API와 호출 계약 |
+| --- | --- |
+| 목록·검색 | `GET /api/admin/knowledge/documents`. 선택 필터는 `q`(제목·파일명), `category`, `scope`, `status`, `enabled`, `limit`, `before_id`. 다음 페이지 요청에는 응답의 `next_before_id`를 보낸다. |
+| 등록·파싱 요청 | `POST /api/admin/knowledge/documents`. 멀티파트에 `file`, `scope`, `security_grade`, `category`, 선택 `title`, `domain`을 보낸다. 직무 공개에는 `domain`이 필수다. `202` 응답의 `id`로 상태를 조회한다. |
+| 상태·누락 페이지 | `GET /api/admin/knowledge/documents/{id}`. 문서 상태는 `processing`, `ready`, `partial`, `failed`. `parsing`에는 작업 상태, 시도 횟수, 페이지 수, 누락 페이지, 오류와 종료 시각이 들어간다. |
+| 재파싱·부분 완료 확인 | 실패하거나 부분 완료한 문서는 `POST /api/admin/knowledge/documents/{id}/retry`로 다시 대기열에 넣는다. 누락 페이지를 검토한 관리자는 `POST /api/admin/knowledge/documents/{id}/accept-partial`로 읽힌 부분의 검색 사용을 승인할 수 있다. |
+| 원본·파싱 JSON 다운로드 | `GET /api/admin/knowledge/documents/{id}/files/original` 또는 `/files/parsed`. 문서의 보안 등급을 충족하는 관리자에게 허용한다. |
+| 검색 사용 설정 | `PATCH /api/admin/knowledge/documents/{id}`에 `{"enabled":false}` 또는 `true`. 사용을 끄면 문서 검색에서 제외되고 원본·파싱 결과는 보존한다. |
+
+등록과 재파싱은 기존 DB 대기열을 사용한다. 사내 문서를 처리하려면 서버에서 기존 적재 워커 `uv run python -m app.ingest_worker --only library`와 임베딩 설정이 동작해야 한다. 완전히 파싱된 활성 문서는 기존 사내 지식 검색에 포함된다.
+
 ### 운영 연동이 필요한 부분
 
 - 브라우저 계정 승인과 토큰 발급은 조직 포털 또는 기존 MCP의 계정 등록 명령에서 처리한다. 플랫폼 API는 아이디 입력만으로 외부 계정을 연결하지 않는다.

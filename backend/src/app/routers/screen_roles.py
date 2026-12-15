@@ -15,12 +15,13 @@ from db.models import AuditLog, ScreenRole, ScreenRoleAssignment, User
 router = APIRouter(prefix="/api/admin/screen-roles", tags=["admin"], dependencies=[Depends(require_admin)])
 
 Screen = Literal["chat", "agents", "workflows", "templates", "documents", "approvals", "sharing", "dashboard",
-                 "admin_templates", "mcp", "policy", "audit"]
+                 "admin_templates", "admin_knowledge", "mcp", "policy", "audit"]
 Access = Literal["read", "write", "none"]
 BUILTIN = {"admin", "member", "dept_head"}
 PREFIXES = (
     ("/api/admin/dashboard", "dashboard"),
     ("/api/admin/templates", "admin_templates"),
+    ("/api/admin/knowledge/documents", "admin_knowledge"),
     ("/api/admin/mcp-servers", "mcp"),
     ("/api/admin/policy-rules", "policy"),
     ("/api/admin/audit-logs", "audit"),
