@@ -32,6 +32,7 @@ from app.services.agent_execution import AgentExecution
 from app.services.agent_sharing import ShareNotFound
 from app.services.auth import principal_for
 from app.services.runs import Runner, RunOutcome, SessionFactory
+from app.services.uploads import split_attachment_context
 from app.services.workflow_execution import PreparedRun, finish_workflow_run, reopen_workflow_run
 from core.run_context import RunContext
 from db.engine import session_scope
@@ -154,7 +155,10 @@ async def chat_history(graph: CompiledStateGraph, session_id: str) -> list[dict]
     out = []
     for index, message in enumerate(messages):
         if isinstance(message, HumanMessage):
-            role = "user"
+            content, files = split_attachment_context(message.text)
+            out.append({"id": message.id or f"{session_id}:{index}", "role": "user", "content": content,
+                        "attachments": files, "created_at": at})
+            continue
         elif isinstance(message, AIMessage) and not message.tool_calls and message.text:
             role = "assistant"
         else:

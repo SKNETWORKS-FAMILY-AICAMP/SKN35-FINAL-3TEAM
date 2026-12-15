@@ -337,7 +337,7 @@ class Doc(Base):
     __table_args__ = (
         CheckConstraint(GRADE_CHECK, name="ck_doc_security_grade"),
         CheckConstraint(f"domain IN ({_JOB_LIST})", name="ck_doc_domain"),
-        CheckConstraint("scope IN ('dept', 'company', 'job')", name="ck_doc_scope"),
+        CheckConstraint("scope IN ('dept', 'company', 'job', 'personal')", name="ck_doc_scope"),
         CheckConstraint("scope <> 'job' OR domain IS NOT NULL", name="ck_doc_job_scope_domain"),
     )
     id: Mapped[int] = _id()
@@ -345,11 +345,12 @@ class Doc(Base):
     owner_dept_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("dept.id"), nullable=False)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     category: Mapped[str] = mapped_column(String(30), nullable=False)  # 내규 | 매뉴얼 | 상품 | 법령 | 공문
-    scope: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'company'"))  # dept | company | job
+    scope: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'company'"))  # dept | company | job | personal(채팅 첨부)
     security_grade: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
     domain: Mapped[str | None] = mapped_column(String(20))  # [0024] 업무 분류 (직무). 비어 있으면 공통
     status: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'active'"))
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_used_at: Mapped[datetime] = _now()  # [0004] 채팅 첨부는 여기서 30일이 지나면 지운다 (누가 쓰든 갱신)
 
 
 class DocVersion(Base):
@@ -391,7 +392,7 @@ class Chunk(Base):
     __tablename__ = "chunk"
     __table_args__ = (
         CheckConstraint(GRADE_CHECK, name="ck_chunk_security_grade"),
-        CheckConstraint("scope IN ('dept', 'company', 'job')", name="ck_chunk_scope"),
+        CheckConstraint("scope IN ('dept', 'company', 'job', 'personal')", name="ck_chunk_scope"),
     )
     id: Mapped[int] = _id()
     doc_version_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("doc_version.id", ondelete="CASCADE"),
@@ -404,6 +405,55 @@ class Chunk(Base):
     security_grade: Mapped[int] = mapped_column(Integer, nullable=False)
     heading_path: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
     embedding: Mapped[list[float] | None] = mapped_column(HALFVEC(EMBEDDING_DIM))  # [0004] vector(1024) → halfvec(2048)
+
+
+class IngestJob(Base):
+    """[0004] 파싱·청킹·임베딩 작업. API 는 줄만 넣고 app/ingest_worker.py 가 별도 프로세스에서 처리한다."""
+    __tablename__ = "ingest_job"
+    __table_args__ = (
+        CheckConstraint("status IN ('queued', 'running', 'done', 'failed')", name="ck_ingest_job_status"),
+        Index("idx_ingest_job_queue", "status", "priority", "id"),
+    )
+    id: Mapped[int] = _id()
+    doc_version_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("doc_version.id", ondelete="CASCADE"),
+                                                nullable=False, unique=True)
+    priority: Mapped[int] = mapped_column(Integer, nullable=False)  # 작을수록 먼저. 0 = 채팅 첨부, 10 = 사내 문서
+    status: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'queued'"))
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    pages: Mapped[int | None] = mapped_column(Integer)
+    missing_pages: Mapped[list[int] | None] = mapped_column(ARRAY(Integer))  # 끝까지 못 읽은 쪽
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = _now()
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # 처리 중이라는 신호. 끊기면 다른 워커가 이어받는다
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class DocShare(Base):
+    """[0004] 채팅 첨부 공유. AI 는 등급만 판단하고(ai_grade) 여는지는 코드 규칙이 정한다. 부서장이 보고 취소할 수 있다."""
+    __tablename__ = "doc_share"
+    __table_args__ = (
+        CheckConstraint("status IN ('pending', 'active', 'denied', 'revoked')", name="ck_doc_share_status"),
+        CheckConstraint("num_nonnulls(target_user_id, target_dept_id) = 1", name="ck_doc_share_target"),
+        CheckConstraint("ai_grade BETWEEN 1 AND 5", name="ck_doc_share_ai_grade"),
+        Index("uq_doc_share_user", "doc_id", "target_user_id", unique=True,
+              postgresql_where=text("status IN ('pending', 'active')")),
+        Index("uq_doc_share_dept", "doc_id", "target_dept_id", unique=True,
+              postgresql_where=text("status IN ('pending', 'active')")),
+    )
+    id: Mapped[int] = _id()
+    doc_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("doc.id", ondelete="CASCADE"), nullable=False)
+    requested_by: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), nullable=False)
+    target_user_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    target_dept_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("dept.id"))
+    status: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'pending'"))
+    ai_grade: Mapped[int | None] = mapped_column(Integer)
+    has_customer_info: Mapped[bool | None] = mapped_column(Boolean)
+    reason: Mapped[str | None] = mapped_column(Text)  # 판단 이유 (화면에 보임)
+    created_at: Mapped[datetime] = _now()
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoke_reason: Mapped[str | None] = mapped_column(Text)
 
 
 

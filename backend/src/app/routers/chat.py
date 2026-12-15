@@ -11,7 +11,9 @@ from sqlalchemy import func, select
 from app.routers.auth import CurrentUser, Database
 from app.routers.runs import Live
 from app.services.agent_sharing import can_use_agent
+from app.services.attachments import for_message
 from app.services.live_runs import chat_history, reopen_chat
+from app.services.uploads import MAX_ATTACHMENTS, attachment_context
 from db.models import Agent, AgentVersion, ChatSession
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
@@ -25,6 +27,7 @@ class SessionIn(BaseModel):
 
 class MessageIn(BaseModel):
     text: str = Field(min_length=1, max_length=20000)
+    attachment_ids: list[int] = Field(default=[], max_length=MAX_ATTACHMENTS)  # 다 읽은(ready) 첨부만 보낼 수 있다
 
 
 def session_out(chat: ChatSession, agent_name: str | None) -> dict:
@@ -83,13 +86,14 @@ async def messages(chat: Owned, live: Live):
 
 
 @router.post("/sessions/{session_id}/messages", status_code=202)
-async def send(body: MessageIn, chat: Owned, session: Database, live: Live):
+async def send(body: MessageIn, chat: Owned, user: CurrentUser, session: Database, live: Live):
     if chat.agent_removed or chat.agent_id is None:
         raise HTTPException(409, "에이전트가 지워져 이어서 대화할 수 없습니다.")
+    files = await for_message(session, body.attachment_ids, user)
     session_id = str(chat.id)
     graph, ctx = await chat_graph(chat, live)
     chat.title = chat.title or body.text.strip()[:TITLE_MAX]
     chat.updated_at = datetime.now(timezone.utc)
     await session.commit()
-    live.start_chat(session_id, graph, ctx, body.text)
+    live.start_chat(session_id, graph, ctx, attachment_context(body.text, files))
     return {"thread_id": session_id}
