@@ -48,8 +48,8 @@ def _scope(model, *, dept_id: int | None, job: str | None):
 
 
 def _live() -> list:
-    """사용 중인 문서: 현재 버전 · 처리 끝남 · 문서 사용 중."""
-    return [DocVersion.is_current.is_(True), DocVersion.status == "ready", Doc.status == "active"]
+    """사용 중인 사내 문서: 현재 버전 · 처리 끝남 · 문서 사용 중. 채팅 첨부(personal)는 app/services/attachments.py 로만 읽는다."""
+    return [Doc.scope != "personal", DocVersion.is_current.is_(True), DocVersion.status == "ready", Doc.status == "active"]
 
 
 def doc_conditions(*, dept_id: int | None, security_grade: int, job: str | None = None,

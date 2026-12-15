@@ -29,6 +29,8 @@ PREFIXES = (
     ("/api/approvals", "approvals"),
     ("/api/chat", "chat"),
     ("/api/documents", "documents"),
+    ("/api/knowledge/documents", "agents"),  # 빌더 지식 단계 (등록은 관리자·부서장만, 라우터가 따로 본다)
+    ("/api/attachments", "chat"),
     ("/api/agents", "agents"),
     ("/api/workflows", "workflows"),
     ("/api/templates", "templates"),

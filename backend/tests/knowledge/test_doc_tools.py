@@ -64,5 +64,5 @@ async def test_pinned_knowledge_limits_search_and_reranker_reorders(monkeypatch)
 
 def test_doc_tools_need_embedding_model_path(monkeypatch):
     monkeypatch.delenv("EMBEDDING_MODEL_PATH", raising=False)
-    assert db_docs.doc_tools_from_env() is None
+    assert db_docs.doc_tools_from_env() == (None, None)
     assert knowledge_of({"knowledge": []}) is None and knowledge_of({}) is None

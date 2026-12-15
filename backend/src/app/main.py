@@ -8,15 +8,14 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from agents.workflow.compiler import load_workflow_config
-from app.routers import (admin, agents, auth, chat, connections, documents, lookups, memories, runs, screen_roles,
-                         templates, workflows)
+from app.routers import (admin, agents, attachments, auth, chat, connections, documents, knowledge, memories, runs,
+                         screen_roles, templates, workflows)
 from app.services.agent_execution import AgentExecution
 from app.services.agent_sharing import ShareDenied, ShareError, ShareNotFound
 from app.services.documents import DocumentStore, load_forms
 from app.services.live_runs import LiveRuns
 from app.services.mcp_servers import McpError, McpHub
 from app.services.runs import DbApprovalStore, Runner
-from app.services.uploads import UploadStore
 from app.services.workflow_triggers import scheduler
 from core.checkpoint import open_checkpointer
 from core.middleware.injection_guard import InjectionGuard
@@ -42,12 +41,12 @@ async def lifespan(_app: FastAPI):
             yield
             return
         wraps: list = []
-        # 사내 문서 검색: 임베딩 모델 경로가 있으면 팀 DB(pgvector), 없으면 예시 파일
-        tools = await build_tools(root / "data", documents=_app.state.documents, doc_tools=doc_tools_from_env(),
-                                  expose_wrap=wraps.append)
+        # 사내 문서 검색·첨부 판독: 임베딩 모델 경로가 있으면 팀 DB(pgvector), 없으면 예시 파일·파일 첨부
+        doc_tools, attachment_tool = doc_tools_from_env()
+        tools = await build_tools(root / "data", documents=_app.state.documents, doc_tools=doc_tools,
+                                  attachment_tool=attachment_tool, expose_wrap=wraps.append)
         _app.state.mcp_hub = McpHub(tools, wrap=wraps[0])  # 관리자가 등록한 MCP 서버의 툴을 같은 목록에 넣고 뺀다
         await _app.state.mcp_hub.start()
-        _app.state.uploads = UploadStore(root / "data" / "uploads")
         models = load_catalog()
         stores = build_permission_stores(load_permission_config())
         _app.state.policy_checker = stores.checker  # 관리자가 규칙을 바꾸면 캐시를 비운다
@@ -84,8 +83,8 @@ app.include_router(auth.router)
 app.include_router(connections.router)
 app.include_router(screen_roles.router)
 app.include_router(workflows.integration_router)
-for router in (agents.router, admin.router, chat.router, documents.router, lookups.router, memories.router,
-               runs.router, templates.router, workflows.router):
+for router in (agents.router, admin.router, attachments.router, chat.router, documents.router, knowledge.router,
+               memories.router, runs.router, templates.router, workflows.router):
     app.include_router(router, dependencies=[Depends(screen_roles.enforce_screen)])
 
 

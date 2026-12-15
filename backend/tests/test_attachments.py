@@ -1,0 +1,242 @@
+"""채팅 첨부: 올리기 → 적재 → 읽기 → 공유 → 취소 → 30일 (실제 DB, 파서·임베딩은 가짜)."""
+
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+from types import SimpleNamespace
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import func, select, text, update
+
+from app.ingest_worker import LEASE, claim, run_job
+from app.main import app
+from app.routers.auth import current_user
+from app.services.attachments import expire, now
+from app.services.share_check import check_pending
+from core.tools.attachment import DbAttachmentTool
+from db.engine import get_session
+from db.models import Chunk, Dept, Doc, DocFile, DocShare, DocVersion, IngestJob, User, UserRole
+from knowledge.ingestion.parser_process import ParserCrashed
+from knowledge.ingestion.parsers import ParseResult
+from knowledge.retrieval import search_chunks
+from permission.contracts import Principal, ToolCall
+from tests.conftest import needs_db
+from tests.fakes import scripted
+from tests.test_share_check import answer
+
+pytestmark = needs_db
+
+
+class FakeEmbedder:
+    def embed_docs(self, texts):
+        return [self.embed_query(t) for t in texts]
+
+    def embed_query(self, value):
+        return [1.0 if "한도" in value else 0.01, 1.0] + [0.0] * 2046
+
+
+class FakeParser:
+    def __init__(self, *results):
+        self.results = list(results)
+
+    def parse(self, data, name):
+        result = self.results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+def parsed(status="ok", missing=()):
+    elements = [{"type": "section_header", "text": "제1조 목적", "level": 1, "page": 1, "pages": [1]},
+                {"type": "text", "text": "이 문서는 시험용이다. " * 30, "page": 1, "pages": [1]},
+                {"type": "section_header", "text": "제2조 한도", "level": 1, "page": 2, "pages": [2]},
+                {"type": "text", "text": "한도는 오천만원이다. " * 30, "page": 2, "pages": [2]}]
+    return ParseResult(status, "일부만" if missing else "", pages=3, elements=elements, markdown="본문", missing_pages=list(missing))
+
+
+@pytest.fixture
+async def world(db_sessions, monkeypatch):
+    monkeypatch.setattr("knowledge.ingestion.chunkers.tokens.count", lambda value: len(value) // 2)
+    async with db_sessions() as s:
+        # 다른 줄이 섞이지 않게 (끝나면 되돌린다)
+        await s.execute(text("DELETE FROM ingest_job"))
+        team, other = Dept(name="시험팀"), Dept(name="다른팀")
+        s.add_all([team, other])
+        await s.flush()
+        users = {name: User(login_id=f"t-{name}", name=name, dept_id=dept.id, security_grade=grade) for name, dept, grade in (
+            ("owner", team, 2), ("head", team, 3), ("peer", other, 3), ("junior", other, 1), ("otherhead", other, 3))}
+        s.add_all(users.values())
+        await s.flush()
+        team.head_user_id, other.head_user_id = users["head"].id, users["otherhead"].id
+        s.add_all([UserRole(role="dept_head", user_id=users["head"].id), UserRole(role="dept_head", user_id=users["otherhead"].id)])
+        await s.commit()
+    who = {}
+
+    async def session():
+        async with db_sessions() as s:
+            yield s
+
+    app.dependency_overrides[get_session] = session
+    app.dependency_overrides[current_user] = lambda: who["user"]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        async def call(name, method, path, **kw):
+            who["user"] = users[name]
+            return await client.request(method, f"/api{path}", **kw)
+
+        async def upload(name="owner", result=None):
+            made = await call(name, "POST", "/attachments", files={"file": ("서류.pdf", b"%PDF-1.4 test")})
+            assert made.status_code == 202 and made.json()["status"] == "processing"
+            if result is not None:
+                await run_job(db_sessions, await claim(db_sessions), FakeParser(result), FakeEmbedder())
+            return made.json()["id"]
+
+        async def read(name, doc_id, **args):
+            tool = DbAttachmentTool(FakeEmbedder(), session_factory=db_sessions)
+            return await tool.run(ToolCall("c", "parse_doc", {"file_id": str(doc_id), **args}, Principal(f"t-{name}"), "s"))
+
+        yield SimpleNamespace(call=call, upload=upload, read=read, sessions=db_sessions, users=users, team=team, other=other)
+    app.dependency_overrides.clear()
+
+
+async def test_upload_ingest_and_read(world):
+    doc_id = await world.upload()
+    assert not (await world.read("owner", doc_id)).ok  # 다 읽기 전에는 답에 쓰지 않는다
+    await run_job(world.sessions, await claim(world.sessions), FakeParser(parsed()), FakeEmbedder())
+    assert (await world.call("owner", "GET", f"/attachments/{doc_id}")).json()["status"] == "ready"
+    whole = (await world.read("owner", doc_id)).data
+    assert whole["total_passages"] == len(whole["passages"]) >= 2 and whole["next_offset"] is None
+    assert "한도" in (await world.read("owner", doc_id, query="한도 얼마")).data["passages"][0]["text"]
+    # 남에게는 없는 것처럼 보이고, 사내 문서 검색에도 나오지 않는다
+    assert not (await world.read("peer", doc_id)).ok
+    assert (await world.call("peer", "GET", f"/attachments/{doc_id}")).status_code == 404
+    async with world.sessions() as s:
+        rows = await search_chunks(s, FakeEmbedder().embed_query("한도"), dept_id=world.team.id, security_grade=5, k=50)
+        assert doc_id not in {r["doc_id"] for r in rows}
+
+
+async def test_missing_pages_wait_for_owner(world):
+    doc_id = await world.upload(result=parsed("partial", [3]))
+    state = (await world.call("owner", "GET", f"/attachments/{doc_id}")).json()
+    assert (state["status"], state["missing_pages"]) == ("partial", [3])
+    assert not (await world.read("owner", doc_id)).ok
+    assert (await world.call("owner", "POST", f"/attachments/{doc_id}/accept-partial")).json()["status"] == "ready"
+    assert (await world.read("owner", doc_id)).data["missing_pages"] == [3]
+
+
+async def test_parser_crash_retries_once_then_fails(world):
+    doc_id = await world.upload()
+    job = await claim(world.sessions)
+    await run_job(world.sessions, job, FakeParser(ParserCrashed("멈춤")), FakeEmbedder())
+    assert (await world.call("owner", "GET", f"/attachments/{doc_id}")).json()["status"] == "processing"
+    again = await claim(world.sessions)
+    assert again.attempts == 2
+    await run_job(world.sessions, again, FakeParser(ParserCrashed("멈춤")), FakeEmbedder())
+    state = (await world.call("owner", "GET", f"/attachments/{doc_id}")).json()
+    assert (state["status"], state["error"]) == ("failed", "멈춤")
+    assert await claim(world.sessions) is None
+
+
+async def test_dead_worker_is_replaced_and_its_late_result_ignored(world):
+    doc_id = await world.upload()
+    dead = await claim(world.sessions)
+    assert await claim(world.sessions) is None
+    async with world.sessions() as s:
+        await s.execute(update(IngestJob).values(heartbeat_at=now() - LEASE * 2))
+        await s.commit()
+    alive = await claim(world.sessions)
+    await run_job(world.sessions, dead, FakeParser(parsed("partial", [1])), FakeEmbedder())
+    await run_job(world.sessions, alive, FakeParser(parsed()), FakeEmbedder())
+    assert (await world.call("owner", "GET", f"/attachments/{doc_id}")).json()["status"] == "ready"
+
+
+async def test_share_rule_head_view_and_revoke(world):
+    doc_id = await world.upload(result=parsed())
+    path = f"/attachments/{doc_id}/shares"
+    u = {name: user.id for name, user in world.users.items()}
+    assert (await world.call("peer", "POST", path, json={"user_id": u["junior"]})).status_code == 404
+    assert (await world.call("owner", "POST", path, json={"dept_id": world.other.id})).status_code == 202
+    assert (await world.call("owner", "POST", path, json={"dept_id": world.other.id})).status_code == 409
+    assert (await world.call("owner", "POST", path, json={"user_id": u["junior"]})).status_code == 202
+    assert not (await world.read("peer", doc_id)).ok  # 판단 전에는 열리지 않는다
+    calls = []
+    await check_pending(world.sessions, lambda _: calls.append(1) or scripted(answer(3)))
+    assert len(calls) == 1  # 같은 첨부는 한 번만 판단한다
+    assert (await world.read("peer", doc_id)).ok
+    assert not (await world.read("junior", doc_id)).ok  # 부서에 열렸어도 본인 등급이 낮으면 못 본다
+
+    shares = (await world.call("head", "GET", "/attachments/shares")).json()
+    by_type = {s["target"]["type"]: s for s in shares}
+    assert by_type["dept"]["status"] == "active" and by_type["dept"]["ai_grade"] == 3
+    assert by_type["user"]["status"] == "denied" and "보안등급" in by_type["user"]["denied_because"]
+    assert (await world.call("otherhead", "GET", "/attachments/shares")).json() == []
+    revoke = f"/attachments/shares/{by_type['dept']['id']}/revoke"
+    assert (await world.call("otherhead", "POST", revoke, json={})).status_code == 404
+    assert (await world.call("head", "POST", revoke, json={"reason": "외부 공유 금지"})).status_code == 204
+    assert not (await world.read("peer", doc_id)).ok
+    assert (await world.read("owner", doc_id)).ok
+    assert (await world.call("owner", "POST", path, json={"dept_id": world.other.id})).status_code == 403
+
+
+async def test_thirty_days_restart_when_anyone_reads(world):
+    doc_id = await world.upload(result=parsed())
+    await world.call("owner", "POST", f"/attachments/{doc_id}/shares", json={"user_id": world.users["peer"].id})
+    await check_pending(world.sessions, lambda _: scripted(answer(2)))
+
+    async def last_used(days):
+        async with world.sessions() as s:
+            await s.execute(update(Doc).where(Doc.id == doc_id).values(last_used_at=now() - timedelta(days=days)))
+            await s.commit()
+
+    await last_used(15)
+    assert (await world.read("peer", doc_id)).ok  # 공유받은 사람이 써도 다시 30일
+    async with world.sessions() as s:
+        assert now() - await s.scalar(select(Doc.last_used_at).where(Doc.id == doc_id)) < timedelta(minutes=1)
+        await expire(s)
+        assert await s.scalar(select(Doc.deleted_at).where(Doc.id == doc_id)) is None
+        await s.commit()
+    await last_used(31)
+    assert not (await world.read("owner", doc_id)).ok
+    async with world.sessions() as s:
+        version = await s.scalar(select(DocVersion.id).where(DocVersion.doc_id == doc_id))
+        await expire(s)
+        await s.commit()
+        for model in (Chunk, DocFile):
+            assert await s.scalar(select(func.count()).select_from(model).where(model.doc_version_id == version)) == 0
+        assert await s.scalar(select(func.count()).select_from(DocShare).where(DocShare.doc_id == doc_id)) == 1  # 기록은 남는다
+
+
+async def test_library_documents_need_scope_and_wait_behind_attachments(world):
+    files = {"file": ("규정.pdf", b"%PDF-1.4 rule")}
+    form = {"security_grade": "1", "category": "내규"}
+    assert (await world.call("head", "POST", "/documents", files=files, data=form)).status_code == 422  # 공개 범위를 꼭 고른다
+    assert (await world.call("owner", "POST", "/documents", files=files, data={**form, "scope": "dept"})).status_code == 403
+    assert (await world.call("head", "POST", "/documents", files=files, data={**form, "scope": "company"})).status_code == 403
+    made = await world.call("head", "POST", "/documents", files=files, data={**form, "scope": "dept"})
+    assert made.status_code == 202
+    attachment = await world.upload()
+    first = await claim(world.sessions)
+    async with world.sessions() as s:
+        assert await s.scalar(select(DocVersion.doc_id).where(DocVersion.id == first.version_id)) == attachment
+    await run_job(world.sessions, await claim(world.sessions), FakeParser(parsed()), FakeEmbedder())
+    titles = lambda r: [d["title"] for d in r.json()]  # noqa: E731
+    assert "규정" in titles(await world.call("owner", "GET", "/documents?q=규정"))
+    assert "규정" not in titles(await world.call("peer", "GET", "/documents?q=규정"))
+
+
+async def test_message_is_refused_until_attachment_is_ready(world):
+    from app.services.agent_sharing import ShareError
+    from app.services.attachments import for_message
+    from app.services.uploads import attachment_context, split_attachment_context
+
+    doc_id = await world.upload()
+    async with world.sessions() as s:
+        with pytest.raises(ShareError, match="읽는 중"):
+            await for_message(s, [doc_id], world.users["owner"])
+    await run_job(world.sessions, await claim(world.sessions), FakeParser(parsed()), FakeEmbedder())
+    async with world.sessions() as s:
+        files = await for_message(s, [doc_id], world.users["owner"])
+        await s.commit()
+    content, shown = split_attachment_context(attachment_context("요약해 줘", files))
+    assert content == "요약해 줘" and shown == files and json.dumps(files)

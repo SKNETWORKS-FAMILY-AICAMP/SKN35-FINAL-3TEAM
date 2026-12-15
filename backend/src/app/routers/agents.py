@@ -8,7 +8,7 @@ from sqlalchemy import func, select, update
 from agents.deep.subagents import load_subagents
 from app.routers.admin import require_admin
 from app.routers.auth import CurrentUser, Database
-from app.routers.lookups import readable_documents
+from app.routers.knowledge import readable_documents
 from app.routers.runs import Live
 from app.routers.templates import template_visible
 from app.services.agent_drafts import (
@@ -243,7 +243,7 @@ async def draft_edit_agent(body: DraftEditIn, user: CurrentUser, session: Databa
         model_id = draft_model(models, body.model_id, draft_model_id())
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
-    documents = await readable_documents(session, user)  # 지식으로 고를 후보
+    documents = await readable_documents(session, user, limit=50)  # 지식으로 고를 후보
     try:
         spec, summary = await draft_edit(execution.resolve_model(model_id), body.spec, body.instruction,
                                          execution.tools, models, documents)

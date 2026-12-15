@@ -24,6 +24,7 @@ tools:
     effect: read
     enabled: true
     implementation: core.tools.parse_doc:ParseDocTool
+    db_implementation: core.tools.attachment:DbAttachmentTool
   fill_document:
     display_name: 업무서식 작성
     effect: write

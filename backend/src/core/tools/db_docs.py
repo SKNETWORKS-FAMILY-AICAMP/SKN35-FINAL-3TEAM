@@ -195,18 +195,21 @@ class DbReadDocTool(_PinnedScope):
         return ToolResult(call.call_id, True, json.dumps(payload, ensure_ascii=False), data=payload)
 
 
-def doc_tools_from_env() -> list | None:
-    """서버가 뜰 때: EMBEDDING_MODEL_PATH 가 있으면 팀 DB 문서 검색·열람 툴을 만든다 (없으면 None → 예시 파일 툴).
+def doc_tools_from_env() -> tuple[list, object] | tuple[None, None]:
+    """서버가 뜰 때: EMBEDDING_MODEL_PATH 가 있으면 팀 DB 툴을 만든다 → (문서 검색·열람 툴, 첨부 판독 툴).
+    없으면 (None, None) → 예시 파일 툴과 파일 첨부 판독.
 
+    임베더 하나를 문서 검색과 첨부 판독이 같이 쓴다 (다른 스레드에서 미리 올린다).
     RERANKER_MODEL_PATH 가 있으면 SEARCH_K 개를 찾아 리랭커로 KEEP_K 개만 (knowledge.rag.settings, RAG 재실험 값).
-    없으면 벡터 검색 KEEP_K 개. 검색 방식은 DOC_SEARCH_MODE (vector 기본 · hybrid). 모델은 다른 스레드에서 미리 올린다.
+    없으면 벡터 검색 KEEP_K 개. 검색 방식은 DOC_SEARCH_MODE (vector 기본 · hybrid).
     """
     import os
 
+    from core.tools.attachment import DbAttachmentTool
     from knowledge.rag import settings
 
     if not os.environ.get("EMBEDDING_MODEL_PATH", "").strip():
-        return None
+        return None, None
 
     def embedder():
         from knowledge.rag.step4_embed import KureEmbedder
@@ -216,8 +219,9 @@ def doc_tools_from_env() -> list | None:
         from knowledge.rag.step7_rerank import KureReranker
         return KureReranker()
 
+    embed = BackgroundModel(embedder)
     rerank = BackgroundModel(reranker) if os.environ.get("RERANKER_MODEL_PATH", "").strip() else None
     mode = os.environ.get("DOC_SEARCH_MODE", "vector").strip() or "vector"
-    return [DbSearchDocsTool(BackgroundModel(embedder), top_k=settings.KEEP_K, candidates=settings.SEARCH_K,
-                             reranker=rerank, mode=mode),
-            DbReadDocTool()]
+    search = [DbSearchDocsTool(embed, top_k=settings.KEEP_K, candidates=settings.SEARCH_K, reranker=rerank, mode=mode),
+              DbReadDocTool()]
+    return search, DbAttachmentTool(embed)
