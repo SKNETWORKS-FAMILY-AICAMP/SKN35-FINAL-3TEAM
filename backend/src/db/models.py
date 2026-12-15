@@ -671,3 +671,36 @@ class MarketValue(Base):
     created_at: Mapped[datetime] = _now()
     superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
+
+
+# ── 관리자 설정 ─────────────────────────────────────────
+
+class PagePermission(Base):
+    """화면·기능 권한 부여. 항목(키·이름·기본 등급)은 config/page_permissions.yaml 에 있고,
+    관리자가 바꾼 허용 등급만 여기 남는다 (줄이 없으면 설정의 기본 등급)."""
+    __tablename__ = "page_permission"
+    key: Mapped[str] = mapped_column(String(60), primary_key=True)  # 'chat' | 'chat.send' …
+    grades: Mapped[list[int]] = mapped_column(ARRAY(Integer), nullable=False)  # 허용한 users.security_grade. 비우면 아무도 못 쓴다
+    updated_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    updated_at: Mapped[datetime] = _now()
+
+
+class McpServerRow(Base):
+    """관리자가 등록한 MCP 서버와 그 도구 목록.
+    builtin 은 코드가 있는 서버(gmail·drive·market): 주소는 환경변수로 정하고 켜기·도구별 켜기만 바꾼다.
+    나머지는 주소만으로 붙는 범용 서버: 도구 이름은 '서버id__도구', 효과(read/write/send)는 관리자가 고친다."""
+    __tablename__ = "mcp_server"
+    __table_args__ = (CheckConstraint("status IN ('connected', 'error', 'disabled')", name="ck_mcp_server_status"),)
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    label: Mapped[str] = mapped_column(String(100), nullable=False)
+    url: Mapped[str | None] = mapped_column(String(500))  # builtin 은 비운다 (환경변수)
+    token_env: Mapped[str | None] = mapped_column(String(100))  # 토큰을 담은 서버 환경변수 이름 (값은 저장하지 않는다)
+    builtin: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    tool_settings: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))  # 도구 id → {effect, enabled}
+    tools: Mapped[list] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))  # 마지막으로 받은 도구 목록
+    status: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'disabled'"))
+    error: Mapped[str | None] = mapped_column(Text)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    updated_at: Mapped[datetime] = _now()

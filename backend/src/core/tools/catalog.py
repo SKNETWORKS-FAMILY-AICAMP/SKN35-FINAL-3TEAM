@@ -1,6 +1,6 @@
 """Assemble the practice tools using paths and services owned by the backend."""
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import date
 from pathlib import Path
 
@@ -43,8 +43,10 @@ async def build_tools(
     config_dir: Path = CONFIG,
     gmail_accounts: GmailAccountResolver | None = None,
     loan_as_of: date | None = None,
+    expose_wrap: Callable[[Callable[[Tool], Tool]], None] | None = None,
 ) -> dict[str, BaseTool]:
-    """Build once at app startup. Business datasets are supplied by the caller."""
+    """Build once at app startup. Business datasets are supplied by the caller.
+    expose_wrap: 서버가 도는 중에 붙이는 툴(관리자가 등록한 MCP)도 같은 감싸기를 쓰도록 넘겨받는다."""
     registry_path = config_dir / "tools.yaml"
     if not registry_path.is_file():
         registry_path = CONFIG / "tools.yaml"
@@ -91,6 +93,9 @@ async def build_tools(
         tools.append(SendMaturityNoticeTool(loans, mailer, notices, inbox))
     tools = [tool for tool in tools if enabled(tool)]
     fill.show_forms({tool.spec.name for tool in tools})
-    return tool_registry(
-        BundleRecordingTool(tool, bundles) if tool.spec.effect == "read" else tool for tool in tools
-    )
+    def wrap(tool: Tool) -> Tool:
+        return BundleRecordingTool(tool, bundles) if tool.spec.effect == "read" else tool
+
+    if expose_wrap is not None:
+        expose_wrap(wrap)
+    return tool_registry(wrap(tool) for tool in tools)

@@ -7,9 +7,10 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from app.routers import admin, agents, auth, chat, memories, runs, templates, workflows
+from app.routers import admin, agents, auth, chat, lookups, memories, runs, templates, workflows
 from app.services.agent_execution import AgentExecution
 from app.services.agent_sharing import ShareDenied, ShareError, ShareNotFound
+from app.services.mcp_servers import McpError, McpHub
 from app.services.live_runs import LiveRuns
 from app.services.runs import DbApprovalStore, Runner
 from core.checkpoint import open_checkpointer
@@ -29,13 +30,18 @@ async def lifespan(_app: FastAPI):
     load_dotenv(root / ".env")
     _app.state.agent_execution = None
     _app.state.live_runs = None
+    _app.state.mcp_hub = None
     try:
         if not os.environ.get("DATABASE_URL"):
             yield
             return
-        tools = await build_tools(root / "data")
+        wraps: list = []
+        tools = await build_tools(root / "data", expose_wrap=wraps.append)
+        _app.state.mcp_hub = McpHub(tools, wrap=wraps[0])  # 관리자가 등록한 MCP 서버의 툴을 같은 목록에 넣고 뺀다
+        await _app.state.mcp_hub.start()
         models = load_catalog()
         stores = build_permission_stores(load_permission_config())
+        _app.state.policy_checker = stores.checker  # 관리자가 규칙을 바꾸면 캐시를 비운다
         middleware_config = load_middleware_config()
         guards = GuardDeps(checker=stores.checker, audit=stores.audit, tools=tools,
                            injection_guard=InjectionGuard.from_env(), doc_grades=stores.doc_grades,
@@ -65,10 +71,16 @@ app.include_router(auth.router)
 app.include_router(agents.router)
 app.include_router(admin.router)
 app.include_router(chat.router)
+app.include_router(lookups.router)
 app.include_router(memories.router)
 app.include_router(runs.router)
 app.include_router(templates.router)
 app.include_router(workflows.router)
+
+
+@app.exception_handler(McpError)
+async def mcp_error(_request: Request, error: McpError):
+    return JSONResponse({"detail": str(error)}, status_code=error.status)
 
 
 @app.exception_handler(ShareError)

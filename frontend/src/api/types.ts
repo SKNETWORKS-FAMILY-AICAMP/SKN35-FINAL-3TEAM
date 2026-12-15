@@ -622,7 +622,8 @@ export interface KnowledgeDoc {
 export interface McpServer {
   id: string // 도구 이름 앞에 붙는다 (서버id__도구)
   label: string
-  url: string // Streamable HTTP 주소
+  builtin: boolean // 사내 기본 서버(메일·드라이브·시장). 주소·토큰은 서버 환경변수로 정하고, 도구 효과를 못 바꾸고, 지울 수 없다
+  url: string // Streamable HTTP 주소 (기본 서버는 환경변수 값을 보여 주기만)
   token_env: string | null // 인증 토큰을 담은 서버 환경변수 이름. 토큰 값은 화면으로 오가지 않는다
   enabled: boolean
   status: McpStatus

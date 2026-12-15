@@ -75,18 +75,18 @@ function ServerSheet({ server, onClose }: { server: McpServer | null; onClose: (
             </div>
             <div className="space-y-1.5 sm:col-span-2">
               <Label>주소 (URL)</Label>
-              <Input value={form.url} placeholder="https://mcp.internal/excel/mcp" onChange={(e) => setForm({ ...form, url: e.target.value.trim() })} />
+              <Input value={form.url} disabled={server?.builtin} placeholder="https://mcp.internal/excel/mcp" onChange={(e) => setForm({ ...form, url: e.target.value.trim() })} />
             </div>
             <div className="space-y-1.5 sm:col-span-2">
               <Label>인증 토큰 환경변수 <span className="font-normal text-muted-foreground">(선택)</span></Label>
-              <Input value={form.token_env ?? ''} placeholder="예: EXCEL_MCP_TOKEN" className="font-mono"
+              <Input value={form.token_env ?? ''} disabled={server?.builtin} placeholder="예: EXCEL_MCP_TOKEN" className="font-mono"
                 onChange={(e) => setForm({ ...form, token_env: e.target.value.trim() || null })} />
-              <p className="text-xs text-muted-foreground">토큰 값은 서버 환경변수에 두고, 여기에는 이름만 적어요.</p>
+              <p className="text-xs text-muted-foreground">{server?.builtin ? '기본 서버의 주소·토큰은 서버 환경변수로 정해요.' : '토큰 값은 서버 환경변수에 두고, 여기에는 이름만 적어요.'}</p>
             </div>
           </div>
           <label className="flex items-center gap-3 rounded-xl border p-4">
             <Switch checked={form.enabled} onCheckedChange={(on) => setForm({ ...form, enabled: on })} />
-            <span className="text-sm"><b>켜기</b><br /><span className="text-muted-foreground">끄면 이 서버의 도구가 빌더에서 빠지고, 이미 연결한 에이전트도 이 도구를 못 불러요.</span></span>
+            <span className="text-sm"><b>켜기</b><br /><span className="text-muted-foreground">끄면 이 서버의 도구가 빌더에서 빠지고, 이 도구를 넣은 에이전트는 다시 켤 때까지 실행되지 않아요.</span></span>
           </label>
 
           {server && (
@@ -104,7 +104,7 @@ function ServerSheet({ server, onClose }: { server: McpServer | null; onClose: (
                         <span className="block truncate text-sm font-semibold">{t.display_name} <code className="text-xs font-normal text-muted-foreground">{t.id}</code></span>
                         {t.description && <span className="block truncate text-xs text-muted-foreground">{t.description}</span>}
                       </span>
-                      <Select value={tool(t.id)?.effect} onValueChange={(v) => setTool(t.id, { effect: v as ToolEffect })}>
+                      <Select value={tool(t.id)?.effect} disabled={server.builtin} onValueChange={(v) => setTool(t.id, { effect: v as ToolEffect })}>
                         <SelectTrigger className="w-32"><SelectValue /></SelectTrigger>
                         <SelectContent>{EFFECTS.map((e) => <SelectItem key={e.value} value={e.value}>{e.label}</SelectItem>)}</SelectContent>
                       </Select>
@@ -119,7 +119,7 @@ function ServerSheet({ server, onClose }: { server: McpServer | null; onClose: (
         </div>
         <SheetFooter className="flex-row justify-end border-t">
           <Button variant="outline" onClick={onClose}>닫기</Button>
-          <Button disabled={!form.id || !form.label.trim() || !form.url || save.isPending} onClick={() => save.mutate()}>{isNew ? '등록' : '저장'}</Button>
+          <Button disabled={!form.id || !form.label.trim() || (!form.url && !server?.builtin) || save.isPending} onClick={() => save.mutate()}>{isNew ? '등록' : '저장'}</Button>
         </SheetFooter>
       </SheetContent>
     </Sheet>
@@ -172,7 +172,7 @@ export default function McpServersPage() {
                 <span className="flex-1">도구 {s.tools.filter((t) => t.enabled).length}/{s.tools.length} · {s.token_env ? `토큰 ${s.token_env}` : '인증 없음'}{s.checked_at && ` · ${formatTime(s.checked_at)} 확인`}</span>
                 <Button size="icon-sm" variant="ghost" title="다시 연결" disabled={refresh.isPending} onClick={() => refresh.mutate(s.id)}><RefreshCw /></Button>
                 <Button size="sm" variant="outline" onClick={() => setEditing({ server: s })}>설정</Button>
-                <Button size="sm" variant="ghost" onClick={() => confirm(`'${s.label}' 서버를 지울까요? 이 서버 도구를 쓰던 에이전트는 그 도구 없이 돌아요.`) && remove.mutate(s.id)}>지우기</Button>
+                {!s.builtin && <Button size="sm" variant="ghost" onClick={() => confirm(`'${s.label}' 서버를 지울까요? 이 서버 도구를 넣은 에이전트는 실행되지 않아요.`) && remove.mutate(s.id)}>지우기</Button>}
               </div>
             </div>
           ))}

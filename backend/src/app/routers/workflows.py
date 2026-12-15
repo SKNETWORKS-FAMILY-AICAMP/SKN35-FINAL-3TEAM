@@ -10,7 +10,12 @@ from sqlalchemy import func, select
 
 from app.routers.auth import CurrentUser, Database
 from app.routers.runs import Live
+from app.services.agent_drafts import DraftError
+from app.services.agent_sharing import visible_agents
+from app.services.page_permissions import require_page
+from app.services.workflow_drafts import draft_workflow, load_config as draft_config
 from app.services.workflow_execution import UnsupportedGraph, check_graph, open_workflow_run
+from core.models import load_catalog
 from db.models import Dept, User, Workflow, WorkflowRelease
 
 router = APIRouter(prefix="/api/workflows", tags=["workflows"])
@@ -33,6 +38,11 @@ class ReleaseIn(BaseModel):
 
 class RunIn(BaseModel):
     inputs: dict[str, Scalar] = Field(default_factory=dict)
+
+
+class DraftTextIn(BaseModel):
+    prompt: str = Field(min_length=1, max_length=4000)
+    model_id: str | None = None  # 초안을 짜는 모델. 없으면 workflow_draft.yaml, 그것도 없으면 기본 모델
 
 
 async def owned(session: Database, user: CurrentUser, workflow_id: UUID) -> Workflow:
@@ -68,14 +78,14 @@ async def detail(session: Database, workflow: Workflow) -> dict:
             "draft_graph": workflow.draft_graph or EMPTY_GRAPH, "releases": releases}
 
 
-@router.get("")
+@router.get("", dependencies=[require_page("workflows")])
 async def list_workflows(user: CurrentUser, session: Database):
     rows = await session.execute(select(Workflow, _latest(Workflow.id).scalar_subquery())
                                  .where(Workflow.owner_user_id == user.id).order_by(Workflow.updated_at.desc()))
     return [summary(workflow, latest) for workflow, latest in rows]
 
 
-@router.post("", status_code=201)
+@router.post("", status_code=201, dependencies=[require_page("new.workflow")])
 async def create_workflow(body: WorkflowIn, user: CurrentUser, session: Database):
     workflow = Workflow(owner_user_id=user.id, name=body.name, draft_graph=EMPTY_GRAPH)
     session.add(workflow)
@@ -86,12 +96,31 @@ async def create_workflow(body: WorkflowIn, user: CurrentUser, session: Database
     return result
 
 
-@router.get("/{workflow_id}")
+@router.post("/draft-from-text", dependencies=[require_page("workflows.edit")])
+async def draft_from_text(body: DraftTextIn, user: CurrentUser, session: Database, live: Live):
+    """말로 설명해 워크플로 초안을 만든다. 저장하지 않고 그래프만 돌려준다."""
+    model_id = body.model_id or draft_config().get("model_id")
+    if model_id is not None and model_id not in load_catalog().models:
+        raise HTTPException(422, "고를 수 없는 모델입니다.")
+    agents = await visible_agents(session, user)
+    try:
+        graph, summary = await draft_workflow(live.execution.resolve_model(model_id), body.prompt, agents,
+                                              live.execution.tools)
+    except DraftError as error:
+        if str(error).startswith("초안 그래프"):
+            raise HTTPException(422, f"{error} 설명을 조금 더 자세히 적어 다시 시도해 주세요.") from error
+        raise HTTPException(502, "초안을 만들지 못했어요. 잠시 뒤 다시 시도해 주세요.") from error
+    except RuntimeError as error:  # 모델 주소·키 설정이 없을 때
+        raise HTTPException(503, "초안 모델의 서버 설정을 확인해 주세요.") from error
+    return {"graph": graph, "summary": summary}
+
+
+@router.get("/{workflow_id}", dependencies=[require_page("workflows")])
 async def get_workflow(workflow: Owned, session: Database):
     return await detail(session, workflow)
 
 
-@router.put("/{workflow_id}")
+@router.put("/{workflow_id}", dependencies=[require_page("workflows.edit")])
 async def save_draft(body: DraftIn, workflow: Owned, session: Database):
     workflow.name, workflow.draft_graph = body.name, body.draft_graph
     workflow.updated_at = datetime.now(timezone.utc)
@@ -100,7 +129,7 @@ async def save_draft(body: DraftIn, workflow: Owned, session: Database):
     return result
 
 
-@router.post("/{workflow_id}/releases", status_code=201)
+@router.post("/{workflow_id}/releases", status_code=201, dependencies=[require_page("workflows.publish")])
 async def publish(workflow: Owned, user: CurrentUser, session: Database, body: ReleaseIn | None = None):
     try:
         check_graph(workflow.draft_graph)  # 실행할 수 없는 그래프는 배포하지 않는다
@@ -117,7 +146,7 @@ async def publish(workflow: Owned, user: CurrentUser, session: Database, body: R
     return result
 
 
-@router.post("/{workflow_id}/runs", status_code=202)
+@router.post("/{workflow_id}/runs", status_code=202, dependencies=[require_page("workflows.run")])
 async def start_run(body: RunIn, workflow: Owned, user: CurrentUser, session: Database, live: Live):
     latest = await session.scalar(_latest(workflow.id))
     if latest is None:

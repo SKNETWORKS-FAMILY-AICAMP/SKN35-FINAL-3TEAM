@@ -646,7 +646,7 @@ export const handlers = [
     if (!/^[a-z][a-z0-9_-]*$/.test(b.id)) return fail(422, 'id 는 영문 소문자로 시작하고 영문·숫자·-·_ 만 써요.')
     if (db.mcpServers.some((s) => s.id === b.id)) return fail(409, '같은 id 의 서버가 있어요.')
     // 목업은 실제로 연결하지 않는다. 진짜 서버는 등록할 때 연결해 도구 목록을 받아 온다
-    const s: T.McpServer = { id: b.id, label: b.label, url: b.url, token_env: b.token_env, enabled: b.enabled, status: 'error',
+    const s: T.McpServer = { id: b.id, builtin: false, label: b.label, url: b.url, token_env: b.token_env, enabled: b.enabled, status: 'error',
       error: '목업이라 실제 서버에 연결하지 않았어요.', checked_at: now(), tools: [] }
     db.mcpServers.push(s)
     return HttpResponse.json(s, { status: 201 })

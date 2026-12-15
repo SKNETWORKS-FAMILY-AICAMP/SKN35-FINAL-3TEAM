@@ -12,6 +12,7 @@ from app.routers.auth import CurrentUser, Database
 from app.routers.runs import Live
 from app.services.agent_sharing import can_use_agent
 from app.services.live_runs import chat_history, reopen_chat
+from app.services.page_permissions import require_page
 from db.models import Agent, AgentVersion, ChatSession
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
@@ -50,7 +51,7 @@ async def list_sessions(user: CurrentUser, session: Database):
     return [session_out(chat, name) for chat, name in rows]
 
 
-@router.post("/sessions", status_code=201)
+@router.post("/sessions", status_code=201, dependencies=[require_page("chat")])
 async def create_session(body: SessionIn, user: CurrentUser, session: Database):
     if not await can_use_agent(session, body.agent_id, user.login_id):
         raise HTTPException(404, "쓸 수 있는 에이전트가 없습니다.")
@@ -82,7 +83,7 @@ async def messages(chat: Owned, live: Live):
     return await chat_history(graph, str(chat.id))
 
 
-@router.post("/sessions/{session_id}/messages", status_code=202)
+@router.post("/sessions/{session_id}/messages", status_code=202, dependencies=[require_page("chat.send")])
 async def send(body: MessageIn, chat: Owned, session: Database, live: Live):
     if chat.agent_removed or chat.agent_id is None:
         raise HTTPException(409, "에이전트가 지워져 이어서 대화할 수 없습니다.")

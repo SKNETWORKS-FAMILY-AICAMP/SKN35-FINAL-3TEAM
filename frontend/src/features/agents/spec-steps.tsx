@@ -4,7 +4,6 @@ import { useQuery } from '@tanstack/react-query'
 import { Check, RotateCcw, Search } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { api } from '@/api/client'
-import { config } from '@/config'
 import type { AgentSpec, Catalog, McpStatus, MiddlewareChoice, ModelOption, ToolEffect } from '@/api/types'
 import { QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
@@ -256,13 +255,11 @@ function ApprovalPanel({ spec, catalog, onChange }: StepProps) {
 // 지식 (RAG): 에이전트가 참고할 사내 문서를 고정한다. 문서 검색 도구가 이 안에서만 찾는다
 export function KnowledgeStep({ spec, catalog, onChange }: StepProps) {
   const [query, setQuery] = useState('')
-  const docs = useQuery({ queryKey: ['documents', query.trim()], queryFn: () => api.documents(query.trim()), enabled: config.useMock })
+  const docs = useQuery({ queryKey: ['documents', query.trim()], queryFn: () => api.documents(query.trim()) })
   const picked = spec.knowledge ?? []
   const model = catalog.models.find((m) => m.id === (spec.model_id ?? catalog.default_model))
   const limit = model?.external ? (model.max_doc_grade ?? 0) : null // 외부 모델에 보낼 수 있는 최고 등급
   const set = (ids: number[]) => onChange({ ...spec, knowledge: ids.length ? ids : undefined })
-  // 백엔드에 문서 목록 API(GET /api/documents)가 생기면 이 줄을 지운다
-  if (!config.useMock) return <p className="text-sm text-muted-foreground">문서 목록 API가 아직 없어서 지식 문서를 고를 수 없어요.</p>
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">

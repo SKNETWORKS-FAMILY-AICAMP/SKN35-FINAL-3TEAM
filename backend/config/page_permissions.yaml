@@ -1,0 +1,24 @@
+# 화면·기능 권한 항목. app/services/page_permissions.py 가 읽는다 (PAGE_PERMISSIONS_CONFIG 로 위치 변경).
+# 키는 프론트(app.tsx 의 perm, can('…'))와 API 검사(require_page)가 같이 쓰므로 코드와 함께 바꾼다.
+# grades 는 처음 허용할 보안 등급(users.security_grade). 처음엔 모두 허용하고, 관리자가 화면 권한에서 좁히면 DB(page_permission)가 이긴다.
+# 기능(chat.send)은 그 화면(chat)도 허용돼야 쓸 수 있다.
+
+grades: [1, 2, 3, 4, 5]
+
+items:
+  - {key: chat, label: 작업 채팅 보기, grades: [1, 2, 3, 4, 5]}
+  - {key: chat.send, label: 메시지 보내기, grades: [1, 2, 3, 4, 5]}
+  - {key: approvals, label: 승인함 보기, grades: [1, 2, 3, 4, 5]}
+  - {key: new, label: 새로 만들기 보기, grades: [1, 2, 3, 4, 5]}
+  - {key: new.text, label: 말로 설명해 만들기, grades: [1, 2, 3, 4, 5]}
+  - {key: new.template, label: 템플릿·공개 에이전트로 만들기, grades: [1, 2, 3, 4, 5]}
+  - {key: new.workflow, label: 워크플로 만들기, grades: [1, 2, 3, 4, 5]}
+  - {key: agents, label: 에이전트 목록 보기, grades: [1, 2, 3, 4, 5]}
+  - {key: agents.run, label: 대화하기, grades: [1, 2, 3, 4, 5]}
+  - {key: agents.edit, label: 편집·저장, grades: [1, 2, 3, 4, 5]}
+  - {key: agents.publish, label: 배포, grades: [1, 2, 3, 4, 5]}
+  - {key: agents.share, label: 공유 요청, grades: [1, 2, 3, 4, 5]}
+  - {key: workflows, label: 워크플로 보기, grades: [1, 2, 3, 4, 5]}
+  - {key: workflows.edit, label: 편집·저장, grades: [1, 2, 3, 4, 5]}
+  - {key: workflows.publish, label: 배포, grades: [1, 2, 3, 4, 5]}
+  - {key: workflows.run, label: 실행, grades: [1, 2, 3, 4, 5]}

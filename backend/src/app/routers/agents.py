@@ -14,6 +14,7 @@ from app.services.agent_drafts import (
 from app.services.live_runs import TestThread, new_test_thread, test_agent_id
 from app.services.agent_execution import AgentExecution
 from app.services.auth import principal_for
+from app.services.page_permissions import require_page
 from app.services.agent_sharing import (
     Scope, can_manage_agent, can_use_agent, decide_share, request_share, require_agent_edit, visible_agents, visible_share_requests,
 )
@@ -138,6 +139,9 @@ async def get_catalog(_user: CurrentUser, request: Request):
     models = load_catalog()
     execution = getattr(request.app.state, "agent_execution", None)
     tools = execution.tools if execution else {}
+    hub = getattr(request.app.state, "mcp_hub", None)
+    servers = await hub.options() if hub else []
+    owner = hub.owners() if hub else {}
     return {
         "default_model": models.default,
         "models": [{"id": m.id, "label": m.label, "external": m.external,
@@ -145,12 +149,14 @@ async def get_catalog(_user: CurrentUser, request: Request):
         "tools": [{"id": name, "display_name": (tool.metadata or {}).get("display_name", name),
                    "effect": (tool.metadata or {}).get("effect", "write"),
                    "needs_approval": (tool.metadata or {}).get("effect") == "send",
-                   "category": (tool.metadata or {}).get("domain"), "description": tool.description}
+                   "category": (tool.metadata or {}).get("domain"), "description": tool.description,
+                   "mcp_server": owner.get(name)}
                   for name, tool in tools.items()],
         "subagents": [{"id": key, "label": entry.label, "description": entry.spec.description, "tools": entry.spec.tools}
                       for key, entry in load_subagents().items() if all(name in tools for name in entry.spec.tools)],
         "middleware": [{"key": key, "label": value["label"], "params": value.get("params", [])}
                        for key, value in load_middleware_config().selectable.items()],
+        "mcp_servers": servers,
     }
 
 
@@ -176,7 +182,7 @@ async def _starting_spec(body: AgentIn, user: User, session: Database, request: 
     return body.draft_spec
 
 
-@router.post("/agents", status_code=201)
+@router.post("/agents", status_code=201, dependencies=[require_page("new")])
 async def create_agent(body: AgentIn, user: CurrentUser, session: Database, request: Request):
     spec = new_spec(body.name, await _starting_spec(body, user, session, request))
     agent = Agent(owner_user_id=user.id, name=body.name, description=body.description, draft_spec=spec)
@@ -187,7 +193,7 @@ async def create_agent(body: AgentIn, user: CurrentUser, session: Database, requ
     return result
 
 
-@router.post("/agents/draft-edit")
+@router.post("/agents/draft-edit", dependencies=[require_page("agents.edit")])
 async def draft_edit_agent(body: DraftEditIn, _user: CurrentUser,
                            execution: Annotated[AgentExecution, Depends(get_agent_execution)]):
     """말로 설명해 초안을 만들거나 고친다. 저장은 하지 않고 고친 초안만 돌려준다."""
@@ -225,7 +231,7 @@ async def get_agent(agent_id: int, user: CurrentUser, session: Database):
                           "published_by": {"name": publisher} if publisher else None} for version, publisher in versions]}
 
 
-@router.patch("/agents/{agent_id}")
+@router.patch("/agents/{agent_id}", dependencies=[require_page("agents.edit")])
 async def edit_agent(agent_id: int, body: AgentPatch, user: CurrentUser, session: Database):
     agent = await require_agent_edit(session, agent_id, user.login_id)
     for key, value in body.model_dump(exclude_unset=True).items():
@@ -237,7 +243,7 @@ async def edit_agent(agent_id: int, body: AgentPatch, user: CurrentUser, session
     return result
 
 
-@router.post("/agents/{agent_id}/publish", status_code=201)
+@router.post("/agents/{agent_id}/publish", status_code=201, dependencies=[require_page("agents.publish")])
 async def publish_agent(agent_id: int, user: CurrentUser, session: Database, body: PublishIn | None = None):
     agent = await require_agent_edit(session, agent_id, user.login_id)
     latest = await session.scalar(select(func.max(AgentVersion.version_no)).where(AgentVersion.agent_id == agent_id))
@@ -257,7 +263,7 @@ class TestRunIn(BaseModel):
     thread_id: str | None = None
 
 
-@router.post("/agents/{agent_id}/test-runs", status_code=202)
+@router.post("/agents/{agent_id}/test-runs", status_code=202, dependencies=[require_page("agents.edit")])
 async def test_run_agent(
     agent_id: int, body: TestRunIn, user: CurrentUser, session: Database,
     execution: Annotated[AgentExecution, Depends(get_agent_execution)], live: Live,
@@ -280,7 +286,7 @@ async def test_run_agent(
     return {"thread_id": thread_id}
 
 
-@router.post("/agents/{agent_id}/run")
+@router.post("/agents/{agent_id}/run", dependencies=[require_page("agents.run")])
 async def run_agent(
     agent_id: int, body: RunIn, user: CurrentUser, session: Database,
     execution: Annotated[AgentExecution, Depends(get_agent_execution)],
@@ -313,7 +319,7 @@ async def run_agent(
             "status": outcome.status, "reply": outcome.reply, "approval_ids": outcome.approvals}
 
 
-@router.post("/agents/{agent_id}/share-requests", status_code=201)
+@router.post("/agents/{agent_id}/share-requests", status_code=201, dependencies=[require_page("agents.share")])
 async def create_share(agent_id: int, body: ShareIn, user: CurrentUser, session: Database):
     share = await request_share(session, agent_id, user.login_id, body.scope, body.comment)
     (result,) = await shares_out(session, [share], user)

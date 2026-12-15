@@ -1,0 +1,169 @@
+"""관리자 설정 API: 화면 권한(부여·API 검사), 정책 규칙 CRUD, 문서 목록, MCP 서버 등록·수정, 워크플로 초안."""
+
+import json
+from contextlib import AsyncExitStack
+from hashlib import sha256
+from secrets import token_urlsafe
+from types import SimpleNamespace
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from langchain_core.messages import AIMessage
+from sqlalchemy import select, update
+
+from app.main import app
+from app.services.agent_drafts import DraftError
+from app.services.auth import hash_password
+from app.services.mcp_servers import McpError, McpHub
+from app.services.page_permissions import allowed, load_catalog
+from app.services.workflow_drafts import draft_workflow
+from db.engine import get_session
+from db.models import Doc, DocVersion, User
+from db.seed_demo_org import seed_demo_org
+from tests.conftest import needs_db
+from tests.fakes import make_tools, scripted
+
+
+def test_page_permission_catalog_needs_page_and_feature():
+    catalog = load_catalog()
+    assert all(catalog.get(item.page) for item in catalog.items)
+    grants = {"workflows": (2, 3), "workflows.run": (1, 2, 3)}
+    assert allowed(grants, "workflows.run", 2)
+    assert not allowed(grants, "workflows.run", 1)  # 기능만 허용돼도 화면이 막히면 못 쓴다
+    assert not allowed(grants, "unknown", 3)
+
+
+@needs_db
+async def test_page_permissions_policy_rules_and_documents(db_sessions):
+    password = token_urlsafe(24)
+    async with db_sessions() as session:
+        await seed_demo_org(session)
+        await session.execute(update(User).where(User.login_id.in_(("G1002", "G1003", "admin"))).values(
+            password_hash=hash_password(password), failed_login_count=0, locked_until=None))
+        g2 = await session.scalar(select(User).where(User.login_id == "G1002"))
+        title = f"시험 문서 {token_urlsafe(6)}"
+        for grade, name in ((2, title), (5, f"{title} 비밀")):
+            doc = Doc(owner_user_id=g2.id, owner_dept_id=g2.dept_id, title=name, category="내규", security_grade=grade)
+            session.add(doc)
+            await session.flush()
+            session.add(DocVersion(doc_id=doc.id, version=1, file_name="a.pdf", mime_type="application/pdf",
+                                   storage_path="x/a.pdf", status="ready", sha256=sha256(name.encode()).hexdigest()))
+        await session.commit()
+
+    async def test_session():
+        async with db_sessions() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = test_session
+    try:
+        async with AsyncExitStack() as stack:
+            clients = {}
+            for login_id in ("G1002", "G1003", "admin"):
+                client = await stack.enter_async_context(AsyncClient(transport=ASGITransport(app=app), base_url="https://test"))
+                assert (await client.post("/api/auth/login", json={"login_id": login_id, "password": password})).status_code == 200
+                clients[login_id] = client
+            grade2, grade1, admin = clients["G1002"], clients["G1003"], clients["admin"]
+
+            # 화면 권한: 설정 기본값(모두 허용) → 관리자가 좁힘 → API 검사
+            assert all((await grade2.get("/api/page-permissions")).json().values())
+            assert (await grade1.put("/api/admin/page-permissions/workflows", json={"grades": [1]})).status_code == 403
+            table = (await admin.get("/api/admin/page-permissions")).json()
+            assert table["grades"] == [1, 2, 3, 4, 5]
+            changed = await admin.put("/api/admin/page-permissions/workflows", json={"grades": [5, 1, 1, 9]})
+            assert changed.json()["grades"] == [1, 5]
+            assert (await grade1.get("/api/workflows")).status_code == 200
+            assert (await grade2.get("/api/workflows")).status_code == 403
+            mine = (await grade2.get("/api/page-permissions")).json()
+            assert mine["agents"] and not mine["workflows"] and not mine["workflows.run"]  # 화면이 막히면 기능도
+            assert (await admin.put("/api/admin/page-permissions/nope", json={"grades": [1]})).status_code == 404
+
+            # 정책 규칙: 검사기와 같은 검사를 지나야 저장된다
+            rule = {"policy_rule_id": f"t-{token_urlsafe(4)}", "priority": 9000, "tool": "send_mail",
+                    "decision": "deny", "roles": [], "reason": "시험", "enabled": True,
+                    "conditions": [{"attr": "principal.security_grade", "op": "lt", "value": 3}]}
+            assert (await admin.post("/api/admin/policy-rules", json={**rule, "reason": None})).status_code == 422
+            bad_op = {**rule, "conditions": [{"attr": "principal.security_grade", "op": "near", "value": 3}]}
+            assert (await admin.post("/api/admin/policy-rules", json=bad_op)).status_code == 422
+            assert (await admin.post("/api/admin/policy-rules", json=rule)).status_code == 201
+            assert (await admin.post("/api/admin/policy-rules", json=rule)).status_code == 409
+            url = f"/api/admin/policy-rules/{rule['policy_rule_id']}"
+            assert (await admin.put(url, json={**rule, "enabled": False})).json()["enabled"] is False
+            assert (await admin.put(url, json={**rule, "policy_rule_id": "other"})).status_code == 422
+            assert (await admin.delete(url)).status_code == 204
+            assert (await admin.delete(url)).status_code == 404
+
+            # 문서: 내 등급 안의 사용 중인 문서만
+            titles = [d["title"] for d in (await grade2.get("/api/documents", params={"q": title})).json()]
+            assert titles == [title]
+    finally:
+        app.dependency_overrides.pop(get_session, None)
+
+
+def _listed(*names: str):
+    return [SimpleNamespace(name=n, description=f"{n} 설명", input_schema={"type": "object", "properties": {}},
+                            title=None, annotations=None) for n in names]
+
+
+@needs_db
+async def test_mcp_hub_registers_edits_and_removes_tools(db_sessions, monkeypatch):
+    monkeypatch.delenv("EXTRA_MCP_URLS", raising=False)
+    live = make_tools([])
+    reachable = {"https://calc.test/mcp": _listed("get_rate", "add_row")}
+
+    async def lister(server):
+        if server.url not in reachable:
+            raise ConnectionError("refused")
+        return reachable[server.url]
+
+    wrapped = []
+    hub = McpHub(live, sessions=db_sessions, lister=lister, wrap=lambda t: wrapped.append(t.spec.name) or t)
+    await hub.start()
+    builtin = {s["id"]: s for s in await hub.list() if s["builtin"]}
+    assert set(builtin) == {"gmail", "drive", "market"}
+    with pytest.raises(McpError) as error:
+        await hub.delete("gmail")
+    assert error.value.status == 409
+
+    admin = SimpleNamespace(id=None)
+    with pytest.raises(McpError):
+        await hub.create({"id": "Bad-Id", "label": "x", "url": "https://calc.test/mcp"}, admin)
+    made = await hub.create({"id": "calc", "label": "계산", "url": "https://calc.test/mcp"}, admin)
+    assert made["status"] == "connected"
+    assert {t["id"]: t["effect"] for t in made["tools"]} == {"calc__get_rate": "read", "calc__add_row": "write"}
+    assert {"calc__get_rate", "calc__add_row"} <= set(live) and "calc__get_rate" in wrapped
+    assert hub.owners()["calc__add_row"] == "calc"
+
+    edited = await hub.update("calc", {"id": "calc", "label": "계산기", "url": "https://calc.test/mcp", "tools": [
+        {"id": "calc__add_row", "effect": "send"}, {"id": "calc__get_rate", "enabled": False}]}, admin)
+    assert {t["id"]: (t["effect"], t["enabled"]) for t in edited["tools"]} == {
+        "calc__get_rate": ("read", False), "calc__add_row": ("send", True)}
+    assert "calc__get_rate" not in live and live["calc__add_row"].metadata["effect"] == "send"
+
+    reachable.pop("https://calc.test/mcp")
+    broken = await hub.refresh("calc")
+    assert broken["status"] == "error" and "calc__add_row" not in live
+    await hub.delete("calc")
+    assert [s["id"] for s in await hub.list() if not s["builtin"]] == []
+    assert set(live) == {"search_doc", "send_mail"}
+
+
+async def test_workflow_draft_retries_until_graph_is_valid():
+    agents = [{"id": 7, "name": "심사 요약", "description": "", "latest_version_no": 2}]
+    bad = {"graph": {"nodes": [{"id": "start", "type": "start", "data": {}},
+                               {"id": "n1", "type": "agent", "data": {"agent_id": 99, "version_no": 1, "task": "x"}}],
+                     "edges": [{"source": "start", "target": "n1"}]}}
+    good = {"graph": {"inputs": [{"key": "customer", "type": "string", "description": "고객"}],
+                      "nodes": [{"id": "start", "type": "start", "data": {}},
+                                {"id": "n1", "type": "agent", "data": {"agent_id": 7, "version_no": 2,
+                                                                      "task": "{{input.customer}} 심사 요약"}},
+                                {"id": "n2", "type": "end", "data": {}}],
+                      "edges": [{"source": "start", "target": "n1"}, {"source": "n1", "target": "n2"}]},
+            "summary": "심사 요약 한 단계"}
+    model = scripted(AIMessage(content=json.dumps(bad)), AIMessage(content=json.dumps(good, ensure_ascii=False)))
+    graph, summary = await draft_workflow(model, "고객 심사 요약", agents, make_tools([]))
+    assert summary == "심사 요약 한 단계"
+    assert [n["id"] for n in graph["nodes"]] == ["start", "n1", "n2"] and graph["edges"][0]["id"] == "e1"
+
+    again = scripted(AIMessage(content=json.dumps(bad)), AIMessage(content=json.dumps(bad)))
+    with pytest.raises(DraftError, match="초안 그래프"):
+        await draft_workflow(again, "고객 심사 요약", agents, make_tools([]))
