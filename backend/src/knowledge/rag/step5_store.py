@@ -2,7 +2,8 @@
 """5단계 저장: 문서 하나를 doc · doc_version · doc_file(원본·파싱본) · chunk 표에 넣는다.
 
 같은 문서(제목·분류·소유 부서가 같음)에 같은 파일(sha256)이 이미 있으면 건너뛴다 → 여러 번 돌려도 두 번 들어가지 않는다.
-chunk.content = 조각 글(원문 그대로), chunk.heading_path = [문서 첫 줄 제목], chunk.embedding = 제목 + 조각 벡터.
+chunk.content = 조각 본문, chunk.heading_path = [문서 제목, 장, 조 …], chunk.page = 쪽, chunk.embedding = embed_text 벡터.
+replace_chunks: 이미 넣은 버전의 조각만 바꿔 넣기 (청커를 바꿨을 때, 보관한 파싱 JSON 으로 — 다시 파싱하지 않음).
 """
 from __future__ import annotations
 
@@ -10,7 +11,7 @@ import hashlib
 import mimetypes
 from dataclasses import dataclass
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models import Chunk, Doc, DocFile, DocVersion
@@ -30,7 +31,7 @@ class DocMeta:
 
 async def store_document(session: AsyncSession, *, owner_user_id: int, owner_dept_id: int, meta: DocMeta,
                          file_name: str, original: bytes, parsed_json: bytes, parse_ok: bool,
-                         pieces: list, vectors: list[list[float]], storage_path: str, chunk_title: str) -> tuple[int, int, bool]:
+                         pieces: list, vectors: list[list[float]], storage_path: str) -> tuple[int, int, bool]:
     """돌려줌: (doc_id, doc_version_id, 새로 넣었는지)."""
     sha = hashlib.sha256(original).hexdigest()
     doc = (await session.execute(select(Doc).where(Doc.title == meta.title, Doc.category == meta.category,
@@ -59,9 +60,23 @@ async def store_document(session: AsyncSession, *, owner_user_id: int, owner_dep
     session.add(DocFile(doc_version_id=ver.id, kind="parsed", file_name=file_name.rsplit(".", 1)[0] + ".json",
                         mime_type="application/json", size_bytes=len(parsed_json),
                         sha256=hashlib.sha256(parsed_json).hexdigest(), content=parsed_json))
-    for p, v in zip(pieces, vectors):
-        session.add(Chunk(doc_version_id=ver.id, chunk_index=p.index, page=None, content=p.text,
-                          owner_dept_id=owner_dept_id, scope=meta.scope, security_grade=meta.security_grade,
-                          heading_path=[chunk_title] if chunk_title else None, embedding=v))
+    _add_chunks(session, ver.id, owner_dept_id, meta.scope, meta.security_grade, pieces, vectors)
     await session.flush()
     return doc.id, ver.id, True
+
+
+def _add_chunks(session: AsyncSession, ver_id: int, owner_dept_id: int, scope: str, security_grade: int,
+                pieces: list, vectors: list[list[float]]) -> None:
+    for p, v in zip(pieces, vectors, strict=True):
+        session.add(Chunk(doc_version_id=ver_id, chunk_index=p.index, page=p.page, content=p.content,
+                          owner_dept_id=owner_dept_id, scope=scope, security_grade=security_grade,
+                          heading_path=p.heading or None, embedding=v))
+
+
+async def replace_chunks(session: AsyncSession, ver: DocVersion, doc: Doc, pieces: list, vectors: list[list[float]]) -> int:
+    """버전 하나의 조각을 지우고 새 조각으로 넣는다. 돌려줌: 지운 조각 수."""
+    n = (await session.execute(delete(Chunk).where(Chunk.doc_version_id == ver.id))).rowcount or 0
+    _add_chunks(session, ver.id, doc.owner_dept_id, doc.scope, doc.security_grade, pieces, vectors)
+    ver.status = "ready" if pieces else "failed"
+    await session.flush()
+    return n

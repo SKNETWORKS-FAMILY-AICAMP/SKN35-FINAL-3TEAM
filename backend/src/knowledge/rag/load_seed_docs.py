@@ -57,13 +57,14 @@ async def main() -> None:
     print(f"파일 {len(files)}개", flush=True)
 
     if a.dry_run:
+        import json
         from knowledge.rag.step1_parse import parse_file
-        from knowledge.rag.step2_chunk import chunk_text
-        from knowledge.rag.step3_title import title_of
+        from knowledge.rag.step2_chunk import chunk_parsed
         for i, p in enumerate(files, 1):
             r = parse_file(p)
-            pieces = chunk_text(r.markdown) if r.status == "ok" else []
-            print(f"[{i}/{len(files)}] {p.name} {r.status} 조각 {len(pieces)} 제목 '{title_of(r.markdown)}' {r.reason}", flush=True)
+            pieces = chunk_parsed(json.loads(r.parsed_json)) if r.status == "ok" else []
+            title = pieces[0].heading[0] if pieces and pieces[0].heading else ""
+            print(f"[{i}/{len(files)}] {p.name} {r.status} 조각 {len(pieces)} 제목 '{title}' {r.reason}", flush=True)
         return
 
     from sqlalchemy import select

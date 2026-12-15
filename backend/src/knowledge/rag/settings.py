@@ -5,10 +5,11 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-CHUNK_TOKENS = 512        # 조각 상한 (KURE-v3 토큰). 2-2 청킹 실험
+CHUNK_TOKENS = 512        # 조각 상한 (KURE-v3 토큰, 청커 embed_text 기준). 2-2 청킹 실험
+CHUNK_MIN_TOKENS = 64     # 이보다 짧은 조각은 이웃과 합침 (팀 청커 기본값)
 SEARCH_K = 10             # 벡터 검색 후보 수. 3-3
 KEEP_K = 8                # 리랭커 뒤 LLM 에 넘기는 조각 수. 3-3 (12/15 확정)
-EMBED_MAX_LEN = 600       # 조각 임베딩 입력 최대 토큰 (실험과 같음: 제목 + 512 조각)
+EMBED_MAX_LEN = 1024      # 조각 임베딩 입력 최대 토큰 (청커 비교 실험과 같음: 표 행 풀어쓰기가 길 수 있음)
 QUERY_MAX_LEN = 256       # 질문 임베딩 입력 최대 토큰
 RERANK_MAX_LEN = 1024
 

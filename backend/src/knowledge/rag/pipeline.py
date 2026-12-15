@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -16,8 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from knowledge.rag import settings
 from knowledge.rag.step1_parse import parse_file
-from knowledge.rag.step2_chunk import chunk_text
-from knowledge.rag.step3_title import search_text, title_of
+from knowledge.rag.step2_chunk import chunk_parsed
 from knowledge.rag.step5_store import DocMeta, store_document
 from knowledge.rag.step6_search import vector_search
 from knowledge.rag.step8_prompt import build_messages  # noqa: F401  (입구에서 같이 내보냄)
@@ -27,14 +27,14 @@ async def ingest_file(session: AsyncSession, path: str | Path, *, owner_user_id:
                       embedder, storage_path: str | None = None) -> dict:
     p = Path(path)
     parsed = await asyncio.to_thread(parse_file, p)                                     # 1) 파싱
-    ok = parsed.status == "ok" and bool(parsed.markdown.strip())
-    pieces = chunk_text(parsed.markdown) if ok else []                                 # 2) 청킹
-    title = title_of(parsed.markdown)                                                   # 3) 제목
-    vectors = await asyncio.to_thread(embedder.embed_passages, [search_text(title, x.text) for x in pieces]) if pieces else []  # 4) 임베딩
+    ok = parsed.status == "ok"
+    pieces = chunk_parsed(json.loads(parsed.parsed_json)) if ok else []                # 2) 청킹 (+ 3) 경로는 조각에 같이)
+    title = pieces[0].heading[0] if pieces and pieces[0].heading else ""
+    vectors = await asyncio.to_thread(embedder.embed_passages, [x.embed_text for x in pieces]) if pieces else []  # 4) 임베딩
     doc_id, ver_id, new = await store_document(                                        # 5) 저장
         session, owner_user_id=owner_user_id, owner_dept_id=owner_dept_id, meta=meta, file_name=p.name,
         original=p.read_bytes(), parsed_json=parsed.parsed_json, parse_ok=ok, pieces=pieces, vectors=vectors,
-        storage_path=storage_path or p.name, chunk_title=title)
+        storage_path=storage_path or p.name)
     return {"file": p.name, "status": parsed.status, "reason": parsed.reason, "chunks": len(pieces), "title": title,
             "doc_id": doc_id, "doc_version_id": ver_id, "new": new, "parser": parsed.parser_version}
 

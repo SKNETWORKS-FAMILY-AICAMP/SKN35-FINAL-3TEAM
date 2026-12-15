@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """4단계 임베딩: KURE-v3 로 벡터 만들기 (RAG 재실험 2-1, 실험과 같은 방식).
 
-조각 = 'passage: ' + 검색용 글(제목 + 조각), 질문 = 'query: ' + 질문. 마지막 층 평균 풀링 → L2 정규화. 차원 2048 (chunk.embedding halfvec(2048)).
+조각 = 'passage: ' + 청커의 embed_text(경로 + 본문), 질문 = 'query: ' + 질문. 마지막 층 평균 풀링 → L2 정규화. 차원 2048 (chunk.embedding halfvec(2048)).
 core.tools.db_docs.DbSearchDocsTool 의 embedder 로도 쓸 수 있다 (embed_query).
 """
 from __future__ import annotations
