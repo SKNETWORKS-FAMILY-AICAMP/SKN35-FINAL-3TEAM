@@ -84,7 +84,7 @@ function Workspace({ me }: { me?: Me }) {
   const pending = usePendingApprovals().data?.length ?? 0
   const { pathname } = useLocation()
   const admin = !!me?.is_admin && pathname.startsWith('/admin')
-  const liveAdminPages = ['/admin/shares', '/admin/policies', '/admin/audit']
+  const liveAdminPages = ['/admin/shares', '/admin/templates', '/admin/policies', '/admin/audit']
   const allowed = (s: Screen) => (config.useMock || !s.path.startsWith('/admin') || liveAdminPages.includes(s.path))
     && (!s.perm || can(s.perm))
   const userGroups = USER_GROUPS.map((g) => ({ ...g, screens: g.screens.filter(allowed) })).filter((g) => g.screens.length)

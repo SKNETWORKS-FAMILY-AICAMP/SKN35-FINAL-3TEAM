@@ -21,7 +21,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from core.tools.contracts import ToolResult, ToolSpec
-from core.tools.mcp_session import mcp_session, validate_mcp_url
+from core.tools.mcp_client import McpReply, McpServer
 from permission.contracts import ToolCall
 from app.services.market_reports.errors import MarketError
 from app.services.market_reports.service import MarketService
@@ -74,54 +74,44 @@ MARKET_TOOLS = {
 }
 
 
-class MarketMCPConnection:
-    def __init__(self, url: str, *, token: str | None = None, client_factory=None, timeout: float = 25):
-        validate_mcp_url(url, "MARKET_MCP_URL")
-        self.url, self.token = url, token
-        self.client_factory, self.timeout = client_factory, timeout
-
-    def session(self, timeout: float | None = None):
-        return mcp_session(self.url, token=self.token, timeout=timeout or self.timeout, client_factory=self.client_factory)
-
-
 class MarketUnavailable(RuntimeError):
     """시장 MCP 가 꺼져 있거나 요청을 거부했다 (화면에 보여도 되는 문장)."""
 
 
-async def call_market(connection: MarketMCPConnection, name: str, arguments: dict, *, timeout: float | None = None) -> dict:
-    """시장 MCP 도구 하나를 불러 결과(dict)를 돌려준다. 실패하면 MarketUnavailable."""
+def _payload(reply: McpReply):
+    """구조화 결과가 없으면 텍스트를 JSON 으로 읽는다. 못 읽으면 None."""
+    if reply.data is not None:
+        return reply.data
     try:
-        async with connection.session(timeout=timeout) as client:
-            result = await client.call_tool(name, arguments)
+        return json.loads(reply.text)
+    except ValueError:
+        return None
+
+
+async def call_market(server: McpServer, name: str, arguments: dict, *, timeout: float | None = None) -> dict:
+    """시장 MCP 도구 하나를 불러 결과(dict)를 돌려준다. 실패하면 MarketUnavailable.
+
+    timeout: 이번 호출만 더 기다릴 때 (수집·적재는 원격 DB 에 수십 건을 넣어 25초보다 오래 걸린다)."""
+    try:
+        reply = await server.call(name, arguments, timeout=timeout)
     except Exception as exc:
         log.warning("시장 MCP 호출 실패 (%s): %s", name, type(exc).__name__)
         raise MarketUnavailable("시장 데이터 서버에 연결하지 못했습니다. 서버 실행 상태를 확인해 주세요.") from None
-    text = "\n".join(b.text for b in result.content if getattr(b, "type", "") == "text")
-    if result.is_error:
-        raise MarketUnavailable(text or "시장 데이터 서버가 요청을 거부했습니다.")
-    payload = result.structured_content
-    if payload is None:
-        try:
-            payload = json.loads(text)
-        except ValueError:
-            payload = None
+    if not reply.ok:
+        raise MarketUnavailable(reply.text or "시장 데이터 서버가 요청을 거부했습니다.")
+    payload = _payload(reply)
     if not isinstance(payload, dict):
         raise MarketUnavailable("시장 데이터 서버의 응답 형식을 확인할 수 없습니다.")
     return payload
 
 
-def market_connection_from_env() -> MarketMCPConnection | None:
-    url = os.environ.get("MARKET_MCP_URL", "").strip()
-    return MarketMCPConnection(url, token=os.environ.get("MARKET_MCP_TOKEN")) if url else None
-
-
 class MarketTool:
     """시장 MCP 를 부르는 도구 (market_snapshot). recorder 가 있으면 성공한 조회 결과를 플랫폼에 보관한다."""
 
-    def __init__(self, name: str, connection: MarketMCPConnection, recorder=None):
+    def __init__(self, name: str, server: McpServer, recorder=None):
         label, description, model, effect = MARKET_TOOLS[name]
         self.spec = ToolSpec(name, description, model.model_json_schema(), label, effect, "시장")
-        self.model, self.connection, self.recorder = model, connection, recorder
+        self.model, self.server, self.recorder = model, server, recorder
 
     async def run(self, call: ToolCall) -> ToolResult:
         try:
@@ -131,18 +121,10 @@ class MarketTool:
         args["requester_id"] = call.principal.user_id
         codes = args.pop("codes", None)  # 플랫폼에서 거르는 값 (시장 MCP 에는 넘기지 않는다)
         try:
-            async with self.connection.session() as client:
-                result = await client.call_tool(self.spec.name, args)
-            if result.is_error:
-                text = "\n".join(b.text for b in result.content if getattr(b, "type", "") == "text")
-                return ToolResult(call.call_id, False, text or "시장 MCP가 요청을 거부했습니다.")
-            payload = result.structured_content
-            if payload is None:
-                text = "\n".join(b.text for b in result.content if getattr(b, "type", "") == "text")
-                try:
-                    payload = json.loads(text)
-                except ValueError:
-                    payload = None
+            reply = await self.server.call(self.spec.name, args)
+            if not reply.ok:
+                return ToolResult(call.call_id, False, reply.text or "시장 MCP가 요청을 거부했습니다.")
+            payload = _payload(reply)
             if self.spec.name == "market_history":
                 if not isinstance(payload, dict) or not isinstance(payload.get("series"), list):
                     return ToolResult(call.call_id, False, "시장 MCP의 응답 형식을 확인할 수 없습니다.")
@@ -227,11 +209,11 @@ def report_service(documents, templates_dir: Path | None = None) -> MarketServic
 
 def build_market_tools(reports: MarketService | None = None) -> list:
     """MCP 연결은 시장 조회를, reports 저장소는 리포트 도구를 활성화한다."""
-    connection = market_connection_from_env()
+    server = McpServer.from_env("MARKET_MCP")
     recorder = reports.store if reports is not None else None
     tools: list = []
-    if connection is not None:
-        tools.extend([MarketTool("market_snapshot", connection, recorder), MarketTool("market_history", connection)])
+    if server is not None:
+        tools.extend([MarketTool("market_snapshot", server, recorder), MarketTool("market_history", server)])
     if reports is not None:
         tools += [LocalReportTool(name, reports) for name in LOCAL_TOOLS]
     return tools

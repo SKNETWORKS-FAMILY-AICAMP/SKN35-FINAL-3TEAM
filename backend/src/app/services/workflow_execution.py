@@ -38,9 +38,11 @@ def engine_graph(graph: Mapping[str, Any]) -> WorkflowGraph:
     nodes = list(graph.get("nodes") or [])
     if nodes and all("kind" in node for node in nodes):
         return WorkflowGraph.model_validate(graph)
-    unsupported = sorted({str(node.get("type")) for node in nodes} - RUNNABLE_NODES)
+    # 화면에 보이는 노드 이름으로 알려 준다 (이름이 없으면 종류)
+    unsupported = [(node.get("data") or {}).get("label") or str(node.get("type"))
+                   for node in nodes if node.get("type") not in RUNNABLE_NODES]
     if unsupported:
-        raise UnsupportedGraph(f"아직 실행 엔진이 지원하지 않는 노드가 있습니다: {', '.join(unsupported)}")
+        raise UnsupportedGraph(f"아직 실행 엔진이 지원하지 않는 노드가 있습니다: {', '.join(dict.fromkeys(unsupported))}")
     agents = {node["id"]: node["data"] for node in nodes if node.get("type") == "agent"}
     if not agents:
         raise UnsupportedGraph("에이전트 노드가 하나 이상 있어야 합니다.")
@@ -55,6 +57,13 @@ def engine_graph(graph: Mapping[str, Any]) -> WorkflowGraph:
     except ValueError as error:
         raise UnsupportedGraph(str(error)) from error
     return spec
+
+
+def bookend_nodes(graph: Mapping[str, Any]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """편집기의 시작·종료 노드 id. 엔진 그래프엔 없어서 실행 화면에는 따로 알린다."""
+    nodes = graph.get("nodes") or []
+    return (tuple(node["id"] for node in nodes if node.get("type") == "start"),
+            tuple(node["id"] for node in nodes if node.get("type") == "end"))
 
 
 def workflow_message(inputs: Mapping[str, Any]) -> str:
@@ -92,6 +101,8 @@ class PreparedRun:
     run_id: UUID
     graph: CompiledStateGraph
     ctx: RunContext
+    starts: tuple[str, ...] = ()  # 편집기 시작 노드 (실행을 시작하면 완료로 알린다)
+    ends: tuple[str, ...] = ()  # 편집기 종료 노드 (실행이 끝나면 완료로 알린다)
 
 
 async def open_workflow_run(
@@ -119,7 +130,8 @@ async def open_workflow_run(
         run_id = run.id
         await session.commit()
     thread_id = str(run_id)
-    return PreparedRun(run_id, graph, RunContext(principal, session_id=thread_id, run_id=thread_id))
+    return PreparedRun(run_id, graph, RunContext(principal, session_id=thread_id, run_id=thread_id),
+                       *bookend_nodes(release.graph))
 
 
 async def reopen_workflow_run(
@@ -137,7 +149,8 @@ async def reopen_workflow_run(
         graph = await _compile(session, release, user.login_id, execution, models)
         principal = await principal_for(session, user)
     thread_id = str(run_id)
-    return PreparedRun(run_id, graph, RunContext(principal, session_id=thread_id, run_id=thread_id))
+    return PreparedRun(run_id, graph, RunContext(principal, session_id=thread_id, run_id=thread_id),
+                       *bookend_nodes(release.graph))
 
 
 async def finish_workflow_run(run_id: UUID, outcome: RunOutcome | None, *, sessions: SessionFactory = session_scope) -> None:

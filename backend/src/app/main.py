@@ -7,7 +7,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from app.routers import admin, agents, auth, chat, runs, workflows
+from app.routers import admin, agents, auth, chat, runs, templates, workflows
 from app.services.agent_execution import AgentExecution
 from app.services.agent_sharing import ShareDenied, ShareError, ShareNotFound
 from app.services.live_runs import LiveRuns
@@ -56,6 +56,7 @@ app.include_router(agents.router)
 app.include_router(admin.router)
 app.include_router(chat.router)
 app.include_router(runs.router)
+app.include_router(templates.router)
 app.include_router(workflows.router)
 
 

@@ -1,5 +1,4 @@
 from datetime import datetime, timezone
-from dataclasses import asdict
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -8,6 +7,11 @@ from sqlalchemy import func, select
 
 from agents.deep.subagents import load_subagents
 from app.routers.auth import CurrentUser, Database
+from app.routers.runs import Live
+from app.services.agent_drafts import (
+    DraftError, draft_edit, draft_from_published, draft_model_id, expand_subagents, new_spec, spec_ready,
+)
+from app.services.live_runs import TestThread, new_test_thread, test_agent_id
 from app.services.agent_execution import AgentExecution
 from app.services.auth import principal_for
 from app.services.agent_sharing import (
@@ -16,15 +20,23 @@ from app.services.agent_sharing import (
 from core.middleware.stack import load_middleware_config
 from core.models import load_catalog
 from core.run_context import RunContext
-from db.models import Agent, AgentShareRequest, AgentVersion, ChatSession, Dept, User
+from db.models import Agent, AgentShareRequest, AgentTemplate, AgentVersion, ChatSession, Dept, User
 
 router = APIRouter(prefix="/api", tags=["agent sharing"])
 
 
 class AgentIn(BaseModel):
+    """시작 방법: 빈 에이전트 · 말로 설명(draft_spec) · 추천 템플릿(from_template_id) · 다른 에이전트 복사(from_agent_id)."""
     name: str = Field(min_length=1, max_length=100)
     description: str | None = None
     draft_spec: dict = Field(default_factory=dict)
+    from_template_id: int | None = None
+    from_agent_id: int | None = None
+
+
+class DraftEditIn(BaseModel):
+    spec: dict
+    instruction: str = Field(min_length=1, max_length=4000)
 
 
 class AgentPatch(BaseModel):
@@ -142,16 +154,51 @@ async def get_catalog(_user: CurrentUser, request: Request):
     }
 
 
+async def _starting_spec(body: AgentIn, user: User, session: Database, request: Request) -> dict:
+    if body.from_template_id is not None and body.from_agent_id is not None:
+        raise HTTPException(422, "템플릿과 복사할 에이전트 중 하나만 고를 수 있습니다.")
+    if body.from_template_id is not None:
+        template = await session.get(AgentTemplate, body.from_template_id)
+        if template is None or not template.enabled:
+            raise HTTPException(404, "템플릿이 없거나 꺼져 있습니다.")
+        execution = getattr(request.app.state, "agent_execution", None)
+        if not spec_ready(template.spec, execution.tools if execution else {}, load_catalog()):
+            raise HTTPException(409, "아직 준비 중인 템플릿입니다.")
+        return template.spec
+    if body.from_agent_id is not None:
+        if not await can_use_agent(session, body.from_agent_id, user.login_id):
+            raise HTTPException(404, "복사할 수 있는 에이전트가 없습니다.")
+        spec = await session.scalar(select(AgentVersion.spec).where(AgentVersion.agent_id == body.from_agent_id)
+                                    .order_by(AgentVersion.version_no.desc()).limit(1))
+        if spec is None:
+            raise HTTPException(409, "배포된 버전이 있어야 복사할 수 있습니다.")
+        return draft_from_published(spec)  # 최신 배포 버전을 내 개인 초안으로
+    return body.draft_spec
+
+
 @router.post("/agents", status_code=201)
-async def create_agent(body: AgentIn, user: CurrentUser, session: Database):
-    spec = {"name": body.name, "system_prompt": "", "model_id": None,
-            "tools": [], "subagents": [], "middleware": [], **body.draft_spec}
+async def create_agent(body: AgentIn, user: CurrentUser, session: Database, request: Request):
+    spec = new_spec(body.name, await _starting_spec(body, user, session, request))
     agent = Agent(owner_user_id=user.id, name=body.name, description=body.description, draft_spec=spec)
     session.add(agent)
     await session.flush()
     result = await agent_out(session, agent)
     await session.commit()
     return result
+
+
+@router.post("/agents/draft-edit")
+async def draft_edit_agent(body: DraftEditIn, _user: CurrentUser,
+                           execution: Annotated[AgentExecution, Depends(get_agent_execution)]):
+    """말로 설명해 초안을 만들거나 고친다. 저장은 하지 않고 고친 초안만 돌려준다."""
+    try:
+        spec, summary = await draft_edit(execution.resolve_model(draft_model_id()), body.spec, body.instruction,
+                                         execution.tools, load_catalog())
+    except DraftError as error:
+        raise HTTPException(502, "초안을 만들지 못했어요. 잠시 뒤 다시 시도해 주세요.") from error
+    except RuntimeError as error:  # 모델 주소·키 설정이 없을 때
+        raise HTTPException(503, "초안 모델의 서버 설정을 확인해 주세요.") from error
+    return {"spec": spec, "summary": summary}
 
 
 @router.get("/agents/{agent_id}")
@@ -195,18 +242,41 @@ async def publish_agent(agent_id: int, user: CurrentUser, session: Database, bod
     agent = await require_agent_edit(session, agent_id, user.login_id)
     latest = await session.scalar(select(func.max(AgentVersion.version_no)).where(AgentVersion.agent_id == agent_id))
     version = (latest or 0) + 1
-    spec = dict(agent.draft_spec)
-    if any(isinstance(item, str) for item in spec.get("subagents") or []):
-        presets = load_subagents()
-        try:
-            spec["subagents"] = [asdict(presets[item].spec) if isinstance(item, str) else item
-                                 for item in spec["subagents"]]
-        except KeyError as error:
-            raise HTTPException(422, "등록되지 않은 서브에이전트입니다.") from error
+    try:
+        spec = expand_subagents(agent.draft_spec)
+    except KeyError as error:
+        raise HTTPException(422, "등록되지 않은 서브에이전트입니다.") from error
     session.add(AgentVersion(agent_id=agent_id, version_no=version, spec=spec, published_by=user.id,
                              note=body.note if body else None))
     await session.commit()
     return {"agent_id": agent_id, "version_no": version}
+
+
+class TestRunIn(BaseModel):
+    message: str = Field(min_length=1, max_length=8000)
+    thread_id: str | None = None
+
+
+@router.post("/agents/{agent_id}/test-runs", status_code=202)
+async def test_run_agent(
+    agent_id: int, body: TestRunIn, user: CurrentUser, session: Database,
+    execution: Annotated[AgentExecution, Depends(get_agent_execution)], live: Live,
+):
+    """저장한 초안으로 시험 대화. 배포 전에도 되고 대화 목록에는 남지 않는다. 진행은 /api/threads/:id/events."""
+    agent = await require_agent_edit(session, agent_id, user.login_id)
+    try:
+        graph = execution.build(expand_subagents(agent.draft_spec))
+    except (KeyError, ValueError) as error:
+        raise HTTPException(422, "초안의 모델·도구·서브에이전트를 확인해 주세요.") from error
+    except RuntimeError as error:
+        raise HTTPException(503, "에이전트 모델의 서버 설정을 확인해 주세요.") from error
+    # 이어 가는 대화는 내 것일 때만. 서버를 다시 켜 잊었거나 남의 것이면 새 시험 대화로 시작한다
+    thread_id = body.thread_id
+    if not (thread_id and test_agent_id(thread_id) == agent_id and live.test_owner(thread_id) == user.id):
+        thread_id = new_test_thread(agent_id)
+    ctx = RunContext(await principal_for(session, user), session_id=thread_id, agent_id=str(agent_id), run_id=thread_id)
+    live.start_test(thread_id, TestThread(user.id, agent_id, ctx), graph, body.message)
+    return {"thread_id": thread_id}
 
 
 @router.post("/agents/{agent_id}/run")

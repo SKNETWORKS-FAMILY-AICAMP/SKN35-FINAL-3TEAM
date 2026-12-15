@@ -12,8 +12,11 @@ always:
     run_limit: 10
 
   # 모델 서버 일시 오류 재시도
+  # on_failure: error = 재시도를 다 써도 안 되면 실행을 실패로 끝낸다.
+  #   (continue 면 오류 문장이 답처럼 저장되고 실행이 '완료'로 남는다)
   model_retry:
     max_retries: 2
+    on_failure: error
 
   # 툴 일시 오류 재시도. 같은 동작이 두 번 일어나면 안 되는 쓰기·발송 툴은 재시도하지 않는다.
   tool_retry:

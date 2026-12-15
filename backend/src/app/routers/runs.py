@@ -81,7 +81,9 @@ async def decide(approval_id: int, body: DecisionIn, user: CurrentUser, session:
     return {"approval": out, "resumed": decided.resume is not None}
 
 
-async def _can_watch(session: Database, user: User, thread_id: str) -> bool:
+async def _can_watch(session: Database, user: User, thread_id: str, live: LiveRuns) -> bool:
+    if live.test_owner(thread_id) == user.id:
+        return True
     key = as_uuid(thread_id)
     if key is not None:
         if await session.scalar(select(ChatSession.id).where(ChatSession.id == key, ChatSession.user_id == user.id)):
@@ -93,14 +95,19 @@ async def _can_watch(session: Database, user: User, thread_id: str) -> bool:
 
 
 @router.get("/threads/{thread_id}/events")
-async def thread_events(thread_id: str, user: CurrentUser, session: Database, live: Live):
-    if not await _can_watch(session, user, thread_id):
+async def thread_events(thread_id: str, user: CurrentUser, session: Database, live: Live, after: int | None = None):
+    """after: 다시 연결할 때 마지막으로 받은 이벤트 id (SSE id 줄)."""
+    if not await _can_watch(session, user, thread_id, live):
         raise HTTPException(404, "실행을 찾을 수 없습니다.")
 
     async def lines():
-        async for event in live.events.stream(thread_id):
-            yield ": keepalive\n\n" if event is None else \
-                f"data: {json.dumps(jsonable_encoder(event), ensure_ascii=False)}\n\n"
+        yield ": connected\n\n"  # 기록이 없어도 응답 머리를 바로 보내 연결됐음을 알린다
+        async for item in live.events.stream(thread_id, after):
+            if item is None:
+                yield ": keepalive\n\n"
+            else:
+                event_id, event = item
+                yield f"id: {event_id}\ndata: {json.dumps(jsonable_encoder(event), ensure_ascii=False)}\n\n"
 
     return StreamingResponse(lines(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

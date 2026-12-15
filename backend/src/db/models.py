@@ -136,6 +136,19 @@ class AgentVersion(Base):
     published_at: Mapped[datetime] = _now()
 
 
+class AgentTemplate(Base):
+    """관리자가 만든 추천 템플릿. 사용자가 고르면 spec 을 복사해 자기 개인 초안으로 만든다."""
+    __tablename__ = "agent_template"
+    id: Mapped[int] = _id()
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    example: Mapped[str | None] = mapped_column(Text)  # '이렇게 써 보세요' 예시 요청
+    spec: Mapped[dict] = mapped_column(JSONB, nullable=False)  # 초안과 같은 모양 (서브에이전트는 기본 서브에이전트 id)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))  # 끄면 사용자 목록에서 빠진다
+    updated_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    updated_at: Mapped[datetime] = _now()
+
+
 class AgentKnowledge(Base):
     """에이전트에 고정한 문서. 문서 검색 툴이 이 목록 안에서만 찾는다 (core/tools/db_docs.py 의 pinned_docs)."""
     __tablename__ = "agent_knowledge"

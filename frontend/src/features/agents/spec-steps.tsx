@@ -25,7 +25,7 @@ export const STEPS: { key: StepKey; title: string; sub?: string; question: strin
   { key: 'knowledge', title: '지식', sub: 'RAG', question: '어떤 문서를 참고할까요?', hint: '고른 문서 안에서만 찾아 답해요. 비워 두면 권한 안의 전체 사내 문서를 찾아요.', filled: (s) => !!s.knowledge?.length },
   { key: 'team', title: '서브에이전트', sub: 'Subagents', question: '어떤 서브에이전트에게 일을 나눌까요?', hint: '메인 에이전트가 맡길 일이 있는 서브에이전트만 골라요.', filled: (s) => s.subagents.length > 0 },
   { key: 'safety', title: '미들웨어', sub: 'Guardrails', question: '미들웨어를 더할까요?', hint: '권한 검사·문서 등급·개인정보 가리기·쓰기 전 승인은 늘 켜져 있어요. 여기서는 더할 것만 골라요.', filled: (s) => s.middleware.length > 0 },
-  { key: 'test', title: '테스트·배포', question: '테스트해 보고 배포해요', hint: '저장한 초안으로 대화해 봐요. 배포하면 채팅과 워크플로에서 쓸 수 있어요.' },
+  { key: 'test', title: '배포', question: '배포할까요?', hint: '오른쪽 시험 대화로 확인했으면 배포해요. 배포하면 채팅과 워크플로에서 쓸 수 있고, 배포한 버전은 고정돼요.' },
 ]
 
 const EFFECT: Record<ToolEffect, string> = { read: '읽기', write: '쓰기', send: '발송' }
@@ -352,41 +352,6 @@ export function SafetyStep({ spec, catalog, onChange }: StepProps) {
           </div>
         )
       })}
-    </div>
-  )
-}
-
-function SummaryRow({ label, onClick, children }: { label: string; onClick: () => void; children: ReactNode }) {
-  return (
-    <button type="button" onClick={onClick} className="flex w-full items-center justify-between gap-3 border-b border-muted py-2.5 text-left text-sm last:border-0 hover:text-primary">
-      <span className="shrink-0 text-muted-foreground">{label}</span>
-      <span className="min-w-0 truncate text-right font-semibold">{children}</span>
-    </button>
-  )
-}
-
-// 오른쪽 미리보기: 지금 구성을 한눈에. 줄을 누르면 그 단계로 간다.
-export function SpecSummary({ spec, catalog, onStep }: { spec: AgentSpec; catalog: Catalog; onStep: (k: StepKey) => void }) {
-  const model = catalog.models.find((m) => m.id === (spec.model_id ?? catalog.default_model))
-  const mates = catalog.subagents.filter((s) => spec.subagents.includes(s.id))
-  const tools = catalog.tools.filter((t) => spec.tools.includes(t.id))
-  const guarded = tools.filter((t) => t.needs_approval || spec.interrupt_on?.includes(t.id)).length
-  const mcp = new Set(tools.flatMap((t) => (t.mcp_server ? [t.mcp_server] : []))).size
-  const mw = catalog.middleware.filter((m) => spec.middleware.some((x) => x.key === m.key))
-  return (
-    <div>
-      <SummaryRow onClick={() => onStep('model')} label="모델">{model?.label ?? '-'}{spec.model_params?.temperature != null && ` · T ${spec.model_params.temperature}`}</SummaryRow>
-      <SummaryRow onClick={() => onStep('team')} label="서브에이전트">
-        {mates.length ? (
-          <span className="flex items-center justify-end gap-1.5">
-            <span className="flex">{mates.map((s) => <i key={s.id} className={cn('-ml-1 size-5 rounded-md border-2 border-card', mateColor(catalog, s.id))} />)}</span>
-            {mates.map((s) => s.label).join(', ')}
-          </span>
-        ) : <span className="font-normal text-muted-foreground">없음</span>}
-      </SummaryRow>
-      <SummaryRow onClick={() => onStep('tools')} label="도구">{tools.length}개{mcp > 0 && ` · MCP ${mcp}`}{guarded > 0 && ` · 승인 ${guarded}`}</SummaryRow>
-      <SummaryRow onClick={() => onStep('knowledge')} label="지식">{spec.knowledge?.length ? `문서 ${spec.knowledge.length}개` : <span className="font-normal text-muted-foreground">전체 문서</span>}</SummaryRow>
-      <SummaryRow onClick={() => onStep('safety')} label="미들웨어">{mw.length ? mw.map((m) => m.label).join(', ') : <span className="font-normal text-muted-foreground">기본만</span>}</SummaryRow>
     </div>
   )
 }

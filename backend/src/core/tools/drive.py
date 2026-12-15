@@ -8,11 +8,10 @@ import os
 import re
 from typing import Callable
 
-from mcp import Client
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from core.tools.contracts import ToolResult, ToolSpec
-from core.tools.mcp_session import mcp_session, validate_mcp_url
+from core.tools.mcp_client import McpServer, user_map_from_env
 from permission.contracts import Principal, ToolCall
 
 log = logging.getLogger(__name__)
@@ -58,69 +57,49 @@ DRIVE_TOOLS = {
 }
 
 
-class DriveMCPConnection:
-    def __init__(self, url: str, *, token: str | None = None, user_map: dict[str, str] | None = None,
-                 timeout: float = 25, client_factory: Callable[[], Client] | None = None) -> None:
-        validate_mcp_url(url, "GDRIVE_MCP_URL")
-        self.url = url
-        self._token = token
+class DriveTool:
+    def __init__(self, name: str, server: McpServer, parse: Callable[[bytes, str], object] | None = None,
+                 *, user_map: dict[str, str] | None = None) -> None:
+        display_name, description, model = DRIVE_TOOLS[name]
+        self.spec = ToolSpec(name=name, display_name=display_name, description=description,
+                             effect="read", domain="드라이브", parameters=model.model_json_schema())
+        self._model = model
+        self.server = server
         self.user_map = dict(user_map or {})
-        self.timeout = timeout
-        self._client_factory = client_factory
+        # parse(원본 바이트, 파일 이름) → ParseResult. 있으면 올린 파일(PDF·DOCX 등)도 사내 파서로 읽는다
+        self.parse = parse if name == "read_drive_file" else None
+        if self.parse is not None:
+            self.timeout = PARSE_TIMEOUT
 
     def requester_id_for(self, principal: Principal) -> str | None:
         """로그인 사용자 ID 로만 정한다. LLM 이나 요청 내용에서 계정을 받지 않는다."""
         requester = self.user_map.get(principal.user_id, principal.user_id)
         return requester if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", requester or "") else None
 
-    def session(self):
-        return mcp_session(self.url, token=self._token, timeout=self.timeout, client_factory=self._client_factory)
-
-
-class DriveTool:
-    def __init__(self, name: str, connection: DriveMCPConnection,
-                 parse: Callable[[bytes, str], object] | None = None) -> None:
-        display_name, description, model = DRIVE_TOOLS[name]
-        self.spec = ToolSpec(name=name, display_name=display_name, description=description,
-                             effect="read", domain="드라이브", parameters=model.model_json_schema())
-        self._model = model
-        self.connection = connection
-        # parse(원본 바이트, 파일 이름) → ParseResult. 있으면 올린 파일(PDF·DOCX 등)도 사내 파서로 읽는다
-        self.parse = parse if name == "read_drive_file" else None
-        if self.parse is not None:
-            self.timeout = PARSE_TIMEOUT
-
     async def run(self, call: ToolCall) -> ToolResult:
         try:
             arguments = self._model.model_validate(call.arguments).model_dump()
         except ValidationError:
             return ToolResult(call.call_id, False, "Drive 도구의 입력 형식과 길이를 확인해 주세요.")
-        requester_id = self.connection.requester_id_for(call.principal)
+        requester_id = self.requester_id_for(call.principal)
         if requester_id is None:
             return ToolResult(call.call_id, False, "로그인 사용자의 Drive 연결 정보를 확인할 수 없습니다.")
         arguments["requester_id"] = requester_id
         reading = {key: arguments.pop(key) for key in PARSER_ONLY if key in arguments} if self.spec.name == "read_drive_file" else {}
         try:
-            response = await self._call(self.spec.name, arguments)
+            reply = await self.server.call(self.spec.name, arguments)
         except Exception as error:
             log.warning("Drive MCP call failed (%s): %s", self.spec.name, type(error).__name__)
             return ToolResult(call.call_id, False,
                               "Drive MCP 서버에 연결하거나 응답을 읽지 못했습니다. 서버 상태와 계정 연결을 확인해 주세요.")
 
-        text = "\n".join(block.text for block in response.content if getattr(block, "type", None) == "text")
-        payload = response.structured_content
-        if response.is_error and self.parse is not None and any(reason in text for reason in PARSER_NEEDED):
+        if not reply.ok and self.parse is not None and any(reason in reply.text for reason in PARSER_NEEDED):
             return await self._read_original(call, requester_id, arguments["file_id"], **reading)
-        if response.is_error:
-            return ToolResult(call.call_id, False, text or "Drive MCP가 작업을 거부했습니다.")
-        content = json.dumps(payload, ensure_ascii=False) if payload is not None else text
-        if not content:
+        if not reply.ok:
+            return ToolResult(call.call_id, False, reply.text or "Drive MCP가 작업을 거부했습니다.")
+        if not reply.content:
             return ToolResult(call.call_id, False, "Drive MCP 결과가 비어 있습니다.")
-        return ToolResult(call.call_id, True, content, data=payload)
-
-    async def _call(self, name: str, arguments: dict):
-        async with self.connection.session() as client:
-            return await client.call_tool(name, arguments)
+        return ToolResult(call.call_id, True, reply.content, data=reply.data)
 
     async def _read_original(self, call: ToolCall, requester_id: str, file_id: str,
                              query: str = "", offset: int = 0) -> ToolResult:
@@ -130,14 +109,13 @@ class DriveTool:
         from core.tools.parse_doc import MAX_CHARS, build_payload
 
         try:
-            response = await self._call("download_drive_file", {"requester_id": requester_id, "file_id": file_id})
+            reply = await self.server.call("download_drive_file", {"requester_id": requester_id, "file_id": file_id})
         except Exception as error:
             log.warning("Drive MCP download failed: %s", type(error).__name__)
             return ToolResult(call.call_id, False, "Drive 에서 원본 파일을 받지 못했습니다. 서버 상태를 확인해 주세요.")
-        original = response.structured_content or {}
-        if response.is_error or not original.get("content_base64"):
-            text = "\n".join(b.text for b in response.content if getattr(b, "type", None) == "text")
-            return ToolResult(call.call_id, False, text or "Drive 에서 원본 파일을 받지 못했습니다.")
+        original = reply.data or {}
+        if not reply.ok or not original.get("content_base64"):
+            return ToolResult(call.call_id, False, reply.text or "Drive 에서 원본 파일을 받지 못했습니다.")
         name = original.get("name", "").strip() or file_id
         raw = base64.b64decode(original["content_base64"])
         result = await asyncio.to_thread(self.parse, raw, name)
@@ -157,13 +135,8 @@ class DriveTool:
 
 def build_drive_tools(parse: Callable[[bytes, str], object] | None = None) -> list[DriveTool]:
     """GDRIVE_MCP_URL 을 설정한 경우에만 도구를 등록한다 (기본은 꺼짐)."""
-    url = os.environ.get("GDRIVE_MCP_URL", "").strip()
-    if not url:
+    server = McpServer.from_env("GDRIVE_MCP")
+    if server is None:
         return []
-    mapping = json.loads(os.environ.get("GDRIVE_MCP_USER_MAP", "{}"))
-    if not isinstance(mapping, dict) or not all(
-        isinstance(key, str) and key and isinstance(value, str) and value for key, value in mapping.items()
-    ):
-        raise ValueError("GDRIVE_MCP_USER_MAP은 사용자 ID를 사번에 연결하는 JSON 객체여야 합니다.")
-    connection = DriveMCPConnection(url, token=os.environ.get("GDRIVE_MCP_TOKEN"), user_map=mapping)
-    return [DriveTool(name, connection, parse) for name in DRIVE_TOOLS]
+    user_map = user_map_from_env("GDRIVE_MCP_USER_MAP")
+    return [DriveTool(name, server, parse, user_map=user_map) for name in DRIVE_TOOLS]

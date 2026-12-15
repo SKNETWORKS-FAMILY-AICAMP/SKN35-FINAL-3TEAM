@@ -26,7 +26,7 @@ export function useStartChat() {
 }
 
 const liveFeatures = new Set(['agents', 'agents.edit', 'agents.publish', 'agents.share', 'agents.run', 'new', 'chat', 'chat.send', 'approvals',
-  'workflows', 'workflows.edit', 'workflows.publish', 'workflows.run', 'new.workflow'])
+  'workflows', 'workflows.edit', 'workflows.publish', 'workflows.run', 'new.workflow', 'new.text', 'new.template'])
 
 // 화면 권한: can('chat.send') 처럼 묻는다. 기능은 그 화면(chat)도 켜져 있어야 쓸 수 있다.
 // 불러오기 전엔 ready=false (메뉴·버튼을 그리기 전에 기다린다)

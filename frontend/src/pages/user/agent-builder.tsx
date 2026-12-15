@@ -1,8 +1,8 @@
-// 딥에이전트 빌더 (단계형): 역할 → 모델 → 도구 → 서브에이전트 → 미들웨어 → 테스트·배포.
+// 딥에이전트 빌더 (단계형): 역할 → 모델 → 도구 → 지식 → 서브에이전트 → 미들웨어 → 배포.
 // 단계는 순서대로 가도 되고 위쪽 단계 줄에서 아무 데나 바로 가도 된다. 지금 단계는 주소(?step=)에 남는다.
-// 오른쪽은 지금 구성 미리보기와 자연어로 고치기. 저장은 초안(PUT), 배포는 버전(POST versions).
+// 오른쪽은 초안 시험 대화(배포 전에도 됨)와 자연어로 고치기. 저장은 초안(PUT), 배포는 버전(POST versions).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bot, Check } from 'lucide-react'
+import { Check, RotateCcw } from 'lucide-react'
 import { useState } from 'react'
 import { useParams, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
@@ -18,7 +18,7 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { NlEdit } from '@/features/agents/nl-edit'
-import { KnowledgeStep, ModelStep, RoleStep, SafetyStep, SpecSummary, STEPS, TeamStep, ToolsStep, type StepKey } from '@/features/agents/spec-steps'
+import { KnowledgeStep, ModelStep, RoleStep, SafetyStep, STEPS, TeamStep, ToolsStep, type StepKey } from '@/features/agents/spec-steps'
 import { ChatPanel } from '@/features/chat/chat-panel'
 import { cn, errorMessage, formatTime, SCOPE } from '@/lib/utils'
 import { config } from '@/config'
@@ -81,6 +81,7 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
   const [dialog, setDialog] = useState<'publish' | 'share' | 'versions' | null>(null)
   const [note, setNote] = useState('')
   const [shareScope, setShareScope] = useState<'dept' | 'company'>('dept')
+  const [testRound, setTestRound] = useState(0) // 올리면 시험 대화를 새로 시작
 
   const edit = (d: Partial<Draft>) => {
     setDraft((cur) => ({ ...cur, ...d }))
@@ -169,20 +170,7 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
             {step === 'knowledge' && <KnowledgeStep {...stepProps} />}
             {step === 'team' && <TeamStep {...stepProps} />}
             {step === 'safety' && <SafetyStep {...stepProps} />}
-            {step === 'test' && config.useMock && (
-              <div className="h-[460px] overflow-hidden rounded-xl border">
-                <ChatPanel
-                  placeholder="저장한 초안으로 테스트해요 (변경은 먼저 저장돼요)"
-                  send={async (text, threadId) => {
-                    await saveIfDirty()
-                    return api.agents.testRun(agentId, { message: text, thread_id: threadId ?? undefined })
-                  }}
-                />
-              </div>
-            )}
-            {step === 'test' && !config.useMock && (agent.latest_version_no
-              ? <ChatButton agentId={agent.id}>배포 버전으로 대화</ChatButton>
-              : <p className="text-sm text-muted-foreground">먼저 에이전트를 배포해 주세요.</p>)}
+            {step === 'test' && agent.latest_version_no && <ChatButton agentId={agent.id}>{`배포한 v${agent.latest_version_no} 로 대화`}</ChatButton>}
             <div className="mt-6 flex justify-between">
               <Button variant="secondary" size="lg" disabled={stepIndex === 0} onClick={() => goStep(STEPS[stepIndex - 1].key)}>이전</Button>
               {stepIndex < STEPS.length - 1
@@ -192,22 +180,29 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
           </Panel>
         </div>
 
-        <aside className="grid shrink-0 gap-4 sm:grid-cols-2 xl:sticky xl:top-0 xl:w-80 xl:grid-cols-1">
-          <Panel className="p-5">
-            <div className="flex items-center gap-3">
-              <div className="grid size-11 shrink-0 place-items-center rounded-[10px] bg-accent text-primary"><Bot className="size-[22px]" /></div>
-              <div className="min-w-0">
-                <div className="truncate font-bold">{draft.name}</div>
-                <div className="truncate text-xs text-muted-foreground">{draft.description ?? '설명 없음'}</div>
-              </div>
+        <aside className="grid shrink-0 gap-4 lg:grid-cols-2 xl:sticky xl:top-0 xl:w-[420px] xl:grid-cols-1">
+          <Panel className="flex flex-col overflow-hidden p-0">
+            <div className="flex items-center gap-2 border-b px-4 py-3">
+              <span className="font-bold">시험 대화</span>
+              <Badge variant="secondary">{dirty ? '고친 초안 · 보내면 저장' : '저장한 초안'}</Badge>
+              <Button variant="ghost" size="sm" className="ml-auto" onClick={() => setTestRound((n) => n + 1)}>
+                <RotateCcw /> 새로
+              </Button>
             </div>
-            <div className="mt-3"><SpecSummary spec={draft.draft_spec} catalog={catalog} onStep={goStep} /></div>
-            <Button className="mt-3 w-full" onClick={() => goStep('test')}>바로 테스트해 보기</Button>
+            <div className="h-[460px]">
+              <ChatPanel key={testRound} disabled={!can('agents.edit')}
+                placeholder="배포 전에 초안으로 물어봐요"
+                send={async (text, threadId) => {
+                  await saveIfDirty()
+                  return api.agents.testRun(agentId, { message: text, thread_id: threadId ?? undefined })
+                }}
+              />
+            </div>
           </Panel>
-          {config.useMock && <Panel className="p-5">
+          <Panel className="p-5">
             <div className="mb-2 font-bold">AI로 수정</div>
             <NlEdit spec={draft.draft_spec} onApply={setSpec} />
-          </Panel>}
+          </Panel>
         </aside>
       </div>
 

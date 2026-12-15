@@ -52,8 +52,8 @@ def test_editor_graph_becomes_sequential_engine_graph():
 
 
 def test_engine_rejects_nodes_it_cannot_run_yet():
-    branch = {"id": "c", "type": "condition", "position": {"x": 0, "y": 0}, "data": {"label": "c", "match": "all", "rules": []}}
-    with pytest.raises(UnsupportedGraph, match="condition"):
+    branch = {"id": "c", "type": "condition", "position": {"x": 0, "y": 0}, "data": {"label": "금액 확인", "match": "all", "rules": []}}
+    with pytest.raises(UnsupportedGraph, match="금액 확인"):
         engine_graph(editor_graph(agent_node("n1", 1), branch, edges=[("start", "n1"), ("n1", "c")]))
     with pytest.raises(UnsupportedGraph, match="순차"):
         engine_graph(editor_graph(agent_node("n1", 1), agent_node("n2", 2), agent_node("n3", 3),
@@ -73,12 +73,24 @@ async def test_thread_events_replay_then_follow_and_reset():
     events.publish("t", {"type": "old"})
     events.publish("t", {"type": "run_started"}, reset=True)  # 새 실행은 기록을 비운다
     stream = events.stream("t")
-    assert await anext(stream) == {"type": "run_started"}
+    first_id, first = await anext(stream)
+    assert first == {"type": "run_started"}
     pending = asyncio.ensure_future(anext(stream))
     await asyncio.sleep(0)
     events.publish("t", {"type": "run_finished"})
-    assert await pending == {"type": "run_finished"}
+    last_id, last = await pending
+    assert last == {"type": "run_finished"} and last_id > first_id
     await stream.aclose()
+
+    # 끝난 실행은 처음 연결에 다시 주지 않고, 다시 연결(after)하면 놓친 것만 준다
+    fresh = events.stream("t")
+    pending = asyncio.ensure_future(anext(fresh))
+    await asyncio.sleep(0)
+    assert not pending.done()
+    pending.cancel()
+    resumed = events.stream("t", after=first_id)
+    assert await anext(resumed) == (last_id, {"type": "run_finished"})
+    await resumed.aclose()
 
 
 def request_scoped(db_sessions):
@@ -108,9 +120,9 @@ async def events_until_finished(live: LiveRuns, thread_id: str, runs: int = 1) -
     """기록을 처음부터 받아 run_finished 가 runs 번 나올 때까지 모은다."""
     out = []
     async with asyncio.timeout(30):
-        async for event in live.events.stream(thread_id):
-            if event is not None:
-                out.append(event)
+        async for item in live.events.stream(thread_id, after=0):
+            if item is not None:
+                out.append(item[1])
                 if sum(e["type"] == "run_finished" for e in out) == runs:
                     return out
     return out
@@ -166,13 +178,13 @@ async def test_workflow_and_chat_run_in_background_and_stream_events(db_sessions
             thread = started.json()["thread_id"]
             events = await events_until_finished(live, thread)
             assert events[0]["type"] == "run_started" and events[-1] == {"type": "run_finished", "status": "completed"}
-            assert [e["node_id"] for e in events if e["type"] == "node"] == ["n1", "n2"]
+            assert [e["node_id"] for e in events if e["type"] == "node"] == ["start", "n1", "n2", "end"]
 
             bad = editor_graph(agent_node("n1", agents[0].id), {"id": "w", "type": "wait", "position": {"x": 0, "y": 0},
                                "data": {"label": "대기", "mode": "duration", "minutes": 1}}, edges=[("start", "n1")])
             await client.put(f"/api/workflows/{wid}", json={"name": "월간 보고", "draft_graph": bad})
             rejected = await client.post(f"/api/workflows/{wid}/releases", json={})
-            assert rejected.status_code == 422 and "wait" in rejected.json()["detail"]
+            assert rejected.status_code == 422 and "대기" in rejected.json()["detail"]
 
             chat = (await client.post("/api/chat/sessions", json={"agent_id": agents[0].id})).json()
             sent = await client.post(f"/api/chat/sessions/{chat['id']}/messages", json={"text": "이번 달 정리해 줘"})
@@ -248,3 +260,66 @@ async def test_chat_waits_for_tool_approval_then_resumes_after_decision(db_sessi
     finally:
         app.dependency_overrides.pop(get_session)
         app.state.live_runs = None
+
+
+@needs_db
+async def test_draft_test_run_before_publish_with_approval(db_sessions):
+    login_id = "G1002"
+    password = token_urlsafe(24)
+    async with db_sessions() as session:
+        await seed_demo_org(session)
+        await session.execute(update(User).where(User.login_id.in_((login_id, "G1003"))).values(
+            password_hash=hash_password(password), failed_login_count=0, locked_until=None))
+        await session.execute(text("""INSERT INTO policy_rule (policy_rule_id, priority, tool, decision, reason)
+            VALUES ('t-ask-send', 0, 'send_mail', 'ask', '메일은 보내기 전에 확인합니다')"""))
+        user = await session.scalar(select(User).where(User.login_id == login_id))
+        agent = Agent(owner_user_id=user.id, name="메일", draft_spec={  # 배포한 버전 없음
+            "name": "메일", "system_prompt": "", "model_id": None, "tools": ["send_mail"], "subagents": [], "middleware": []})
+        session.add(agent)
+        await session.commit()
+
+    test_session, graph_sessions = request_scoped(db_sessions)
+    executed: list[str] = []
+    tools = make_tools(executed)
+    model = scripted(AIMessage(content="", tool_calls=[{"name": "send_mail", "args": {"to": "x"}, "id": "c1", "type": "tool_call"}]),
+                     AIMessage(content="보냈어요"))
+    stores = build_permission_stores(load_permission_config(), graph_sessions)
+    guards = GuardDeps(checker=stores.checker, audit=stores.audit, tools=tools, doc_grades=stores.doc_grades)
+    execution = AgentExecution(tools, lambda _: model, middleware_factory(load_middleware_config(), guards, load_catalog()),
+                               InMemorySaver(), Runner(DbApprovalStore(graph_sessions)))
+    live = LiveRuns(execution, sessions=graph_sessions)
+    app.dependency_overrides[get_session] = test_session
+    app.state.live_runs, app.state.agent_execution = live, execution
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client, \
+                AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as other:
+            assert (await client.post("/api/auth/login", json={"login_id": login_id, "password": password})).status_code == 200
+            assert (await other.post("/api/auth/login", json={"login_id": "G1003", "password": password})).status_code == 200
+            assert (await other.post(f"/api/agents/{agent.id}/test-runs", json={"message": "x"})).status_code in (403, 404)
+
+            started = await client.post(f"/api/agents/{agent.id}/test-runs", json={"message": "메일 보내"})
+            assert started.status_code == 202
+            thread_id = started.json()["thread_id"]
+            assert thread_id.startswith(f"test-{agent.id}-")
+            events = await events_until_finished(live, thread_id)
+            assert events[-1] == {"type": "run_finished", "status": "waiting"} and executed == []
+            (required,) = [e["approval"] for e in events if e["type"] == "approval_required"]
+            assert required["source"] == {"type": "test", "name": "메일 시험"}
+
+            decided = await client.post(f"/api/approvals/{required['id']}/decision", json={"outcome": "approved"})
+            assert decided.json()["resumed"] is True
+            events = await events_until_finished(live, thread_id, runs=2)
+            assert events[-1] == {"type": "run_finished", "status": "completed"} and executed == ["send_mail"]
+            assert [e["text"] for e in events if e["type"] == "message_delta"][-1] == "보냈어요"
+            assert all(c["agent_id"] != agent.id for c in (await client.get("/api/chat/sessions")).json())  # 대화 목록에 없다
+
+            # 같은 시험 대화를 이어 보내면 같은 스레드, 남이 모르는 id 를 보내면 새 스레드
+            again = await client.post(f"/api/agents/{agent.id}/test-runs", json={"message": "또", "thread_id": thread_id})
+            assert again.json()["thread_id"] == thread_id
+            await events_until_finished(live, thread_id)
+            fresh = await client.post(f"/api/agents/{agent.id}/test-runs", json={"message": "x", "thread_id": "test-1-x"})
+            assert fresh.json()["thread_id"] != "test-1-x"
+            await events_until_finished(live, fresh.json()["thread_id"])
+    finally:
+        app.dependency_overrides.pop(get_session)
+        app.state.live_runs = app.state.agent_execution = None
