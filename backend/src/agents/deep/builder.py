@@ -7,6 +7,7 @@
   (deepagents 는 메인 미들웨어를 isolated 서브에이전트에 물려주지 않는다).
 - deepagents 가 자동으로 만드는 general-purpose 서브에이전트도 같은 이름으로 덮어써서 가드를 꽂는다.
 - 서브에이전트 툴은 항상 명시한다 (비우면 메인 툴을 전부 물려받기 때문).
+- 사용자 기억을 고르면 메인 에이전트에만 붙이고, /memories/ 경로를 그 저장소로 잇는다 (나머지 파일은 대화 안에만).
 """
 
 from __future__ import annotations
@@ -15,12 +16,14 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from deepagents import SubAgent, create_deep_agent
+from deepagents.backends import CompositeBackend, StateBackend
 from deepagents.middleware.subagents import GENERAL_PURPOSE_SUBAGENT
 from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph.state import CompiledStateGraph
 
+from core.middleware.memory import UserMemoryMiddleware
 from core.middleware.stack import MiddlewareChoice, MiddlewareFactory
 from core.run_context import RunContext
 
@@ -66,6 +69,8 @@ def build_agent(
     """AgentSpec 하나를 실행 가능한 그래프로 만든다. 실행할 때 context=RunContext(...) 를 넘긴다."""
     main_model = resolve_model(spec.model_id)
     main_tools = _pick_tools(spec.tools, tools)
+    main_middleware = middleware(spec.model_id, spec.middleware)
+    memory = next((m for m in main_middleware if isinstance(m, UserMemoryMiddleware)), None)
 
     subagents: list[SubAgent] = [
         SubAgent(
@@ -74,7 +79,7 @@ def build_agent(
             system_prompt=GENERAL_PURPOSE_SUBAGENT["system_prompt"],
             model=main_model,
             tools=main_tools,
-            middleware=middleware(spec.model_id, spec.middleware),
+            middleware=[m for m in middleware(spec.model_id, spec.middleware) if not isinstance(m, UserMemoryMiddleware)],
         )
     ]
     for sub in spec.subagents:
@@ -96,8 +101,9 @@ def build_agent(
         model=main_model,
         tools=main_tools,
         system_prompt=spec.system_prompt,
-        middleware=middleware(spec.model_id, spec.middleware),
+        middleware=main_middleware,
         subagents=subagents,
+        backend=CompositeBackend(default=StateBackend(), routes={"/memories/": memory.memory_backend}) if memory else None,
         context_schema=RunContext,
         checkpointer=checkpointer,
         name=spec.name,

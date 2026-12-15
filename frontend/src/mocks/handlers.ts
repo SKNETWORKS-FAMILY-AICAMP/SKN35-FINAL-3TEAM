@@ -441,6 +441,27 @@ export const handlers = [
     return HttpResponse.json({ thread_id: threadId }, { status: 202 })
   }),
 
+  // 내 기억
+  http.get(u('/me/memories'), () => HttpResponse.json(db.memories)),
+  ...(['/me/memories/common', '/me/memories/agents/:agentId'] as const).flatMap((path) => [
+    http.put(u(path), async ({ params, request }) => {
+      const { content } = (await request.json()) as { content: string }
+      if (/\d{6}-?[1-4]\d{6}|01[016789]-?\d{3,4}-?\d{4}|\S+@\S+\.\S+/.test(content))
+        return fail(422, '개인정보(주민번호·전화번호·카드번호·메일 주소)는 기억할 수 없어요. 그 부분을 빼고 다시 적어 주세요.')
+      const agent = params.agentId ? findAgent(params.agentId) : null
+      const found = db.memories.find((m) => (m.agent?.id ?? null) === (agent?.id ?? null))
+      const memory: T.UserMemory = { id: found?.id ?? Date.now(), agent: agent ? { id: agent.id, name: agent.name } : null,
+        content, updated_via: 'user', updated_at: now() }
+      db.memories.splice(0, db.memories.length, ...db.memories.filter((m) => m !== found), memory)
+      return HttpResponse.json(memory)
+    }),
+    http.delete(u(path), ({ params }) => {
+      const id = params.agentId ? Number(params.agentId) : null
+      db.memories.splice(0, db.memories.length, ...db.memories.filter((m) => (m.agent?.id ?? null) !== id))
+      return new HttpResponse(null, { status: 204 })
+    }),
+  ]),
+
   // 채팅
   http.get(u('/chat/sessions'), () => HttpResponse.json([...db.chatSessions].sort((a, b) => b.updated_at.localeCompare(a.updated_at)))),
   http.post(u('/chat/sessions'), async ({ request }) => {

@@ -167,10 +167,10 @@ export function Shell({ brand, subtitle, home, groups, counts, switchTo, crumbs,
               {dark ? <Sun className="size-[18px]" /> : <Moon className="size-[18px]" />}
             </Button>
             {me && (
-              <span className="ml-2 flex items-center gap-2 border-l pl-3.5 text-[13.5px] font-semibold leading-tight">
+              <Link to="/memories" title="내 기억" className="ml-2 flex items-center gap-2 rounded-md border-l pl-3.5 text-[13.5px] font-semibold leading-tight hover:text-primary">
                 <Avatar name={me.name} small />
                 <span className="grid">{me.name}<small className="text-[11.5px] font-medium text-muted-foreground">{me.dept_name}</small></span>
-              </span>
+              </Link>
             )}
             {onLogout && (
               <Button variant="ghost" size="icon" onClick={onLogout} title="로그아웃" aria-label="로그아웃"><LogOut /></Button>

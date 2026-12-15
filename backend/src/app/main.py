@@ -7,17 +7,18 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from app.routers import admin, agents, auth, chat, runs, templates, workflows
+from app.routers import admin, agents, auth, chat, memories, runs, templates, workflows
 from app.services.agent_execution import AgentExecution
 from app.services.agent_sharing import ShareDenied, ShareError, ShareNotFound
 from app.services.live_runs import LiveRuns
 from app.services.runs import DbApprovalStore, Runner
 from core.checkpoint import open_checkpointer
 from core.middleware.injection_guard import InjectionGuard
+from core.middleware.memory import UserMemoryBackend, memory_config
 from core.middleware.stack import GuardDeps, load_middleware_config, middleware_factory
 from core.models import build_chat_model, load_catalog
 from core.tools.catalog import build_tools
-from db.engine import dispose_engine
+from db.engine import dispose_engine, session_scope
 from permission.store import build_permission_stores, load_permission_config
 
 
@@ -34,13 +35,16 @@ async def lifespan(_app: FastAPI):
         tools = await build_tools(root / "data")
         models = load_catalog()
         stores = build_permission_stores(load_permission_config())
+        middleware_config = load_middleware_config()
         guards = GuardDeps(checker=stores.checker, audit=stores.audit, tools=tools,
-                           injection_guard=InjectionGuard.from_env(), doc_grades=stores.doc_grades)
+                           injection_guard=InjectionGuard.from_env(), doc_grades=stores.doc_grades,
+                           memory=UserMemoryBackend(memory_config(middleware_config.memory, middleware_config.always["pii"]),
+                                                    session_scope))
         async with open_checkpointer(min_size=1, max_size=5) as checkpointer:
             _app.state.agent_execution = AgentExecution(
                 tools=tools,
                 resolve_model=lambda model_id: build_chat_model(models.get(model_id)),
-                middleware=middleware_factory(load_middleware_config(), guards, models),
+                middleware=middleware_factory(middleware_config, guards, models),
                 checkpointer=checkpointer,
                 runner=Runner(DbApprovalStore()),
             )
@@ -55,6 +59,7 @@ app.include_router(auth.router)
 app.include_router(agents.router)
 app.include_router(admin.router)
 app.include_router(chat.router)
+app.include_router(memories.router)
 app.include_router(runs.router)
 app.include_router(templates.router)
 app.include_router(workflows.router)

@@ -23,6 +23,7 @@ import AgentsPage from '@/pages/user/agents'
 import ApprovalsPage from '@/pages/user/approvals'
 import ChatPage from '@/pages/user/chat'
 import LoginPage from '@/pages/login'
+import MemoriesPage from '@/pages/user/memories'
 import NewPage from '@/pages/user/new'
 import WorkflowEditorPage from '@/pages/user/workflow-editor'
 import WorkflowsPage from '@/pages/user/workflows'
@@ -40,6 +41,7 @@ const USER_GROUPS: Group[] = [
     { path: '/approvals', name: '승인함', icon: Stamp, perm: 'approvals', element: <ApprovalsPage /> },
     // 실서버: 팀장이 부서·전사 공유 요청을 결정하는 곳 (목업에선 관리자 화면에만 있다)
     ...(config.useMock ? [] : [{ path: '/shares', name: '공유 요청', icon: Share2, perm: 'approvals', element: <SharesPage /> }]),
+    { path: '/memories', name: '내 기억', element: <MemoriesPage /> }, // 오른쪽 위 내 이름에서 연다
   ] },
   { title: '에이전트', screens: [
     { path: '/new', name: '새로 만들기', icon: Sparkles, perm: 'new', element: <NewPage /> },

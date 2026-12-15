@@ -19,3 +19,5 @@ class RunContext:
     run_id: str | None = None
     workflow_role: Literal["lookup", "maker", "checker", "executor"] | None = None
     verification_held: bool = False
+    # 사용자 기억(core/middleware/memory.py): write = 읽고 고침(채팅), read = 읽기만(빌더 시험), off = 안 씀(워크플로)
+    memory: Literal["off", "read", "write"] = "off"

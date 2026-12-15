@@ -61,6 +61,7 @@ export const catalog: Omit<T.Catalog, 'mcp_servers'> = {
       description: '정해진 업무 서식으로 문서를 만들어 저장할 때 맡긴다.' },
   ],
   middleware: [
+    { key: 'user_memory', label: '사용자 기억 (직원별 메모를 읽고 씀)', params: [] },
     { key: 'todo_list', label: '할 일 목록 (write_todos)', params: [] },
     { key: 'tool_call_limit', label: '도구 호출 횟수 제한', params: ['tool_name', 'run_limit'] },
   ],
@@ -101,6 +102,10 @@ export const agents: T.AgentDetail[] = [
     latest_version_no: null, updated_at: ago(15), has_unpublished_changes: true,
     draft_spec: spec('서류 판독 (작성 중)', '', ['parse_doc']), versions: [],
   },
+]
+
+export const memories: T.UserMemory[] = [
+  { id: 1, agent: null, content: '- 보고서는 표로 정리\n- 금액은 원 단위, 천 단위 쉼표', updated_via: 'agent', updated_at: '2026-12-10T09:12:00+09:00' },
 ]
 
 export const chatSessions: T.ChatSession[] = [

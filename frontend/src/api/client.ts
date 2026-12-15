@@ -66,6 +66,12 @@ const shareOut = (record: LiveShare): T.ShareRequest => ({ ...record, decided_by
 
 export const api = {
   me: () => get<T.Me>(config.useMock ? '/me' : '/auth/me'),
+  memories: {
+    list: () => get<T.UserMemory[]>('/me/memories'), // GET /api/me/memories
+    save: (agentId: number | null, content: string) =>
+      put<T.UserMemory>(agentId ? `/me/memories/agents/${agentId}` : '/me/memories/common', { content }),
+    remove: (agentId: number | null) => del(agentId ? `/me/memories/agents/${agentId}` : '/me/memories/common'),
+  },
   login: (login_id: string, password: string) => post('/auth/login', { login_id, password }),
   logout: () => post<void>('/auth/logout'),
   catalog: () => get<T.Catalog>('/catalog'), // GET /api/catalog

@@ -136,6 +136,22 @@ class AgentVersion(Base):
     published_at: Mapped[datetime] = _now()
 
 
+class UserMemory(Base):
+    """사용자 기억. agent_id 가 비면 모든 에이전트가 읽는 공통 메모, 있으면 그 에이전트 전용 메모.
+    에이전트가 대화 중에 적고(/memories/me.md · agent.md), 사용자는 내 기억 화면에서 보고 고치고 지운다."""
+    __tablename__ = "user_memory"
+    __table_args__ = (
+        Index("uq_user_memory", "user_id", "agent_id", unique=True, postgresql_nulls_not_distinct=True),
+        CheckConstraint("updated_via IN ('agent', 'user')", name="ck_user_memory_updated_via"),
+    )
+    id: Mapped[int] = _id()
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    agent_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("agent.id", ondelete="CASCADE"))
+    content: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
+    updated_via: Mapped[str] = mapped_column(String(10), nullable=False, server_default=text("'agent'"))
+    updated_at: Mapped[datetime] = _now()
+
+
 class AgentTemplate(Base):
     """관리자가 만든 추천 템플릿. 사용자가 고르면 spec 을 복사해 자기 개인 초안으로 만든다."""
     __tablename__ = "agent_template"

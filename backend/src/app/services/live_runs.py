@@ -17,12 +17,12 @@ import logging
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.graph.state import CompiledStateGraph
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -40,6 +40,7 @@ from db.models import Agent, AgentVersion, ApprovalRequest, ChatSession, Dept, U
 logger = logging.getLogger(__name__)
 
 TEST_PREFIX = "test-"
+MEMORY_WRITE_TOOLS = ("write_file", "edit_file")  # deepagents 파일 도구 중 /memories/ 를 고치는 것
 
 
 def new_test_thread(agent_id: int) -> str:
@@ -146,6 +147,19 @@ async def approvals_out(session: AsyncSession, approvals: Sequence[ApprovalReque
     } for a in approvals]
 
 
+def memory_written(state: Mapping[str, Any]) -> bool:
+    """이번 말(마지막 사람 메시지 뒤)에서 에이전트가 /memories/ 파일을 고치는 데 성공했는지."""
+    turn = []
+    for message in reversed(state.get("messages") or []):
+        if isinstance(message, HumanMessage):
+            break
+        turn.append(message)
+    paths = {call["id"]: str(call["args"].get("file_path", "")) for m in turn if isinstance(m, AIMessage)
+             for call in m.tool_calls if call["name"] in MEMORY_WRITE_TOOLS}
+    return any(isinstance(m, ToolMessage) and m.status != "error" and paths.get(m.tool_call_id, "").startswith("/memories/")
+               for m in turn)
+
+
 async def chat_history(graph: CompiledStateGraph, session_id: str) -> list[dict]:
     """대화 그래프 상태(체크포인터) → 프론트 ChatMessage (사람 말과 도구 호출이 없는 AI 답만)."""
     snapshot = await graph.aget_state(Runner.config(session_id))
@@ -193,7 +207,7 @@ class LiveRuns:
     def start_chat(self, session_id: str, graph, ctx: RunContext, text: str) -> None:
         go = lambda: self.execution.runner.start(graph, thread_id=session_id, ctx=ctx,  # noqa: E731
                                                  inputs={"messages": [("user", text)]})
-        self._spawn(self._drive(session_id, "chat", go, reset=True))
+        self._spawn(self._drive(session_id, "chat", go, reset=True, ctx=ctx))
 
     def start_test(self, thread_id: str, test: TestThread, graph, text: str) -> None:
         """저장한 초안으로 시험 실행. 대화 목록에는 남기지 않고, 이어 갈 때(승인 뒤)도 그때의 초안으로 다시 만든다."""
@@ -221,7 +235,7 @@ class LiveRuns:
             self.events.publish(thread_id, {"type": "run_finished", "status": "failed", "error": "이어 갈 실행을 찾지 못했습니다."})
             return
         go = lambda: self.execution.runner.resume(graph, thread_id=thread_id, ctx=ctx, decisions=decisions)  # noqa: E731
-        await self._drive(thread_id, kind, go, ends=ends)
+        await self._drive(thread_id, kind, go, ends=ends, ctx=ctx)
 
     async def _reopen(self, thread_id: str) -> tuple[Kind, Any, RunContext, tuple[str, ...]]:
         if (test := self.tests.get(thread_id)) is not None:
@@ -240,7 +254,7 @@ class LiveRuns:
         return "chat", graph, ctx, ()
 
     async def _drive(self, thread_id: str, kind: Kind, go: Callable[[], Awaitable[RunOutcome]], *, reset: bool = False,
-                     starts: Sequence[str] = (), ends: Sequence[str] = ()) -> None:
+                     starts: Sequence[str] = (), ends: Sequence[str] = (), ctx: RunContext | None = None) -> None:
         publish = lambda event: self.events.publish(thread_id, event)  # noqa: E731
         self.events.publish(thread_id, {"type": "run_started", "thread_id": thread_id}, reset=reset)
         for node_id in starts:
@@ -266,6 +280,8 @@ class LiveRuns:
             for approval in await approvals_out(session, approvals):
                 publish({"type": "approval_required", "message_id": message_id if kind == "chat" else None,
                          "approval": approval})
+            if ctx is not None and ctx.memory == "write" and memory_written(outcome.state):
+                publish({"type": "memory_updated", "message_id": message_id})
             if kind == "chat" and (key := as_uuid(thread_id)) and (chat := await session.get(ChatSession, key)):
                 chat.updated_at = datetime.now(timezone.utc)
                 await session.commit()
@@ -289,5 +305,5 @@ async def reopen_chat(session_id: str, execution: AgentExecution, *, sessions: S
             raise ShareNotFound("대화에 쓴 에이전트 게시 버전이 없습니다.")
         principal = await principal_for(session, await session.get(User, chat.user_id))
         agent_id = chat.agent_id
-    ctx = RunContext(principal, session_id=session_id, agent_id=str(agent_id), run_id=session_id)
+    ctx = RunContext(principal, session_id=session_id, agent_id=str(agent_id), run_id=session_id, memory="write")
     return execution.build(spec), ctx

@@ -1,8 +1,9 @@
 // 대화 패널: 채팅 화면과 빌더의 테스트 채팅이 같이 쓴다.
 // 메시지를 보내면 실행이 시작되고, 진행은 스레드 이벤트(SSE)로 받아 그린다.
 import { useQueryClient } from '@tanstack/react-query'
-import { Bot, CheckCircle2, CircleDashed, Hourglass, Loader2, XCircle } from 'lucide-react'
+import { Bot, Brain, CheckCircle2, CircleDashed, Hourglass, Loader2, XCircle } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router'
 import { toast } from 'sonner'
 import type { Approval, ChatMessage, RunStarted, RunStep, StreamEvent } from '@/api/types'
 import { Button } from '@/components/ui/button'
@@ -80,6 +81,9 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
           const i = steps.findIndex((s) => s.id === e.step.id)
           return { ...m, steps: i >= 0 ? steps.map((s, j) => (j === i ? e.step : s)) : [...steps, e.step] }
         })
+      case 'memory_updated':
+        qc.invalidateQueries({ queryKey: ['memories'] })
+        return updateAssistant(e.message_id, (m) => ({ ...m, memory_updated: true }))
       case 'approval_required':
         qc.invalidateQueries({ queryKey: ['approvals'] })
         setApprovals((a) => ({ ...a, [e.approval.id]: e.approval }))
@@ -124,6 +128,11 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
                   {approvals[id] ? <ApprovalCard approval={approvals[id]} compact /> : <ApprovalCardById id={id} compact />}
                 </div>)}
               {m.content && <Markdown text={m.content} />}
+              {m.memory_updated && (
+                <Link to="/memories" className="inline-flex w-fit items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground">
+                  <Brain className="size-3.5" /> 기억했어요 · 보기
+                </Link>
+              )}
             </div>
           </div>
         ))}
