@@ -3,7 +3,6 @@ import secrets
 from datetime import date, datetime, time, timedelta, timezone
 from io import StringIO
 from typing import Annotated, Any, Literal
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
@@ -14,17 +13,18 @@ from app.routers.auth import CurrentUser, Database
 from app.services.auth import token_digest
 from app.services.mcp_servers import McpHub, profiles
 from app.services.screen_access import screen_permissions
+from app.settings import settings
 from db.models import (
-    Agent, AgentShareRequest, ApprovalRequest, AuditLog, Dept, PasswordReset,
-    PolicyRule, ScreenRole, ScreenRoleAssignment, User, UserRole, WorkflowRun,
+    Agent, AgentShareRequest, ApprovalRequest, AuditLog, Dept, PasswordReset, PolicyRule, ScreenRole,
+    ScreenRoleAssignment, User, UserRole, WorkflowRun,
 )
 from permission.checker import validate_rules
-from permission.contracts import ConditionOp
+from permission.contracts import ADMIN, BUILTIN_ROLES, ConditionOp
 from permission.store import rule_from_row
 
 
 async def require_admin(user: CurrentUser, session: Database, request: Request):
-    if await session.get(UserRole, ("admin", user.id)) is not None:
+    if await session.get(UserRole, (ADMIN, user.id)) is not None:
         return
     read_only = {"/api/admin/dashboard": "dashboard", "/api/admin/audit-logs": "audit",
                  "/api/admin/policy-rules": "policy"}
@@ -40,7 +40,7 @@ router = APIRouter(prefix="/api", tags=["admin"], dependencies=[Depends(require_
 
 @router.get("/admin/dashboard")
 async def dashboard(session: Database, days: Annotated[int, Query(ge=1, le=31)] = 7, export_csv: bool = False):
-    zone = ZoneInfo("Asia/Seoul")
+    zone = settings().timezone
     end = datetime.now(zone).date()
     start = end - timedelta(days=days - 1)
     lower = datetime.combine(start, time.min, zone)
@@ -50,7 +50,7 @@ async def dashboard(session: Database, days: Annotated[int, Query(ge=1, le=31)] 
             AuditLog.ts >= lower, AuditLog.ts < upper, AuditLog.decision.is_not(None),
         ).group_by(AuditLog.decision)
     )
-    run_day = func.date(func.timezone("Asia/Seoul", WorkflowRun.started_at))
+    run_day = func.date(func.timezone(zone.key, WorkflowRun.started_at))
     run_rows = await session.execute(
         select(run_day, WorkflowRun.status, func.count()).where(WorkflowRun.started_at >= lower,
             WorkflowRun.started_at < upper, WorkflowRun.trigger != "test").group_by(run_day, WorkflowRun.status)
@@ -59,7 +59,7 @@ async def dashboard(session: Database, days: Annotated[int, Query(ge=1, le=31)] 
     for day, status, count in run_rows:
         daily[day][status] = count
     previous_lower = lower - timedelta(days=days)
-    agent_day = func.date(func.timezone("Asia/Seoul", AuditLog.ts))
+    agent_day = func.date(func.timezone(zone.key, AuditLog.ts))
     agent_rows = await session.execute(select(agent_day, AuditLog.tool_ok, func.count()).where(
         AuditLog.event_type == "agent_run_finished", AuditLog.ts >= previous_lower, AuditLog.ts < upper,
     ).group_by(agent_day, AuditLog.tool_ok))
@@ -118,7 +118,7 @@ async def list_roles(session: Database):
         select(ScreenRole.name, func.count(User.id)).select_from(ScreenRole)
         .outerjoin(ScreenRoleAssignment, ScreenRoleAssignment.role == ScreenRole.name)
         .outerjoin(User, (User.id == ScreenRoleAssignment.user_id) & User.is_active)
-        .where(ScreenRole.name.not_in(("admin", "member", "dept_head"))).group_by(ScreenRole.name)
+        .where(ScreenRole.name.not_in(BUILTIN_ROLES)).group_by(ScreenRole.name)
     )
     return [{"role": role, "active_user_count": count} for role, count in sorted({**builtin, **dict(custom.all())}.items())]
 
@@ -136,10 +136,10 @@ async def issue_password_reset(user_id: int, actor: CurrentUser, session: Databa
     user = await session.get(User, user_id, with_for_update=True)
     if user is None or not user.is_active:
         raise HTTPException(404, "활성 사용자를 찾을 수 없습니다.")
-    if user.id != actor.id and await session.get(UserRole, ("admin", user.id)) is not None:
+    if user.id != actor.id and await session.get(UserRole, (ADMIN, user.id)) is not None:
         raise HTTPException(403, "다른 관리자 계정의 재설정 코드를 발급할 수 없습니다.")
     now = datetime.now(timezone.utc)
-    expires = now + timedelta(minutes=15)
+    expires = now + settings().auth.password_reset
     token = secrets.token_urlsafe(32)
     await session.execute(delete(PasswordReset).where(PasswordReset.user_id == user_id))
     session.add(PasswordReset(token_hash=token_digest(token), user_id=user_id, expires_at=expires))
@@ -249,7 +249,7 @@ async def audit_logs(
 ):
     if start is not None and end is not None and start > end:
         raise HTTPException(422, "시작 날짜는 종료 날짜보다 늦을 수 없습니다.")
-    zone = ZoneInfo("Asia/Seoul")
+    zone = settings().timezone
     query = (select(AuditLog, User.name, Dept.name, Agent.name)
              .outerjoin(User, User.id == AuditLog.user_id).outerjoin(Dept, Dept.id == User.dept_id)
              .outerjoin(Agent, Agent.id == AuditLog.agent_id))
@@ -269,11 +269,12 @@ async def audit_logs(
         query = query.where(AuditLog.id < cursor)
     query = query.order_by(AuditLog.id.desc())
     if export_csv:
-        if start is None or end is None or (end - start).days > 30 or cursor is not None:
-            raise HTTPException(422, "CSV는 커서 없이 최대 31일의 조회 기간을 지정해 주세요.")
-        rows = (await session.execute(query.limit(10001))).all()
-        if len(rows) > 10000:
-            raise HTTPException(422, "CSV가 10,000행을 초과합니다. 조회 기간이나 필터를 좁혀 주세요.")
+        limits = settings()
+        if start is None or end is None or (end - start).days >= limits.audit_csv_max_days or cursor is not None:
+            raise HTTPException(422, f"CSV는 커서 없이 최대 {limits.audit_csv_max_days}일의 조회 기간을 지정해 주세요.")
+        rows = (await session.execute(query.limit(limits.audit_csv_max_rows + 1))).all()
+        if len(rows) > limits.audit_csv_max_rows:
+            raise HTTPException(422, f"CSV가 {limits.audit_csv_max_rows:,}행을 초과합니다. 조회 기간이나 필터를 좁혀 주세요.")
         output = StringIO(newline="")
         writer = csv.writer(output)
         writer.writerow(("id", "ts", "user_id", "user_name", "department", "agent", "event_type",

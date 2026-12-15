@@ -2,7 +2,7 @@
 
 import os
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -14,9 +14,11 @@ from app.routers.auth import CurrentUser, Database
 from app.routers.runs import Live
 from app.services.agent_drafts import DraftAnswerError, DraftError, draft_model
 from app.services.agent_sharing import visible_agents
-from app.services.workflow_drafts import draft_workflow, load_config as draft_config
+from app.services.workflow_drafts import draft_workflow
+from app.services.workflow_drafts import load_config as draft_config
 from app.services.workflow_execution import UnsupportedGraph, check_graph, open_workflow_run, prepare_run
 from app.services.workflow_triggers import enqueue, next_schedule
+from app.settings import settings
 from core.models import load_catalog
 from db.models import ApprovalRequest, Dept, User, Workflow, WorkflowRelease, WorkflowRun, WorkflowTrigger
 
@@ -152,7 +154,8 @@ def run_out(run: WorkflowRun) -> dict:
 
 @router.get("/stats")
 async def workflow_stats(user: CurrentUser, session: Database):
-    since = datetime.now(timezone.utc) - timedelta(days=7)
+    period = settings().stats
+    since = datetime.now(timezone.utc) - period
     rows = (await session.execute(select(WorkflowRun.status, func.count()).where(
         WorkflowRun.user_id == user.id, WorkflowRun.trigger != "test", WorkflowRun.started_at >= since,
     ).group_by(WorkflowRun.status))).all()
@@ -163,7 +166,7 @@ async def workflow_stats(user: CurrentUser, session: Database):
     ))).one()
     previous = await session.scalar(select(func.count()).select_from(WorkflowRun).where(
         WorkflowRun.user_id == user.id, WorkflowRun.trigger != "test",
-        WorkflowRun.started_at >= since - timedelta(days=7), WorkflowRun.started_at < since,
+        WorkflowRun.started_at >= since - period, WorkflowRun.started_at < since,
     ))
     pending, oldest = (await session.execute(
         select(func.count(), func.min(ApprovalRequest.created_at)).select_from(WorkflowRun)

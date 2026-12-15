@@ -4,28 +4,29 @@ import asyncio
 import calendar
 import logging
 from datetime import datetime, time, timedelta, timezone
-from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
-from app.services.agent_sharing import ShareError
+from agents.workflow.compiler import load_workflow_config
 from app.routers.screen_roles import check_screen
+from app.services.agent_sharing import ShareError
 from app.services.workflow_execution import finish_workflow_run, reopen_workflow_run
+from app.settings import settings
 from db.models import User, Workflow, WorkflowEvent, WorkflowRelease, WorkflowRun, WorkflowTrigger
 
 log = logging.getLogger(__name__)
-SEOUL = ZoneInfo("Asia/Seoul")
 
 
 def next_schedule(configuration: dict, after: datetime) -> datetime:
-    local = after.astimezone(SEOUL)
+    zone = settings().timezone
+    local = after.astimezone(zone)
     at = time.fromisoformat(configuration["time"])
     weekdays = configuration.get("weekdays") or range(7)
     for offset in range(32):
         day = local.date() + timedelta(days=offset)
-        candidate = datetime.combine(day, at, SEOUL)
+        candidate = datetime.combine(day, at, zone)
         if candidate <= local:
             continue
         if configuration.get("last_day_of_month"):
@@ -85,6 +86,7 @@ async def launch_queued(live):
 
 
 async def scheduler(live):
+    interval = load_workflow_config().schedule_seconds
     while True:
         now = datetime.now(timezone.utc)
         try:
@@ -112,4 +114,4 @@ async def scheduler(live):
             await launch_queued(live)
         except Exception:
             log.exception("Workflow scheduler iteration failed")
-        await asyncio.sleep(30)
+        await asyncio.sleep(interval)

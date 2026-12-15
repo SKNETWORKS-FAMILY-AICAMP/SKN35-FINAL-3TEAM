@@ -11,3 +11,6 @@ max_loop_items: 50
 
 # 승인 기한(timeout_hours)·대기 칸 시각이 지났는지 확인하는 간격(초)
 sweep_seconds: 30
+
+# 예약 실행(트리거)이 때가 됐는지 확인하는 간격(초)
+schedule_seconds: 30

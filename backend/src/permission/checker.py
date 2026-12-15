@@ -144,11 +144,6 @@ class AbacChecker:
         return decide(self.rules, self.default, call)
 
 
-def create_checker(*, rules: list[PolicyRule], default: Decision) -> AbacChecker:
-    """contracts.CheckerFactory."""
-    return AbacChecker(rules, default)
-
-
 RuleSource = Callable[[], Awaitable[list[PolicyRule]]]
 
 

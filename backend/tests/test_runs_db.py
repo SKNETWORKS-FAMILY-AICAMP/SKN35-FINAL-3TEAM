@@ -170,7 +170,7 @@ async def test_wait_and_approval_deadline_expire_and_resume(sessions):
         "edges": [{"source": "s", "target": "w"}, {"source": "w", "target": "ap"},
                   {"source": "ap", "target": "ok", "branch": "approved"},
                   {"source": "ap", "target": "no", "branch": "rejected"}]}
-    config = WorkflowConfig(recursion_limit=50, max_subworkflow_depth=1, max_loop_items=1, sweep_seconds=1)
+    config = WorkflowConfig(recursion_limit=50, max_subworkflow_depth=1, max_loop_items=1, sweep_seconds=1, schedule_seconds=1)
     graph = compile_workflow(EditorGraph.parse(raw), Parts(), config=config, checkpointer=InMemorySaver())
     store = DbApprovalStore(sessions)
     runner = Runner(store)

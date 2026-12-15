@@ -1,0 +1,22 @@
+# 서버 공통 설정. app/settings.py 가 읽는다 (APP_CONFIG 로 위치 변경).
+# 업무 기능별 설정은 각자 파일에 있다 (권한 permission.yaml, 워크플로 workflow.yaml, 툴 tools.yaml …).
+
+# 날짜를 나누는 기준 시간대 (대시보드 일별 집계, 감사 로그 기간, 예약 실행 시각)
+timezone: Asia/Seoul
+
+auth:
+  max_failed_logins: 5      # 이만큼 연달아 틀리면 잠근다
+  lock_minutes: 15          # 잠금 시간
+  session_hours: 8          # 로그인 유지 (기본)
+  remember_days: 7          # '로그인 유지'를 고르면
+  password_reset_minutes: 15  # 관리자가 발급한 재설정 코드의 유효 시간
+
+# 사용 현황(에이전트 목록 통계, 워크플로 통계)을 셀 최근 기간(일). 앞 기간과 비교할 때도 같은 길이를 쓴다
+stats_days: 7
+
+audit_csv:
+  max_rows: 10000           # CSV 한 번에 내려받는 최대 줄 수
+  max_days: 31              # CSV 조회 기간 최대 일수
+
+# 사내 문서 등록 때 고를 수 있는 분류
+doc_categories: [내규, 매뉴얼, 상품, 법령, 공문]

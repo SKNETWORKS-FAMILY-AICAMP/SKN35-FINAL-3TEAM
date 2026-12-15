@@ -48,6 +48,7 @@ class WorkflowConfig:
     max_subworkflow_depth: int
     max_loop_items: int
     sweep_seconds: float
+    schedule_seconds: float
 
 
 def load_workflow_config(path: str | Path | None = None) -> WorkflowConfig:

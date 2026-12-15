@@ -17,7 +17,7 @@ from core.run_context import RunContext
 from permission.contracts import Decision, Principal
 from tests.fakes import ListAudit, TableChecker, call_tool, make_tools, scripted, test_catalog
 
-CONFIG = WorkflowConfig(recursion_limit=50, max_subworkflow_depth=2, max_loop_items=5, sweep_seconds=1)
+CONFIG = WorkflowConfig(recursion_limit=50, max_subworkflow_depth=2, max_loop_items=5, sweep_seconds=1, schedule_seconds=1)
 CTX = RunContext(principal=Principal(user_id="u1", attributes={"security_grade": 3}), session_id="wf",
                  run_id=str(uuid.uuid4()))
 

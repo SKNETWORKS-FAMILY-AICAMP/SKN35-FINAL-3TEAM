@@ -19,6 +19,7 @@ from app.services.agent_sharing import ShareDenied, ShareError, ShareNotFound
 from app.services.doc_intake import PERSONAL
 from app.services.uploads import UNUSED_DAYS
 from db.models import Chunk, Dept, Doc, DocShare, DocVersion, IngestJob, User, UserRole
+from permission.contracts import DEPT_HEAD
 
 OPEN = ("pending", "active")
 
@@ -187,7 +188,7 @@ def _headed_by(user: User):
     requester, dept = aliased(User), aliased(Dept)  # 바깥 쿼리의 User·Dept 와 섞이지 않게
     return and_(
         exists().where(requester.id == DocShare.requested_by, dept.id == requester.dept_id, dept.head_user_id == user.id),
-        exists().where(UserRole.user_id == user.id, UserRole.role == "dept_head"))
+        exists().where(UserRole.user_id == user.id, UserRole.role == DEPT_HEAD))
 
 
 async def list_shares(session: AsyncSession, user: User, *, doc_id: int | None = None) -> list[dict]:

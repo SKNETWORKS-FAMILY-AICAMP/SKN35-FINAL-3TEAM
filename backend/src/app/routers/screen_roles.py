@@ -11,13 +11,14 @@ from app.routers.admin import require_admin
 from app.routers.auth import CurrentUser, Database
 from app.services.screen_access import screen_permissions
 from db.models import AuditLog, ScreenRole, ScreenRoleAssignment, User
+from permission.contracts import BUILTIN_ROLES
 
 router = APIRouter(prefix="/api/admin/screen-roles", tags=["admin"], dependencies=[Depends(require_admin)])
 
 Screen = Literal["chat", "agents", "workflows", "templates", "documents", "approvals", "sharing", "dashboard",
                  "admin_templates", "admin_knowledge", "mcp", "policy", "audit"]
 Access = Literal["read", "write", "none"]
-BUILTIN = {"admin", "member", "dept_head"}
+BUILTIN = BUILTIN_ROLES
 PREFIXES = (
     ("/api/admin/dashboard", "dashboard"),
     ("/api/admin/templates", "admin_templates"),

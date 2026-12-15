@@ -4,7 +4,7 @@ import base64
 import hashlib
 import hmac
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,7 +12,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from db.models import LoginSession, User, UserRole
 from permission.contracts import Principal
 
-SESSION_LIFETIME = timedelta(hours=8)
 COOKIE = "argus_session"
 SCRYPT_PREFIX = "scrypt$32768$8$1"
 

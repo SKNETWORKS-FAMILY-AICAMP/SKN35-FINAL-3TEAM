@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -12,18 +12,22 @@ from app.routers.knowledge import readable_documents
 from app.routers.runs import Live
 from app.routers.templates import template_visible
 from app.services.agent_drafts import (
-    DraftError, draft_edit, draft_from_published, draft_model, draft_model_id, expand_subagents, new_spec, spec_ready,
+    DraftError, draft_edit, draft_from_published, draft_model, draft_model_id, expand_subagents, new_spec,
+    spec_ready,
 )
-from app.services.live_runs import TestThread, new_test_thread, test_agent_id
 from app.services.agent_execution import AgentExecution
-from app.services.auth import principal_for
 from app.services.agent_sharing import (
-    Scope, can_manage_agent, can_use_agent, decide_share, request_share, require_agent_edit, visible_agents, visible_share_requests,
+    Scope, can_manage_agent, can_use_agent, decide_share, request_share, require_agent_edit, visible_agents,
+    visible_share_requests,
 )
+from app.services.auth import principal_for
+from app.services.live_runs import TestThread, new_test_thread, test_agent_id
+from app.settings import settings
 from core.middleware.stack import load_middleware_config
 from core.models import load_catalog, model_ready
 from core.run_context import RunContext, knowledge_of
 from db.models import Agent, AgentShareRequest, AgentTemplate, AgentVersion, AuditLog, ChatSession, Dept, User
+from permission.contracts import ADMIN, DEPT_HEAD
 
 router = APIRouter(prefix="/api", tags=["agent sharing"])
 
@@ -121,7 +125,7 @@ async def shares_out(session: Database, shares: list[AgentShareRequest], actor: 
     return [{
         "id": share.id, "agent_id": share.agent_id, "version_no": share.version_no,
         "scope": share.requested_scope, "status": share.status,
-        "stage": ("admin" if share.dept_approved_by else "dept_head") if share.status == "pending" else None,
+        "stage": (ADMIN if share.dept_approved_by else DEPT_HEAD) if share.status == "pending" else None,
         "requested_by": users.get(share.requester_id),
         "approver": users.get(share.approver_id) if share.status == "pending" else None,
         "dept_approved_by": users.get(share.dept_approved_by), "decided_by": users.get(share.decided_by),
@@ -147,7 +151,7 @@ async def list_agents(
     activity = {(agent_id, event_type): count for agent_id, event_type, count in await session.execute(
         select(AuditLog.agent_id, AuditLog.event_type, func.count()).where(
             AuditLog.user_id == user.id, AuditLog.agent_id.is_not(None),
-            AuditLog.ts >= datetime.now(timezone.utc) - timedelta(days=7),
+            AuditLog.ts >= datetime.now(timezone.utc) - settings().stats,
             AuditLog.event_type.in_(("agent_run_finished", "agent_test_finished")),
         ).group_by(AuditLog.agent_id, AuditLog.event_type)
     )}

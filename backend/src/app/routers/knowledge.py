@@ -13,8 +13,10 @@ from app.routers.admin import require_admin
 from app.routers.auth import CurrentUser, Database
 from app.services.auth import principal_for
 from app.services.doc_intake import read_upload, register
+from app.settings import settings
 from db.models import JOBS, AuditLog, Dept, Doc, DocFile, DocVersion, IngestJob
 from knowledge.retrieval import doc_conditions, principal_access
+from permission.contracts import ADMIN, DEPT_HEAD
 
 router = APIRouter(prefix="/api/knowledge/documents", tags=["knowledge"])
 admin_router = APIRouter(prefix="/api/admin/knowledge/documents", tags=["admin knowledge"],
@@ -50,13 +52,15 @@ async def create_document(
     file: UploadFile, user: CurrentUser, session: Database,
     scope: Annotated[Literal["company", "dept", "job"], Form()],
     security_grade: Annotated[int, Form(ge=1, le=5)],
-    category: Annotated[Literal["내규", "매뉴얼", "상품", "법령", "공문"], Form()],
+    category: Annotated[str, Form(max_length=50)],
     domain: Annotated[str | None, Form()] = None,
     title: Annotated[str | None, Form(max_length=255)] = None,
 ):
     """관리자는 모든 범위, 부서장은 자기 부서 범위만 등록한다."""
+    if category not in settings().doc_categories:
+        raise HTTPException(422, f"분류는 {', '.join(settings().doc_categories)} 중에서 골라 주세요.")
     roles = (await principal_for(session, user)).roles
-    if "admin" not in roles and not ("dept_head" in roles and scope == "dept"):
+    if ADMIN not in roles and not (DEPT_HEAD in roles and scope == "dept"):
         raise HTTPException(403, "이 공개 범위로 문서를 등록할 권한이 없습니다.")
     if domain is not None and domain not in JOBS:
         raise HTTPException(422, "업무 분류를 확인해 주세요.")
