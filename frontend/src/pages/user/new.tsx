@@ -20,6 +20,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { useNewWorkflow } from '@/features/workflow/use-new-workflow'
 import { cn, errorMessage, SCOPE } from '@/lib/utils'
+import { DraftModelSelect } from '@/features/agents/nl-edit'
 
 type Way = 'text' | 'workflow' | 'template'
 const WAYS: { key: Way; title: string; body: string; icon: ReactNode; tone: string; badge?: string }[] = [
@@ -79,11 +80,12 @@ function FromText() {
   const done = useCreateAgent()
   const [name, setName] = useState('')
   const [text, setText] = useState('')
+  const [model, setModel] = useState<string>()
   const empty = { name, system_prompt: '', model_id: catalog?.default_model ?? null, tools: [], subagents: [], middleware: [] }
 
   const draft = useMutation({
     mutationFn: async () => {
-      const r = await api.agents.draftEdit({ spec: empty, instruction: text })
+      const r = await api.agents.draftEdit({ spec: empty, instruction: text, model_id: model })
       return api.agents.create({ name, description: text.split('\n')[0], draft_spec: r.spec })
     },
     ...done('test'),
@@ -101,6 +103,7 @@ function FromText() {
         <Textarea rows={4} value={text} onChange={(e) => setText(e.target.value)}
           placeholder="예: 이번 달 만기 도래 여신을 조회해서 안내문 초안을 만들고, 보내기 전에 나한테 물어봐" />
       </div>
+      <DraftModelSelect value={model} onChange={setModel} />
       <div className="flex justify-between">
         <Button variant="ghost" disabled={!name.trim() || blank.isPending} onClick={() => blank.mutate()}>설명 없이 빈 에이전트로 시작</Button>
         <Button size="lg" disabled={!name.trim() || !text.trim() || draft.isPending || !catalog} onClick={() => draft.mutate()}>

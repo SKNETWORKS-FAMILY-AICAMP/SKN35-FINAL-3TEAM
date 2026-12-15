@@ -82,7 +82,8 @@ export function ModelStep({ spec, catalog, onChange }: StepProps) {
     <div className="grid gap-3 sm:grid-cols-2">
       {catalog.models.map((m) => (
         // 모델을 바꾸면 파라미터는 새 모델 기본값으로 (범위가 모델마다 다르다)
-        <Choice key={m.id} on={m.id === modelId} onClick={() => m.id !== modelId && onChange({ ...spec, model_id: m.id, model_params: undefined })}>
+        <Choice key={m.id} on={m.id === modelId} disabled={m.available === false && m.id !== modelId}
+          onClick={() => m.id !== modelId && onChange({ ...spec, model_id: m.id, model_params: undefined })}>
           <div className="text-base font-bold">{m.label}</div>
           <div className="mt-2 flex flex-wrap gap-1.5 text-xs">
             <span className={cn('rounded-md px-2 py-0.5', m.external ? 'bg-warning/10 text-warning' : 'bg-success/10 text-success')}>
@@ -90,6 +91,7 @@ export function ModelStep({ spec, catalog, onChange }: StepProps) {
             </span>
             {m.small && <span className="rounded-md bg-muted px-2 py-0.5 text-muted-foreground">가벼운 모델</span>}
             {m.id === catalog.default_model && <span className="rounded-md bg-muted px-2 py-0.5 text-muted-foreground">기본값</span>}
+            {m.available === false && <span className="rounded-md bg-destructive/10 px-2 py-0.5 text-destructive">서버 설정 없음 · 지금 못 써요</span>}
           </div>
           <p className="mt-2 text-xs text-muted-foreground">
             {m.external

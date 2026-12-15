@@ -29,6 +29,7 @@ export interface ModelOption {
   external: boolean // 회사 밖으로 나가는 모델
   max_doc_grade: number | null
   small: boolean
+  available?: boolean // false 면 서버에 이 모델 설정(이름·키)이 없어 지금 쓸 수 없다
   params?: ModelParamOptions // 빌더에서 조정할 수 있는 파라미터와 범위. 없으면 조정 칸을 숨긴다
 }
 
@@ -230,6 +231,7 @@ export interface PublishRequest {
 export interface DraftEditRequest {
   spec: AgentSpec
   instruction: string
+  model_id?: string // 초안을 짜는 모델 (카탈로그 models 중 available). 없으면 서버 설정·기본 모델
 }
 export interface DraftEditResponse {
   spec: AgentSpec

@@ -3,17 +3,40 @@ import { useMutation } from '@tanstack/react-query'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { api } from '@/api/client'
+import { useCatalog } from '@/api/hooks'
 import type { AgentSpec } from '@/api/types'
 import { Button } from '@/components/ui/button'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { errorMessage } from '@/lib/utils'
 
+// 초안을 짜는 모델 고르기 (에이전트·워크플로 초안 공용). 서버 설정이 없는 모델은 고를 수 없다
+export function DraftModelSelect({ value, onChange }: { value?: string; onChange: (id: string) => void }) {
+  const catalog = useCatalog().data
+  return (
+    <div className="flex items-center gap-2 text-sm">
+      <span className="text-muted-foreground">초안 짜는 모델</span>
+      <Select value={value ?? catalog?.default_model ?? ''} onValueChange={onChange}>
+        <SelectTrigger className="w-56"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          {catalog?.models.map((m) => (
+            <SelectItem key={m.id} value={m.id} disabled={m.available === false}>
+              {m.label}{m.external ? ' · 외부' : ''}{m.available === false ? ' · 설정 없음' : ''}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
+  )
+}
+
 export function NlEdit({ spec, onApply }: { spec: AgentSpec; onApply: (s: AgentSpec) => void }) {
   const [instruction, setInstruction] = useState('')
+  const [model, setModel] = useState<string>()
   const [history, setHistory] = useState<{ instruction: string; summary: string }[]>([])
 
   const edit = useMutation({
-    mutationFn: () => api.agents.draftEdit({ spec, instruction }),
+    mutationFn: () => api.agents.draftEdit({ spec, instruction, model_id: model }),
     onSuccess: (r) => {
       onApply(r.spec)
       setHistory((h) => [{ instruction, summary: r.summary }, ...h])
@@ -30,6 +53,7 @@ export function NlEdit({ spec, onApply }: { spec: AgentSpec; onApply: (s: AgentS
         value={instruction}
         onChange={(e) => setInstruction(e.target.value)}
       />
+      <DraftModelSelect value={model} onChange={setModel} />
       <Button className="self-end" onClick={() => edit.mutate()} disabled={!instruction.trim() || edit.isPending}>
         {edit.isPending ? '고치는 중…' : '고치기'}
       </Button>

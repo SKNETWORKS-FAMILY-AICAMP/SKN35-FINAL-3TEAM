@@ -33,6 +33,7 @@ import {
 import { orderSteps, StepList } from '@/features/workflow/step-list'
 import { cn, errorMessage } from '@/lib/utils'
 import { useThreadEvents } from '@/providers/stream'
+import { DraftModelSelect } from '@/features/agents/nl-edit'
 
 const DND_TYPE = 'application/x-workflow-node'
 type AgentRef = { agent_id: number; version_no: number; label: string }
@@ -540,13 +541,7 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
             <DialogTitle>AI로 워크플로 초안 생성</DialogTitle>
             <DialogDescription>배포된 에이전트로 단계를 짜서 지금 워크플로를 통째로 바꿔요. 저장 전이라 마음에 안 들면 다시 불러오면 돼요.</DialogDescription>
           </DialogHeader>
-          <div className="flex items-center gap-2 text-sm">
-            <span className="text-muted-foreground">초안 짜는 모델</span>
-            <Select value={draftModel ?? catalog?.default_model ?? ''} onValueChange={setDraftModel}>
-              <SelectTrigger className="w-56"><SelectValue /></SelectTrigger>
-              <SelectContent>{catalog?.models.map((m) => <SelectItem key={m.id} value={m.id}>{m.label}{m.external ? ' · 외부' : ''}</SelectItem>)}</SelectContent>
-            </Select>
-          </div>
+          <DraftModelSelect value={draftModel} onChange={setDraftModel} />
           <Textarea rows={5} placeholder="예: 시장동향 보고를 만들고, 팀장 확인을 받은 뒤 메일로 보내 줘" value={text} onChange={(e) => setText(e.target.value)} />
           <DialogFooter><Button disabled={!text.trim() || draft.isPending} onClick={() => draft.mutate()}>{draft.isPending ? '만드는 중…' : '초안 만들기'}</Button></DialogFooter>
         </DialogContent>
