@@ -1,7 +1,7 @@
 // 딥에이전트 설정(AgentSpec)을 한 단계씩 고르는 조각들과, 지금 구성을 보여 주는 미리보기 카드.
 // 고를 수 있는 값은 모두 카탈로그(GET /api/catalog)에서 온다.
 import { useQuery } from '@tanstack/react-query'
-import { Check, RotateCcw, Search } from 'lucide-react'
+import { Check, Plug, RotateCcw, Search, Wrench } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { api } from '@/api/client'
 import type { AgentSpec, Catalog, McpStatus, MiddlewareChoice, ModelOption, ToolEffect } from '@/api/types'
@@ -13,6 +13,7 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+import { StatusPill, Tile } from '@/features/agents/agent-tile'
 import { cn, formatTime } from '@/lib/utils'
 
 export type StepKey = 'role' | 'model' | 'tools' | 'knowledge' | 'team' | 'safety' | 'test'
@@ -44,12 +45,12 @@ function Choice({ on, tone = 'primary', disabled, className, onClick, children }
       disabled={disabled}
       onClick={onClick}
       className={cn(
-        'relative rounded-xl border bg-card p-4 text-left transition enabled:hover:border-input enabled:hover:shadow-md disabled:cursor-not-allowed disabled:opacity-55',
-        on && (tone === 'primary' ? 'border-primary bg-accent/40 ring-3 ring-ring/20 hover:border-primary' : 'border-success bg-success/5 ring-3 ring-success/20 hover:border-success'),
+        'relative rounded-xl border bg-card p-4 text-left transition enabled:hover:border-input disabled:cursor-not-allowed disabled:opacity-55',
+        on && (tone === 'primary' ? 'border-primary bg-accent/50 ring-1 ring-primary hover:border-primary' : 'border-success bg-success/5 ring-1 ring-success hover:border-success'),
         className,
       )}
     >
-      <span className={cn('absolute top-3.5 right-3.5 grid size-5 place-items-center rounded-full border-2',
+      <span aria-hidden className={cn('absolute top-3.5 right-3.5 grid size-5 place-items-center rounded-full border-2 border-input',
         on && (tone === 'primary' ? 'border-primary bg-primary text-white' : 'border-success bg-success text-white'))}>
         {on && <Check className="size-3" strokeWidth={3} />}
       </span>
@@ -107,12 +108,12 @@ export function ModelStep({ spec, catalog, onChange }: StepProps) {
 }
 
 // 모델 파라미터: 범위·기본값은 카탈로그가 준다. 바꾼 값만 spec.model_params 에 담는다
-function ModelParamsPanel({ spec, model, onChange }: { spec: AgentSpec; model: ModelOption; onChange: (s: AgentSpec) => void }) {
+export function ModelParamsPanel({ spec, model, onChange }: { spec: AgentSpec; model: ModelOption; onChange: (s: AgentSpec) => void }) {
   const p = model.params!
   const v = spec.model_params ?? {}
   const set = (patch: Partial<NonNullable<AgentSpec['model_params']>>) => onChange({ ...spec, model_params: { ...v, ...patch } })
   return (
-    <div className="space-y-4 rounded-xl border bg-card p-4">
+    <div className="space-y-4 rounded-xl border bg-surface-2/50 p-4">
       <div className="flex items-center justify-between">
         <div className="font-semibold">파라미터 <span className="text-xs font-normal text-muted-foreground">{model.label}</span></div>
         <Button size="sm" variant="ghost" disabled={!spec.model_params} onClick={() => onChange({ ...spec, model_params: undefined })}><RotateCcw /> 기본값으로</Button>
@@ -149,7 +150,6 @@ function ModelParamsPanel({ spec, model, onChange }: { spec: AgentSpec; model: M
 }
 
 const NO_CATEGORY = '기타'
-const BUILTIN = 'builtin'
 const MCP_STATUS: Record<McpStatus, { label: string; dot: string }> = {
   connected: { label: '연결됨', dot: 'bg-success' },
   unreachable: { label: '연결 끊김', dot: 'bg-destructive' },
@@ -158,78 +158,94 @@ const MCP_STATUS: Record<McpStatus, { label: string; dot: string }> = {
   disabled: { label: '꺼짐', dot: 'bg-muted-foreground' },
 }
 
-// 도구: 출처(사내 도구·MCP 서버) 칩 + 검색 + 업무 분류별 묶음. 아래에서 도구별 실행 전 승인(HITL)을 정한다
-export function ToolsStep({ spec, catalog, onChange }: StepProps) {
+// 도구 고르기 (피그마 U07 도구 추가 모달의 본문): 분류·MCP 서버 칩 + 검색 + 3칸 카드. 분류·서버 이름은 카탈로그에서만 온다.
+// 빌더의 '도구 추가' 창과 관리자 템플릿 편집의 도구 단계가 같이 쓴다.
+export function ToolBrowser({ catalog, selected, onChange }: { catalog: Catalog; selected: string[]; onChange: (ids: string[]) => void }) {
   const [query, setQuery] = useState('')
-  const [source, setSource] = useState('')
+  const [filter, setFilter] = useState('') // '' 전체 · 'c:분류' · 'm:서버 id'
   const servers = catalog.mcp_servers ?? []
-  const server = servers.find((x) => x.id === source)
+  const server = filter.startsWith('m:') ? servers.find((x) => x.id === filter.slice(2)) : undefined
+  const categories = [...new Set(catalog.tools.map((t) => t.category ?? NO_CATEGORY))]
   const q = query.trim().toLowerCase()
-  const fromSource = (t: Catalog['tools'][number]) => !source || (source === BUILTIN ? !t.mcp_server : t.mcp_server === source)
-  const shown = catalog.tools.filter((t) => fromSource(t) && (!q || [t.display_name, t.id, t.description, t.category].some((v) => v?.toLowerCase().includes(q))))
-  const groups = [...new Set(shown.map((t) => t.category ?? NO_CATEGORY))]
+  const inFilter = (t: Catalog['tools'][number]) => !filter
+    || (filter.startsWith('c:') ? (t.category ?? NO_CATEGORY) === filter.slice(2) : t.mcp_server === filter.slice(2))
+  const shown = catalog.tools.filter((t) => inFilter(t) && (!q || [t.display_name, t.id, t.description, t.category].some((v) => v?.toLowerCase().includes(q))))
   const down = (t: Catalog['tools'][number]) => !!t.mcp_server && servers.find((x) => x.id === t.mcp_server)?.status !== 'connected'
-  const setTools = (tools: string[]) => onChange({ ...spec, tools, interrupt_on: spec.interrupt_on?.filter((id) => tools.includes(id)) })
   const serverTools = server ? catalog.tools.filter((t) => t.mcp_server === server.id).map((t) => t.id) : []
 
   const chip = (key: string, label: ReactNode, count: number) => (
-    <button key={key} type="button" onClick={() => setSource(key)}
-      className={cn('inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[13px] transition hover:border-input',
-        source === key ? 'border-primary bg-accent font-semibold text-accent-foreground' : 'bg-card text-muted-foreground')}>
-      {label}<span className="text-xs opacity-70">{count}</span>
+    <button key={key} type="button" onClick={() => setFilter(key)} aria-pressed={filter === key}
+      className={cn('inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[13px] whitespace-nowrap transition',
+        filter === key ? 'border-foreground bg-foreground font-medium text-background' : 'bg-card text-strong hover:border-input')}>
+      {label}<span className="text-xs opacity-60 tabular-nums">{count}</span>
     </button>
   )
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center gap-1.5">
-        {chip('', '전체', catalog.tools.length)}
-        {chip(BUILTIN, '사내 도구', catalog.tools.filter((t) => !t.mcp_server).length)}
-        {servers.map((x) => chip(x.id, <><i className={cn('size-1.5 rounded-full', MCP_STATUS[x.status].dot)} />MCP · {x.label}</>, x.tool_count))}
-      </div>
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="relative w-72">
-          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input className="pl-9" placeholder="도구 이름·설명으로 검색" value={query} onChange={(e) => setQuery(e.target.value)} />
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-1 flex-wrap items-center gap-1.5">
+          {chip('', '전체', catalog.tools.length)}
+          {categories.map((c) => chip(`c:${c}`, c, catalog.tools.filter((t) => (t.category ?? NO_CATEGORY) === c).length))}
+          {servers.map((x) => chip(`m:${x.id}`, <><i aria-hidden className={cn('size-1.5 rounded-full', MCP_STATUS[x.status].dot)} />MCP · {x.label}</>, x.tool_count))}
         </div>
-        <span className="text-[13px] text-muted-foreground">고른 도구 <b className="text-foreground">{spec.tools.length}</b>개</span>
-        {server && (
-          <span className="ml-auto flex items-center gap-2 text-[13px] text-muted-foreground">
-            {MCP_STATUS[server.status].label}
-            <Button size="sm" variant="outline" disabled={server.status !== 'connected'} onClick={() => setTools([...new Set([...spec.tools, ...serverTools])])}>이 서버 도구 모두 연결</Button>
-            <Button size="sm" variant="ghost" onClick={() => setTools(spec.tools.filter((id) => !serverTools.includes(id)))}>모두 빼기</Button>
+        <div className="relative w-56">
+          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+          <Input className="h-8 bg-surface-2 pl-9" placeholder="도구 이름·기능 검색" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="도구 검색" />
+        </div>
+      </div>
+      {server && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg bg-surface-2 px-3 py-2 text-[13px] text-muted-foreground">
+          <i aria-hidden className={cn('size-1.5 rounded-full', MCP_STATUS[server.status].dot)} />{server.label} · {MCP_STATUS[server.status].label}
+          <span className="ml-auto flex gap-1.5">
+            <Button size="sm" variant="outline" disabled={server.status !== 'connected'} onClick={() => onChange([...new Set([...selected, ...serverTools])])}>이 서버 도구 모두 고르기</Button>
+            <Button size="sm" variant="ghost" onClick={() => onChange(selected.filter((id) => !serverTools.includes(id)))}>모두 빼기</Button>
           </span>
-        )}
-      </div>
-      {!shown.length && <p className="py-6 text-center text-sm text-muted-foreground">{q ? `'${query}' 에 맞는 도구가 없어요.` : '이 출처에는 도구가 없어요.'}</p>}
-      {groups.map((group) => (
-        <div key={group} className="space-y-2">
-          <div className="text-sm font-semibold">{group}</div>
-          <div className="grid grid-cols-2 gap-2 lg:grid-cols-3">
-            {shown.filter((t) => (t.category ?? NO_CATEGORY) === group).map((t) => {
-              const on = spec.tools.includes(t.id)
-              return (
-                <Choice key={t.id} on={on} disabled={down(t) && !on} className="rounded-lg px-3 py-2.5 pr-9 text-sm" onClick={() => setTools(toggle(spec.tools, t.id))}>
-                  <span className="flex flex-wrap items-center gap-1.5 font-semibold">
-                    {t.display_name}
-                    {t.mcp_server && <span className="rounded bg-muted px-1.5 text-[11px] font-semibold text-muted-foreground">MCP</span>}
-                    {t.effect !== 'read' && <span className="rounded bg-warning/10 px-1.5 text-[11px] font-semibold text-warning">{EFFECT[t.effect]}</span>}
-                    {down(t) && <span className="rounded bg-destructive/10 px-1.5 text-[11px] font-semibold text-destructive">연결 끊김</span>}
-                  </span>
-                  {t.description && <span className="mt-0.5 block text-xs text-muted-foreground">{t.description}</span>}
-                </Choice>
-              )
-            })}
-          </div>
         </div>
-      ))}
+      )}
+      {!shown.length && <p className="py-8 text-center text-sm text-muted-foreground">{q ? `'${query}' 에 맞는 도구가 없어요.` : '여기에는 도구가 없어요.'}</p>}
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {shown.map((t) => {
+          const on = selected.includes(t.id)
+          const off = down(t) && !on
+          return (
+            <button key={t.id} type="button" disabled={off} aria-pressed={on} onClick={() => onChange(toggle(selected, t.id))}
+              className={cn('flex min-w-0 items-center gap-3 rounded-xl border bg-card p-3.5 text-left transition enabled:hover:border-input disabled:cursor-not-allowed disabled:opacity-55',
+                on && 'border-primary bg-accent/50 ring-1 ring-primary enabled:hover:border-primary')}>
+              <Tile id={t.id} icon={t.mcp_server ? Plug : Wrench} size="sm" />
+              <span className="min-w-0 flex-1">
+                <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+                  <span className="truncate text-[15px] font-semibold">{t.display_name}</span>
+                  {(t.needs_approval || t.effect !== 'read') && <StatusPill tone="warning" className="h-5 px-2 text-[11px]">{EFFECT[t.effect]} · 승인</StatusPill>}
+                  {t.mcp_server && <span className="rounded-full border px-2 text-[11px] text-muted-foreground">MCP</span>}
+                  {down(t) && <span className="rounded-full bg-destructive/10 px-2 text-[11px] text-destructive">연결 끊김</span>}
+                </span>
+                {t.description && <span className="mt-0.5 block truncate text-xs text-muted-foreground">{t.description}</span>}
+              </span>
+              <span aria-hidden className={cn('grid size-5 shrink-0 place-items-center rounded-full border-2 border-input', on && 'border-primary bg-primary text-primary-foreground')}>
+                {on && <Check className="size-3" strokeWidth={3} />}
+              </span>
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+// 단계형 편집(관리자 템플릿)에서 쓰는 도구 단계: 고르기 + 실행 전 승인
+export function ToolsStep({ spec, catalog, onChange }: StepProps) {
+  const setTools = (tools: string[]) => onChange({ ...spec, tools, interrupt_on: spec.interrupt_on?.filter((id) => tools.includes(id)) })
+  return (
+    <div className="space-y-5">
+      <ToolBrowser catalog={catalog} selected={spec.tools} onChange={setTools} />
       <ApprovalPanel spec={spec} catalog={catalog} onChange={onChange} />
     </div>
   )
 }
 
 // 실행 전 승인 (Human-in-the-loop): 쓰기·발송 도구는 늘 켜져 있고, 읽기 도구는 골라서 켠다 (spec.interrupt_on)
-function ApprovalPanel({ spec, catalog, onChange }: StepProps) {
+export function ApprovalPanel({ spec, catalog, onChange }: StepProps) {
   const picked = catalog.tools.filter((t) => spec.tools.includes(t.id))
   if (!picked.length) return null
   const extra = spec.interrupt_on ?? []
@@ -314,7 +330,7 @@ export function TeamStep({ spec, catalog, onChange }: StepProps) {
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
       {catalog.subagents.map((s) => (
         <Choice key={s.id} tone="success" on={spec.subagents.includes(s.id)} onClick={() => onChange({ ...spec, subagents: toggle(spec.subagents, s.id) })}>
-          <div className={cn('mb-2 grid size-10 place-items-center rounded-xl text-base font-extrabold text-white', mateColor(catalog, s.id))}>{s.label[0]}</div>
+          <div className={cn('mb-2 grid size-10 place-items-center rounded-[10px] text-base font-bold text-white', mateColor(catalog, s.id))}>{s.label[0]}</div>
           <div className="text-[15px] font-bold">{s.label}</div>
           <p className="mt-0.5 text-xs text-muted-foreground">{s.description}</p>
           <div className="mt-2 flex flex-wrap gap-1">

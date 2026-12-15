@@ -60,7 +60,7 @@ export function NlEdit({ spec, onApply }: { spec: AgentSpec; onApply: (s: AgentS
       <p className="text-xs text-muted-foreground">고친 내용은 단계마다 바로 들어가요. 확인한 뒤 저장을 눌러 주세요.</p>
       <ul className="max-h-60 space-y-2 overflow-auto text-sm">
         {history.map((h, i) => (
-          <li key={i} className="rounded-xl bg-muted p-2.5">
+          <li key={i} className="rounded-[10px] border bg-surface-2 p-2.5">
             <div className="font-medium">{h.instruction}</div>
             <div className="text-muted-foreground">{h.summary}</div>
           </li>

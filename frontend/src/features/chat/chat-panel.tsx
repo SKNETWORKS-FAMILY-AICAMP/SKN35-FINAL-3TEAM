@@ -1,16 +1,16 @@
 // 대화 패널: 채팅 화면과 빌더의 테스트 채팅이 같이 쓴다.
 // 메시지를 보내면 실행이 시작되고, 진행은 스레드 이벤트(SSE)로 받아 그린다.
 import { useQueryClient } from '@tanstack/react-query'
-import { Bot, Brain, CheckCircle2, CircleDashed, Hourglass, Loader2, XCircle } from 'lucide-react'
+import { ArrowUp, Brain, CheckCircle2, ChevronDown, CircleDashed, Hourglass, Loader2, XCircle } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
 import type { Approval, ChatMessage, RunStarted, RunStep, StreamEvent } from '@/api/types'
 import { Button } from '@/components/ui/button'
-import { Textarea } from '@/components/ui/textarea'
 import { ApprovalCard, ApprovalCardById } from '@/features/approvals/approval-card'
+import { AgentIcon } from '@/features/chat/agent-icon'
 import { Markdown } from '@/features/chat/markdown'
-import { errorMessage } from '@/lib/utils'
+import { cn, errorMessage } from '@/lib/utils'
 import { useThreadEvents } from '@/providers/stream'
 
 const STEP_ICON: Record<RunStep['status'], React.ReactNode> = {
@@ -21,28 +21,45 @@ const STEP_ICON: Record<RunStep['status'], React.ReactNode> = {
 }
 const STEP_KIND = { tool: '도구', subagent: '서브에이전트', todo: '할 일' }
 
+// 실행 과정: 접힌 한 줄(단계 수·단계 이름)을 누르면 단계별 목록을 편다 (시안 U03)
 function Steps({ steps }: { steps: RunStep[] }) {
+  const [open, setOpen] = useState(false)
+  const overall: RunStep['status'] = steps.some((s) => s.status === 'failed') ? 'failed'
+    : steps.some((s) => s.status === 'running') ? 'running'
+    : steps.some((s) => s.status === 'waiting') ? 'waiting' : 'done'
   return (
-    <ul className="mb-2 space-y-1 border-l-2 pl-3 text-xs text-muted-foreground">
-      {steps.map((s) => (
-        <li key={s.id} className="flex items-center gap-1.5">
-          {STEP_ICON[s.status]}
-          <span className="text-foreground/70">{STEP_KIND[s.kind]}</span> {s.label}
-          {s.detail && <span className="truncate">· {s.detail}</span>}
-        </li>
-      ))}
-    </ul>
+    <div className="grid justify-items-start gap-1.5">
+      <button type="button" onClick={() => setOpen(!open)} aria-expanded={open}
+        className="flex max-w-full items-center gap-2 rounded-[10px] border bg-card px-3 py-1.5 text-left text-xs hover:bg-surface-2">
+        {STEP_ICON[overall]}
+        <strong className="shrink-0 font-semibold">실행 과정 {steps.length}단계</strong>
+        <span className="min-w-0 truncate text-muted-foreground">{steps.map((s) => s.label).join(' · ')}</span>
+        <ChevronDown className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform', open && 'rotate-180')} />
+      </button>
+      {open && (
+        <ul className="ml-1 space-y-1 border-l-2 pl-3 text-xs text-muted-foreground">
+          {steps.map((s) => (
+            <li key={s.id} className="flex items-center gap-1.5">
+              {STEP_ICON[s.status]}
+              <span className="text-strong">{STEP_KIND[s.kind]}</span> {s.label}
+              {s.detail && <span className="truncate">· {s.detail}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   )
 }
 
 const NO_MESSAGES: ChatMessage[] = []
 
-export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESSAGES, send, placeholder, disabled }: {
+export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESSAGES, send, placeholder, disabled, agentId }: {
   threadId?: string | null // 없으면 첫 send 가 돌려준 thread_id 를 쓴다 (테스트 채팅)
   initialMessages?: ChatMessage[] // 처음 한 번만 읽는다. 대화가 바뀌면 key 로 새로 그린다
   send: (text: string, threadId: string | null) => Promise<RunStarted>
   placeholder?: string
   disabled?: boolean
+  agentId?: number | null // 답 옆 아이콘 색 (채팅 목록과 같은 색)
 }) {
   const qc = useQueryClient()
   const [threadId, setThreadId] = useState(initialThreadId ?? null)
@@ -115,13 +132,13 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
        <div className="mx-auto grid w-full max-w-[860px] gap-6 px-6 pt-7 pb-4">
         {!messages.length && <p className="pt-10 text-center text-sm text-muted-foreground">메시지를 보내 대화를 시작하세요.</p>}
         {messages.map((m) => m.role === 'user' ? (
-          <div key={m.id} className="max-w-[min(640px,82%)] justify-self-end rounded-[14px_14px_4px_14px] bg-accent px-3.5 py-2.5 leading-relaxed whitespace-pre-wrap">
+          <div key={m.id} className="max-w-[min(640px,82%)] justify-self-end rounded-2xl bg-surface-2 px-4 py-3 leading-relaxed whitespace-pre-wrap">
             {m.content}
           </div>
         ) : (
           <div key={m.id} className="grid grid-cols-[32px_minmax(0,1fr)] items-start gap-3">
-            <span aria-hidden className="grid size-8 place-items-center rounded-[10px] bg-muted text-strong"><Bot className="size-4" /></span>
-            <div className="grid min-w-0 gap-2.5 pt-1">
+            <AgentIcon agentId={agentId} />
+            <div className="grid min-w-0 gap-3">
               {!!m.steps?.length && <Steps steps={m.steps} />}
               {m.approval_ids?.map((id) =>
                 <div key={id}>
@@ -149,23 +166,31 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
         <div ref={bottom} />
        </div>
       </div>
-      <form className="mx-auto flex w-full max-w-[860px] gap-2 px-6 pt-2 pb-5" onSubmit={(e) => { e.preventDefault(); void submit() }}>
-        <Textarea
-          className="min-h-10 flex-1 resize-none"
-          autoFocus
-          rows={2}
-          placeholder={placeholder ?? '메시지 입력 (Enter 보내기, Shift+Enter 줄바꿈)'}
-          value={text}
-          disabled={disabled}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault()
-              void submit()
-            }
-          }}
-        />
-        <Button type="submit" disabled={disabled || running || !text.trim()}>보내기</Button>
+      <form className="mx-auto w-full max-w-[860px] px-6 pt-2 pb-5" onSubmit={(e) => { e.preventDefault(); void submit() }}>
+        <div className={cn('rounded-2xl border bg-card px-4 pt-3 pb-2.5 shadow-xs focus-within:border-ring', disabled && 'opacity-60')}>
+          <textarea
+            className="block max-h-48 min-h-10 w-full resize-none bg-transparent text-sm leading-relaxed outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
+            autoFocus
+            rows={2}
+            aria-label="메시지"
+            placeholder={placeholder ?? '메시지 입력 (Enter 보내기, Shift+Enter 줄바꿈)'}
+            value={text}
+            disabled={disabled}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                void submit()
+              }
+            }}
+          />
+          <div className="flex items-center justify-end gap-2">
+            <span className="text-xs text-muted-foreground">Enter 보내기 · Shift+Enter 줄바꿈</span>
+            <Button type="submit" size="icon-sm" className="rounded-full" disabled={disabled || running || !text.trim()} aria-label="보내기" title="보내기">
+              <ArrowUp />
+            </Button>
+          </div>
+        </div>
       </form>
     </div>
   )

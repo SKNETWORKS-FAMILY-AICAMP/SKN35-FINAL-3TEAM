@@ -159,12 +159,20 @@ const STATUS_RING: Record<RunStatus, string> = {
 }
 export const STATUS_LABEL: Record<RunStatus, string> = { running: '실행 중', done: '완료', waiting: '승인 대기', failed: '실패', skipped: '건너뜀' }
 
+// 피그마 시안: 노드·단계·팔레트의 아이콘 칸은 종류마다 진한 타일 색 + 흰 아이콘
+export const TILE: Record<WorkflowNodeType, string> = {
+  start: 'bg-tile-cyan', end: 'bg-muted-foreground', agent: 'bg-tile-violet', loop: 'bg-tile-violet',
+  approval: 'bg-tile-yellow', condition: 'bg-tile-pink', switch: 'bg-tile-pink', parallel: 'bg-tile-blue', merge: 'bg-tile-blue',
+  wait: 'bg-muted-foreground', tool: 'bg-tile-green', transform: 'bg-tile-green', subworkflow: 'bg-tile-blue', notify: 'bg-tile-orange', note: 'bg-tile-yellow',
+}
+const HANDLE = 'size-2! border-muted-foreground! bg-card!'
+
 function FlowNodeView({ type, data, selected }: NodeProps<FlowNode>) {
   const k = kindOf(type)
   const Icon = k.icon
   if (type === 'note') {
     return (
-      <div className={cn('w-56 rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs whitespace-pre-wrap text-foreground/80 shadow-sm', selected && 'ring-3 ring-warning/30')}>
+      <div className={cn('w-56 rounded-xl border border-warning/40 bg-warning/10 p-3 text-xs whitespace-pre-wrap text-foreground/80 shadow-sm', selected && 'ring-3 ring-warning/30')}>
         {(data as { text: string }).text || '메모를 적어 주세요'}
       </div>
     )
@@ -173,29 +181,30 @@ function FlowNodeView({ type, data, selected }: NodeProps<FlowNode>) {
   const many = branches.length > 1
   return (
     <>
-      {k.target && <Handle type="target" position={Position.Left} />}
-      <div className={cn('w-60 rounded-lg border border-t-2 bg-card text-xs shadow-sm', k.accent, selected && 'border-primary ring-3 ring-ring/20', data.status && STATUS_RING[data.status])}>
-        <div className="flex items-center gap-1.5 border-b px-2.5 py-1.5">
-          <span className={cn('grid size-5 place-items-center rounded-md [&_svg]:size-3', k.tone)}><Icon /></span>
-          <span className="text-muted-foreground">{k.label}</span>
-          {data.status && <span className="ml-auto font-medium">{STATUS_LABEL[data.status]}</span>}
+      {k.target && <Handle type="target" position={Position.Left} className={HANDLE} />}
+      <div className={cn('w-[200px] overflow-hidden rounded-xl border bg-card text-xs shadow-xs', selected && 'border-2 border-primary ring-3 ring-ring/20', data.status && STATUS_RING[data.status])}>
+        <div className="flex items-center gap-2.5 px-3 py-2.5">
+          <span className={cn('grid size-7 shrink-0 place-items-center rounded-lg text-white [&_svg]:size-4', TILE[type])}><Icon /></span>
+          <span className="grid min-w-0 flex-1 leading-tight">
+            <span className="flex items-center gap-1 text-[11px] tracking-wide text-muted-foreground">
+              {k.label}{data.status && <b className="ml-auto font-medium text-foreground">{STATUS_LABEL[data.status]}</b>}
+            </span>
+            <span className="truncate text-sm font-medium text-foreground">{data.label}</span>
+          </span>
         </div>
-        <div className="space-y-0.5 px-2.5 py-2">
-          <div className="truncate text-sm font-semibold">{data.label}</div>
-          <div className="line-clamp-2 text-muted-foreground">{k.summary(data)}</div>
-        </div>
+        <div className="line-clamp-2 border-t bg-surface-2 px-3 py-2 text-muted-foreground">{k.summary(data)}</div>
         {many && (
           <div className="border-t py-1">
             {branches.map((b) => (
               <div key={b.id} className="relative truncate pr-3 text-right text-[11px] leading-6 text-muted-foreground">
                 {b.label}
-                <Handle id={b.id} type="source" position={Position.Right} />
+                <Handle id={b.id} type="source" position={Position.Right} className={HANDLE} />
               </div>
             ))}
           </div>
         )}
       </div>
-      {branches.length === 1 && <Handle type="source" position={Position.Right} />}
+      {branches.length === 1 && <Handle type="source" position={Position.Right} className={HANDLE} />}
     </>
   )
 }

@@ -13,6 +13,15 @@
 }
 
 @theme inline {
+    --color-surface-2: var(--surface-2);
+    --color-surface-3: var(--surface-3);
+    --color-tile-violet: var(--tile-violet);
+    --color-tile-green: var(--tile-green);
+    --color-tile-orange: var(--tile-orange);
+    --color-tile-pink: var(--tile-pink);
+    --color-tile-blue: var(--tile-blue);
+    --color-tile-cyan: var(--tile-cyan);
+    --color-tile-yellow: var(--tile-yellow);
     --font-heading: var(--font-sans);
     --font-sans: 'Pretendard Variable', Pretendard, -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif;
     --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
@@ -60,83 +69,89 @@
     --radius-4xl: calc(var(--radius) * 2.6);
 }
 
+/* 색 토큰: 피그마 시안 '에이전트 빌더 페이지 레이아웃' 변수(bg·border·text·brand·status·tile)를 그대로 옮겼다. 라이트 = :root, 다크 = .dark */
 :root {
-    /* 기존 Agent Argus 화면 톤: 밝은 바탕, 얇은 선, 차분한 파랑 하나. 다크 모드는 같은 이름으로 값만 바꾼다. */
-    --background: #f6f7f9;
-    --foreground: #191f28;
-    --card: #ffffff;
-    --card-foreground: #191f28;
+    --background: #f5f6f8;      /* bg/canvas */
+    --foreground: #15171c;      /* text/primary */
+    --card: #ffffff;            /* bg/surface */
+    --card-foreground: #15171c;
     --popover: #ffffff;
-    --popover-foreground: #191f28;
-    --primary: #2f6bdb;
+    --popover-foreground: #15171c;
+    --primary: #4c5cff;         /* brand/primary */
     --primary-foreground: #ffffff;
-    --secondary: #f2f4f6;
-    --secondary-foreground: #333d4b;
-    --muted: #f2f4f6;
-    --muted-foreground: #6b7684;
-    --accent: #edf3fd;
-    --accent-foreground: #1f55b8;
-    --destructive: #d93636;
-    --success: #0f8f5a;
-    --warning: #b86e00;
-    --flow: #b8357a; /* 조건(값에 따라 나누기) 칸 */
-    --strong: #333d4b; /* 본문보다 한 단계 옅은 글자 */
-    --border: #e5e8eb;
-    --input: #d1d6db;
-    --ring: #2f6bdb;
-    --chart-1: #2f6bdb;
-    --chart-2: #0f8f5a;
-    --chart-3: #b86e00;
-    --chart-4: #6b4fd8;
-    --chart-5: #b8357a;
-    --radius: 0.5rem;
-    --sidebar: #fbfbfc;
-    --sidebar-foreground: #333d4b;
-    --sidebar-primary: #2f6bdb;
+    --secondary: #f3f4f6;       /* bg/surface-2 */
+    --secondary-foreground: #4a515e;
+    --muted: #f3f4f6;           /* bg/surface-2 */
+    --muted-foreground: #878d99; /* text/tertiary */
+    --accent: #eef0ff;          /* bg/brand-soft */
+    --accent-foreground: #3b4ce8; /* text/brand */
+    --destructive: #dc2626;     /* status/danger */
+    --success: #16a34a;
+    --warning: #d97706;
+    --flow: #ec4899;            /* 조건(값에 따라 나누기) 칸: tile/pink */
+    --strong: #4a515e;          /* text/secondary */
+    --border: #e4e6ea;          /* border/default */
+    --input: #d3d6dc;           /* border/strong */
+    --ring: #4c5cff;
+    --surface-2: #f3f4f6;
+    --surface-3: #e9ebef;
+    --chart-1: #4c5cff;
+    --chart-2: #10b981;
+    --chart-3: #f97316;
+    --chart-4: #8b5cf6;
+    --chart-5: #ec4899;
+    --tile-violet: #8b5cf6; --tile-green: #10b981; --tile-orange: #f97316; --tile-pink: #ec4899;
+    --tile-blue: #3b82f6; --tile-cyan: #06b6d4; --tile-yellow: #eab308;
+    --radius: 0.625rem;
+    --sidebar: #fbfbfc;         /* bg/sidebar */
+    --sidebar-foreground: #4a515e;
+    --sidebar-primary: #4c5cff;
     --sidebar-primary-foreground: #ffffff;
-    --sidebar-accent: #edf3fd;
-    --sidebar-accent-foreground: #1f55b8;
-    --sidebar-border: #e5e8eb;
-    --sidebar-ring: #2f6bdb;
+    --sidebar-accent: #e9ebef;  /* 선택된 메뉴: bg/surface-3 */
+    --sidebar-accent-foreground: #15171c;
+    --sidebar-border: #e4e6ea;
+    --sidebar-ring: #4c5cff;
 }
 
 .dark {
     color-scheme: dark;
-    --background: #0f1115;
-    --foreground: #e8eaed;
-    --card: #171a1f;
-    --card-foreground: #e8eaed;
-    --popover: #1b1f25;
-    --popover-foreground: #e8eaed;
-    --primary: #5b8ef0;
-    --primary-foreground: #0d1320;
-    --secondary: #22262d;
-    --secondary-foreground: #c9ced6;
-    --muted: #22262d;
-    --muted-foreground: #99a1ac;
-    --accent: rgba(91, 142, 240, .14);
-    --accent-foreground: #93b4f6;
-    --destructive: #f06a6a;
-    --success: #3cc48a;
-    --warning: #e6a23c;
-    --flow: #f08bbd;
-    --strong: #c9ced6;
-    --border: #2a2f37;
-    --input: #3a404a;
-    --ring: #5b8ef0;
-    --chart-1: #5b8ef0;
-    --chart-2: #3cc48a;
-    --chart-3: #e6a23c;
-    --chart-4: #a48cf5;
-    --chart-5: #f08bbd;
-    --sidebar: #13161a;
-    --sidebar-foreground: #c9ced6;
-    --sidebar-primary: #5b8ef0;
-    --sidebar-primary-foreground: #0d1320;
-    --sidebar-accent: rgba(91, 142, 240, .14);
-    --sidebar-accent-foreground: #93b4f6;
-    --sidebar-border: #2a2f37;
-    --sidebar-ring: #5b8ef0;
+    --background: #0a0a0c;
+    --foreground: #f4f4f5;
+    --card: #151518;
+    --card-foreground: #f4f4f5;
+    --popover: #1c1c21;
+    --popover-foreground: #f4f4f5;
+    --primary: #5b6cff;
+    --primary-foreground: #ffffff;
+    --secondary: #1c1c21;
+    --secondary-foreground: #a1a1aa;
+    --muted: #1c1c21;
+    --muted-foreground: #71717a;
+    --accent: #1b2045;
+    --accent-foreground: #8b98ff;
+    --destructive: #ef4444;
+    --success: #22c55e;
+    --warning: #f59e0b;
+    --flow: #ec4899;
+    --strong: #a1a1aa;
+    --border: #24242a;
+    --input: #33333b;
+    --ring: #5b6cff;
+    --surface-2: #1c1c21;
+    --surface-3: #25252b;
+    --chart-1: #5b6cff;
+    --chart-2: #10b981;
+    --chart-3: #f97316;
+    --chart-4: #8b5cf6;
+    --chart-5: #ec4899;
+    --sidebar: #0f0f12;
+    --sidebar-foreground: #a1a1aa;
+    --sidebar-primary: #5b6cff;
+    --sidebar-primary-foreground: #ffffff;
+    --sidebar-accent: #25252b;
+    --sidebar-accent-foreground: #f4f4f5;
+    --sidebar-border: #24242a;
+    --sidebar-ring: #5b6cff;
 }
 
 @layer base {
