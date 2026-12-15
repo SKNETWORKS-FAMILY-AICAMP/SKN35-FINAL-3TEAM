@@ -1,18 +1,18 @@
 // [hm] 관리자 대시보드 · 전사 문서 관리 · 내 문서함 화면이 쓰는 API.
 // 팀 공용 client.ts·types.ts 를 건드리지 않으려고 이 파일 하나에 타입과 함수를 같이 둔다. 합칠 때 그쪽으로 옮겨도 된다.
 //
-// 서버 주소 (12/15 기준)
-//   son  GET    /api/admin/dashboard?days=  (export_csv=true 면 CSV)
-//   son  GET    /api/knowledge/documents?q=&category=          → 내가 읽을 수 있는 사내 문서 (응답에 scope 가 아직 없음)
-//   son  GET    /api/documents?q=&kind=&limit=&offset=          → 에이전트가 만든 내 문서
-//   son  GET    /api/documents/:id/download?format=pdf|docx, DELETE /api/documents/:id
-//   dy   GET    /api/admin/knowledge/documents?scope=&q=&category=&status=&enabled=&before_id=&limit=  (도영 d041b80, 화면 권한 admin_knowledge)
-//   dy   POST   /api/admin/knowledge/documents  (multipart: file, scope, security_grade, category, title?, domain?) → 202
-//   dy   GET    /api/admin/knowledge/documents/:id,  PATCH { enabled },  POST :id/retry,  POST :id/accept-partial
-//   dy   GET    /api/admin/knowledge/documents/:id/files/original|parsed
-//   없음 GET·POST /api/me/collections, PUT·DELETE /api/me/collections/:id → 묶음집 (서버에 만들어야 함)
+// 서버 주소
+//   GET    /api/admin/dashboard?days=  (export_csv=true 면 CSV)
+//   GET    /api/knowledge/documents?q=&category=          → 내가 읽을 수 있는 사내 문서 (scope 포함)
+//   GET    /api/documents?q=&kind=&limit=&offset=          → 에이전트가 만든 내 문서
+//   GET    /api/documents/:id/download?format=pdf|docx, DELETE /api/documents/:id
+//   GET    /api/admin/knowledge/documents?scope=&q=&category=&status=&enabled=&before_id=&limit=  (화면 권한 admin_knowledge)
+//   POST   /api/admin/knowledge/documents  (multipart: file, scope, security_grade, category, title?, domain?) → 202
+//   GET    /api/admin/knowledge/documents/:id,  PATCH { enabled },  POST :id/retry,  POST :id/accept-partial
+//   GET    /api/admin/knowledge/documents/:id/files/original|parsed
+//   GET·POST /api/me/collections, PUT·DELETE /api/me/collections/:id → 묶음집 (서버에 아직 없음)
 //
-// 서버에 없는 주소(404·405)는 ready=false 로 돌려준다. 화면은 '서버 준비 중' 안내를 띄운다.
+// 묶음집처럼 서버에 아직 없는 주소(404·405)는 ready=false 로 돌려준다. 화면은 그 안내를 띄운다.
 import { apiUrl, ApiRequestError } from './client'
 
 // ── 타입 (서버 응답 그대로) ──
@@ -67,7 +67,7 @@ export interface LibraryItem {
   source: 'generated' | 'knowledge'
   id: string | number
   title: string
-  scope: LibraryScope | null // null = 서버가 공개 범위를 안 알려줌
+  scope: LibraryScope | null // null = 개인 문서
   kind: string
   owner: string | null
   updated_at: string
@@ -112,7 +112,7 @@ async function maybe<R>(call: () => Promise<R>, empty: R, reason: string): Promi
   }
 }
 
-type KnowledgeRow = { id: number; title: string; category: string; security_grade: number; owner_dept: string; updated_at: string; scope?: DocScope }
+type KnowledgeRow = { id: number; title: string; category: string; security_grade: number; owner_dept: string; updated_at: string; scope: DocScope }
 type GeneratedRow = { document_id: string; kind: string; title: string; created_at: string; has_customer_info: boolean }
 const LIBRARY_SCOPE: Record<DocScope, LibraryScope | null> = { company: 'company', dept: 'dept', job: 'job', personal: null }
 const ADMIN_DOCS = '/admin/knowledge/documents'
@@ -123,11 +123,7 @@ export const hmApi = {
 
   // 전사 문서 관리: 관리자 문서 API 에 scope=company 를 붙여 전사 문서만 받는다
   companyDocs: {
-    list: (q: ManagedDocQuery) => maybe(
-      () => req<ManagedDocPage>('GET', `${ADMIN_DOCS}${qs({ scope: 'company', ...q })}`),
-      { items: [], next_before_id: null },
-      '관리자 문서 API(/api/admin/knowledge/documents)가 이 서버에 아직 없어요. 도영 dy 브랜치(d041b80)가 son 에 합쳐지면 연결돼요.',
-    ),
+    list: (q: ManagedDocQuery) => req<ManagedDocPage>('GET', `${ADMIN_DOCS}${qs({ scope: 'company', ...q })}`),
     get: (id: number) => req<ManagedDoc>('GET', `${ADMIN_DOCS}/${id}`),
     upload: (b: DocUpload) => {
       const form = new FormData()
@@ -147,19 +143,18 @@ export const hmApi = {
 
   // 내 문서함: 내 문서(/api/documents) + 읽을 수 있는 사내 문서(/api/knowledge/documents)를 합친다
   library: {
-    list: async (q: string): Promise<{ items: LibraryItem[]; scopeKnown: boolean }> => {
+    list: async (q: string): Promise<{ items: LibraryItem[] }> => {
       const [mine, shared] = await Promise.all([
         req<{ items: GeneratedRow[] }>('GET', `/documents${qs({ q, limit: 100 })}`),
         req<KnowledgeRow[]>('GET', `/knowledge/documents${qs({ q })}`),
       ])
       const visible = shared.filter((d) => d.scope !== 'personal')
       return {
-        scopeKnown: visible.every((d) => d.scope !== undefined),
         items: [
           ...mine.items.map((d): LibraryItem => ({ key: `generated:${d.document_id}`, source: 'generated', id: d.document_id, title: d.title,
             scope: 'mine', kind: d.kind, owner: null, updated_at: d.created_at, has_customer_info: d.has_customer_info })),
           ...visible.map((d): LibraryItem => ({ key: `knowledge:${d.id}`, source: 'knowledge', id: d.id, title: d.title,
-            scope: d.scope ? LIBRARY_SCOPE[d.scope] : null, kind: d.category, owner: d.owner_dept, updated_at: d.updated_at })),
+            scope: LIBRARY_SCOPE[d.scope], kind: d.category, owner: d.owner_dept, updated_at: d.updated_at })),
         ],
       }
     },

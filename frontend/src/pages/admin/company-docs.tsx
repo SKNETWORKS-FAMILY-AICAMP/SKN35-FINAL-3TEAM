@@ -1,4 +1,4 @@
-// [hm] 관리자: 전사 문서 관리. 관리자 문서 API(/api/admin/knowledge/documents, 도영 d041b80)에 scope=company 를 붙여 전사 문서만 다룬다.
+// [hm] 관리자: 전사 문서 관리. 관리자 문서 API(/api/admin/knowledge/documents)에 scope=company 를 붙여 전사 문서만 다룬다.
 // 직원 개인 문서·부서 문서는 이 화면에 나오지 않는다.
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { LucideIcon } from 'lucide-react'
@@ -36,11 +36,10 @@ export default function CompanyDocsPage() {
     queryKey: ['company-docs', filter],
     queryFn: ({ pageParam }) => hmApi.companyDocs.list({ ...filter, before_id: pageParam }),
     initialPageParam: undefined as number | undefined,
-    getNextPageParam: (last) => last.data.next_before_id ?? undefined,
-    refetchInterval: (query) => (query.state.data?.pages.some((p) => p.data.items.some((d) => d.status === 'processing')) ? 4000 : false),
+    getNextPageParam: (last) => last.next_before_id ?? undefined,
+    refetchInterval: (query) => (query.state.data?.pages.some((p) => p.items.some((d) => d.status === 'processing')) ? 4000 : false),
   })
-  const first = q.data?.pages[0]
-  const all = q.data?.pages.flatMap((p) => p.data.items) ?? []
+  const all = q.data?.pages.flatMap((p) => p.items) ?? []
   const categories = [...new Set(all.map((d) => d.category))].sort()
   const rows = all.filter((d) => category === ALL || d.category === category)
   const current = rows.find((d) => d.id === selected) ?? rows[0] ?? null
@@ -56,7 +55,6 @@ export default function CompanyDocsPage() {
           <Lock className="size-3.5 shrink-0" />
           관리자는 전사 문서만 관리해요. 직원 개인 문서와 부서 문서는 이 목록에 나오지 않아요.
         </div>
-        {first && !first.ready && <NotReady text={first.reason} />}
 
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <Stat icon={FileCheck} tile="bg-tile-blue" label="검색에 쓰는 중" value={count((d) => d.enabled && d.status === 'ready')} hint="에이전트가 답변 근거로 써요" />
@@ -142,12 +140,6 @@ export default function CompanyDocsPage() {
     </div>
   )
 }
-
-const NotReady = ({ text }: { text: string }) => (
-  <div className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-[13px] text-warning">
-    <TriangleAlert className="mt-0.5 size-3.5 shrink-0" /><span>서버 준비 중: {text}</span>
-  </div>
-)
 
 function Stat({ icon: Icon, tile, label, value, hint, danger }: { icon: LucideIcon; tile: string; label: string; value: number; hint?: string; danger?: boolean }) {
   return (

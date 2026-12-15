@@ -2,7 +2,7 @@
 // 전체는 섞어서 최근 순, 범위를 고르면 그 범위의 규칙대로 정렬한다 (아래 RULES).
 // 서버: /api/documents(내 문서) + /api/knowledge/documents(사내 문서)를 합친다. 묶음집은 /api/me/collections (서버에 아직 없음, api/hm-docs.ts).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Download, FileText, Info, Layers, ListPlus, Plus, Search, SlidersHorizontal, Trash2, TriangleAlert, X } from 'lucide-react'
+import { ArrowLeft, Download, FileText, Info, Layers, ListPlus, Plus, Search, SlidersHorizontal, Trash2, X } from 'lucide-react'
 import { useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { toast } from 'sonner'
@@ -48,9 +48,6 @@ export default function MyDocumentsPage() {
         description="에이전트가 만들어 준 내 문서와, 내가 볼 수 있는 부서·전사 문서를 한곳에서 봐요. 자주 같이 보는 문서는 묶음집으로 모아 두세요." />
       <div className="grid items-start gap-4 px-8 pb-8 xl:grid-cols-[minmax(0,1fr)_300px]">
         <div className="grid min-w-0 gap-3">
-          {library.data && !library.data.scopeKnown && (
-            <NotReady text="사내 문서 목록(GET /api/knowledge/documents)에 공개 범위(scope)가 아직 없어서 부서·전사로 나누지 못한 문서는 '사내'로 보여요." />
-          )}
           {opened ? (
             <CollectionView collection={opened} items={everything.data?.items ?? []} loading={everything.isPending} onBack={() => open(null)} />
           ) : (
@@ -63,11 +60,6 @@ export default function MyDocumentsPage() {
   )
 }
 
-const NotReady = ({ text }: { text: string }) => (
-  <div className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-[13px] text-warning">
-    <TriangleAlert className="mt-0.5 size-3.5 shrink-0" /><span>서버 준비 중: {text}</span>
-  </div>
-)
 
 type LibraryQuery = ReturnType<typeof useQuery<Awaited<ReturnType<typeof hmApi.library.list>>>>
 type CollectionsData = Awaited<ReturnType<typeof hmApi.collections.list>>

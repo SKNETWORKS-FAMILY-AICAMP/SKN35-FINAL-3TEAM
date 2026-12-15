@@ -70,7 +70,7 @@ export function Shell({ admin, home, groups, counts, switchTo, crumbs, me, onLog
   home: string
   groups: NavGroup[]
   counts: Record<string, number> // 메뉴 옆 숫자 (주소별)
-  switchTo?: { to: string; label: string } // 목 모드에서만: 업무 화면 ↔ 관리자 콘솔
+  switchTo?: { to: string; label: string } // 관리자만: 업무 화면 ↔ 관리자 콘솔
   crumbs: string[]
   me?: Me
   onLogout?: () => void
@@ -246,7 +246,7 @@ function GlobalSearch() {
   const [open, setOpen] = useState(false)
   const box = useRef<HTMLDivElement>(null)
   const navigate = useNavigate()
-  const agents = useQuery({ queryKey: ['agents', 'usable'], queryFn: () => api.agents.list('usable'), enabled: open })
+  const agents = useQuery({ queryKey: ['agents', 'usable'], queryFn: () => api.agents.usable(), enabled: open })
   const sessions = useQuery({ queryKey: ['chat-sessions'], queryFn: api.chat.sessions, enabled: open })
   const q = text.trim()
   const hits = q ? [

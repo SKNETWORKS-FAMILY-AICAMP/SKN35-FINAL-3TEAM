@@ -1,10 +1,9 @@
-// 에이전트 목록 (피그마 U05): 탭(목업 내가 만든·쓸 수 있는 / 실서버 내·부서·전사) + 검색·상태·정렬 + 카드.
+// 에이전트 목록 (피그마 U05): 탭(내·부서·전사) + 검색·상태·정렬 + 카드.
 // 새로 만들기는 만들기 시작 화면(/new)으로.
 import { Clock, Plus, Search, UserRound } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router'
 import { useCan, useStartChat } from '@/api/hooks'
-import { config } from '@/config'
 import { PageHeader, QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -85,8 +84,7 @@ export default function AgentsPage() {
 function AgentCard({ agent: a, view }: { agent: Item; view: View }) {
   const { can } = useCan()
   const startChat = useStartChat()
-  // 목업: 내가 만든 것만 편집 / 실서버: 상세에서 권한(can_edit)에 따라 편집 또는 보기
-  const editLabel = config.useMock ? (view === 'mine' && can('agents.edit') ? '편집' : null) : view === 'personal' ? '편집' : '상세'
+  const editLabel = view === 'personal' ? '편집' : '상세' // 상세에서 권한(can_edit)에 따라 편집 또는 보기
   return (
     <article className="flex flex-col rounded-[14px] border bg-card p-[18px] transition hover:border-input hover:shadow-sm">
       <div className="flex items-start justify-between gap-2">

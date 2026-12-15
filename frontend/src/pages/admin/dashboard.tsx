@@ -1,5 +1,5 @@
 // [hm] 관리자: 대시보드 (관리자 콘솔 첫 화면). GET /api/admin/dashboard?days= 를 그대로 그린다.
-// 배치는 피그마 A01. '확인이 필요한 일'의 전사 문서 줄은 관리자 문서 API(scope=company)를 같이 쓴다 (서버에 없으면 그 줄만 빠짐).
+// 배치는 피그마 A01. '확인이 필요한 일'의 전사 문서 줄은 관리자 문서 API(scope=company)를 같이 쓴다.
 // 시안의 '부서별 사용' 표와 'MCP 서버 정상' 칸은 대시보드 API에 값이 없어 넣지 않았다.
 import { useQuery } from '@tanstack/react-query'
 import type { LucideIcon } from 'lucide-react'
@@ -212,7 +212,7 @@ function DecisionCard({ decisions }: { decisions: Record<string, number> }) {
 // 확인이 필요한 일: 숫자가 있는 것만 줄로 (공유 요청 · 실행 승인 · 실패한 실행 · 전사 문서 처리 문제)
 function TodoCard({ d }: { d: AdminDashboard }) {
   const docs = useQuery({ queryKey: ['company-docs', 'summary'], queryFn: () => hmApi.companyDocs.list({ limit: 100 }) })
-  const items = docs.data?.ready ? docs.data.data.items : []
+  const items = docs.data?.items ?? []
   const docTrouble = items.filter((x) => x.status === 'failed' || x.status === 'partial').length
   const docBusy = items.filter((x) => x.status === 'processing').length
   const rows = [
@@ -242,7 +242,6 @@ function TodoCard({ d }: { d: AdminDashboard }) {
           ? <Link key={title} to={to} className="flex items-center gap-3 rounded-lg px-1 py-2 hover:bg-surface-2/60">{inner}</Link>
           : <div key={title} className="flex items-center gap-3 px-1 py-2">{inner}</div>
       })}
-      {docs.data && !docs.data.ready && <p className="pt-1 text-xs text-muted-foreground">전사 문서 상태는 관리자 문서 API가 이 서버에 생기면 같이 나와요.</p>}
     </Panel>
   )
 }

@@ -1,6 +1,6 @@
 // [hm] 홈 (피그마 U02): 인사 + 맡길 일 입력창 + 바로 가기 + 추천 템플릿 3개.
 // 입력창에 적은 글은 새 에이전트 화면의 'AI로 생성' 칸으로 넘긴다 (router state, 주소에 안 남김).
-// 시안의 '사내 메일·드라이브 연결' 안내와 모델 고르기는 홈에서 쓸 API 가 없어 넣지 않았다.
+// 시안의 '사내 메일·드라이브 연결' 안내(GET /api/connections, POST /api/connections/:provider/connect)와 모델 고르기는 아직 안 그렸다.
 import { useQuery } from '@tanstack/react-query'
 import { ArrowRight, ArrowUp, Bot, ChevronRight, FileText, LayoutTemplate, MessageSquare, Workflow } from 'lucide-react'
 import { useState } from 'react'

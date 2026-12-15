@@ -24,7 +24,6 @@ import { StatusPill, Tile, VersionPill } from '@/features/agents/agent-tile'
 import { NlEdit } from '@/features/agents/nl-edit'
 import { ApprovalPanel, KnowledgeStep, ModelParamsPanel, SafetyStep, TeamStep, ToolBrowser } from '@/features/agents/spec-steps'
 import { ChatPanel } from '@/features/chat/chat-panel'
-import { config } from '@/config'
 import { cn, errorMessage, formatTime, SCOPE } from '@/lib/utils'
 
 interface Draft {
@@ -48,7 +47,7 @@ export default function AgentBuilderPage() {
 
   let body: ReactNode
   if (q.error) body = <LoadError message={errorMessage(q.error)} back="/agents" onRetry={q.refetch} />
-  else if (agent && !config.useMock && !agent.can_edit) body = <ReadOnlyAgent agent={agent} />
+  else if (agent && !agent.can_edit) body = <ReadOnlyAgent agent={agent} />
   else if (catalogQuery.error) body = <LoadError message={errorMessage(catalogQuery.error)} back="/agents" onRetry={catalogQuery.refetch} />
   else if (!agent || !catalog) body = <QueryStatus query={{ ...q, isPending: true }} kind="page" />
   else body = <Builder key={agent.id} agent={agent} catalog={catalog} />
@@ -233,7 +232,7 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
             <i aria-hidden className={cn('size-1.5 rounded-full', dirty ? 'bg-warning' : 'bg-success')} />{status}
           </span>
           <Button variant="ghost" size="sm" onClick={() => setDialog('versions')}><History /> 버전 기록 {agent.versions.length}</Button>
-          {can('agents.share') && (config.useMock || agent.can_request_share) &&
+          {can('agents.share') && agent.can_request_share &&
             <Button variant="ghost" size="icon-sm" title="공유 요청" aria-label="공유 요청" disabled={!agent.latest_version_no} onClick={() => setDialog('share')}><Share2 /></Button>}
           {canEdit && <Button variant="outline" size="sm" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>저장</Button>}
           {can('agents.publish') && <Button size="sm" onClick={() => setDialog('publish')}>배포하기</Button>}

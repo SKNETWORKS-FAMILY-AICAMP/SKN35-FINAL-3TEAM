@@ -121,7 +121,7 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
   const [menu, setMenu] = useState<{ x: number; y: number; nodeId?: string; at: XY } | null>(null)
   const canvasRef = useRef<HTMLDivElement>(null)
 
-  const agents = useQuery({ queryKey: ['agents', 'usable'], queryFn: () => api.agents.list('usable') }).data ?? []
+  const agents = useQuery({ queryKey: ['agents', 'usable'], queryFn: () => api.agents.usable() }).data ?? []
   const users = useQuery({ queryKey: ['users', ''], queryFn: () => api.users('') }).data ?? []
   const workflows = useQuery({ queryKey: ['workflows'], queryFn: api.workflows.list }).data ?? []
   const callable = workflows.filter((w) => w.id !== workflow.id && w.latest_release_no)

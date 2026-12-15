@@ -55,7 +55,7 @@ export default function ChatPage() {
   const [now] = useState(() => new Date()) // 날짜 묶음 기준 (화면을 열 때)
   const sessionsQuery = useQuery({ queryKey: ['chat-sessions'], queryFn: api.chat.sessions })
   const sessions = sessionsQuery.data ?? []
-  const agents = useQuery({ queryKey: ['agents', 'usable'], queryFn: () => api.agents.list('usable'), enabled: picking }).data ?? []
+  const agents = useQuery({ queryKey: ['agents', 'usable'], queryFn: () => api.agents.usable(), enabled: picking }).data ?? []
   const messages = useQuery({ queryKey: ['chat-messages', sessionId], queryFn: () => api.chat.messages(sessionId!), enabled: !!sessionId })
   const session = sessions.find((s) => s.id === sessionId)
   const { can } = useCan()

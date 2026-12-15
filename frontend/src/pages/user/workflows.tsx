@@ -1,5 +1,5 @@
 // 워크플로 목록 (피그마 시안 U08: 검색·상태 거르기 + 표). 새로 만들기는 빈 워크플로를 바로 만들어 캔버스 편집기로 간다.
-// 목록 API(GET /api/workflows)는 이름·최근 배포 판·수정 시각만 준다. 시안의 실행 통계·트리거·단계 수·마지막 실행·소유자는 서버에 없어 안 그린다.
+// 목록 API(GET /api/workflows)는 상태·단계 수·트리거·마지막 실행·소유자도 주고, 실행 통계는 GET /api/workflows/stats 에 있다 (아직 화면에 안 그림).
 import { useQuery } from '@tanstack/react-query'
 import { Plus, Search, Workflow } from 'lucide-react'
 import { useState } from 'react'

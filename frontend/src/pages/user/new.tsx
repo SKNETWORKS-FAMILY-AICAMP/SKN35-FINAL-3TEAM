@@ -174,7 +174,7 @@ function TemplatePicker() {
 
 function AgentPicker() {
   const done = useCreateAgent()
-  const q = useQuery({ queryKey: ['agents', 'usable'], queryFn: () => api.agents.list('usable') })
+  const q = useQuery({ queryKey: ['agents', 'usable'], queryFn: () => api.agents.usable() })
   const [from, setFrom] = useState<AgentSummary | null>(null)
   const [name, setName] = useState('')
   const copy = useMutation({
