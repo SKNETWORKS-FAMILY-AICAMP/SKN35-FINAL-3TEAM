@@ -348,7 +348,7 @@ const withReady = (t: T.AgentTemplate): T.AgentTemplate => ({
 export const handlers = [
   http.get(u('/me'), () => HttpResponse.json(db.me)),
   http.get(u('/catalog'), () => HttpResponse.json(catalogNow())),
-  http.get(u('/documents'), ({ request }) => {
+  http.get(u('/knowledge/documents'), ({ request }) => {
     const q = (new URL(request.url).searchParams.get('q') ?? '').trim()
     const mine = db.documents.filter((d) => d.security_grade <= db.me.security_grade) // 목: 내 등급 이하만
     return HttpResponse.json(q ? mine.filter((d) => [d.title, d.category, d.owner_dept].some((v) => v.includes(q))) : mine)
@@ -627,26 +627,25 @@ export const handlers = [
     return new HttpResponse(null, { status: 204 })
   }),
 
-  // 화면 권한
-  http.get(u('/page-permissions'), () =>
-    HttpResponse.json(Object.fromEntries(db.pagePermissions.items.map((p) => [p.key, p.grades.includes(db.me.security_grade)])))),
-  http.get(u('/admin/page-permissions'), () => HttpResponse.json(db.pagePermissions)),
-  http.put(u('/admin/page-permissions/:key'), async ({ params, request }) => {
-    const item = db.pagePermissions.items.find((p) => p.key === params.key)
-    if (!item) return fail(404, '없는 권한 항목입니다.')
-    const b = (await request.json()) as T.PagePermissionUpdate
-    item.grades = [...new Set(b.grades)].filter((g) => db.pagePermissions.grades.includes(g)).sort()
-    return HttpResponse.json(item)
+  // 화면 권한 (역할별)
+  http.get(u('/admin/screen-roles'), () => HttpResponse.json(db.screenRoles)),
+  http.put(u('/admin/screen-roles/:role'), async ({ params, request }) => {
+    const role = db.screenRoles.find((r) => r.name === params.role)
+    if (!role) return fail(404, '역할이 없습니다.')
+    role.permissions = ((await request.json()) as { permissions: T.ScreenPermissions }).permissions
+    return HttpResponse.json(role)
   }),
 
   // MCP 서버 (관리자)
   http.get(u('/admin/mcp-servers'), () => HttpResponse.json(db.mcpServers)),
+  http.get(u('/admin/mcp-servers/profiles'), () => HttpResponse.json({ profiles: db.mcpProfiles })),
   http.post(u('/admin/mcp-servers'), async ({ request }) => {
     const b = (await request.json()) as T.McpServerSaveRequest
-    if (!/^[a-z][a-z0-9_-]*$/.test(b.id)) return fail(422, 'id 는 영문 소문자로 시작하고 영문·숫자·-·_ 만 써요.')
+    if (!/^[a-z][a-z0-9_]*$/.test(b.id)) return fail(422, 'id 는 영문 소문자로 시작하고 영문 소문자·숫자·_ 만 써요.')
+    if (!b.profile || !db.mcpProfiles.includes(b.profile)) return fail(422, '배포 설정에서 허용한 MCP 프로필을 골라 주세요.')
     if (db.mcpServers.some((s) => s.id === b.id)) return fail(409, '같은 id 의 서버가 있어요.')
     // 목업은 실제로 연결하지 않는다. 진짜 서버는 등록할 때 연결해 도구 목록을 받아 온다
-    const s: T.McpServer = { id: b.id, builtin: false, label: b.label, url: b.url, token_env: b.token_env, enabled: b.enabled, status: 'error',
+    const s: T.McpServer = { id: b.id, builtin: false, label: b.label, profile: b.profile, latency_ms: null, enabled: b.enabled, status: 'unreachable',
       error: '목업이라 실제 서버에 연결하지 않았어요.', checked_at: now(), tools: [] }
     db.mcpServers.push(s)
     return HttpResponse.json(s, { status: 201 })
@@ -655,7 +654,7 @@ export const handlers = [
     const s = db.mcpServers.find((x) => x.id === params.id)
     if (!s) return fail(404, 'MCP 서버가 없어요.')
     const b = (await request.json()) as T.McpServerSaveRequest
-    Object.assign(s, { label: b.label, url: b.url, token_env: b.token_env, enabled: b.enabled })
+    Object.assign(s, { label: b.label, enabled: b.enabled }, s.builtin || !b.profile ? {} : { profile: b.profile })
     for (const t of b.tools ?? []) Object.assign(s.tools.find((x) => x.id === t.id) ?? {}, { effect: t.effect, enabled: t.enabled })
     if (!s.enabled) s.status = 'disabled'
     else if (s.status === 'disabled') s.status = 'connected'
@@ -667,7 +666,7 @@ export const handlers = [
     db.mcpServers.splice(i, 1)
     return new HttpResponse(null, { status: 204 })
   }),
-  http.post(u('/admin/mcp-servers/:id/refresh'), ({ params }) => {
+  http.post(u('/admin/mcp-servers/:id/reconnect'), ({ params }) => {
     const s = db.mcpServers.find((x) => x.id === params.id)
     if (!s) return fail(404, 'MCP 서버가 없어요.')
     s.checked_at = now() // 목업: 상태는 그대로 (오류인 서버는 계속 오류)

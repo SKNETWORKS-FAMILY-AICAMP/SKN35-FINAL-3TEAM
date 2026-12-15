@@ -1,24 +1,27 @@
 """워크플로: 편집기 그래프 저장·배포·실행. 실행은 뒤에서 돌고 진행은 /api/threads/:id/events 로 받는다."""
 
-from datetime import datetime, timezone
-from typing import Annotated
+import os
+import secrets
+from datetime import datetime, timedelta, timezone
+from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from pydantic import BaseModel, Field, model_validator
+from sqlalchemy import String, cast, func, select
 
 from app.routers.auth import CurrentUser, Database
 from app.routers.runs import Live
 from app.services.agent_drafts import DraftAnswerError, DraftError, draft_model
 from app.services.agent_sharing import visible_agents
-from app.services.page_permissions import require_page
 from app.services.workflow_drafts import draft_workflow, load_config as draft_config
-from app.services.workflow_execution import UnsupportedGraph, check_graph, open_workflow_run
+from app.services.workflow_execution import UnsupportedGraph, check_graph, open_workflow_run, prepare_run
+from app.services.workflow_triggers import enqueue, next_schedule
 from core.models import load_catalog
-from db.models import Dept, User, Workflow, WorkflowRelease
+from db.models import ApprovalRequest, Dept, User, Workflow, WorkflowRelease, WorkflowRun, WorkflowTrigger
 
 router = APIRouter(prefix="/api/workflows", tags=["workflows"])
+integration_router = APIRouter(prefix="/api/integrations/workflows", tags=["workflow events"])
 
 EMPTY_GRAPH = {"inputs": [], "nodes": [], "edges": []}
 Scalar = str | int | float | bool
@@ -43,6 +46,29 @@ class RunIn(BaseModel):
 class DraftTextIn(BaseModel):
     prompt: str = Field(min_length=1, max_length=4000)
     model_id: str | None = None  # 초안을 짜는 모델. 없으면 workflow_draft.yaml, 그것도 없으면 기본 모델
+
+
+class TestRunIn(RunIn):
+    node_id: str | None = Field(default=None, max_length=100)
+
+
+class TriggerIn(RunIn):
+    enabled: bool = True
+    time: str | None = Field(default=None, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+    weekdays: list[Annotated[int, Field(ge=0, le=6)]] = Field(default_factory=list, max_length=7)
+    last_day_of_month: bool = False
+    source: str | None = Field(default=None, min_length=1, max_length=150)
+
+    @model_validator(mode="after")
+    def validate_schedule(self):
+        if self.weekdays and self.last_day_of_month:
+            raise ValueError("요일과 매월 말일을 동시에 선택할 수 없습니다.")
+        return self
+
+
+class EventIn(BaseModel):
+    event_id: str = Field(min_length=1, max_length=150)
+    source: str = Field(min_length=1, max_length=150)
 
 
 async def owned(session: Database, user: CurrentUser, workflow_id: UUID) -> Workflow:
@@ -78,14 +104,155 @@ async def detail(session: Database, workflow: Workflow) -> dict:
             "draft_graph": workflow.draft_graph or EMPTY_GRAPH, "releases": releases}
 
 
-@router.get("", dependencies=[require_page("workflows")])
-async def list_workflows(user: CurrentUser, session: Database):
-    rows = await session.execute(select(Workflow, _latest(Workflow.id).scalar_subquery())
-                                 .where(Workflow.owner_user_id == user.id).order_by(Workflow.updated_at.desc()))
-    return [summary(workflow, latest) for workflow, latest in rows]
+@router.get("")
+async def list_workflows(user: CurrentUser, session: Database, q: Annotated[str, Query(max_length=200)] = "",
+                         status: Literal["draft", "published"] | None = None,
+                         trigger: Literal["manual", "schedule", "mail", "document"] | None = None):
+    last_run_id = (select(WorkflowRun.id).where(WorkflowRun.workflow_id == Workflow.id)
+                   .order_by(WorkflowRun.started_at.desc(), WorkflowRun.id.desc()).limit(1)
+                   .correlate(Workflow).scalar_subquery())
+    latest_release = _latest(Workflow.id).scalar_subquery()
+    query = (select(Workflow, latest_release, WorkflowRun)
+             .outerjoin(WorkflowRun, WorkflowRun.id == last_run_id)
+             .where(Workflow.owner_user_id == user.id))
+    if search := q.strip():
+        query = query.where(Workflow.name.icontains(search, autoescape=True))
+    if status is not None:
+        query = query.where(latest_release.is_(None) if status == "draft" else latest_release.is_not(None))
+    enabled_trigger = select(WorkflowTrigger.workflow_id).where(
+        WorkflowTrigger.workflow_id == Workflow.id, WorkflowTrigger.enabled,
+    )
+    if trigger == "manual":
+        query = query.where(~enabled_trigger.exists())
+    elif trigger is not None:
+        query = query.where(enabled_trigger.where(WorkflowTrigger.kind == trigger).exists())
+    rows = (await session.execute(query.order_by(Workflow.updated_at.desc(), Workflow.id.desc()))).all()
+    enabled = await session.execute(select(WorkflowTrigger.workflow_id, WorkflowTrigger.kind).where(
+        WorkflowTrigger.workflow_id.in_([workflow.id for workflow, _, _ in rows]), WorkflowTrigger.enabled,
+    ).order_by(WorkflowTrigger.kind))
+    triggers_by_workflow = {}
+    for workflow_id, kind in enabled:
+        triggers_by_workflow.setdefault(workflow_id, []).append(kind)
+    items = []
+    for workflow, latest, run in rows:
+        graph = workflow.draft_graph
+        nodes = graph.get("nodes") if isinstance(graph, dict) else None
+        items.append({**summary(workflow, latest), "owner_name": user.name,
+                      "status": "published" if latest is not None else "draft",
+                      "node_count": len(nodes) if isinstance(nodes, list) else 0,
+                      "triggers": triggers_by_workflow.get(workflow.id, []),
+                      "last_run": run_out(run) if run else None})
+    return items
 
 
-@router.post("", status_code=201, dependencies=[require_page("new.workflow")])
+def run_out(run: WorkflowRun) -> dict:
+    return {"id": str(run.id), "release_no": run.release_no, "trigger": run.trigger, "status": run.status,
+            "started_at": run.started_at, "finished_at": run.finished_at}
+
+
+@router.get("/stats")
+async def workflow_stats(user: CurrentUser, session: Database):
+    since = datetime.now(timezone.utc) - timedelta(days=7)
+    rows = (await session.execute(select(WorkflowRun.status, func.count()).where(
+        WorkflowRun.user_id == user.id, WorkflowRun.trigger != "test", WorkflowRun.started_at >= since,
+    ).group_by(WorkflowRun.status))).all()
+    duration = func.extract("epoch", WorkflowRun.finished_at - WorkflowRun.started_at)
+    avg, maximum = (await session.execute(select(func.avg(duration), func.max(duration)).where(
+        WorkflowRun.user_id == user.id, WorkflowRun.trigger != "test", WorkflowRun.started_at >= since,
+        WorkflowRun.finished_at.is_not(None),
+    ))).one()
+    previous = await session.scalar(select(func.count()).select_from(WorkflowRun).where(
+        WorkflowRun.user_id == user.id, WorkflowRun.trigger != "test",
+        WorkflowRun.started_at >= since - timedelta(days=7), WorkflowRun.started_at < since,
+    ))
+    pending, oldest = (await session.execute(
+        select(func.count(), func.min(ApprovalRequest.created_at)).select_from(WorkflowRun)
+        .join(ApprovalRequest, ApprovalRequest.thread_id == cast(WorkflowRun.id, String))
+        .where(WorkflowRun.user_id == user.id, WorkflowRun.trigger != "test", ApprovalRequest.status == "pending")
+    )).one()
+    statuses = dict(rows)
+    completed = statuses.get("completed", 0)
+    failed = statuses.get("failed", 0)
+    return {"since": since, "total": sum(statuses.values()), "by_status": statuses,
+            "previous_total": previous, "pending_approvals": pending, "oldest_approval_at": oldest,
+            "success_rate": completed / (completed + failed) if completed + failed else None,
+            "average_seconds": float(avg) if avg is not None else None,
+            "maximum_seconds": float(maximum) if maximum is not None else None}
+
+
+@router.get("/{workflow_id}/runs")
+async def workflow_runs(workflow: Owned, session: Database, limit: Annotated[int, Query(ge=1, le=100)] = 20):
+    rows = await session.scalars(select(WorkflowRun).where(WorkflowRun.workflow_id == workflow.id)
+                                 .order_by(WorkflowRun.started_at.desc(), WorkflowRun.id.desc()).limit(limit))
+    return [run_out(run) for run in rows]
+
+
+@router.post("/{workflow_id}/test-runs", status_code=202)
+async def test_run(body: TestRunIn, workflow: Owned, user: CurrentUser, session: Database, live: Live):
+    """저장한 초안 그래프로 시험 실행 (게시하지 않아도 된다). node_id 를 주면 시작 칸 → 그 칸 하나만 돌린다."""
+    graph = workflow.draft_graph
+    if body.node_id is not None:
+        graph = _single_step(graph, body.node_id)
+    try:
+        prepared = await prepare_run(session, workflow.id, user, graph, 0, body.inputs, live.execution, trigger="test")
+    except UnsupportedGraph as error:
+        raise HTTPException(422, str(error)) from error
+    await session.commit()
+    live.start_workflow(prepared, body.inputs)
+    return {"thread_id": str(prepared.run_id)}
+
+
+def _single_step(graph: dict, node_id: str) -> dict:
+    nodes = {node.get("id"): node for node in graph.get("nodes") or [] if isinstance(node, dict)}
+    if node_id not in nodes:
+        raise HTTPException(404, "워크플로 단계를 찾을 수 없습니다.")
+    start = next((node for node in nodes.values() if node.get("type") == "start"), None)
+    if start is None or start.get("id") == node_id:
+        return graph
+    return {**graph, "nodes": [start, nodes[node_id]],
+            "edges": [{"source": start["id"], "target": node_id}]}
+
+
+@router.get("/{workflow_id}/triggers")
+async def triggers(workflow: Owned, session: Database):
+    return list(await session.scalars(select(WorkflowTrigger).where(WorkflowTrigger.workflow_id == workflow.id)
+                                      .order_by(WorkflowTrigger.kind)))
+
+
+@router.put("/{workflow_id}/triggers/{kind}")
+async def put_trigger(kind: Literal["schedule", "mail", "document"], body: TriggerIn,
+                      workflow: Owned, session: Database):
+    if (kind == "schedule" and body.time is None) or (kind != "schedule" and body.source is None):
+        raise HTTPException(422, "예약 시각 또는 이벤트 출처를 입력해 주세요.")
+    await session.get(Workflow, workflow.id, with_for_update=True)
+    trigger = await session.get(WorkflowTrigger, (workflow.id, kind), with_for_update=True)
+    if trigger is None:
+        trigger = WorkflowTrigger(workflow_id=workflow.id, kind=kind)
+        session.add(trigger)
+    trigger.enabled = body.enabled
+    trigger.configuration = body.model_dump(exclude={"enabled"})
+    trigger.next_run_at = (next_schedule(trigger.configuration, datetime.now(timezone.utc))
+                           if kind == "schedule" and body.enabled else None)
+    await session.commit()
+    return trigger
+
+
+@integration_router.post("/{workflow_id}/{kind}/events", status_code=202)
+async def receive_event(workflow_id: UUID, kind: Literal["mail", "document"], body: EventIn,
+                        session: Database, authorization: Annotated[str | None, Header()] = None):
+    expected = os.getenv(f"ARGUS_{kind.upper()}_EVENT_TOKEN")
+    if not expected or not authorization or not secrets.compare_digest(authorization.encode(), f"Bearer {expected}".encode()):
+        raise HTTPException(401, "이벤트 인증에 실패했습니다.")
+    trigger = await session.get(WorkflowTrigger, (workflow_id, kind), with_for_update=True)
+    if trigger is None or not trigger.enabled or trigger.configuration.get("source") != body.source:
+        raise HTTPException(404, "이 이벤트에 연결된 트리거가 없습니다.")
+    inputs = {**trigger.configuration.get("inputs", {}), "event_id": body.event_id}
+    run_id = await enqueue(session, trigger, body.event_id, inputs)
+    await session.commit()
+    return {"thread_id": str(run_id) if run_id else None}
+
+
+@router.post("", status_code=201)
 async def create_workflow(body: WorkflowIn, user: CurrentUser, session: Database):
     workflow = Workflow(owner_user_id=user.id, name=body.name, draft_graph=EMPTY_GRAPH)
     session.add(workflow)
@@ -96,7 +263,7 @@ async def create_workflow(body: WorkflowIn, user: CurrentUser, session: Database
     return result
 
 
-@router.post("/draft-from-text", dependencies=[require_page("workflows.edit")])
+@router.post("/draft-from-text")
 async def draft_from_text(body: DraftTextIn, user: CurrentUser, session: Database, live: Live):
     """말로 설명해 워크플로 초안을 만든다. 저장하지 않고 그래프만 돌려준다."""
     try:
@@ -114,12 +281,12 @@ async def draft_from_text(body: DraftTextIn, user: CurrentUser, session: Databas
     return {"graph": graph, "summary": summary}
 
 
-@router.get("/{workflow_id}", dependencies=[require_page("workflows")])
+@router.get("/{workflow_id}")
 async def get_workflow(workflow: Owned, session: Database):
     return await detail(session, workflow)
 
 
-@router.put("/{workflow_id}", dependencies=[require_page("workflows.edit")])
+@router.put("/{workflow_id}")
 async def save_draft(body: DraftIn, workflow: Owned, session: Database):
     workflow.name, workflow.draft_graph = body.name, body.draft_graph
     workflow.updated_at = datetime.now(timezone.utc)
@@ -128,7 +295,7 @@ async def save_draft(body: DraftIn, workflow: Owned, session: Database):
     return result
 
 
-@router.post("/{workflow_id}/releases", status_code=201, dependencies=[require_page("workflows.publish")])
+@router.post("/{workflow_id}/releases", status_code=201)
 async def publish(workflow: Owned, user: CurrentUser, session: Database, body: ReleaseIn | None = None):
     try:
         check_graph(workflow.draft_graph)  # 실행할 수 없는 그래프는 배포하지 않는다
@@ -145,7 +312,7 @@ async def publish(workflow: Owned, user: CurrentUser, session: Database, body: R
     return result
 
 
-@router.post("/{workflow_id}/runs", status_code=202, dependencies=[require_page("workflows.run")])
+@router.post("/{workflow_id}/runs", status_code=202)
 async def start_run(body: RunIn, workflow: Owned, user: CurrentUser, session: Database, live: Live):
     latest = await session.scalar(_latest(workflow.id))
     if latest is None:

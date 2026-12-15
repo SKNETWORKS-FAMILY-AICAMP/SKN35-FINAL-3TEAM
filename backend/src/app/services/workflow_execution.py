@@ -45,15 +45,15 @@ class _Resolver:
     config: WorkflowConfig
     sessions: SessionFactory
 
-    async def compile(self, release: WorkflowRelease, *, depth: int = 0, seen: tuple[UUID, ...] = (),
+    async def compile(self, workflow_id: UUID, spec: Mapping[str, Any], *, depth: int = 0, seen: tuple[UUID, ...] = (),
                       nested: bool = False) -> CompiledStateGraph:
-        graph = EditorGraph.parse(release.graph)
+        graph = EditorGraph.parse(spec)
         parts = Parts(
             agents={node.id: await self._agent(node) for node in graph.of_type("agent", "loop")},
             approvers={node.id: await self._login(node, node.data.approver_user_id) for node in graph.of_type("approval")},
             tools={node.id: self._tool(node, node.data.tool_id) for node in graph.of_type("tool")},
             tool_guards=self.execution.tool_middleware,
-            subworkflows={node.id: await self._child(node, depth, (*seen, release.workflow_id))
+            subworkflows={node.id: await self._child(node, depth, (*seen, workflow_id))
                           for node in graph.of_type("subworkflow")},
             recipients={node.id: await self._recipients(node) for node in graph.of_type("notify")
                         if node.data.channel == "inbox"},
@@ -103,7 +103,7 @@ class _Resolver:
             Workflow.owner_user_id == self.user.id))
         if release is None:
             raise ShareNotFound(f"{node.name}: 실행할 수 있는 하위 워크플로 게시본이 없습니다.")
-        return await self.compile(release, depth=depth + 1, seen=seen, nested=True)
+        return await self.compile(workflow_id, release.graph, depth=depth + 1, seen=seen, nested=True)
 
     async def _recipients(self, node) -> Sequence[int]:
         ids = list(node.data.to_user_ids) or [self.user.id]
@@ -139,13 +139,25 @@ class PreparedRun:
     ctx: RunContext
 
 
-async def _prepare(session: AsyncSession, user: User, release: WorkflowRelease, run_id: UUID,
+async def _prepare(session: AsyncSession, user: User, workflow_id: UUID, graph: Mapping[str, Any], run_id: UUID,
                    execution: AgentExecution, sessions: SessionFactory, models: ModelCatalog | None) -> PreparedRun:
     resolver = _Resolver(session, user, execution, models or load_catalog(), load_workflow_config(), sessions)
-    graph = await resolver.compile(release)
+    compiled = await resolver.compile(workflow_id, graph)
     principal = await principal_for(session, user)
     thread_id = str(run_id)
-    return PreparedRun(run_id, graph, RunContext(principal, session_id=thread_id, run_id=thread_id))
+    return PreparedRun(run_id, compiled, RunContext(principal, session_id=thread_id, run_id=thread_id))
+
+
+async def prepare_run(session: AsyncSession, workflow_id: UUID, user: User, graph: Mapping[str, Any], release_no: int,
+                      inputs: Mapping[str, Any], execution: AgentExecution, *, trigger: str,
+                      sessions: SessionFactory = session_scope, models: ModelCatalog | None = None) -> PreparedRun:
+    """workflow_run 한 줄을 열고 그래프를 만든다 (커밋은 부른 쪽). 시험 실행은 초안 그래프를 같이 적어 둔다."""
+    _check_inputs(graph, inputs)
+    run = WorkflowRun(workflow_id=workflow_id, release_no=release_no, user_id=user.id, trigger=trigger,
+                      graph_snapshot=dict(graph) if trigger == "test" else None, status="running", inputs=dict(inputs))
+    session.add(run)
+    await session.flush()
+    return await _prepare(session, user, workflow_id, graph, run.id, execution, sessions, models)
 
 
 async def open_workflow_run(
@@ -163,12 +175,8 @@ async def open_workflow_run(
         ))
         if release is None:
             raise ShareNotFound("실행할 수 있는 워크플로 게시본이 없습니다.")
-        _check_inputs(release.graph, inputs)
-        run = WorkflowRun(workflow_id=workflow_id, release_no=release_no, user_id=user.id,
-                          trigger="manual", status="running", inputs=dict(inputs))
-        session.add(run)
-        await session.flush()
-        prepared = await _prepare(session, user, release, run.id, execution, sessions, models)
+        prepared = await prepare_run(session, workflow_id, user, release.graph, release_no, inputs, execution,
+                                     trigger="manual", sessions=sessions, models=models)
         await session.commit()
     return prepared
 
@@ -187,9 +195,15 @@ async def reopen_workflow_run(
         if run is None:
             raise ShareNotFound("워크플로 실행을 찾을 수 없습니다.")
         user = await session.get(User, run.user_id)
-        release = await session.scalar(select(WorkflowRelease).where(
-            WorkflowRelease.workflow_id == run.workflow_id, WorkflowRelease.release_no == run.release_no))
-        return await _prepare(session, user, release, run_id, execution, sessions, models)
+        if user is None or not user.is_active:
+            raise ShareDenied("활성 사용자를 찾을 수 없습니다.")
+        graph = run.graph_snapshot  # 시험 실행은 그때의 초안 그래프를 적어 둔다
+        if graph is None:
+            graph = await session.scalar(select(WorkflowRelease.graph).where(
+                WorkflowRelease.workflow_id == run.workflow_id, WorkflowRelease.release_no == run.release_no))
+        if graph is None:
+            raise ShareNotFound("워크플로 게시본을 찾을 수 없습니다.")
+        return await _prepare(session, user, run.workflow_id, graph, run_id, execution, sessions, models)
 
 
 async def finish_workflow_run(run_id: UUID, outcome: RunOutcome | None, *, sessions: SessionFactory = session_scope) -> None:

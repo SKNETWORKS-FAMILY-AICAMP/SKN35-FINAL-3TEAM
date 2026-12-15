@@ -1,4 +1,4 @@
-"""관리자 설정 API: 화면 권한(부여·API 검사), 정책 규칙 CRUD, 문서 목록, MCP 서버 등록·수정, 워크플로 초안."""
+"""관리자 설정 API: 정책 규칙 CRUD, 지식 문서 목록, MCP 서버 등록·수정, 워크플로 초안. (화면 권한은 test_screen_operations)"""
 
 import json
 from contextlib import AsyncExitStack
@@ -15,7 +15,6 @@ from app.main import app
 from app.services.agent_drafts import DraftError
 from app.services.auth import hash_password
 from app.services.mcp_servers import McpError, McpHub
-from app.services.page_permissions import allowed, load_catalog
 from app.services.workflow_drafts import draft_workflow
 from db.engine import get_session
 from db.models import Doc, DocVersion, User
@@ -24,17 +23,8 @@ from tests.conftest import needs_db
 from tests.fakes import make_tools, scripted
 
 
-def test_page_permission_catalog_needs_page_and_feature():
-    catalog = load_catalog()
-    assert all(catalog.get(item.page) for item in catalog.items)
-    grants = {"workflows": (2, 3), "workflows.run": (1, 2, 3)}
-    assert allowed(grants, "workflows.run", 2)
-    assert not allowed(grants, "workflows.run", 1)  # 기능만 허용돼도 화면이 막히면 못 쓴다
-    assert not allowed(grants, "unknown", 3)
-
-
 @needs_db
-async def test_page_permissions_policy_rules_and_documents(db_sessions):
+async def test_policy_rules_and_knowledge_documents(db_sessions):
     password = token_urlsafe(24)
     async with db_sessions() as session:
         await seed_demo_org(session)
@@ -64,19 +54,6 @@ async def test_page_permissions_policy_rules_and_documents(db_sessions):
                 clients[login_id] = client
             grade2, grade1, admin = clients["G1002"], clients["G1003"], clients["admin"]
 
-            # 화면 권한: 설정 기본값(모두 허용) → 관리자가 좁힘 → API 검사
-            assert all((await grade2.get("/api/page-permissions")).json().values())
-            assert (await grade1.put("/api/admin/page-permissions/workflows", json={"grades": [1]})).status_code == 403
-            table = (await admin.get("/api/admin/page-permissions")).json()
-            assert table["grades"] == [1, 2, 3, 4, 5]
-            changed = await admin.put("/api/admin/page-permissions/workflows", json={"grades": [5, 1, 1, 9]})
-            assert changed.json()["grades"] == [1, 5]
-            assert (await grade1.get("/api/workflows")).status_code == 200
-            assert (await grade2.get("/api/workflows")).status_code == 403
-            mine = (await grade2.get("/api/page-permissions")).json()
-            assert mine["agents"] and not mine["workflows"] and not mine["workflows.run"]  # 화면이 막히면 기능도
-            assert (await admin.put("/api/admin/page-permissions/nope", json={"grades": [1]})).status_code == 404
-
             # 정책 규칙: 검사기와 같은 검사를 지나야 저장된다
             rule = {"policy_rule_id": f"t-{token_urlsafe(4)}", "priority": 9000, "tool": "send_mail",
                     "decision": "deny", "roles": [], "reason": "시험", "enabled": True,
@@ -87,13 +64,14 @@ async def test_page_permissions_policy_rules_and_documents(db_sessions):
             assert (await admin.post("/api/admin/policy-rules", json=rule)).status_code == 201
             assert (await admin.post("/api/admin/policy-rules", json=rule)).status_code == 409
             url = f"/api/admin/policy-rules/{rule['policy_rule_id']}"
-            assert (await admin.put(url, json={**rule, "enabled": False})).json()["enabled"] is False
-            assert (await admin.put(url, json={**rule, "policy_rule_id": "other"})).status_code == 422
+            assert (await admin.put(url, json={**rule, "mode": "observe"})).json()["mode"] == "observe"
+            assert (await admin.patch(url, json={"enabled": False})).json()["enabled"] is False
+            assert (await grade1.patch(url, json={"enabled": True})).status_code == 403
             assert (await admin.delete(url)).status_code == 204
             assert (await admin.delete(url)).status_code == 404
 
             # 문서: 내 등급 안의 사용 중인 문서만
-            titles = [d["title"] for d in (await grade2.get("/api/documents", params={"q": title})).json()]
+            titles = [d["title"] for d in (await grade2.get("/api/knowledge/documents", params={"q": title})).json()]
             assert titles == [title]
     finally:
         app.dependency_overrides.pop(get_session, None)
@@ -106,7 +84,8 @@ def _listed(*names: str):
 
 @needs_db
 async def test_mcp_hub_registers_edits_and_removes_tools(db_sessions, monkeypatch):
-    monkeypatch.delenv("EXTRA_MCP_URLS", raising=False)
+    monkeypatch.setenv("ARGUS_MCP_PROFILES", json.dumps({"calc": "T_CALC_MCP"}))
+    monkeypatch.setenv("T_CALC_MCP_URL", "https://calc.test/mcp")
     live = make_tools([])
     reachable = {"https://calc.test/mcp": _listed("get_rate", "add_row")}
 
@@ -127,14 +106,16 @@ async def test_mcp_hub_registers_edits_and_removes_tools(db_sessions, monkeypatc
 
     admin = SimpleNamespace(id=None)
     with pytest.raises(McpError):
-        await hub.create({"id": "Bad-Id", "label": "x", "url": "https://calc.test/mcp"}, admin)
-    made = await hub.create({"id": "calc", "label": "계산", "url": "https://calc.test/mcp"}, admin)
-    assert made["status"] == "connected"
+        await hub.create({"id": "Bad-Id", "label": "x", "profile": "calc"}, admin)
+    with pytest.raises(McpError):  # 운영자가 허용하지 않은 프로필
+        await hub.create({"id": "calc", "label": "x", "profile": "other"}, admin)
+    made = await hub.create({"id": "calc", "label": "계산", "profile": "calc"}, admin)
+    assert made["status"] == "connected" and made["latency_ms"] is not None
     assert {t["id"]: t["effect"] for t in made["tools"]} == {"calc__get_rate": "read", "calc__add_row": "write"}
     assert {"calc__get_rate", "calc__add_row"} <= set(live) and "calc__get_rate" in wrapped
     assert hub.owners()["calc__add_row"] == "calc"
 
-    edited = await hub.update("calc", {"id": "calc", "label": "계산기", "url": "https://calc.test/mcp", "tools": [
+    edited = await hub.update("calc", {"id": "calc", "label": "계산기", "tools": [
         {"id": "calc__add_row", "effect": "send"}, {"id": "calc__get_rate", "enabled": False}]}, admin)
     assert {t["id"]: (t["effect"], t["enabled"]) for t in edited["tools"]} == {
         "calc__get_rate": ("read", False), "calc__add_row": ("send", True)}
@@ -142,7 +123,8 @@ async def test_mcp_hub_registers_edits_and_removes_tools(db_sessions, monkeypatc
 
     reachable.pop("https://calc.test/mcp")
     broken = await hub.refresh("calc")
-    assert broken["status"] == "error" and "calc__add_row" not in live
+    assert broken["status"] == "unreachable" and "calc__add_row" not in live
+    assert [p.status for p in await hub.history("calc", 10)][:2] == ["unreachable", "connected"]
     await hub.delete("calc")
     assert {s["id"] for s in await hub.list()} == before
     assert not any(name.startswith("calc__") for name in live)

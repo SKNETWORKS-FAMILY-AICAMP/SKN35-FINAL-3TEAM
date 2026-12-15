@@ -152,7 +152,9 @@ const NO_CATEGORY = '기타'
 const BUILTIN = 'builtin'
 const MCP_STATUS: Record<McpStatus, { label: string; dot: string }> = {
   connected: { label: '연결됨', dot: 'bg-success' },
-  error: { label: '연결 끊김', dot: 'bg-destructive' },
+  unreachable: { label: '연결 끊김', dot: 'bg-destructive' },
+  unconfigured: { label: '설정 없음', dot: 'bg-destructive' },
+  error: { label: '오류', dot: 'bg-destructive' },
   disabled: { label: '꺼짐', dot: 'bg-muted-foreground' },
 }
 

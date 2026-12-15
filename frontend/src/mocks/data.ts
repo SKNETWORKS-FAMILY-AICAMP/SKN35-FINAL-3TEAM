@@ -258,38 +258,31 @@ export const templates: T.AgentTemplate[] = [
     spec: spec('고객 상담 기록 정리', '너는 상담 기록 정리 담당이다.', ['crm_write_note']) },
 ]
 
-// 화면 권한 표. 행 = 화면 보기와 그 화면의 기능, 열 = 보안 등급. 서버의 page_permissions 와 같은 키를 쓴다
-const ALL_GRADES = [1, 2, 3, 4, 5]
-const row = (key: string, label: string, grades = ALL_GRADES): T.PagePermissionItem => ({ key, page: key.split('.')[0], label, grades: [...grades] })
-export const pagePermissions: T.PagePermissionTable = {
-  grades: ALL_GRADES,
-  items: [
-    row('chat', '작업 채팅 보기'), row('chat.send', '메시지 보내기'),
-    row('approvals', '승인함 보기'),
-    row('new', '새로 만들기 보기'), row('new.text', '말로 설명해 만들기'), row('new.template', '템플릿·공개 에이전트로 만들기'), row('new.workflow', '워크플로 만들기', [2, 3, 4, 5]),
-    row('agents', '에이전트 목록 보기'), row('agents.run', '대화하기'), row('agents.edit', '편집·저장'), row('agents.publish', '배포', [2, 3, 4, 5]),
-    row('agents.share', '공유 요청', [3, 4, 5]),
-    row('workflows', '워크플로 보기', [2, 3, 4, 5]), row('workflows.edit', '편집·저장', [2, 3, 4, 5]), row('workflows.publish', '배포', [3, 4, 5]),
-    row('workflows.run', '실행', [2, 3, 4, 5]),
-  ],
-}
+// 역할별 화면 권한 (서버 screen_role). 기본 역할은 비어 있으면 제한 없음
+export const screenRoles: T.ScreenRole[] = [
+  { name: 'admin', permissions: {} },
+  { name: 'dept_head', permissions: {} },
+  { name: 'member', permissions: { dashboard: 'none', mcp: 'none', policy: 'none', audit: 'none', admin_templates: 'none' } },
+  { name: 'screen_viewer', permissions: { agents: 'read', workflows: 'read', chat: 'read' } },
+]
+export const mcpProfiles = ['excel', 'fetch', 'crm']
 
-// 관리자가 등록한 MCP 서버 (tools.yaml 의 mcp_servers 와 EXTRA_MCP_URLS 를 화면으로 옮긴 것)
+// 관리자가 등록한 MCP 서버 (기본 서버는 tools.yaml, 범용 서버는 운영자가 정한 프로필)
 const mcpTool = (id: string, name: string, display_name: string, effect: T.ToolEffect, description: string): T.McpTool =>
   ({ id, name, display_name, effect, description, enabled: true })
 export const mcpServers: T.McpServer[] = [
-  { id: 'gmail', builtin: true, label: 'Gmail', url: 'https://mcp.internal/gmail/mcp', token_env: 'GMAIL_MCP_TOKEN', enabled: true, status: 'connected', error: null, checked_at: ago(5),
+  { id: 'gmail', builtin: true, label: 'Gmail', profile: null, latency_ms: 42, enabled: true, status: 'connected', error: null, checked_at: ago(5),
     tools: [mcpTool('search_mail', 'search_mail', '메일함 검색', 'read', '내 메일함에서 메일을 찾는다'), mcpTool('read_mail', 'read_mail', '메일 열람', 'read', '메일 본문과 첨부를 연다'),
       mcpTool('send_mail', 'send_mail', '메일 발송', 'send', '내 계정으로 메일을 보낸다')] },
-  { id: 'drive', builtin: true, label: 'Google Drive', url: 'https://mcp.internal/drive/mcp', token_env: 'GDRIVE_MCP_TOKEN', enabled: true, status: 'connected', error: null, checked_at: ago(5),
+  { id: 'drive', builtin: true, label: 'Google Drive', profile: null, latency_ms: 42, enabled: true, status: 'connected', error: null, checked_at: ago(5),
     tools: [mcpTool('search_drive', 'search_drive', 'Drive 검색', 'read', 'Drive에서 파일을 찾는다'), mcpTool('list_drive_files', 'list_drive_files', 'Drive 폴더 보기', 'read', '폴더 안 파일 목록을 본다'),
       mcpTool('read_drive_file', 'read_drive_file', 'Drive 파일 읽기', 'read', 'Drive 파일 내용을 읽는다')] },
-  { id: 'market', builtin: true, label: '시장 데이터', url: 'https://mcp.internal/market/mcp', token_env: 'MARKET_MCP_TOKEN', enabled: true, status: 'connected', error: null, checked_at: ago(5),
+  { id: 'market', builtin: true, label: '시장 데이터', profile: null, latency_ms: 42, enabled: true, status: 'connected', error: null, checked_at: ago(5),
     tools: [mcpTool('market_snapshot', 'market_snapshot', '고시환율·기준금리 조회', 'read', '오늘 고시환율과 기준금리를 가져온다'),
       mcpTool('market_history', 'market_history', '환율·기준금리 기간 추이 조회', 'read', '기간별 환율·금리 추이를 가져온다')] },
-  { id: 'fetch', builtin: false, label: '웹 페이지 읽기', url: 'http://127.0.0.1:9105/mcp', token_env: null, enabled: true, status: 'connected', error: null, checked_at: ago(30),
+  { id: 'fetch', builtin: false, label: '웹 페이지 읽기', profile: 'fetch', latency_ms: null, enabled: true, status: 'connected', error: null, checked_at: ago(30),
     tools: [mcpTool('fetch__fetch', 'fetch', '웹 페이지 읽기', 'read', '인터넷 주소의 웹 페이지 본문을 마크다운으로 가져온다')] },
-  { id: 'excel', builtin: false, label: '엑셀', url: 'http://127.0.0.1:9103/mcp', token_env: null, enabled: true, status: 'error', error: '연결할 수 없어요 (connection refused)', checked_at: ago(12),
+  { id: 'excel', builtin: false, label: '엑셀', profile: 'excel', latency_ms: null, enabled: true, status: 'unreachable', error: '연결할 수 없어요 (connection refused)', checked_at: ago(12),
     tools: [mcpTool('excel__create_workbook', 'create_workbook', '엑셀 파일 만들기', 'write', '빈 엑셀 파일(xlsx)을 새로 만든다'),
       mcpTool('excel__write_range', 'write_range', '엑셀에 값 쓰기', 'write', '지정한 시트·칸부터 표 형태의 값을 쓴다')] },
 ]

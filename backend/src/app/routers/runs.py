@@ -12,7 +12,6 @@ from sqlalchemy import and_, or_, select
 from app.routers.auth import CurrentUser, Database
 from app.services.live_runs import LiveRuns, approvals_out, as_uuid
 from app.services.runs import ApprovalError
-from app.services.page_permissions import require_page
 from db.models import ApprovalRequest, ChatSession, User, WorkflowRun
 
 router = APIRouter(prefix="/api", tags=["runs"])
@@ -44,7 +43,7 @@ def _sees(user: User):
     return and_(ApprovalRequest.kind != "wait", or_(_decides(user), ApprovalRequest.requester_user_id == user.id))
 
 
-@router.get("/approvals", dependencies=[require_page("approvals")])
+@router.get("/approvals")
 async def list_approvals(user: CurrentUser, session: Database,
                          box: Literal["to_decide", "requested"] = "to_decide",
                          status: Literal["pending", "done"] = "pending"):
@@ -64,13 +63,13 @@ async def _visible(session: Database, user: User, approval_id: int) -> ApprovalR
     return approval
 
 
-@router.get("/approvals/{approval_id}", dependencies=[require_page("approvals")])
+@router.get("/approvals/{approval_id}")
 async def get_approval(approval_id: int, user: CurrentUser, session: Database):
     (out,) = await approvals_out(session, [await _visible(session, user, approval_id)])
     return out
 
 
-@router.post("/approvals/{approval_id}/decision", dependencies=[require_page("approvals")])
+@router.post("/approvals/{approval_id}/decision")
 async def decide(approval_id: int, body: DecisionIn, user: CurrentUser, session: Database, live: Live):
     await _visible(session, user, approval_id)
     try:

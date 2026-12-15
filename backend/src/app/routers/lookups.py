@@ -1,22 +1,15 @@
-"""화면이 고를 거리를 묻는 조회: 내 화면 권한, 지식으로 고를 수 있는 문서."""
+"""빌더 지식 단계: 에이전트에 고정할 수 있는 사내 문서 (팀 DB doc). 내 문서함(/api/documents)과는 다르다."""
 
 from fastapi import APIRouter
 from sqlalchemy import select
 
 from app.routers.auth import CurrentUser, Database
-from app.services.page_permissions import my_permissions
 from db.models import Dept, Doc, DocVersion
 from knowledge.retrieval import doc_conditions
 
 router = APIRouter(prefix="/api", tags=["lookups"])
 
 DOCUMENT_LIMIT = 50  # 한 번에 보여 줄 문서 수 (검색어로 좁힌다)
-
-
-@router.get("/page-permissions")
-async def page_permissions(user: CurrentUser, session: Database) -> dict[str, bool]:
-    """키 → 쓸 수 있는지. 기능은 그 화면도 허용돼야 true."""
-    return await my_permissions(session, user)
 
 
 async def readable_documents(session, user, q: str = "", limit: int = DOCUMENT_LIMIT) -> list[dict]:
@@ -32,7 +25,7 @@ async def readable_documents(session, user, q: str = "", limit: int = DOCUMENT_L
              "updated_at": at} for doc_id, title, category, grade, dept, at in rows]
 
 
-@router.get("/documents")
+@router.get("/knowledge/documents")
 async def documents(user: CurrentUser, session: Database, q: str = ""):
     """빌더 지식 고르기: 내가 읽을 수 있는 문서만."""
     return await readable_documents(session, user, q)

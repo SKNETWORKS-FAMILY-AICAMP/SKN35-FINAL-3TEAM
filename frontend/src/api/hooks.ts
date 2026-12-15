@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router'
 import { toast } from 'sonner'
 import { api } from './client'
+import type * as T from './types'
 import { errorMessage } from '@/lib/utils'
 
 export const useMe = () => useQuery({ queryKey: ['me'], queryFn: api.me, staleTime: Infinity, retry: false })
@@ -24,9 +25,17 @@ export function useStartChat() {
   })
 }
 
-// 화면 권한: can('chat.send') 처럼 묻는다. 기능은 그 화면(chat)도 켜져 있어야 쓸 수 있다.
+// 화면 권한: can('workflows') 는 보기, can('workflows.run') 처럼 점이 붙으면 쓰기(write)가 필요하다.
+// 화면 키는 서버의 역할별 화면 권한(/auth/me 의 screen_permissions)과 맞춘다. 정해지지 않은 화면은 막지 않는다.
 // 불러오기 전엔 ready=false (메뉴·버튼을 그리기 전에 기다린다)
+const SCREEN_OF: Record<string, T.Screen> = { new: 'agents', 'new.text': 'agents', 'new.template': 'agents', 'new.workflow': 'workflows', 'agents.run': 'chat', 'chat.send': 'chat' }
 export function useCan() {
-  const { data } = useQuery({ queryKey: ['page-permissions'], queryFn: api.permissions, staleTime: 60_000 })
-  return { ready: !!data, can: (key: string) => !!data?.[key] && !!data[key.split('.')[0]] }
+  const { data } = useMe()
+  const can = (key: string) => {
+    const screen = SCREEN_OF[key] ?? (key.split('.')[0] as T.Screen)
+    const level = data?.screen_permissions?.[screen]
+    const writes = key.includes('.') || key === 'new'
+    return level !== 'none' && !(writes && level === 'read')
+  }
+  return { ready: !!data, can }
 }

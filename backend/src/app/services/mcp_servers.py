@@ -1,10 +1,12 @@
 """관리자가 화면에서 MCP 서버를 등록·수정·삭제하고, 서버가 도는 중에 툴 목록에 바로 반영한다.
 
-- 서버 목록과 도구별 설정은 DB(mcp_server)에 있다. 처음 뜰 때 tools.yaml 의 기본 서버(gmail·drive·market)와
-  EXTRA_MCP_URLS 의 서버를 한 번 옮겨 적고, 그 뒤로는 DB 가 기준이다.
-- 기본 서버는 코드가 있는 툴이라 주소·토큰은 환경변수로 정하고(화면에서 못 바꿈), 켜기와 도구별 켜기만 바꾼다.
-  효과(read/write/send)도 코드가 정하므로 바꾸지 않는다 (발송 툴을 조회로 바꿔 승인을 건너뛰지 못하게).
-- 범용 서버는 주소만으로 붙는다. 도구 이름은 '서버id__도구', 효과는 서버가 알려 준 값이나 이름으로 짐작하고 관리자가 고친다.
+- 서버 목록과 도구별 설정은 DB(mcp_server)에 있다. 처음 뜰 때 tools.yaml 의 기본 서버(gmail·drive·market)를
+  한 번 옮겨 적고, 그 뒤로는 DB 가 기준이다.
+- 주소·토큰은 화면에서 넣지 않는다. 운영자가 환경변수로 정해 둔 것만 쓴다.
+  기본 서버는 tools.yaml 의 url_env·token_env, 범용 서버는 ARGUS_MCP_PROFILES 의 프로필({이름: 접두어} → 접두어_URL·_TOKEN).
+- 기본 서버는 켜기와 도구별 켜기만 바꾼다. 효과(read/write/send)는 코드가 정하므로 바꾸지 않는다 (발송 툴을 조회로 바꿔 승인을 건너뛰지 못하게).
+- 범용 서버의 도구 이름은 '서버id__도구', 효과는 서버가 알려 준 값이나 이름으로 짐작하고 관리자가 고친다.
+- 연결해 볼 때마다 mcp_probe 에 상태·응답 시간을 남긴다.
 - 툴 목록은 서버 전체가 같이 쓰는 dict 하나를 그 자리에서 고친다. 새로 조립하는 에이전트부터 바뀐 목록을 쓴다
   (이미 도는 실행은 처음 조립한 툴로 끝까지 간다).
 """
@@ -13,11 +15,13 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 import logging
 import os
 import re
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime, timezone
+from time import perf_counter
 from pathlib import Path
 from typing import Any, Literal
 
@@ -26,16 +30,17 @@ from langchain_core.tools import BaseTool
 from sqlalchemy import select
 
 from app.services.runs import SessionFactory, _default_sessions
-from core.tools.extra_mcp import ExtraMCPTool, _parse_env
+from core.tools.extra_mcp import ExtraMCPTool
 from core.tools.mcp_client import McpServer
 from core.tools.registry import tool_registry
-from db.models import McpServerRow, User
+from db.models import McpProbe, McpServerRow, User
 
 log = logging.getLogger(__name__)
 
 TOOLS_CONFIG = Path(__file__).resolve().parents[3] / "config" / "tools.yaml"
 ID_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 EXTRA_DOMAIN = "외부 MCP"
+HIDDEN_TOOLS = {"account_connection_status"}  # 서버가 내놓아도 에이전트에 주지 않는 도구
 Effect = Literal["read", "write", "send"]
 Lister = Callable[[McpServer], Awaitable[list]]  # 서버 → MCP 도구 목록 (시험에서 바꾼다)
 
@@ -54,6 +59,14 @@ async def _list(server: McpServer) -> list:
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def profiles() -> dict[str, str]:
+    """ARGUS_MCP_PROFILES: 관리자가 고를 수 있는 범용 MCP 프로필 이름 → 환경변수 접두어."""
+    raw = json.loads(os.environ.get("ARGUS_MCP_PROFILES") or "{}")
+    if not isinstance(raw, dict) or not all(isinstance(v, str) and v for v in raw.values()):
+        raise McpError("ARGUS_MCP_PROFILES 는 {프로필 이름: 환경변수 접두어} 모양이어야 해요.", 500)
+    return raw
 
 
 class McpHub:
@@ -75,7 +88,7 @@ class McpHub:
     # ── 시작 ──
 
     async def start(self) -> None:
-        """DB 에 없는 기본 서버·EXTRA_MCP_URLS 서버를 옮겨 적고, 모든 서버를 연결해 툴을 맞춘다."""
+        """DB 에 없는 기본 서버를 옮겨 적고, 모든 서버를 연결해 툴을 맞춘다."""
         for name in [n for n, t in self.live.items() if (t.metadata or {}).get("domain") == EXTRA_DOMAIN]:
             self.live.pop(name)  # 환경변수로 만든 범용 툴은 DB 기준으로 다시 만든다
         async with self.lock, self.sessions() as session:
@@ -83,14 +96,10 @@ class McpHub:
             for sid, cfg in self.builtin.items():
                 if sid not in known:
                     session.add(McpServerRow(id=sid, label=cfg.get("label") or sid, builtin=True,
-                                             token_env=cfg.get("token_env"), enabled=bool(cfg.get("enabled"))))
-            for sid, only, url in _parse_env(os.environ.get("EXTRA_MCP_URLS", "")):
-                if sid not in known and sid not in self.builtin:
-                    session.add(McpServerRow(id=sid, label=sid, url=url, enabled=True,
-                                             tool_settings={} if only is None else {"__only__": sorted(only)}))
+                                             enabled=bool(cfg.get("enabled"))))
             await session.flush()
             for row in (await session.scalars(select(McpServerRow).order_by(McpServerRow.id))).all():
-                await self._apply(row)
+                await self._apply(row, session)
             await session.commit()
 
     # ── 화면 ──
@@ -111,14 +120,19 @@ class McpHub:
         owned.update({name: sid for sid, tools in self.builtin_tools.items() for name in tools if name in self.live})
         return owned
 
+    async def history(self, sid: str, limit: int) -> list[McpProbe]:
+        async with self.sessions() as session:
+            if await session.get(McpServerRow, sid) is None:
+                raise McpError("MCP 서버가 없어요.", 404)
+            return list((await session.scalars(select(McpProbe).where(McpProbe.server_name == sid)
+                                               .order_by(McpProbe.id.desc()).limit(limit))).all())
+
     def out(self, row: McpServerRow) -> dict:
-        cfg = self.builtin.get(row.id, {}) if row.builtin else {}
         settings = row.tool_settings or {}
         return {
-            "id": row.id, "label": row.label, "builtin": row.builtin,
-            "url": row.url or os.environ.get(cfg.get("url_env") or "", ""),
-            "token_env": row.token_env, "enabled": row.enabled, "status": row.status, "error": row.error,
-            "checked_at": row.checked_at,
+            "id": row.id, "label": row.label, "builtin": row.builtin, "profile": row.profile,
+            "enabled": row.enabled, "status": row.status, "error": row.error,
+            "latency_ms": row.latency_ms, "checked_at": row.checked_at,
             "tools": [{**tool, **{k: v for k, v in (settings.get(tool["id"]) or {}).items() if k in ("effect", "enabled")}}
                       for tool in row.tools or []],
         }
@@ -127,15 +141,15 @@ class McpHub:
         sid = body["id"]
         if not ID_PATTERN.match(sid):
             raise McpError("id 는 영문 소문자로 시작하고 영문 소문자·숫자·_ 만 써요 (40자까지).")
-        _server(body["url"], body.get("token_env"), sid)  # 주소 모양 검사
+        _profile(body.get("profile"))
         async with self.lock, self.sessions() as session:
             if sid in self.builtin or await session.get(McpServerRow, sid) is not None:
                 raise McpError("같은 id 의 서버가 있어요.", 409)
-            row = McpServerRow(id=sid, label=body["label"], url=body["url"], token_env=body.get("token_env") or None,
+            row = McpServerRow(id=sid, label=body["label"], profile=body["profile"],
                                enabled=body.get("enabled", True), tool_settings=_settings({}, body.get("tools")),
                                updated_by=admin.id)
             session.add(row)
-            await self._apply(row)
+            await self._apply(row, session)
             await session.commit()
             return self.out(row)
 
@@ -148,19 +162,19 @@ class McpHub:
                 raise McpError("서버 id 는 바꿀 수 없어요.")
             if row.builtin:
                 shown = self.out(row)
-                if body.get("url", shown["url"]) != shown["url"] or (body.get("token_env") or None) != row.token_env:
-                    raise McpError("기본 서버의 주소·토큰은 서버 환경변수로 정해요.")
+                if body.get("profile"):
+                    raise McpError("기본 서버는 프로필을 고르지 않아요 (주소·토큰은 서버 환경변수).")
                 for change in body.get("tools") or []:
                     current = next((t for t in shown["tools"] if t["id"] == change["id"]), None)
                     if current is not None and change.get("effect", current["effect"]) != current["effect"]:
                         raise McpError(f"{current['display_name']}: 기본 서버 도구의 효과는 바꿀 수 없어요.")
-            else:
-                _server(body["url"], body.get("token_env"), sid)
-                row.url, row.token_env = body["url"], body.get("token_env") or None
+            elif body.get("profile"):
+                _profile(body["profile"])
+                row.profile = body["profile"]
             row.label, row.enabled = body.get("label") or row.label, body.get("enabled", row.enabled)
             row.tool_settings = _settings(row.tool_settings or {}, body.get("tools"))
             row.updated_by, row.updated_at = admin.id, _now()
-            await self._apply(row)
+            await self._apply(row, session)
             await session.commit()
             return self.out(row)
 
@@ -180,21 +194,23 @@ class McpHub:
             row = await session.get(McpServerRow, sid)
             if row is None:
                 raise McpError("MCP 서버가 없어요.", 404)
-            await self._apply(row)
+            await self._apply(row, session)
             await session.commit()
             return self.out(row)
 
     # ── 툴 목록 맞추기 ──
 
-    async def _apply(self, row: McpServerRow) -> None:
-        row.checked_at = _now()
+    async def _apply(self, row: McpServerRow, session) -> None:
+        row.checked_at, row.latency_ms = _now(), None
         try:
             if row.builtin:
                 await self._apply_builtin(row)
             else:
                 await self._apply_generic(row)
-        except McpError as error:  # 저장된 주소가 잘못돼도 다른 서버·앱 시작은 막지 않는다
-            row.status, row.error = "error", str(error)
+        except McpError as error:  # 설정이 잘못돼도 다른 서버·앱 시작은 막지 않는다
+            row.status, row.error = "unconfigured", str(error)
+        session.add(McpProbe(server_name=row.id, status=row.status, latency_ms=row.latency_ms,
+                                    checked_at=row.checked_at))
 
     async def _apply_builtin(self, row: McpServerRow) -> None:
         tools = self.builtin_tools.get(row.id, {})
@@ -210,17 +226,18 @@ class McpHub:
                 self.live[name] = tool
         cfg = self.builtin.get(row.id, {})
         if not tools:
-            row.status, row.error = "error", f"서버 설정(tools.yaml 의 {row.id}·{cfg.get('url_env')})이 꺼져 있거나 비어 도구가 없어요. 설정 후 서버를 다시 켜 주세요."
+            row.status, row.error = "unconfigured", f"서버 설정(tools.yaml 의 {row.id}·{cfg.get('url_env')})이 꺼져 있거나 비어 도구가 없어요. 설정 후 서버를 다시 켜 주세요."
             return
         url = os.environ.get(cfg.get("url_env") or "", "")
-        await self._check(row, _server(url, row.token_env, row.id) if url else None)
+        token = os.environ.get(cfg["token_env"]) if cfg.get("token_env") else None
+        await self._check(row, McpServer(url, setting=cfg["url_env"], token=token) if url else None)
 
     async def _apply_generic(self, row: McpServerRow) -> None:
         self._unregister(row.id)
         if not row.enabled:
             row.status, row.error = "disabled", None
             return
-        server = _server(row.url, row.token_env, row.id)
+        server = McpServer.from_env(_profile(row.profile))
         listed = await self._check(row, server)
         if listed is None:
             return
@@ -249,27 +266,29 @@ class McpHub:
     async def _check(self, row: McpServerRow, server: McpServer | None) -> list | None:
         """연결해서 도구 목록을 받아 본다. 안 되면 status=error 로 남기고 None."""
         if server is None:
-            row.status, row.error = "error", "서버 주소 환경변수가 비어 있어요."
+            row.status, row.error = "unconfigured", "서버 주소 환경변수가 비어 있어요."
             return None
+        started = perf_counter()
         try:
             listed = await asyncio.wait_for(self.lister(server), self.timeout)
         except Exception as error:  # 연결 오류 종류가 많아 한데 묶는다
             log.warning("MCP 서버 '%s' 연결 실패: %s", row.id, type(error).__name__)
-            row.status, row.error = "error", f"연결할 수 없어요 ({type(error).__name__})"
+            row.status, row.error = "unreachable", f"연결할 수 없어요 ({type(error).__name__})"
             return None
-        row.status, row.error = "connected", None
-        return listed
+        row.status, row.error, row.latency_ms = "connected", None, round((perf_counter() - started) * 1000)
+        return [item for item in listed if item.name not in HIDDEN_TOOLS]
 
     def _unregister(self, sid: str) -> None:
         for name in self.generic.pop(sid, []):
             self.live.pop(name, None)
 
 
-def _server(url: str | None, token_env: str | None, sid: str) -> McpServer:
-    try:
-        return McpServer(url or "", setting=f"MCP 서버 {sid}", token=os.environ.get(token_env) if token_env else None)
-    except ValueError as error:
-        raise McpError(str(error)) from error
+def _profile(name: str | None) -> str:
+    """프로필 이름 → 환경변수 접두어. 운영자가 허용하지 않은 프로필이면 McpError."""
+    prefix = profiles().get(name or "")
+    if not prefix:
+        raise McpError("배포 설정(ARGUS_MCP_PROFILES)에서 허용한 MCP 프로필을 골라 주세요.")
+    return prefix
 
 
 def _settings(current: Mapping[str, Any], changes: list | None) -> dict:

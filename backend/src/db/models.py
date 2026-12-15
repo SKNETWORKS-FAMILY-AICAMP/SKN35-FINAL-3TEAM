@@ -163,6 +163,40 @@ class AgentTemplate(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))  # 끄면 사용자 목록에서 빠진다
     updated_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
     updated_at: Mapped[datetime] = _now()
+    category: Mapped[str | None] = mapped_column(String(50))
+    department_id: Mapped[int | None] = mapped_column(ForeignKey("dept.id"))
+    display_order: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    recommended: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    banner: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    usage_count: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
+
+
+class PasswordReset(Base):
+    __tablename__ = "password_reset"
+    token_hash: Mapped[str] = mapped_column(CHAR(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ScreenRole(Base):
+    __tablename__ = "screen_role"
+    name: Mapped[str] = mapped_column(String(50), primary_key=True)
+    permissions: Mapped[dict] = mapped_column(JSONB, nullable=False)
+
+
+class ScreenRoleAssignment(Base):
+    __tablename__ = "screen_role_assignment"
+    role: Mapped[str] = mapped_column(ForeignKey("screen_role.name", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+
+
+class McpProbe(Base):
+    __tablename__ = "mcp_probe"
+    id: Mapped[int] = _id()
+    server_name: Mapped[str] = mapped_column(String(50), index=True)
+    status: Mapped[str] = mapped_column(String(20))
+    latency_ms: Mapped[int | None] = mapped_column(Integer)
+    checked_at: Mapped[datetime] = _now()
 
 
 class AgentKnowledge(Base):
@@ -238,8 +272,9 @@ class WorkflowRun(Base):
     __tablename__ = "workflow_run"
     __table_args__ = (
         Index("idx_workflow_run_list", "workflow_id", "user_id", "started_at"),
-        CheckConstraint("trigger IN ('manual', 'chat', 'schedule')", name="ck_workflow_run_trigger"),
-        CheckConstraint("status IN ('running', 'waiting', 'completed', 'failed', 'cancelled')",
+        CheckConstraint("trigger IN ('manual', 'chat', 'schedule', 'mail', 'document', 'test')",
+                        name="ck_workflow_run_trigger"),
+        CheckConstraint("status IN ('queued', 'running', 'waiting', 'completed', 'failed', 'cancelled')",
                         name="ck_workflow_run_status"),
     )
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
@@ -254,6 +289,23 @@ class WorkflowRun(Base):
     error: Mapped[str | None] = mapped_column(Text)
     started_at: Mapped[datetime] = _now()
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    graph_snapshot: Mapped[dict | None] = mapped_column(JSONB)
+
+
+class WorkflowTrigger(Base):
+    __tablename__ = "workflow_trigger"
+    workflow_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workflow.id", ondelete="CASCADE"), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(20), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    configuration: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class WorkflowEvent(Base):
+    __tablename__ = "workflow_event"
+    workflow_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workflow.id", ondelete="CASCADE"), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(20), primary_key=True)
+    event_id: Mapped[str] = mapped_column(String(150), primary_key=True)
 
 
 # ── 대화 ────────────────────────────────────────────────
@@ -322,6 +374,7 @@ class PolicyRule(Base):
     conditions: Mapped[list | None] = mapped_column(JSONB)  # [{attr, op, value | value_from}, …] 모두 참이어야 맞음
     reason: Mapped[str | None] = mapped_column(Text)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    mode: Mapped[str] = mapped_column(String(10), server_default=text("'enforce'"))
 
 
 class AuditLog(Base):
@@ -675,32 +728,25 @@ class MarketValue(Base):
 
 # ── 관리자 설정 ─────────────────────────────────────────
 
-class PagePermission(Base):
-    """화면·기능 권한 부여. 항목(키·이름·기본 등급)은 config/page_permissions.yaml 에 있고,
-    관리자가 바꾼 허용 등급만 여기 남는다 (줄이 없으면 설정의 기본 등급)."""
-    __tablename__ = "page_permission"
-    key: Mapped[str] = mapped_column(String(60), primary_key=True)  # 'chat' | 'chat.send' …
-    grades: Mapped[list[int]] = mapped_column(ARRAY(Integer), nullable=False)  # 허용한 users.security_grade. 비우면 아무도 못 쓴다
-    updated_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
-    updated_at: Mapped[datetime] = _now()
 
 
 class McpServerRow(Base):
-    """관리자가 등록한 MCP 서버와 그 도구 목록.
-    builtin 은 코드가 있는 서버(gmail·drive·market): 주소는 환경변수로 정하고 켜기·도구별 켜기만 바꾼다.
-    나머지는 주소만으로 붙는 범용 서버: 도구 이름은 '서버id__도구', 효과(read/write/send)는 관리자가 고친다."""
+    """관리자가 등록한 MCP 서버와 그 도구 목록. 주소·토큰은 저장하지 않는다 (운영자가 정한 환경변수).
+    builtin 은 코드가 있는 서버(gmail·drive·market): tools.yaml 의 url_env 를 쓰고 켜기·도구별 켜기만 바꾼다.
+    나머지는 ARGUS_MCP_PROFILES 의 프로필로 붙는 범용 서버: 도구 이름은 '서버id__도구', 효과는 관리자가 고친다."""
     __tablename__ = "mcp_server"
-    __table_args__ = (CheckConstraint("status IN ('connected', 'error', 'disabled')", name="ck_mcp_server_status"),)
+    __table_args__ = (CheckConstraint("status IN ('connected', 'unreachable', 'unconfigured', 'disabled', 'error')",
+                                      name="ck_mcp_server_status"),)
     id: Mapped[str] = mapped_column(String(40), primary_key=True)
     label: Mapped[str] = mapped_column(String(100), nullable=False)
-    url: Mapped[str | None] = mapped_column(String(500))  # builtin 은 비운다 (환경변수)
-    token_env: Mapped[str | None] = mapped_column(String(100))  # 토큰을 담은 서버 환경변수 이름 (값은 저장하지 않는다)
+    profile: Mapped[str | None] = mapped_column(String(50))  # builtin 은 비운다
     builtin: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
     tool_settings: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))  # 도구 id → {effect, enabled}
     tools: Mapped[list] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))  # 마지막으로 받은 도구 목록
     status: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'disabled'"))
     error: Mapped[str | None] = mapped_column(Text)
+    latency_ms: Mapped[int | None] = mapped_column(Integer)
     checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
     updated_at: Mapped[datetime] = _now()

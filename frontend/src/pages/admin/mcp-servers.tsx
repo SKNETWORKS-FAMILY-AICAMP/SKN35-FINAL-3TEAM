@@ -1,5 +1,5 @@
 // 관리자: MCP 서버. 등록하면 서버가 연결해 도구 목록을 받아 오고, 켠 서버의 켠 도구만 빌더 '도구' 단계에 보인다.
-// 토큰 값은 화면으로 오가지 않는다. 서버 환경변수 이름(token_env)만 적는다.
+// 주소·토큰은 화면에서 넣지 않는다. 운영자가 서버 환경변수(ARGUS_MCP_PROFILES)로 정해 둔 프로필 중에서 고른다.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
@@ -18,15 +18,18 @@ import { cn, errorMessage, formatTime } from '@/lib/utils'
 
 const STATUS: Record<McpStatus, { label: string; variant: 'outline' | 'destructive' | 'secondary' }> = {
   connected: { label: '연결됨', variant: 'outline' },
+  unreachable: { label: '연결 안 됨', variant: 'destructive' },
+  unconfigured: { label: '설정 없음', variant: 'destructive' },
   error: { label: '오류', variant: 'destructive' },
   disabled: { label: '꺼짐', variant: 'secondary' },
 }
 const EFFECTS: { value: ToolEffect; label: string }[] = [
   { value: 'read', label: '읽기' }, { value: 'write', label: '쓰기 · 승인' }, { value: 'send', label: '발송 · 승인' },
 ]
-const blank: McpServerSaveRequest = { id: '', label: '', url: '', token_env: null, enabled: true, tools: [] }
+const blank: McpServerSaveRequest = { id: '', label: '', profile: null, enabled: true, tools: [] }
+const failed = (s: McpServer) => s.enabled && s.status !== 'connected'
 const toSave = (s: McpServer): McpServerSaveRequest => ({
-  id: s.id, label: s.label, url: s.url, token_env: s.token_env, enabled: s.enabled,
+  id: s.id, label: s.label, profile: s.profile, enabled: s.enabled,
   tools: s.tools.map(({ id, effect, enabled }) => ({ id, effect, enabled })),
 })
 
@@ -42,6 +45,7 @@ function ServerSheet({ server, onClose }: { server: McpServer | null; onClose: (
   const invalidate = useInvalidate()
   const [form, setForm] = useState<McpServerSaveRequest>(server ? toSave(server) : blank)
   const isNew = !server
+  const profiles = useQuery({ queryKey: ['admin-mcp-profiles'], queryFn: api.admin.mcpProfiles, enabled: !server?.builtin })
   const tool = (id: string) => form.tools?.find((t) => t.id === id)
   const setTool = (id: string, patch: { effect?: ToolEffect; enabled?: boolean }) =>
     setForm({ ...form, tools: form.tools?.map((t) => (t.id === id ? { ...t, ...patch } : t)) })
@@ -49,7 +53,7 @@ function ServerSheet({ server, onClose }: { server: McpServer | null; onClose: (
     mutationFn: () => (isNew ? api.admin.createMcpServer(form) : api.admin.updateMcpServer(server.id, form)),
     onSuccess: (s) => {
       invalidate()
-      toast.success(s.status === 'error' ? `'${s.label}' 을 저장했어요. 연결은 실패했어요: ${s.error}` : `'${s.label}' 을 저장했어요.`)
+      toast.success(failed(s) ? `'${s.label}' 을 저장했어요. 연결은 실패했어요: ${s.error}` : `'${s.label}' 을 저장했어요.`)
       onClose()
     },
     onError: (e) => toast.error(errorMessage(e)),
@@ -60,7 +64,7 @@ function ServerSheet({ server, onClose }: { server: McpServer | null; onClose: (
       <SheetContent className="gap-0 data-[side=right]:w-full data-[side=right]:sm:max-w-2xl">
         <SheetHeader className="border-b">
           <SheetTitle>{isNew ? 'MCP 서버 등록' : `${server.label} 설정`}</SheetTitle>
-          <SheetDescription>Streamable HTTP 로 붙어요. 저장하면 서버에 연결해 도구 목록을 받아 와요.</SheetDescription>
+          <SheetDescription>운영자가 정해 둔 프로필로 붙어요. 저장하면 서버에 연결해 도구 목록을 받아 와요.</SheetDescription>
         </SheetHeader>
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5">
           <div className="grid gap-4 sm:grid-cols-2">
@@ -74,14 +78,20 @@ function ServerSheet({ server, onClose }: { server: McpServer | null; onClose: (
               <Input value={form.label} placeholder="예: 엑셀" onChange={(e) => setForm({ ...form, label: e.target.value })} />
             </div>
             <div className="space-y-1.5 sm:col-span-2">
-              <Label>주소 (URL)</Label>
-              <Input value={form.url} disabled={server?.builtin} placeholder="https://mcp.internal/excel/mcp" onChange={(e) => setForm({ ...form, url: e.target.value.trim() })} />
-            </div>
-            <div className="space-y-1.5 sm:col-span-2">
-              <Label>인증 토큰 환경변수 <span className="font-normal text-muted-foreground">(선택)</span></Label>
-              <Input value={form.token_env ?? ''} disabled={server?.builtin} placeholder="예: EXCEL_MCP_TOKEN" className="font-mono"
-                onChange={(e) => setForm({ ...form, token_env: e.target.value.trim() || null })} />
-              <p className="text-xs text-muted-foreground">{server?.builtin ? '기본 서버의 주소·토큰은 서버 환경변수로 정해요.' : '토큰 값은 서버 환경변수에 두고, 여기에는 이름만 적어요.'}</p>
+              <Label>연결 프로필</Label>
+              {server?.builtin ? (
+                <p className="text-sm text-muted-foreground">기본 서버의 주소·토큰은 서버 환경변수로 정해요.</p>
+              ) : (
+                <>
+                  <Select value={form.profile ?? ''} onValueChange={(v) => setForm({ ...form, profile: v })}>
+                    <SelectTrigger className="w-full"><SelectValue placeholder="프로필 고르기" /></SelectTrigger>
+                    <SelectContent>{profiles.data?.profiles.map((p) => <SelectItem key={p} value={p}>{p}</SelectItem>)}</SelectContent>
+                  </Select>
+                  <p className="text-xs text-muted-foreground">
+                    {profiles.data && !profiles.data.profiles.length ? '고를 수 있는 프로필이 없어요. 운영자에게 ARGUS_MCP_PROFILES 설정을 요청하세요.' : '주소·토큰은 운영자가 서버 환경변수에 둔 값을 써요.'}
+                  </p>
+                </>
+              )}
             </div>
           </div>
           <label className="flex items-center gap-3 rounded-xl border p-4">
@@ -119,7 +129,7 @@ function ServerSheet({ server, onClose }: { server: McpServer | null; onClose: (
         </div>
         <SheetFooter className="flex-row justify-end border-t">
           <Button variant="outline" onClick={onClose}>닫기</Button>
-          <Button disabled={!form.id || !form.label.trim() || (!form.url && !server?.builtin) || save.isPending} onClick={() => save.mutate()}>{isNew ? '등록' : '저장'}</Button>
+          <Button disabled={!form.id || !form.label.trim() || (!form.profile && !server?.builtin) || save.isPending} onClick={() => save.mutate()}>{isNew ? '등록' : '저장'}</Button>
         </SheetFooter>
       </SheetContent>
     </Sheet>
@@ -137,7 +147,7 @@ export default function McpServersPage() {
   })
   const refresh = useMutation({
     mutationFn: (id: string) => api.admin.refreshMcpServer(id),
-    onSuccess: (s) => { invalidate(); toast[s.status === 'error' ? 'error' : 'success'](s.status === 'error' ? `${s.label}: ${s.error}` : `${s.label} 도구 ${s.tools.length}개를 받았어요.`) },
+    onSuccess: (s) => { invalidate(); toast[failed(s) ? 'error' : 'success'](failed(s) ? `${s.label}: ${s.error}` : `${s.label} 도구 ${s.tools.length}개를 받았어요.`) },
     onError: (e) => toast.error(errorMessage(e)),
   })
   const remove = useMutation({
@@ -159,7 +169,7 @@ export default function McpServersPage() {
               <div className="flex items-start gap-2">
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2 text-[15px] font-bold">{s.label}<Badge variant={STATUS[s.status].variant}>{STATUS[s.status].label}</Badge></div>
-                  <div className="mt-0.5 truncate font-mono text-xs text-muted-foreground">{s.id} · {s.url}</div>
+                  <div className="mt-0.5 truncate font-mono text-xs text-muted-foreground">{s.id}{s.profile && ` · 프로필 ${s.profile}`}</div>
                 </div>
                 <Switch aria-label={`${s.label} 켜기`} checked={s.enabled} onCheckedChange={() => toggle.mutate(s)} />
               </div>
@@ -169,7 +179,7 @@ export default function McpServersPage() {
                 {s.tools.length > 6 && <span className="px-1 text-xs text-muted-foreground">+{s.tools.length - 6}</span>}
               </div>
               <div className="mt-auto flex items-center gap-1 pt-4 text-xs text-muted-foreground">
-                <span className="flex-1">도구 {s.tools.filter((t) => t.enabled).length}/{s.tools.length} · {s.token_env ? `토큰 ${s.token_env}` : '인증 없음'}{s.checked_at && ` · ${formatTime(s.checked_at)} 확인`}</span>
+                <span className="flex-1">도구 {s.tools.filter((t) => t.enabled).length}/{s.tools.length} · {s.latency_ms != null && ` · ${s.latency_ms}ms`}{s.checked_at && ` · ${formatTime(s.checked_at)} 확인`}</span>
                 <Button size="icon-sm" variant="ghost" title="다시 연결" disabled={refresh.isPending} onClick={() => refresh.mutate(s.id)}><RefreshCw /></Button>
                 <Button size="sm" variant="outline" onClick={() => setEditing({ server: s })}>설정</Button>
                 {!s.builtin && <Button size="sm" variant="ghost" onClick={() => confirm(`'${s.label}' 서버를 지울까요? 이 서버 도구를 넣은 에이전트는 실행되지 않아요.`) && remove.mutate(s.id)}>지우기</Button>}

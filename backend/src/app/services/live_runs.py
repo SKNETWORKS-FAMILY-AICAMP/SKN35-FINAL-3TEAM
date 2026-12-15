@@ -36,9 +36,18 @@ from app.services.runs import Runner, RunOutcome, SessionFactory
 from app.services.workflow_execution import PreparedRun, finish_workflow_run, reopen_workflow_run
 from core.run_context import RunContext, knowledge_of
 from db.engine import session_scope
-from db.models import Agent, AgentVersion, ApprovalRequest, ChatSession, Dept, User, Workflow, WorkflowRun
+from db.models import Agent, AgentVersion, ApprovalRequest, AuditLog, ChatSession, Dept, User, Workflow, WorkflowRun
 
 logger = logging.getLogger(__name__)
+
+
+async def record_agent_run(sessions, user_id: int | None, agent_id: int | None, ok: bool, *, test: bool = False):
+    if user_id is None:
+        return
+    async with sessions() as session:
+        session.add(AuditLog(event_type="agent_test_finished" if test else "agent_run_finished",
+                             user_id=user_id, agent_id=agent_id, executed=True, tool_ok=ok))
+        await session.commit()
 
 TEST_PREFIX = "test-"
 MEMORY_WRITE_TOOLS = ("write_file", "edit_file")  # deepagents 파일 도구 중 /memories/ 를 고치는 것
@@ -189,6 +198,7 @@ class TestThread:
     user_id: int
     agent_id: int
     ctx: RunContext
+    spec: dict | None = None
 
 
 @dataclass
@@ -250,6 +260,8 @@ class LiveRuns:
 
     async def _reopen(self, thread_id: str) -> tuple[Kind, Any, RunContext]:
         if (test := self.tests.get(thread_id)) is not None:
+            if test.spec is not None:
+                return "chat", self.execution.build(test.spec), test.ctx
             async with self.sessions() as session:
                 agent = await session.get(Agent, test.agent_id)
             if agent is None:
@@ -274,6 +286,8 @@ class LiveRuns:
             logger.exception("실행 실패: %s", thread_id)
             if kind == "workflow":
                 await finish_workflow_run(uuid.UUID(thread_id), None, sessions=self.sessions)
+            elif ctx is not None:
+                await self._audit_chat(thread_id, ctx, False)
             publish({"type": "run_finished", "status": "failed", "error": "실행에 실패했습니다."})
             return
 
@@ -301,7 +315,18 @@ class LiveRuns:
             if (stopped := outcome.state.get("stopped")) and status == "completed":
                 publish({"type": "run_finished", "status": "cancelled", "error": stopped.get("reason")})
                 return
+        elif status == "completed" and ctx is not None:
+            await self._audit_chat(thread_id, ctx, True)
         publish({"type": "run_finished", "status": status})
+
+    async def _audit_chat(self, thread_id: str, ctx: RunContext, ok: bool):
+        try:
+            async with self.sessions() as session:
+                user_id = await session.scalar(select(User.id).where(User.login_id == ctx.principal.user_id))
+            agent_id = int(ctx.agent_id) if ctx.agent_id is not None else None
+            await record_agent_run(self.sessions, user_id, agent_id, ok, test=thread_id in self.tests)
+        except Exception:
+            logger.exception("Failed to record execution metrics for %s", thread_id)
 
 
 async def reopen_chat(session_id: str, execution: AgentExecution, *, sessions: SessionFactory = session_scope):

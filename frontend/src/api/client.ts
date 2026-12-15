@@ -110,8 +110,7 @@ export const api = {
     list: () => get<T.AgentTemplate[]>('/templates'), // GET /api/templates (켠 것만)
   },
 
-  permissions: () => get<T.MyPermissions>('/page-permissions'), // GET /api/page-permissions
-  documents: (q: string) => get<T.KnowledgeDoc[]>(`/documents${qs({ q })}`), // GET /api/documents?q=
+  documents: (q: string) => get<T.KnowledgeDoc[]>(`/knowledge/documents${qs({ q })}`), // GET /api/knowledge/documents?q= (빌더 지식 단계)
 
   approvals: {
     list: (box: T.ApprovalBox, status: 'pending' | 'done') => get<T.Approval[]>(`/approvals${qs({ box, status })}`), // GET /api/approvals?box=&status=
@@ -154,9 +153,10 @@ export const api = {
     createMcpServer: (b: T.McpServerSaveRequest) => post<T.McpServer>('/admin/mcp-servers', b), // POST /api/admin/mcp-servers (등록하면 바로 연결해 도구 목록을 받는다)
     updateMcpServer: (id: string, b: T.McpServerSaveRequest) => put<T.McpServer>(`/admin/mcp-servers/${encodeURIComponent(id)}`, b), // PUT /api/admin/mcp-servers/:id
     deleteMcpServer: (id: string) => del(`/admin/mcp-servers/${encodeURIComponent(id)}`), // DELETE /api/admin/mcp-servers/:id
-    refreshMcpServer: (id: string) => post<T.McpServer>(`/admin/mcp-servers/${encodeURIComponent(id)}/refresh`, {}), // POST /api/admin/mcp-servers/:id/refresh
-    pagePermissions: () => get<T.PagePermissionTable>('/admin/page-permissions'), // GET /api/admin/page-permissions
-    setPagePermission: (key: string, b: T.PagePermissionUpdate) => put<T.PagePermissionItem>(`/admin/page-permissions/${encodeURIComponent(key)}`, b), // PUT /api/admin/page-permissions/:key
+    refreshMcpServer: (id: string) => post<T.McpServer>(`/admin/mcp-servers/${encodeURIComponent(id)}/reconnect`, {}), // POST /api/admin/mcp-servers/:id/reconnect
+    mcpProfiles: () => get<{ profiles: string[] }>('/admin/mcp-servers/profiles'), // GET /api/admin/mcp-servers/profiles
+    screenRoles: () => get<T.ScreenRole[]>('/admin/screen-roles'), // GET /api/admin/screen-roles
+    setScreenRole: (name: string, permissions: T.ScreenPermissions) => put<T.ScreenRole>(`/admin/screen-roles/${encodeURIComponent(name)}`, { permissions }), // PUT /api/admin/screen-roles/:role
   },
 }
 
