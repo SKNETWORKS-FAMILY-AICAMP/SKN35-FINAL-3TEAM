@@ -210,10 +210,10 @@ async def test_thirty_days_restart_when_anyone_reads(world):
 async def test_library_documents_need_scope_and_wait_behind_attachments(world):
     files = {"file": ("규정.pdf", b"%PDF-1.4 rule")}
     form = {"security_grade": "1", "category": "내규"}
-    assert (await world.call("head", "POST", "/documents", files=files, data=form)).status_code == 422  # 공개 범위를 꼭 고른다
-    assert (await world.call("owner", "POST", "/documents", files=files, data={**form, "scope": "dept"})).status_code == 403
-    assert (await world.call("head", "POST", "/documents", files=files, data={**form, "scope": "company"})).status_code == 403
-    made = await world.call("head", "POST", "/documents", files=files, data={**form, "scope": "dept"})
+    assert (await world.call("head", "POST", "/knowledge/documents", files=files, data=form)).status_code == 422  # 공개 범위를 꼭 고른다
+    assert (await world.call("owner", "POST", "/knowledge/documents", files=files, data={**form, "scope": "dept"})).status_code == 403
+    assert (await world.call("head", "POST", "/knowledge/documents", files=files, data={**form, "scope": "company"})).status_code == 403
+    made = await world.call("head", "POST", "/knowledge/documents", files=files, data={**form, "scope": "dept"})
     assert made.status_code == 202
     attachment = await world.upload()
     first = await claim(world.sessions)
@@ -221,8 +221,8 @@ async def test_library_documents_need_scope_and_wait_behind_attachments(world):
         assert await s.scalar(select(DocVersion.doc_id).where(DocVersion.id == first.version_id)) == attachment
     await run_job(world.sessions, await claim(world.sessions), FakeParser(parsed()), FakeEmbedder())
     titles = lambda r: [d["title"] for d in r.json()]  # noqa: E731
-    assert "규정" in titles(await world.call("owner", "GET", "/documents?q=규정"))
-    assert "규정" not in titles(await world.call("peer", "GET", "/documents?q=규정"))
+    assert "규정" in titles(await world.call("owner", "GET", "/knowledge/documents?q=규정"))
+    assert "규정" not in titles(await world.call("peer", "GET", "/knowledge/documents?q=규정"))
 
 
 async def test_message_is_refused_until_attachment_is_ready(world):
