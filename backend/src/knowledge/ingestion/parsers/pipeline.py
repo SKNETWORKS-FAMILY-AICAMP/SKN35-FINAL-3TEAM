@@ -7,7 +7,8 @@
     r = parser.parse("원본.pdf")                            # 경로 (= doc_version.storage_path)
     r = parser.parse(data, file_name="원본.hwpx")           # 업로드 바이트 (프롬프트용 첨부)
 
-    r.status      # ok / rejected / failed      r.db_status  # ready / failed (doc_version.status)
+    r.status      # ok / partial / rejected / failed      r.db_status  # ready / failed (doc_version.status)
+    r.missing_pages  # partial 일 때 못 읽은 쪽 번호 (시간 제한·쪽 실패)
     r.reason      # 거절·실패 이유
     r.markdown    # 프롬프트에 바로 넣을 본문 (표는 마크다운 표)
     r.elements    # RAG 청킹용 항목 목록 (종류·글·쪽·위치·제목 경로·표 칸·표 만든 방법)
@@ -43,9 +44,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 # 파서 코드를 고치면 이 이름도 꼭 올린다: 저장된 파싱본은 이름이 같으면 다시 파싱하지 않고 그대로 쓴다 (tools/parse_doc.load_cache).
-PARSER_VERSION = "parsers 0.4.1 (DOCX 표 안의 표·XLSX 표 영역·스캔 OCR 수정 2026-12-07)"
+PARSER_VERSION = "parsers 0.4.2 (쪽 수 비례 제한 시간·일부만 읽음 표시 2026-12-15)"
 SCHEMA = "parse_result/1"
 MODELS_ENV = "PARSER_MODELS_DIR"   # 모델 폴더 (heron 배치, TableFormer, RapidOcr) — 용량이 커서 git 에 넣지 않는다
+# PDF·이미지 변환 제한 시간(초) = min(TIMEOUT_CAP, TIMEOUT_BASE + TIMEOUT_PER_PAGE × 쪽 수)  (12-15)
+#   왜: 600초 고정이면 긴 PDF 가 앞쪽만 읽히고 끝났다 (v7: 99쪽 중 57쪽, 40쪽 중 29쪽 — OCR 경로라 쪽당 10~20초).
+#   쪽당 20초 = v7 에서 가장 느렸던 문서(생명표, 600초에 29쪽). 상한은 한 문서가 1시간을 넘지 않게.
+TIMEOUT_BASE = 120.0
+TIMEOUT_PER_PAGE = 20.0
+TIMEOUT_CAP = 3600.0
 
 os.environ.setdefault("HF_HUB_OFFLINE", "1")          # 폐쇄망: 실행 중 모델을 내려받지 않는다
 os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
@@ -54,7 +61,7 @@ os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 # ------------------------------------------------------------------ 결과
 @dataclass
 class ParseResult:
-    status: str                                  # ok / rejected / failed
+    status: str                                  # ok / partial(일부 쪽만 읽음) / rejected / failed
     reason: str = ""
     file_name: str = ""
     route: dict = field(default_factory=dict)    # format, group, handler, evidence
@@ -64,16 +71,18 @@ class ParseResult:
     log: dict = field(default_factory=dict)
     seconds: float = 0.0
     doc: object = None                      # DoclingDocument (있으면) — JSON 에는 docling_doc 로 들어간다
+    missing_pages: list = field(default_factory=list)   # partial: 못 읽은 쪽 번호 (1부터)
 
     @property
     def db_status(self) -> str:
-        """doc_version.status 값 (processing → ready / failed)."""
-        return "ready" if self.status == "ok" else "failed"
+        """doc_version.status 값 (processing → ready / failed). partial 은 읽은 쪽을 쓸 수 있어 ready —
+        일부만 읽었다는 사실은 status·missing_pages·reason 으로 남는다 (DB 스키마는 그대로)."""
+        return "ready" if self.status in ("ok", "partial") else "failed"
 
     def to_dict(self, doc_version_id=None, include_docling: bool = True) -> dict:
         d = {"schema": SCHEMA, "parser_version": PARSER_VERSION, "doc_version_id": doc_version_id,
              "file_name": self.file_name, "status": self.status, "db_status": self.db_status, "reason": self.reason,
-             "route": self.route, "pages": self.pages, "seconds": self.seconds,
+             "route": self.route, "pages": self.pages, "missing_pages": self.missing_pages, "seconds": self.seconds,
              "elements": self.elements, "markdown": self.markdown, "log": self.log}
         if include_docling and self.doc is not None:
             d["docling_doc"] = self.doc.export_to_dict()
@@ -89,14 +98,25 @@ class ParseResult:
 
 # ------------------------------------------------------------------ 파서
 class DocParser:
-    def __init__(self, models_dir: str | Path | None = None, timeout: float = 600.0):
+    def __init__(self, models_dir: str | Path | None = None, timeout: float | None = None):
         """models_dir: 모델 폴더. 없으면 환경변수 PARSER_MODELS_DIR. 둘 다 없으면 PDF·이미지는 failed(이유: 모델 경로 없음),
-        HWPX·HWP·DOCX 등 모델이 필요 없는 형식은 그대로 된다."""
+        HWPX·HWP·DOCX 등 모델이 필요 없는 형식은 그대로 된다.
+        timeout: PDF·이미지 변환 제한 시간(초). None(기본)이면 문서마다 쪽 수로 정한다(timeout_for). 숫자를 주면 그 값 고정
+        (실험 재현용 — v7 은 600 고정이었다)."""
         m = models_dir or os.environ.get(MODELS_ENV)
         self.models = Path(m) if m else None
         self.timeout = timeout
         self._converter = None
+        self._pdf_pipe = None       # PDF·이미지 공용 Docling 파이프라인 (문서마다 제한 시간만 바꿔 끼운다)
         self._ocr_engine = None
+
+    def timeout_for(self, pages: int | None) -> float:
+        """이 문서의 제한 시간(초). 고정값이 있으면 그것, 쪽 수를 모르면 상한."""
+        if self.timeout is not None:
+            return float(self.timeout)
+        if not pages:
+            return TIMEOUT_CAP
+        return min(TIMEOUT_CAP, TIMEOUT_BASE + TIMEOUT_PER_PAGE * pages)
 
     # ---- 바깥 입구 ---------------------------------------------------------
     def parse(self, source, file_name: str | None = None) -> ParseResult:
@@ -179,13 +199,21 @@ class DocParser:
             from knowledge.ingestion.parsers.office.docx import unwrap_content_controls
             data, pre_log = unwrap_content_controls(data)
         stream = DocumentStream(name=f"{Path(name).stem}{r.docling_ext or path.suffix}", stream=__import__("io").BytesIO(data))
-        conv = self._docling().convert(stream, raises_on_error=False)
+        converter = self._docling()
+        n_pages = limit = None
+        if r.format in ("pdf", "image"):                        # 제한 시간은 PDF·이미지 파이프라인에만 있다
+            n_pages = _count_pages(data) if r.format == "pdf" else 1
+            limit = self.timeout_for(n_pages)
+            self._set_timeout(limit)
+        conv = converter.convert(stream, raises_on_error=False)
         status = str(getattr(conv.status, "value", conv.status))
         if status not in ("success", "partial_success") or conv.document is None:
             errs = "; ".join(str(e.error_message)[:150] for e in (conv.errors or []))
             return ParseResult("failed", f"Docling 변환 실패({status}) {errs}".strip(), name, info)
         doc = conv.document
         log = {"docling": status}
+        if limit is not None:
+            log["timeout"] = {"pages": n_pages, "limit_s": limit}
         sources: dict[int, dict] = {}
         if r.format in ("pdf", "image"):
             log.update(self._postprocess(doc, path, data, r.format, sources))
@@ -196,7 +224,10 @@ class DocParser:
             from knowledge.ingestion.parsers.office.docx import fix_nested_tables
             log["docx"] = {"content_controls": pre_log, "nested_tables": fix_nested_tables(doc)}
         default = "모델(TableFormer)" if r.format in ("pdf", "image") else f"Docling({r.format})"
-        return self._result(doc, name, info, sources, log, default_table_source=default)
+        res = self._result(doc, name, info, sources, log, default_table_source=default)
+        if status == "partial_success":
+            _mark_partial(res, conv, n_pages or len(doc.pages) or None, limit)
+        return res
 
     # ---- PDF·이미지 후처리 (최종본 순서) ------------------------------------
     def _postprocess(self, doc, path: Path, raw: bytes, fmt: str, sources: dict) -> dict:
@@ -271,7 +302,16 @@ class DocParser:
             o.heading_hierarchy_options = HeadingHierarchyOptions(enabled=True)
             self._converter = DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=o),
                                                                 InputFormat.IMAGE: ImageFormatOption(pipeline_options=o)})
+            # 문서마다 제한 시간을 바꾸려면: Docling 은 설정(o) 값이 바뀌면 파이프라인을 새로 만든다(모델 다시 올림).
+            # → 파이프라인을 한 번 만들어 두고, 그 파이프라인이 쓰는 설정만 복사본으로 바꿔 끼운다. o 는 그대로라 캐시가 유지되고,
+            #   Docling 은 변환 중 pipeline_options.document_timeout 을 읽으므로 복사본 값을 바꾸면 그 문서에 적용된다.
+            #   PDF·이미지는 같은 설정·같은 파이프라인 종류라 같은 객체를 쓴다. (_get_pipeline 은 Docling 내부 함수 — 판 올릴 때 확인)
+            self._pdf_pipe = self._converter._get_pipeline(InputFormat.PDF)
+            self._pdf_pipe.pipeline_options = o.model_copy()
         return self._converter
+
+    def _set_timeout(self, seconds: float) -> None:
+        self._pdf_pipe.pipeline_options.document_timeout = seconds
 
     def _ocr(self):
         if self._ocr_engine is None:
@@ -340,3 +380,51 @@ def _elements(doc, sources: dict, default_table_source: str) -> list[dict]:
             continue
         out.append(el)
     return out
+
+
+# ------------------------------------------------------------------ 제한 시간·일부만 읽음 (12-15)
+def _count_pages(data: bytes) -> int | None:
+    """PDF 쪽 수 (pypdfium2 — Docling 이 이미 쓰는 라이브러리). 못 세면 None."""
+    try:
+        import pypdfium2 as pdfium
+        pdf = pdfium.PdfDocument(data)
+        try:
+            return len(pdf)
+        finally:
+            pdf.close()
+    except Exception:
+        return None
+
+
+def _mark_partial(res: ParseResult, conv, n_pages: int | None, limit: float | None) -> None:
+    """Docling partial_success → status=partial, 못 읽은 쪽·이유를 남긴다.
+    왜: 예전에는 partial_success 도 ok 로 넘겨, 시간 제한에 걸린 문서의 뒤쪽이 조용히 사라졌다 (v7 장래인구추계 58~99쪽).
+    Docling 은 못 읽은 쪽마다 쪽 번호가 붙은 오류를, 시간 제한이면 TIMEOUT 오류를 하나 더 남긴다."""
+    errors = list(getattr(conv, "errors", None) or [])
+    missing = sorted({e.page_no for e in errors if getattr(e, "page_no", None)})
+    timed_out = any(str(getattr(getattr(e, "category", None), "value", getattr(e, "category", ""))).lower() == "timeout"
+                    for e in errors)
+    res.status = "partial"
+    res.missing_pages = missing
+    read = (n_pages - len(missing)) if n_pages else None
+    why = f"시간 제한 {limit:,.0f}초에 걸려" if timed_out and limit else "일부 쪽을 읽지 못해"
+    span = f"{n_pages}쪽 중 {read}쪽만 읽음" if n_pages and read is not None else "일부 쪽만 읽음"
+    res.reason = f"{why} {span}" + (f" (빠진 쪽: {_page_ranges(missing)})" if missing else "")
+    res.log["partial"] = {"timed_out": timed_out, "missing_pages": missing, "limit_s": limit,
+                          "errors": [str(getattr(e, "error_message", e))[:150] for e in errors[:5]]}
+
+
+def _page_ranges(pages: list[int]) -> str:
+    """[58, 59, 60, 62] → '58~60, 62'"""
+    out, start, prev = [], None, None
+    for p in pages:
+        if start is None:
+            start = prev = p
+        elif p == prev + 1:
+            prev = p
+        else:
+            out.append(f"{start}~{prev}" if prev > start else f"{start}")
+            start = prev = p
+    if start is not None:
+        out.append(f"{start}~{prev}" if prev > start else f"{start}")
+    return ", ".join(out)
