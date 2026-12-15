@@ -2,8 +2,8 @@
 // 한 사람이 역할을 여럿 가지면 가장 좁은 권한이 적용된다. 정하지 않은 칸은 제한 없음.
 // 바꾼 칸은 표시해 두었다가 역할별로 한 번에 저장한다.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { RotateCcw, Save } from 'lucide-react'
-import { useState } from 'react'
+import { Check, RotateCcw, Save, ShieldAlert } from 'lucide-react'
+import { Fragment, useState } from 'react'
 import { toast } from 'sonner'
 import { api } from '@/api/client'
 import type { Screen, ScreenAccess, ScreenPermissions } from '@/api/types'
@@ -13,11 +13,22 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { cn, errorMessage } from '@/lib/utils'
 
-const SCREENS: [Screen, string][] = [
-  ['chat', '작업 채팅'], ['agents', '에이전트'], ['workflows', '워크플로'], ['templates', '템플릿'],
-  ['documents', '내 문서함'], ['approvals', '승인함'], ['sharing', '공유 요청'], ['dashboard', '대시보드'],
-  ['admin_templates', '템플릿 관리'], ['mcp', 'MCP 서버'], ['policy', '정책 규칙'], ['audit', '감사 로그'],
+const SECTIONS: { title: string; tone: string; screens: [Screen, string][] }[] = [
+  { title: '업무 화면 (사용자 앱)', tone: 'bg-accent text-accent-foreground', screens: [
+    ['chat', '작업 채팅'], ['documents', '내 문서함'], ['approvals', '승인함'], ['agents', '에이전트 만들기·편집'],
+    ['workflows', '워크플로'], ['templates', '템플릿 사용'], ['sharing', '부서·전사 공유 요청'],
+  ] },
+  { title: '관리자 콘솔', tone: 'bg-warning/10 text-warning', screens: [
+    ['dashboard', '대시보드'], ['admin_templates', '추천 템플릿'], ['mcp', 'MCP 서버'], ['policy', '정책 규칙'], ['audit', '감사 로그'],
+  ] },
 ]
+// 칸 모양: 쓰기 = 채운 칩, 보기만 = 옅은 칩, 못 봄 = 회색, 제한 없음 = 점선
+const CELL: Record<string, string> = {
+  write: 'border-primary bg-primary text-primary-foreground dark:bg-primary dark:hover:bg-primary/90',
+  read: 'border-transparent bg-accent text-accent-foreground dark:bg-accent dark:hover:bg-accent',
+  none: 'border-transparent bg-surface-3 text-muted-foreground dark:bg-surface-3 dark:hover:bg-surface-3',
+  unset: 'border-dashed border-input bg-transparent text-muted-foreground dark:bg-transparent',
+}
 const UNSET = 'unset'
 const LEVELS: [ScreenAccess | typeof UNSET, string][] = [[UNSET, '제한 없음'], ['write', '쓰기'], ['read', '보기만'], ['none', '못 봄']]
 const ROLE_LABEL: Record<string, string> = { admin: '관리자', member: '직원', dept_head: '부서장' }
@@ -60,44 +71,69 @@ export default function PermissionsPage() {
   })
 
   return (
-    <div>
-      <PageHeader title="화면 권한" description="역할마다 화면을 쓰기·보기만·못 봄으로 정해요. 역할이 여럿이면 가장 좁은 권한이 적용돼요.">
-        <Button variant="outline" disabled={!changed.length || save.isPending} onClick={() => setDraft({})}><RotateCcw /> 되돌리기</Button>
-        <Button disabled={!changed.length || save.isPending} onClick={() => save.mutate()}><Save /> {changed.length ? `${changed.length}개 역할 저장` : '저장'}</Button>
+    <div className="pb-10">
+      <PageHeader title="화면 권한" description="역할마다 화면을 쓰기·보기만·못 봄으로 정해요. 업무 화면과 관리자 콘솔은 따로예요.">
+        <Button variant="secondary" disabled={!changed.length || save.isPending} onClick={() => setDraft({})}><RotateCcw /> 되돌리기</Button>
+        <Button disabled={!changed.length || save.isPending} onClick={() => save.mutate()}><Save /> {changed.length ? `${changed.length}개 역할 저장` : '변경 저장'}</Button>
       </PageHeader>
-      <div className="px-8 pb-8">
+      <div className="px-8">
         <QueryStatus query={q} className="mb-3" />
         {q.data && (
           <div className="overflow-x-auto rounded-xl border bg-card">
             <Table>
-              <TableHeader>
+              <TableHeader className="bg-surface-2">
                 <TableRow>
-                  <TableHead>화면</TableHead>
+                  <TableHead className="h-12 pl-5 text-xs font-normal text-muted-foreground">화면</TableHead>
                   {roles.map((r) => (
-                    <TableHead key={r.name} className={cn('w-36', draft[r.name] && 'bg-warning/8')}>{ROLE_LABEL[r.name] ?? r.name}</TableHead>
+                    <TableHead key={r.name} className={cn('h-12 w-40 text-center text-sm font-medium', draft[r.name] && 'bg-warning/10')}>
+                      {ROLE_LABEL[r.name] ?? r.name}
+                      {draft[r.name] && <span className="block text-[11px] font-normal text-warning">바뀜</span>}
+                    </TableHead>
                   ))}
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {SCREENS.map(([screen, label]) => (
-                  <TableRow key={screen}>
-                    <TableCell className="font-medium">{label}</TableCell>
-                    {roles.map((r) => (
-                      <TableCell key={r.name}>
-                        <Select value={value(r.name, r.permissions)[screen] ?? UNSET} onValueChange={(v) => set(r.name, r.permissions, screen, v)}>
-                          <SelectTrigger aria-label={`${label} · ${ROLE_LABEL[r.name] ?? r.name}`} className="w-32"><SelectValue /></SelectTrigger>
-                          <SelectContent>
-                            {LEVELS.map(([level, text]) => <SelectItem key={level} value={level}>{text}</SelectItem>)}
-                          </SelectContent>
-                        </Select>
+                {SECTIONS.map((section) => (
+                  <Fragment key={section.title}>
+                    <TableRow className="bg-surface-2/60 hover:bg-surface-2/60">
+                      <TableCell colSpan={roles.length + 1} className="py-2 pl-5">
+                        <span className={cn('inline-flex h-6 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium', section.tone)}>
+                          <i aria-hidden className="size-1.5 rounded-full bg-current" />{section.title}
+                        </span>
                       </TableCell>
+                    </TableRow>
+                    {section.screens.map(([screen, label]) => (
+                      <TableRow key={screen}>
+                        <TableCell className="pl-8 text-sm">{label}</TableCell>
+                        {roles.map((r) => {
+                          const level = value(r.name, r.permissions)[screen] ?? UNSET
+                          return (
+                            <TableCell key={r.name} className="py-2 text-center">
+                              <Select value={level} onValueChange={(v) => set(r.name, r.permissions, screen, v)}>
+                                <SelectTrigger size="sm" aria-label={`${label} · ${ROLE_LABEL[r.name] ?? r.name}`}
+                                  className={cn('mx-auto h-7 w-28 justify-center gap-1 rounded-full border text-xs font-medium shadow-none [&_svg]:text-current [&_svg]:opacity-80', CELL[level])}>
+                                  {level === 'write' && <Check aria-hidden className="size-3.5" />}
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  {LEVELS.map(([lv, text]) => <SelectItem key={lv} value={lv}>{text}</SelectItem>)}
+                                </SelectContent>
+                              </Select>
+                            </TableCell>
+                          )
+                        })}
+                      </TableRow>
                     ))}
-                  </TableRow>
+                  </Fragment>
                 ))}
               </TableBody>
             </Table>
           </div>
         )}
+        <p className="mt-3 flex items-center gap-2 text-[13px] text-muted-foreground">
+          <ShieldAlert aria-hidden className="size-4 shrink-0 text-warning" />
+          한 사람이 역할을 여럿 가지면 가장 좁은 권한이 적용돼요. 정하지 않은 칸은 제한 없음이에요.
+        </p>
       </div>
     </div>
   )

@@ -1,72 +1,116 @@
-// 에이전트 목록: 내가 만든 것 / 쓸 수 있는 것. 새로 만들기는 만들기 시작 화면(/new)으로.
-import { useQuery } from '@tanstack/react-query'
-import { Plus } from 'lucide-react'
+// 에이전트 목록 (피그마 U05): 탭(목업 내가 만든·쓸 수 있는 / 실서버 내·부서·전사) + 검색·상태·정렬 + 카드.
+// 새로 만들기는 만들기 시작 화면(/new)으로.
+import { Clock, Plus, Search, UserRound } from 'lucide-react'
+import { useState } from 'react'
 import { Link } from 'react-router'
-import { api } from '@/api/client'
 import { useCan, useStartChat } from '@/api/hooks'
-import type { AgentScope } from '@/api/types'
 import { config } from '@/config'
 import { PageHeader, QueryStatus } from '@/components/layout'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Input } from '@/components/ui/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { AGENT_TABS as TABS, useAgentLists, type AgentItem as Item, type AgentView as View } from '@/features/agents/agent-lists'
+import { CountTabs, Tile, VersionPill } from '@/features/agents/agent-tile'
 import { formatTime, SCOPE } from '@/lib/utils'
 
-function AgentCards({ view }: { view: 'mine' | 'usable' | AgentScope }) {
-  const { can } = useCan()
-  const mock = useQuery({ queryKey: ['agents', view], queryFn: () => api.agents.list(view === 'mine' ? 'mine' : 'usable'),
-    enabled: config.useMock })
-  const live = useQuery({ queryKey: ['agents', 'home'], queryFn: api.agents.home, enabled: !config.useMock })
-  const q = config.useMock ? mock : live
-  const data = config.useMock ? mock.data ?? [] : live.data?.[view as AgentScope] ?? []
-  const startChat = useStartChat()
+type Status = 'all' | 'published' | 'draft'
+type Sort = 'recent' | 'name'
 
-  if (q.isPending || q.isError) return <QueryStatus query={q} kind="cards" />
-  if (!data.length) return <p className="rounded-xl border bg-card py-12 text-center text-muted-foreground">없어요.</p>
+export default function AgentsPage() {
+  const { can } = useCan()
+  const { query, lists } = useAgentLists()
+  const [view, setView] = useState<View>(TABS[0].key)
+  const [text, setText] = useState('')
+  const [status, setStatus] = useState<Status>('all')
+  const [sort, setSort] = useState<Sort>('recent')
+
+  const q = text.trim().toLowerCase()
+  const items = (lists[view] ?? [])
+    .filter((a) => !q || [a.name, a.description, a.owner].some((v) => v?.toLowerCase().includes(q)))
+    .filter((a) => status === 'all' || (status === 'published' ? !!a.version : !a.version))
+    .sort((a, b) => (sort === 'name' ? a.name.localeCompare(b.name, 'ko') : b.updated_at.localeCompare(a.updated_at)))
+
   return (
-    <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-3">
-      {data.map((a) => (
-        <div key={a.id} className="flex flex-col rounded-xl border bg-card p-4 transition hover:border-input hover:shadow-md">
-          <div className="flex items-start gap-2">
-            <div className="min-w-0 flex-1">
-              <div className="truncate text-[15px] font-bold">{a.name}</div>
-              <div className="mt-1 line-clamp-2 min-h-10 text-[13px] text-muted-foreground">{a.description}</div>
-            </div>
-            <Badge variant="outline">{SCOPE[a.scope]}</Badge>
+    <div className="mx-auto max-w-[1200px] pb-10">
+      <PageHeader title="에이전트" description="시스템 프롬프트·모델·도구·서브에이전트를 골라 나만의 에이전트를 만들어요">
+        {can('new') && <>
+          <Button variant="secondary" className="h-9 border-input bg-surface-3 hover:bg-surface-3/70" asChild><Link to="/new?pick=template">템플릿에서 시작</Link></Button>
+          <Button className="h-9" asChild><Link to="/new"><Plus /> 새 에이전트</Link></Button>
+        </>}
+      </PageHeader>
+
+      <div className="px-8">
+        <CountTabs tabs={TABS.map((t) => ({ ...t, count: query.isSuccess ? lists[t.key]?.length : undefined }))} value={view} onChange={setView} />
+
+        <div className="mt-5 flex flex-wrap items-center gap-2">
+          <div className="relative w-full max-w-[300px]">
+            <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+            <Input className="h-9 bg-surface-2 pl-9" placeholder="이름·설명·만든 사람으로 검색" value={text} onChange={(e) => setText(e.target.value)} aria-label="에이전트 검색" />
           </div>
-          <div className="mt-3 text-xs text-muted-foreground">
-            {a.latest_version_no ? `배포 v${a.latest_version_no}` : '배포 전'} · {'owner' in a ? a.owner.name : a.creator_name} · {formatTime(a.updated_at)}
-          </div>
-          <div className="mt-4 flex gap-2">
-            {view === 'mine' && can('agents.edit') && <Button variant="secondary" className="flex-1" asChild><Link to={`/agents/${a.id}`}>편집</Link></Button>}
-            {!config.useMock && <Button variant="secondary" className="flex-1" asChild>
-              <Link to={`/agents/${a.id}`}>{view === 'personal' ? '편집' : '상세'}</Link>
-            </Button>}
-            {can('agents.run') && <Button className="flex-1" disabled={!a.latest_version_no || startChat.isPending}
-              onClick={() => startChat.mutate(a.id)}>대화하기</Button>}
-          </div>
+          <Select value={status} onValueChange={(v) => setStatus(v as Status)}>
+            <SelectTrigger className="h-9 w-auto bg-card" aria-label="상태"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">상태: 전체</SelectItem>
+              <SelectItem value="published">상태: 배포됨</SelectItem>
+              <SelectItem value="draft">상태: 초안</SelectItem>
+            </SelectContent>
+          </Select>
+          <Select value={sort} onValueChange={(v) => setSort(v as Sort)}>
+            <SelectTrigger className="ml-auto h-9 w-auto bg-card" aria-label="정렬"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="recent">최근 수정 순</SelectItem>
+              <SelectItem value="name">이름 순</SelectItem>
+            </SelectContent>
+          </Select>
         </div>
-      ))}
+
+        <div className="mt-5">
+          {query.isPending || query.isError ? <QueryStatus query={query} kind="cards" /> : (
+            items.length ? (
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-4">
+                {items.map((a) => <AgentCard key={a.id} agent={a} view={view} />)}
+              </div>
+            ) : (
+              <p className="rounded-[14px] border bg-card py-14 text-center text-sm text-muted-foreground">
+                {q || status !== 'all' ? '조건에 맞는 에이전트가 없어요.' : '아직 에이전트가 없어요.'}
+              </p>
+            )
+          )}
+        </div>
+      </div>
     </div>
   )
 }
 
-export default function AgentsPage() {
+function AgentCard({ agent: a, view }: { agent: Item; view: View }) {
   const { can } = useCan()
-  const tabs = config.useMock
-    ? [{ id: 'mine', title: '내가 만든' }, { id: 'usable', title: '쓸 수 있는' }] as const
-    : [{ id: 'personal', title: '내 에이전트' }, { id: 'dept', title: '부서 공유' }, { id: 'company', title: '전사 공유' }] as const
+  const startChat = useStartChat()
+  // 목업: 내가 만든 것만 편집 / 실서버: 상세에서 권한(can_edit)에 따라 편집 또는 보기
+  const editLabel = config.useMock ? (view === 'mine' && can('agents.edit') ? '편집' : null) : view === 'personal' ? '편집' : '상세'
   return (
-    <div className="mx-auto max-w-6xl">
-      <PageHeader title="에이전트" description="시스템 프롬프트·모델·도구·서브에이전트를 골라 나만의 에이전트를 만들어요.">
-        {can('new') && <Button size="lg" asChild><Link to="/new"><Plus /> 새로 만들기</Link></Button>}
-      </PageHeader>
-      <Tabs defaultValue={tabs[0].id} className="px-8 pb-8">
-        <TabsList variant="line">
-          {tabs.map((tab) => <TabsTrigger key={tab.id} value={tab.id}>{tab.title}</TabsTrigger>)}
-        </TabsList>
-        {tabs.map((tab) => <TabsContent key={tab.id} value={tab.id} className="mt-3"><AgentCards view={tab.id} /></TabsContent>)}
-      </Tabs>
-    </div>
+    <article className="flex flex-col rounded-[14px] border bg-card p-[18px] transition hover:border-input hover:shadow-sm">
+      <div className="flex items-start justify-between gap-2">
+        <Tile id={a.id} />
+        <VersionPill version={a.version} disabled={a.disabled} />
+      </div>
+      <h2 className="mt-4 truncate text-[17px] font-bold tracking-tight">{a.name}</h2>
+      <p className="mt-1 line-clamp-1 min-h-5 text-[13px] text-muted-foreground">{a.description}</p>
+      <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-strong">
+        <span>{SCOPE[a.scope]}</span>
+        <span className="inline-flex items-center gap-1"><UserRound className="size-3.5 text-muted-foreground" aria-hidden />{a.owner}</span>
+        <span className="inline-flex items-center gap-1"><Clock className="size-3.5 text-muted-foreground" aria-hidden />{formatTime(a.updated_at)}</span>
+      </div>
+      <div className="mt-4 flex gap-2">
+        {editLabel && (
+          <Button variant="secondary" className="h-9 flex-1 border-input bg-surface-3 hover:bg-surface-3/70" asChild>
+            <Link to={`/agents/${a.id}`}>{editLabel}</Link>
+          </Button>
+        )}
+        {can('agents.run') && (
+          <Button className="h-9 flex-1" disabled={!a.version || startChat.isPending} title={a.version ? undefined : '배포한 뒤에 대화할 수 있어요'}
+            onClick={() => startChat.mutate(a.id)}>대화하기</Button>
+        )}
+      </div>
+    </article>
   )
 }

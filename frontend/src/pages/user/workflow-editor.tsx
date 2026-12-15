@@ -4,11 +4,11 @@
 // 오른쪽은 고른 노드 설정과 실행 진행.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  addEdge, Background, Controls, MiniMap, Panel, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState, useReactFlow,
+  addEdge, Background, BackgroundVariant, Controls, MiniMap, Panel, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState, useReactFlow,
   type Connection, type Edge,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
-import { Bot, LayoutGrid, ListOrdered, Network, Play, Redo2, Sparkles, Undo2 } from 'lucide-react'
+import { Bot, LayoutGrid, ListOrdered, Network, Play, Redo2, Sparkles, Undo2, X } from 'lucide-react'
 import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { useParams, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
@@ -28,7 +28,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { ApprovalCard } from '@/features/approvals/approval-card'
 import { Inspector } from '@/features/workflow/inspector'
 import {
-  autoLayout, branchesOf, fieldPaths, fromFlow, KINDS, kindOf, nodeTypes, START_ID, toFlow, toFlowEdge, upstreamOf, type FlowNode, type RunStatus,
+  autoLayout, branchesOf, fieldPaths, fromFlow, KINDS, kindOf, nodeTypes, START_ID, TILE, toFlow, toFlowEdge, upstreamOf, type FlowNode, type RunStatus,
 } from '@/features/workflow/nodes'
 import { orderSteps, StepList } from '@/features/workflow/step-list'
 import { cn, errorMessage } from '@/lib/utils'
@@ -75,9 +75,9 @@ function PaletteItem({ item, children }: { item: Palette; children: React.ReactN
       draggable
       onDragStart={(e) => { e.dataTransfer.setData(DND_TYPE, JSON.stringify(item)); e.dataTransfer.effectAllowed = 'move' }}
       title={k.hint}
-      className="flex cursor-grab items-center gap-2 rounded-md border bg-card px-2 py-1.5 text-sm hover:bg-muted"
+      className="flex h-9 cursor-grab items-center gap-2.5 rounded-lg border bg-card px-2.5 text-[13px] hover:border-input hover:bg-surface-2"
     >
-      <span className={cn('grid size-5 shrink-0 place-items-center rounded-md [&_svg]:size-3', k.tone)}><k.icon /></span>
+      <span className={cn('grid size-6 shrink-0 place-items-center rounded-md text-white [&_svg]:size-3.5', TILE[item.type])}><k.icon /></span>
       <span className="truncate">{children}</span>
     </div>
   )
@@ -362,14 +362,17 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b bg-card px-6 py-3">
-        <Input className="h-9 w-auto min-w-48 max-w-xs flex-1 border-transparent px-2 text-lg font-bold shadow-none hover:border-input" value={name} onChange={(e) => { setName(e.target.value); setDirty(true) }} />
-        <span className="text-sm whitespace-nowrap text-muted-foreground">{workflow.latest_release_no ? `배포 v${workflow.latest_release_no}` : '배포 전'}</span>
-        {dirty && <Badge variant="secondary">저장 안 한 변경</Badge>}
-        <div className="flex shrink-0 rounded-lg bg-muted p-0.5">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b px-5 py-2.5">
+        <Input className="h-9 w-auto min-w-48 max-w-xs flex-1 border-transparent bg-transparent px-2 text-base font-bold shadow-none hover:border-input dark:bg-transparent" value={name} onChange={(e) => { setName(e.target.value); setDirty(true) }} />
+        <span className="inline-flex items-center gap-1.5 rounded-full border bg-surface-2 px-2.5 py-0.5 text-xs whitespace-nowrap text-strong">
+          <i aria-hidden className={cn('size-1.5 rounded-full', workflow.latest_release_no ? 'bg-success' : 'bg-muted-foreground')} />
+          {workflow.latest_release_no ? `배포됨 v${workflow.latest_release_no}` : '초안'}
+        </span>
+        {dirty && <Badge variant="secondary" className="rounded-full bg-warning/12 text-warning">저장 안 한 변경</Badge>}
+        <div className="flex shrink-0 rounded-lg border bg-surface-2 p-0.5">
           {([['list', <ListOrdered key="l" />, '목록'], ['canvas', <Network key="c" />, '캔버스']] as const).map(([v, icon, label]) => (
             <button key={v} type="button" onClick={() => setView(v)}
-              className={cn('flex items-center gap-1.5 rounded-md px-3 py-1 text-sm whitespace-nowrap text-muted-foreground [&_svg]:size-4', view === v && 'bg-card font-semibold text-foreground shadow-xs')}>
+              className={cn('flex items-center gap-1.5 rounded-md px-3 py-1 text-[13px] whitespace-nowrap text-muted-foreground [&_svg]:size-4', view === v && 'bg-card font-medium text-foreground shadow-xs')}>
               {icon}{label}
             </button>
           ))}
@@ -380,19 +383,19 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
             <Button variant="ghost" size="icon" title="다시 실행 (Ctrl/⌘+Shift+Z)" disabled={!hist.future.length} onClick={redo}><Redo2 /></Button>
             <Button variant="outline" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>저장</Button>
           </>}
-          {can('workflows.publish') && <Button variant="outline" onClick={() => setDialog('publish')}>배포</Button>}
-          {can('workflows.run') && <Button disabled={!workflow.latest_release_no} onClick={() => setDialog('run')}><Play /> 실행</Button>}
+          {can('workflows.run') && <Button variant="outline" disabled={!workflow.latest_release_no} onClick={() => setDialog('run')}><Play /> 실행</Button>}
+          {can('workflows.publish') && <Button onClick={() => setDialog('publish')}>배포하기</Button>}
         </div>
       </div>
 
-      <div className={cn('grid min-h-0 flex-1', view === 'list' ? 'grid-cols-[minmax(0,1fr)_300px] xl:grid-cols-[minmax(0,1fr)_340px]' : 'grid-cols-[190px_minmax(0,1fr)_300px] xl:grid-cols-[220px_minmax(0,1fr)_340px]')}>
+      <div className={cn('grid min-h-0 flex-1', view === 'list' ? 'grid-cols-[minmax(0,1fr)_300px] xl:grid-cols-[minmax(0,1fr)_340px]' : 'grid-cols-[200px_minmax(0,1fr)_300px] xl:grid-cols-[220px_minmax(0,1fr)_340px]')}>
         {view === 'list' && (
-          <div className="overflow-auto px-6 py-6 xl:px-8">
+          <div className="overflow-auto bg-background px-6 py-6 xl:px-8">
             <div className="mx-auto max-w-2xl space-y-6">
               <StepList graph={graph()} captions={captions} selectedId={selectedId} status={run?.nodes ?? {}} onSelect={setSelectedId} />
               {editable && (
                 <div className="rounded-xl border border-dashed border-input bg-card/60 p-4">
-                  <div className="mb-1 font-bold">노드 추가</div>
+                  <div className="mb-1 font-medium">노드 추가</div>
                   <p className="mb-3 text-xs text-muted-foreground">
                     {selected ? `'${selected.data.label}' ${branchesOf(selected).length ? '뒤에' : '앞에'}` : '맨 끝에'} 넣어요. 위에서 단계를 고르면 그 자리에 들어가요.
                   </p>
@@ -409,7 +412,7 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
                       return (
                         <Button key={t} variant="outline" className="h-auto justify-start py-2" title={k.hint} disabled={t === 'loop' && !firstAgent}
                           onClick={() => insertStep({ type: t, agent: firstAgent })}>
-                          <span className={cn('grid size-5 place-items-center rounded-md [&_svg]:size-3', k.tone)}><k.icon /></span>{k.label}
+                          <span className={cn('grid size-5 place-items-center rounded-md text-white [&_svg]:size-3', TILE[t])}><k.icon /></span>{k.label}
                         </Button>
                       )
                     })}
@@ -425,10 +428,10 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
           </div>
         )}
         {view === 'canvas' && (
-          <div className="space-y-4 overflow-auto border-r bg-card p-3">
+          <div className="space-y-4 overflow-auto border-r bg-sidebar p-3">
             {GROUPS.map((g) => (
               <div key={g} className="space-y-1.5">
-                <div className="text-xs text-muted-foreground">{g === '에이전트' ? '에이전트 (배포된 버전)' : g}</div>
+                <div className="px-0.5 text-xs text-muted-foreground">{g === '에이전트' ? '에이전트 (배포된 버전)' : g}</div>
                 {g === '에이전트' && agents.map((a) => (
                   <PaletteItem key={a.id} item={{ type: 'agent', agent: { agent_id: a.id, version_no: a.latest_version_no!, label: a.name } }}>
                     {a.name} <span className="text-xs text-muted-foreground">v{a.latest_version_no}</span>
@@ -448,7 +451,7 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
           </div>
         )}
         {view === 'canvas' && (
-          <div ref={canvasRef} className="relative" onDrop={onDrop} onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move' }}>
+          <div ref={canvasRef} className="relative bg-background" onDrop={onDrop} onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move' }}>
             <ReactFlow
               nodes={shown}
               edges={edges}
@@ -470,18 +473,24 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
               fitViewOptions={FIT_VIEW}
               minZoom={MIN_ZOOM}
               deleteKeyCode={editable ? ['Backspace', 'Delete'] : null}
+              style={{ background: 'transparent' }}
             >
-              <Background />
-              <Controls />
-              <MiniMap pannable zoomable className="hidden! xl:block!" /> {/* 좁은 화면에서는 캔버스를 가리지 않게 숨긴다 */}
-              {editable && (
-                <Panel position="top-left">
-                  <Button variant="outline" size="sm" className="bg-card" onClick={() => tidy()}><LayoutGrid /> 자동 정렬</Button>
-                </Panel>
-              )}
+              <Background variant={BackgroundVariant.Dots} gap={16} size={1.2} />
+              {/* 시안: 아래 가운데 떠 있는 둥근 조작 줄 */}
+              <Controls position="bottom-center" orientation="horizontal" showInteractive={false} className="overflow-hidden rounded-xl! border! shadow-md!" />
+              <MiniMap pannable zoomable className="hidden! rounded-lg! border! xl:block!" /> {/* 좁은 화면에서는 캔버스를 가리지 않게 숨긴다 */}
+              <Panel position="top-left" className="flex items-center gap-2">
+                {run && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border bg-card px-3 py-1 text-xs text-strong shadow-xs">
+                    <i aria-hidden className={cn('size-1.5 rounded-full', run.status === 'completed' ? 'bg-success' : run.status === 'failed' ? 'bg-destructive' : run.status === 'running' ? 'bg-primary' : 'bg-warning')} />
+                    지금 실행 · {RUN_LABEL[run.status] ?? run.status}
+                  </span>
+                )}
+                {editable && <Button variant="outline" size="sm" className="bg-card" onClick={() => tidy()}><LayoutGrid /> 자동 정렬</Button>}
+              </Panel>
             </ReactFlow>
             {menu && (
-              <div className="absolute z-20 min-w-44 rounded-md border bg-popover p-1 text-sm shadow-md" style={{ left: menu.x, top: menu.y }} onContextMenu={(e) => e.preventDefault()}>
+              <div className="absolute z-20 min-w-44 rounded-lg border bg-popover p-1 text-sm shadow-md" style={{ left: menu.x, top: menu.y }} onContextMenu={(e) => e.preventDefault()}>
                 {menu.nodeId ? <>
                   <MenuItem shortcut="Ctrl+D" disabled={menu.nodeId === START_ID} onClick={() => { duplicate([menu.nodeId!]); setMenu(null) }}>복제</MenuItem>
                   <MenuItem shortcut="Ctrl+C" disabled={menu.nodeId === START_ID} onClick={() => { copy([menu.nodeId!]); setMenu(null) }}>복사</MenuItem>
@@ -496,8 +505,22 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
           </div>
         )}
 
-        <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 flex-col border-l bg-card">
-          <TabsList className="m-3">
+        <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 flex-col gap-0 border-l bg-card">
+          {selected && (
+            <div className="flex items-center gap-3 border-b px-4 py-3.5">
+              {(() => { const k = kindOf(selected.type); return (
+                <>
+                  <span className={cn('grid size-8 shrink-0 place-items-center rounded-lg text-white [&_svg]:size-4', TILE[selected.type])}><k.icon /></span>
+                  <span className="grid min-w-0 flex-1 leading-tight">
+                    <small className="text-[11px] tracking-wide text-accent-foreground">{k.label} 단계</small>
+                    <strong className="truncate text-[15px] font-bold">{selected.data.label}</strong>
+                  </span>
+                </>
+              ) })()}
+              <Button variant="ghost" size="icon-sm" title="닫기" aria-label="설정 닫기" onClick={() => setSelectedId(null)}><X /></Button>
+            </div>
+          )}
+          <TabsList className="m-3 self-start">
             <TabsTrigger value="settings">설정</TabsTrigger>
             <TabsTrigger value="run">실행{run && ` · ${RUN_LABEL[run.status] ?? run.status}`}</TabsTrigger>
           </TabsList>
