@@ -21,7 +21,7 @@ from app.services.agent_sharing import (
 )
 from core.middleware.stack import load_middleware_config
 from core.models import load_catalog, model_ready
-from core.run_context import RunContext
+from core.run_context import RunContext, knowledge_of
 from db.models import Agent, AgentShareRequest, AgentTemplate, AgentVersion, ChatSession, Dept, User
 
 router = APIRouter(prefix="/api", tags=["agent sharing"])
@@ -290,7 +290,7 @@ async def test_run_agent(
     if not (thread_id and test_agent_id(thread_id) == agent_id and live.test_owner(thread_id) == user.id):
         thread_id = new_test_thread(agent_id)
     ctx = RunContext(await principal_for(session, user), session_id=thread_id, agent_id=str(agent_id), run_id=thread_id,
-                     memory="read")  # 시험에선 기억을 읽기만
+                     memory="read", knowledge=knowledge_of(agent.draft_spec))  # 시험에선 기억을 읽기만
     live.start_test(thread_id, TestThread(user.id, agent_id, ctx), graph, body.message)
     return {"thread_id": thread_id}
 
@@ -320,7 +320,8 @@ async def run_agent(
     await session.flush()
     session_id = str(chat.id)
     await session.commit()
-    context = RunContext(principal, session_id=session_id, agent_id=str(agent_id), run_id=session_id, memory="write")
+    context = RunContext(principal, session_id=session_id, agent_id=str(agent_id), run_id=session_id, memory="write",
+                         knowledge=knowledge_of(version.spec))
     outcome = await execution.runner.start(
         graph, thread_id=session_id, ctx=context, inputs={"messages": [("user", body.message)]},
     )

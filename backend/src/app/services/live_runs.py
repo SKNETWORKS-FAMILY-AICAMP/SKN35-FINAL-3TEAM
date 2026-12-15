@@ -34,7 +34,7 @@ from app.services.agent_sharing import ShareNotFound
 from app.services.auth import principal_for
 from app.services.runs import Runner, RunOutcome, SessionFactory
 from app.services.workflow_execution import PreparedRun, finish_workflow_run, reopen_workflow_run
-from core.run_context import RunContext
+from core.run_context import RunContext, knowledge_of
 from db.engine import session_scope
 from db.models import Agent, AgentVersion, ApprovalRequest, ChatSession, Dept, User, Workflow, WorkflowRun
 
@@ -316,5 +316,6 @@ async def reopen_chat(session_id: str, execution: AgentExecution, *, sessions: S
             raise ShareNotFound("대화에 쓴 에이전트 게시 버전이 없습니다.")
         principal = await principal_for(session, await session.get(User, chat.user_id))
         agent_id = chat.agent_id
-    ctx = RunContext(principal, session_id=session_id, agent_id=str(agent_id), run_id=session_id, memory="write")
+    ctx = RunContext(principal, session_id=session_id, agent_id=str(agent_id), run_id=session_id, memory="write",
+                     knowledge=knowledge_of(spec))
     return execution.build(spec), ctx

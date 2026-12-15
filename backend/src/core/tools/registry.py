@@ -39,7 +39,8 @@ def as_langchain_tool(tool: Tool) -> BaseTool:
             session_id=context.session_id,
             agent_id=context.agent_id,
             run_id=context.run_id,
-            context={"tool": {"effect": spec.effect}},
+            context={"tool": {"effect": spec.effect},
+                     **({"knowledge": list(context.knowledge)} if context.knowledge is not None else {})},
         )
         result = await tool.run(call)
         return ToolMessage(

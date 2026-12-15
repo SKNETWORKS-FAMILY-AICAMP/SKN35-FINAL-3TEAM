@@ -20,6 +20,7 @@ from agents.workflow.compiler import load_workflow_config
 from core.middleware.stack import GuardDeps, load_middleware_config, middleware_factory, tool_middleware
 from core.models import build_chat_model, load_catalog
 from core.tools.catalog import build_tools
+from core.tools.db_docs import doc_tools_from_env
 from db.engine import dispose_engine, session_scope
 from permission.store import build_permission_stores, load_permission_config
 
@@ -36,7 +37,8 @@ async def lifespan(_app: FastAPI):
             yield
             return
         wraps: list = []
-        tools = await build_tools(root / "data", expose_wrap=wraps.append)
+        # 사내 문서 검색: 임베딩 모델 경로가 있으면 팀 DB(pgvector), 없으면 예시 파일
+        tools = await build_tools(root / "data", doc_tools=doc_tools_from_env(), expose_wrap=wraps.append)
         _app.state.mcp_hub = McpHub(tools, wrap=wraps[0])  # 관리자가 등록한 MCP 서버의 툴을 같은 목록에 넣고 뺀다
         await _app.state.mcp_hub.start()
         models = load_catalog()

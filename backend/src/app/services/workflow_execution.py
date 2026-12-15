@@ -21,7 +21,7 @@ from app.services.agent_sharing import ShareDenied, ShareNotFound, can_use_agent
 from app.services.auth import principal_for
 from app.services.runs import RunOutcome, SessionFactory
 from core.models import ModelCatalog, load_catalog
-from core.run_context import RunContext
+from core.run_context import RunContext, knowledge_of
 from db.engine import session_scope
 from db.models import AgentVersion, MailAccount, Notification, User, Workflow, WorkflowRelease, WorkflowRun
 
@@ -73,7 +73,7 @@ class _Resolver:
         if spec is None:
             raise ShareNotFound(f"{node.name}: 지정한 에이전트 게시 버전이 없습니다.")
         graph = self.execution.build(spec, nested=True, response_format=n.output_schema(node.id, d.outputs))
-        return n.PublishedAgent(d.agent_id, graph, _max_input_grade(spec, self.models))
+        return n.PublishedAgent(d.agent_id, graph, _max_input_grade(spec, self.models), knowledge_of(spec))
 
     async def _login(self, node, user_id: int | None) -> str | None:
         if user_id is None:

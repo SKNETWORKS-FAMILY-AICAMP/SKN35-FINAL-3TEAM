@@ -298,6 +298,7 @@ class PublishedAgent:
     agent_id: int
     graph: CompiledStateGraph  # 체크포인터 없이 만든 그래프 (부모 워크플로의 체크포인터를 물려받는다)
     max_input_grade: int | None = None  # 외부 모델이면 넘겨받을 수 있는 최고 문서 등급
+    knowledge: tuple[int, ...] | None = None  # 이 버전에 고정한 지식 문서 (문서 검색 범위)
 
 
 def policy(node_id: str, data: RunPolicy, run: Node,
@@ -347,7 +348,7 @@ async def _invoke_agent(agent: PublishedAgent, node_id: str, task: str, state: M
     result = await agent.graph.ainvoke(
         {"messages": [("user", task)], "files": state.get("files") or {},
          "doc_label": grade, "doc_sources": state.get("doc_sources") or []},
-        context=replace(runtime.context, agent_id=str(agent.agent_id), memory="off"),
+        context=replace(runtime.context, agent_id=str(agent.agent_id), memory="off", knowledge=agent.knowledge),
     )
     reply = next((m for m in reversed(result.get("messages") or [])
                   if isinstance(m, AIMessage) and not m.tool_calls and m.text), None)
