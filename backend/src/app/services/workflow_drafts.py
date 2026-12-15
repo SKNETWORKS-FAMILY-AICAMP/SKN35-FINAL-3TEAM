@@ -13,11 +13,11 @@ from typing import Any
 
 import yaml
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import BaseTool
 
 from agents.workflow.compiler import EditorGraph, GraphError
-from app.services.agent_drafts import DraftError, _json_object
+from app.services.agent_drafts import DraftAnswerError, ask_json, json_model
 
 DEFAULT_CONFIG = Path(__file__).resolve().parents[3] / "config" / "workflow_draft.yaml"
 
@@ -62,26 +62,23 @@ def _layout(raw: dict) -> dict:
 
 async def draft_workflow(model: BaseChatModel, prompt: str, agents: Sequence[Mapping[str, Any]],
                          tools: Mapping[str, BaseTool]) -> tuple[dict, str]:
-    """→ (편집기 그래프, 요약). 끝까지 검사를 통과하지 못하면 DraftError."""
+    """→ (편집기 그래프, 요약). 모델을 못 부르면 DraftError, 끝까지 검사를 통과하지 못하면 DraftAnswerError."""
     config = load_config()
     published = {int(a["id"]): int(a["latest_version_no"]) for a in agents if a.get("latest_version_no")}
     messages: list = [
         SystemMessage(config["system_prompt"].format(agents=_agents_text(agents), tools=_tools_text(tools))),
         HumanMessage(prompt),
     ]
-    problem = "초안을 만들지 못했습니다."
-    for _ in range(int(config.get("max_attempts") or 1)):
+
+    def check(answer: dict) -> tuple[dict, str]:
+        raw = _layout(dict(answer.get("graph") or {}))
         try:
-            reply = await model.ainvoke(messages)
-        except Exception as error:  # 모델 서버 오류는 종류가 많아 한데 묶는다
-            raise DraftError("초안 모델을 부르지 못했습니다.") from error
-        try:
-            answer = _json_object(reply.text)
-            raw = _layout(dict(answer.get("graph") or {}))
-            graph = EditorGraph.parse(raw)
-            _check_refs(graph, published, tools)
-            return raw, str(answer.get("summary") or "워크플로 초안을 만들었어요.")
-        except (DraftError, GraphError) as error:
-            problem = str(error)
-            messages += [AIMessage(reply.text), HumanMessage(f"이 그래프는 쓸 수 없습니다: {problem}\n고친 JSON 하나로만 다시 답하세요.")]
-    raise DraftError(f"초안 그래프가 올바르지 않습니다: {problem}")
+            _check_refs(EditorGraph.parse(raw), published, tools)
+        except GraphError as error:
+            raise DraftAnswerError(str(error)) from error
+        return raw, str(answer.get("summary") or "워크플로 초안을 만들었어요.")
+
+    try:
+        return await ask_json(json_model(model, config), messages, int(config.get("max_attempts") or 1), check)
+    except DraftAnswerError as error:
+        raise DraftAnswerError(f"초안 그래프가 올바르지 않습니다: {error}") from error

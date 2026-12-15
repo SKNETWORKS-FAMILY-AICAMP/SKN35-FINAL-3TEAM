@@ -6,18 +6,20 @@
 
 import json
 import os
+import re
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict
-from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 import yaml
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.tools import BaseTool
 
 from agents.deep.subagents import CONFIG_DIR, load_subagents
-from core.models import ModelCatalog
+from core.middleware.stack import load_middleware_config
+from core.models import ModelCatalog, model_ready
 
 DEFAULT_DRAFT_CONFIG = CONFIG_DIR / "agent_draft.yaml"
 EMPTY_SPEC = {"system_prompt": "", "model_id": None, "tools": [], "subagents": [], "middleware": []}
@@ -25,6 +27,10 @@ EMPTY_SPEC = {"system_prompt": "", "model_id": None, "tools": [], "subagents": [
 
 class DraftError(RuntimeError):
     """모델이 초안을 만들지 못했다 (호출 실패·JSON 아님)."""
+
+
+class DraftAnswerError(DraftError):
+    """모델 답을 쓸 수 없다 (JSON 아님 등). 다시 시킬 수 있다."""
 
 
 def new_spec(name: str, base: Mapping[str, Any] | None = None) -> dict:
@@ -65,55 +71,159 @@ def draft_model_id() -> str | None:
     return _load_config().get("model_id")
 
 
-def _catalog_text(tools: Mapping[str, BaseTool], models: ModelCatalog) -> str:
+def draft_model(models: ModelCatalog, requested: str | None, configured: str | None) -> str:
+    """초안을 짜는 모델: 화면에서 고른 것 → 설정 파일 → 기본 모델. 목록에 없거나 설정이 없으면 ValueError."""
+    model_id = requested or configured or models.default
+    spec = models.models.get(model_id)
+    if spec is None:
+        raise ValueError(f"모델 목록에 없는 모델입니다: {model_id}")
+    if not model_ready(spec):
+        raise ValueError(f"'{spec.label}' 모델은 서버 설정이 없어 지금 쓸 수 없어요.")
+    return model_id
+
+
+def json_model(model: BaseChatModel, config: Mapping[str, Any]) -> BaseChatModel:
+    """json_mode 면 모델 서버에 JSON 객체로만 답하게 한다 (OpenAI·llama-server·vLLM 의 response_format)."""
+    return model.bind(response_format={"type": "json_object"}) if config.get("json_mode") else model
+
+
+def _model_line(spec, ready: bool) -> str:
+    notes = (["외부 모델" + ("" if spec.max_doc_grade else ", 사내 문서 못 씀")] if spec.external else []) + \
+            ([] if ready else ["지금 쓸 수 없음 — 고르지 말 것"])
+    return f"- {spec.id}: {spec.label}" + (f" ({', '.join(notes)})" if notes else "")
+
+
+def _catalog_text(tools: Mapping[str, BaseTool], models: ModelCatalog,
+                  documents: Sequence[Mapping[str, Any]] = ()) -> str:
     lines = ["모델:"]
-    lines += [f"- {m.id}: {m.label}" for m in models.models.values()]
+    lines += [_model_line(m, model_ready(m)) for m in models.models.values()]
     lines.append("도구:")
     for name, tool in tools.items():
         meta = tool.metadata or {}
-        lines.append(f"- {name} ({meta.get('display_name', name)}, {meta.get('effect', 'write')}): {tool.description.splitlines()[0]}")
+        summary = (tool.description or "").strip().splitlines()[:1]
+        lines.append(f"- {name} ({meta.get('display_name', name)}, {meta.get('effect', 'write')}): {''.join(summary)}")
     lines.append("서브에이전트:")
     lines += [f"- {key}: {entry.spec.description.strip()}" for key, entry in load_subagents().items()
               if all(t in tools for t in entry.spec.tools)]
+    lines.append("미들웨어 (key: 설명 / params):")
+    lines += [f"- {key}: {value['label']} / {', '.join(value.get('params') or []) or '없음'}"
+              for key, value in load_middleware_config().selectable.items()]
+    lines.append("지식 문서 (id: 제목, 분류, 보안 등급):")
+    lines += [f"- {d['id']}: {d['title']}, {d['category']}, {d['security_grade']}등급" for d in documents] or ["(없음)"]
     return "\n".join(lines)
 
 
+_THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
+
+
 def _json_object(text: str) -> dict:
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end < start:
-        raise DraftError("모델 답에 JSON 이 없습니다.")
-    try:
-        value = json.loads(text[start:end + 1])
-    except json.JSONDecodeError as error:
-        raise DraftError("모델 답의 JSON 을 읽지 못했습니다.") from error
-    if not isinstance(value, dict):
-        raise DraftError("모델 답이 JSON 객체가 아닙니다.")
-    return value
+    """모델 답에서 JSON 객체 하나를 꺼낸다. 생각 블록(<think>)·코드 울타리·앞뒤 설명은 건너뛴다."""
+    text = _THINK.sub("", text)
+    decoder = json.JSONDecoder()
+    found_brace = False
+    for start in [m.start() for m in re.finditer(r"\{", text)]:
+        found_brace = True
+        try:
+            value, _ = decoder.raw_decode(text, start)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict):
+            return value
+    raise DraftAnswerError("모델 답의 JSON 을 읽지 못했습니다." if found_brace else "모델 답에 JSON 이 없습니다.")
+
+
+async def ask_json(model: BaseChatModel, messages: list, attempts: int, check) -> Any:
+    """JSON 으로 답을 받아 check 로 검사한다. 쓸 수 없는 답이면 이유를 알려 주고 attempts 번까지 다시 시킨다.
+    check 가 DraftAnswerError 를 내면 다시 시키고, 그 밖의 오류는 그대로 올린다."""
+    problem = "초안을 만들지 못했습니다."
+    for _ in range(max(1, attempts)):
+        try:
+            reply = await model.ainvoke(messages)
+        except Exception as error:  # 모델 서버 오류는 종류가 많아 한데 묶는다
+            raise DraftError("초안 모델을 부르지 못했습니다.") from error
+        try:
+            return check(_json_object(reply.text))
+        except DraftAnswerError as error:
+            problem = str(error)
+            messages = [*messages, AIMessage(reply.text),
+                        HumanMessage(f"이 답은 쓸 수 없습니다: {problem}\n고친 JSON 하나로만 다시 답하세요.")]
+    raise DraftAnswerError(problem)
+
+
+def _middleware(value: Any) -> list[dict]:
+    """빌더에서 고를 수 있는 미들웨어만, 선언된 params 만 남긴다."""
+    selectable = load_middleware_config().selectable
+    out: dict[str, dict] = {}
+    for item in value if isinstance(value, list) else []:
+        key = item.get("key") if isinstance(item, Mapping) else item
+        if key not in selectable:
+            continue
+        params = item.get("params") if isinstance(item, Mapping) and isinstance(item.get("params"), Mapping) else {}
+        allowed = selectable[key].get("params") or []
+        out[key] = {"key": key, "params": {k: v for k, v in params.items()
+                                           if k in allowed and isinstance(v, (str, int, float)) and not isinstance(v, bool)}}
+    return list(out.values())
+
+
+def _knowledge(value: Any, current: list[int], documents: Sequence[Mapping[str, Any]], model) -> list[int]:
+    """고를 수 있는 문서 id 만 남긴다. 이미 고정한 문서는 그대로 둘 수 있다.
+    외부 모델이면 새로 넣는 문서는 그 모델에 보낼 수 있는 등급(max_doc_grade)까지만, 없으면 넣지 않는다."""
+    grades = {int(d["id"]): int(d["security_grade"]) for d in documents}
+
+    def sendable(doc_id: int) -> bool:
+        if doc_id not in grades:
+            return False
+        if model is None or not model.external:
+            return True
+        return model.max_doc_grade is not None and grades[doc_id] <= model.max_doc_grade
+
+    picked = []
+    for item in value if isinstance(value, list) else []:
+        try:
+            doc_id = int(item)
+        except (TypeError, ValueError):
+            continue
+        if doc_id in current or sendable(doc_id):
+            picked.append(doc_id)
+    return list(dict.fromkeys(picked))
+
+
+EDITABLE = ("system_prompt", "model_id", "tools", "subagents", "middleware", "knowledge")
 
 
 async def draft_edit(model: BaseChatModel, spec: Mapping[str, Any], instruction: str,
-                     tools: Mapping[str, BaseTool], models: ModelCatalog) -> tuple[dict, str]:
-    """설명이나 고칠 말로 초안을 고친다. 목록에 없는 도구·서브에이전트·모델은 버린다. 저장은 하지 않는다."""
+                     tools: Mapping[str, BaseTool], models: ModelCatalog,
+                     documents: Sequence[Mapping[str, Any]] = ()) -> tuple[dict, str]:
+    """설명이나 고칠 말로 초안을 고친다. 저장은 하지 않는다.
+    답에 없는 항목은 지금 값을 그대로 두고, 목록에 없는 도구·서브에이전트·모델·미들웨어·문서는 버린다.
+    documents: 직원이 읽을 수 있는 문서 (지식으로 고를 후보)."""
     config = _load_config()
-    current = {key: spec.get(key) for key in ("system_prompt", "model_id", "tools", "subagents")}
+    current = {key: spec.get(key) for key in EDITABLE}
     messages = [
-        SystemMessage(config["system_prompt"].format(catalog=_catalog_text(tools, models))),
+        SystemMessage(config["system_prompt"].format(catalog=_catalog_text(tools, models, documents))),
         HumanMessage(f"지금 설정:\n{json.dumps(current, ensure_ascii=False)}\n\n요청:\n{instruction}"),
     ]
-    try:
-        reply = await model.ainvoke(messages)
-    except Exception as error:  # 모델 서버 오류는 종류가 많아 한데 묶는다
-        raise DraftError("초안 모델을 부르지 못했습니다.") from error
-    answer = _json_object(reply.text)
+    answer = await ask_json(json_model(model, config), messages, int(config.get("max_attempts") or 1), lambda a: a)
 
     presets = load_subagents()
     usable = {key for key, entry in presets.items() if all(t in tools for t in entry.spec.tools)}
+    edited = dict(spec)
+    if isinstance(answer.get("system_prompt"), str) and answer["system_prompt"].strip():
+        edited["system_prompt"] = answer["system_prompt"]
     model_id = answer.get("model_id")
-    edited = {
-        **spec,
-        "system_prompt": str(answer.get("system_prompt") or spec.get("system_prompt") or ""),
-        "model_id": model_id if model_id in models.models else spec.get("model_id"),
-        "tools": list(dict.fromkeys(t for t in answer.get("tools") or [] if t in tools)),
-        "subagents": list(dict.fromkeys(s for s in answer.get("subagents") or [] if s in usable)),
-    }
+    if model_id in models.models and model_ready(models.models[model_id]):
+        edited["model_id"] = model_id
+    if isinstance(answer.get("tools"), list):
+        edited["tools"] = list(dict.fromkeys(t for t in answer["tools"] if t in tools))
+    if isinstance(answer.get("subagents"), list):
+        edited["subagents"] = list(dict.fromkeys(s for s in answer["subagents"] if s in usable))
+    if isinstance(answer.get("middleware"), list):
+        edited["middleware"] = _middleware(answer["middleware"])
+    if isinstance(answer.get("knowledge"), list):
+        chosen = models.models.get(edited.get("model_id") or models.default)
+        knowledge = _knowledge(answer["knowledge"], list(spec.get("knowledge") or []), documents, chosen)
+        if knowledge:
+            edited["knowledge"] = knowledge
+        else:
+            edited.pop("knowledge", None)
     return edited, str(answer.get("summary") or "초안을 고쳤어요.")

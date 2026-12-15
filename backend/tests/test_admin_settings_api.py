@@ -118,6 +118,7 @@ async def test_mcp_hub_registers_edits_and_removes_tools(db_sessions, monkeypatc
     wrapped = []
     hub = McpHub(live, sessions=db_sessions, lister=lister, wrap=lambda t: wrapped.append(t.spec.name) or t)
     await hub.start()
+    before = {s["id"] for s in await hub.list()}  # 공용 DB 에 이미 있는 서버
     builtin = {s["id"]: s for s in await hub.list() if s["builtin"]}
     assert set(builtin) == {"gmail", "drive", "market"}
     with pytest.raises(McpError) as error:
@@ -143,8 +144,8 @@ async def test_mcp_hub_registers_edits_and_removes_tools(db_sessions, monkeypatc
     broken = await hub.refresh("calc")
     assert broken["status"] == "error" and "calc__add_row" not in live
     await hub.delete("calc")
-    assert [s["id"] for s in await hub.list() if not s["builtin"]] == []
-    assert set(live) == {"search_doc", "send_mail"}
+    assert {s["id"] for s in await hub.list()} == before
+    assert not any(name.startswith("calc__") for name in live)
 
 
 async def test_workflow_draft_retries_until_graph_is_valid():

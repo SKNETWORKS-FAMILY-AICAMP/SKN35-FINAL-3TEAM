@@ -7,9 +7,10 @@ from sqlalchemy import func, select
 
 from agents.deep.subagents import load_subagents
 from app.routers.auth import CurrentUser, Database
+from app.routers.lookups import readable_documents
 from app.routers.runs import Live
 from app.services.agent_drafts import (
-    DraftError, draft_edit, draft_from_published, draft_model_id, expand_subagents, new_spec, spec_ready,
+    DraftError, draft_edit, draft_from_published, draft_model, draft_model_id, expand_subagents, new_spec, spec_ready,
 )
 from app.services.live_runs import TestThread, new_test_thread, test_agent_id
 from app.services.agent_execution import AgentExecution
@@ -19,7 +20,7 @@ from app.services.agent_sharing import (
     Scope, can_manage_agent, can_use_agent, decide_share, request_share, require_agent_edit, visible_agents, visible_share_requests,
 )
 from core.middleware.stack import load_middleware_config
-from core.models import load_catalog
+from core.models import load_catalog, model_ready
 from core.run_context import RunContext
 from db.models import Agent, AgentShareRequest, AgentTemplate, AgentVersion, ChatSession, Dept, User
 
@@ -38,6 +39,7 @@ class AgentIn(BaseModel):
 class DraftEditIn(BaseModel):
     spec: dict
     instruction: str = Field(min_length=1, max_length=4000)
+    model_id: str | None = None  # 초안을 짜는 모델. 없으면 agent_draft.yaml, 그것도 없으면 기본 모델
 
 
 class AgentPatch(BaseModel):
@@ -145,7 +147,8 @@ async def get_catalog(_user: CurrentUser, request: Request):
     return {
         "default_model": models.default,
         "models": [{"id": m.id, "label": m.label, "external": m.external,
-                    "max_doc_grade": m.max_doc_grade, "small": m.small} for m in models.models.values()],
+                    "max_doc_grade": m.max_doc_grade, "small": m.small,
+                    "available": model_ready(m)} for m in models.models.values()],
         "tools": [{"id": name, "display_name": (tool.metadata or {}).get("display_name", name),
                    "effect": (tool.metadata or {}).get("effect", "write"),
                    "needs_approval": (tool.metadata or {}).get("effect") == "send",
@@ -194,12 +197,18 @@ async def create_agent(body: AgentIn, user: CurrentUser, session: Database, requ
 
 
 @router.post("/agents/draft-edit", dependencies=[require_page("agents.edit")])
-async def draft_edit_agent(body: DraftEditIn, _user: CurrentUser,
+async def draft_edit_agent(body: DraftEditIn, user: CurrentUser, session: Database,
                            execution: Annotated[AgentExecution, Depends(get_agent_execution)]):
     """말로 설명해 초안을 만들거나 고친다. 저장은 하지 않고 고친 초안만 돌려준다."""
+    models = load_catalog()
     try:
-        spec, summary = await draft_edit(execution.resolve_model(draft_model_id()), body.spec, body.instruction,
-                                         execution.tools, load_catalog())
+        model_id = draft_model(models, body.model_id, draft_model_id())
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    documents = await readable_documents(session, user)  # 지식으로 고를 후보
+    try:
+        spec, summary = await draft_edit(execution.resolve_model(model_id), body.spec, body.instruction,
+                                         execution.tools, models, documents)
     except DraftError as error:
         raise HTTPException(502, "초안을 만들지 못했어요. 잠시 뒤 다시 시도해 주세요.") from error
     except RuntimeError as error:  # 모델 주소·키 설정이 없을 때

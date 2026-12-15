@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 
 from app.routers.auth import CurrentUser, Database
 from app.routers.runs import Live
-from app.services.agent_drafts import DraftError
+from app.services.agent_drafts import DraftAnswerError, DraftError, draft_model
 from app.services.agent_sharing import visible_agents
 from app.services.page_permissions import require_page
 from app.services.workflow_drafts import draft_workflow, load_config as draft_config
@@ -99,19 +99,18 @@ async def create_workflow(body: WorkflowIn, user: CurrentUser, session: Database
 @router.post("/draft-from-text", dependencies=[require_page("workflows.edit")])
 async def draft_from_text(body: DraftTextIn, user: CurrentUser, session: Database, live: Live):
     """말로 설명해 워크플로 초안을 만든다. 저장하지 않고 그래프만 돌려준다."""
-    model_id = body.model_id or draft_config().get("model_id")
-    if model_id is not None and model_id not in load_catalog().models:
-        raise HTTPException(422, "고를 수 없는 모델입니다.")
+    try:
+        model_id = draft_model(load_catalog(), body.model_id, draft_config().get("model_id"))
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
     agents = await visible_agents(session, user)
     try:
         graph, summary = await draft_workflow(live.execution.resolve_model(model_id), body.prompt, agents,
                                               live.execution.tools)
+    except DraftAnswerError as error:
+        raise HTTPException(422, f"{error} 설명을 조금 더 자세히 적어 다시 시도해 주세요.") from error
     except DraftError as error:
-        if str(error).startswith("초안 그래프"):
-            raise HTTPException(422, f"{error} 설명을 조금 더 자세히 적어 다시 시도해 주세요.") from error
         raise HTTPException(502, "초안을 만들지 못했어요. 잠시 뒤 다시 시도해 주세요.") from error
-    except RuntimeError as error:  # 모델 주소·키 설정이 없을 때
-        raise HTTPException(503, "초안 모델의 서버 설정을 확인해 주세요.") from error
     return {"graph": graph, "summary": summary}
 
 
