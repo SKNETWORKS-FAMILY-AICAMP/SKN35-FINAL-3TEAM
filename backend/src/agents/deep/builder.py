@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from deepagents import SubAgent, create_deep_agent
 from deepagents.backends import CompositeBackend, StateBackend
 from deepagents.middleware.subagents import GENERAL_PURPOSE_SUBAGENT
+from langchain.agents.structured_output import ToolStrategy
 from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -65,8 +66,10 @@ def build_agent(
     resolve_model: ModelResolver,
     middleware: MiddlewareFactory,
     checkpointer: BaseCheckpointSaver | None = None,
+    response_format: type | None = None,
 ) -> CompiledStateGraph:
-    """AgentSpec 하나를 실행 가능한 그래프로 만든다. 실행할 때 context=RunContext(...) 를 넘긴다."""
+    """AgentSpec 하나를 실행 가능한 그래프로 만든다. 실행할 때 context=RunContext(...) 를 넘긴다.
+    response_format: 워크플로 칸이 받을 구조화 출력 (pydantic 모델). 결과는 state["structured_response"]."""
     main_model = resolve_model(spec.model_id)
     main_tools = _pick_tools(spec.tools, tools)
     main_middleware = middleware(spec.model_id, spec.middleware)
@@ -105,6 +108,7 @@ def build_agent(
         subagents=subagents,
         backend=CompositeBackend(default=StateBackend(), routes={"/memories/": memory.memory_backend}) if memory else None,
         context_schema=RunContext,
+        response_format=ToolStrategy(response_format) if response_format else None,
         checkpointer=checkpointer,
         name=spec.name,
     )

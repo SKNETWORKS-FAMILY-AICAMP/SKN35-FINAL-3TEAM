@@ -16,7 +16,6 @@ from app.services.agent_execution import AgentExecution
 from app.services.auth import hash_password
 from app.services.live_runs import LiveRuns, ThreadEvents
 from app.services.runs import DbApprovalStore, Runner
-from app.services.workflow_execution import UnsupportedGraph, engine_graph, workflow_message
 from core.middleware.stack import GuardDeps, load_middleware_config, middleware_factory
 from core.models import load_catalog
 from core.tools.registry import tool_registry
@@ -42,29 +41,8 @@ def editor_graph(*middle: dict, edges: list[tuple[str, str]]) -> dict:
 
 def agent_node(node_id: str, agent_id: int) -> dict:
     return {"id": node_id, "type": "agent", "position": {"x": 0, "y": 0},
-            "data": {"label": node_id, "agent_id": agent_id, "version_no": 1, "task": "", "outputs": []}}
-
-
-def test_editor_graph_becomes_sequential_engine_graph():
-    graph = editor_graph(agent_node("n2", 2), agent_node("n1", 1),
-                         edges=[("start", "n1"), ("n1", "n2"), ("n2", "end")])
-    assert [(n.id, n.agent_id) for n in engine_graph(graph).ordered_nodes()] == [("n1", 1), ("n2", 2)]
-
-
-def test_engine_rejects_nodes_it_cannot_run_yet():
-    branch = {"id": "c", "type": "condition", "position": {"x": 0, "y": 0}, "data": {"label": "금액 확인", "match": "all", "rules": []}}
-    with pytest.raises(UnsupportedGraph, match="금액 확인"):
-        engine_graph(editor_graph(agent_node("n1", 1), branch, edges=[("start", "n1"), ("n1", "c")]))
-    with pytest.raises(UnsupportedGraph, match="순차"):
-        engine_graph(editor_graph(agent_node("n1", 1), agent_node("n2", 2), agent_node("n3", 3),
-                                  edges=[("n1", "n2"), ("n1", "n3")]))
-    with pytest.raises(UnsupportedGraph, match="에이전트"):
-        engine_graph(editor_graph(edges=[("start", "end")]))
-
-
-def test_workflow_message_from_inputs():
-    assert workflow_message({"month": "2027-01"}) == "2027-01"
-    assert workflow_message({"a": 1, "b": "x"}) == "a: 1\nb: x"
+            "data": {"label": node_id, "agent_id": agent_id, "version_no": 1, "task": "{{input.month}} 정리",
+                     "outputs": []}}
 
 
 async def test_thread_events_replay_then_follow_and_reset():

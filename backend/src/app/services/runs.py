@@ -15,6 +15,7 @@ import json
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal, Protocol
 
 from langchain_core.messages import AIMessage
@@ -35,7 +36,7 @@ APPROVAL_OUTCOMES: frozenset[str] = frozenset(ApprovalOutcome.__args__)  # type:
 class ApprovalTicket:
     """interrupt 하나 → 승인 대기 한 건."""
 
-    kind: Literal["tool", "workflow_step"]
+    kind: Literal["tool", "workflow_step", "wait"]
     thread_id: str
     interrupt_id: str
     requester: str  # 로그인 ID
@@ -45,6 +46,7 @@ class ApprovalTicket:
     call_id: str | None = None
     tool_name: str | None = None
     reason: str | None = None
+    due_at: datetime | None = None  # 이때까지 결정이 없으면 timeout (대기 칸은 이때 이어 간다)
 
 
 @dataclass(frozen=True)
@@ -60,6 +62,7 @@ class ApprovalError(Exception):
 class ApprovalStore(Protocol):
     async def open(self, ticket: ApprovalTicket) -> int: ...
     async def decide(self, approval_id: int, decider: str, outcome: ApprovalOutcome) -> Decided: ...
+    async def expire_due(self) -> list[Decided]: ...
 
 
 def ticket_from_interrupt(item: Interrupt, thread_id: str, ctx: RunContext) -> ApprovalTicket:
@@ -74,10 +77,18 @@ def ticket_from_interrupt(item: Interrupt, thread_id: str, ctx: RunContext) -> A
             approver=value.get("approver"),
         )
     if kind == "workflow_approval":  # 워크플로 승인 칸
+        hours = value.get("timeout_hours")
         return ApprovalTicket(
             kind="workflow_step", thread_id=thread_id, interrupt_id=item.id, requester=ctx.principal.user_id,
             title=str(value.get("title") or "워크플로 승인"), payload=dict(value),
             approver=value.get("approver"), reason=value.get("reason"),
+            due_at=datetime.now(timezone.utc) + timedelta(hours=float(hours)) if hours else None,
+        )
+    if kind == "workflow_wait":  # 워크플로 대기 칸: 사람이 아니라 시각이 이어 간다
+        return ApprovalTicket(
+            kind="wait", thread_id=thread_id, interrupt_id=item.id, requester=ctx.principal.user_id,
+            title=str(value.get("title") or "대기"), payload=dict(value),
+            due_at=datetime.fromisoformat(value["due_at"]),
         )
     raise ValueError(f"승인 대기함에 넣을 수 없는 interrupt 입니다: {kind!r}")
 
@@ -99,15 +110,15 @@ class DbApprovalStore:
         async with self.sessions() as s:
             row_id = await s.scalar(text("""
                 INSERT INTO approval_request (kind, thread_id, interrupt_id, requester_user_id, approver_user_id,
-                                              call_id, tool_name, title, payload, reason)
-                SELECT :kind, :thread, :iid, r.id, a.id, :call, :tool, :title, CAST(:payload AS JSONB), :reason
+                                              call_id, tool_name, title, payload, reason, due_at)
+                SELECT :kind, :thread, :iid, r.id, a.id, :call, :tool, :title, CAST(:payload AS JSONB), :reason, :due
                 FROM users r LEFT JOIN users a ON a.login_id = :approver
                 WHERE r.login_id = :requester
                 ON CONFLICT (thread_id, interrupt_id) DO UPDATE SET thread_id = EXCLUDED.thread_id
                 RETURNING id"""), {
                 "kind": ticket.kind, "thread": ticket.thread_id, "iid": ticket.interrupt_id,
                 "requester": ticket.requester, "approver": ticket.approver, "call": ticket.call_id,
-                "tool": ticket.tool_name, "title": ticket.title, "reason": ticket.reason,
+                "tool": ticket.tool_name, "title": ticket.title, "reason": ticket.reason, "due": ticket.due_at,
                 "payload": json.dumps(dict(ticket.payload), ensure_ascii=False, default=str)})
             if row_id is None:
                 raise ApprovalError(f"승인을 요청한 사용자를 찾을 수 없습니다: {ticket.requester}")
@@ -122,11 +133,11 @@ class DbApprovalStore:
             raise ApprovalError(f"알 수 없는 결정입니다: {outcome}")
         async with self.sessions() as s:
             row = (await s.execute(text("""
-                SELECT a.thread_id, a.status, coalesce(ap.login_id, rq.login_id) AS allowed
+                SELECT a.thread_id, a.status, a.kind, coalesce(ap.login_id, rq.login_id) AS allowed
                 FROM approval_request a JOIN users rq ON rq.id = a.requester_user_id
                 LEFT JOIN users ap ON ap.id = a.approver_user_id
                 WHERE a.id = :i"""), {"i": approval_id})).one_or_none()
-            if row is None:
+            if row is None or row.kind == "wait":
                 raise ApprovalError("승인 요청을 찾을 수 없습니다")
             if row.allowed != decider:
                 raise ApprovalError("이 승인을 결정할 권한이 없습니다")
@@ -138,17 +149,39 @@ class DbApprovalStore:
                 WHERE id = :i AND status = 'pending'"""), {"o": outcome, "d": decider, "i": approval_id})
             if updated.rowcount == 0:
                 raise ApprovalError("이미 결정된 승인입니다")
-            waiting = await s.scalar(text(
-                "SELECT count(*) FROM approval_request WHERE thread_id = :t AND status = 'pending'"), {"t": row.thread_id})
-            resume = None
-            if not waiting:
-                rows = await s.execute(text("""
-                    UPDATE approval_request SET resumed_at = now()
-                    WHERE thread_id = :t AND resumed_at IS NULL AND status <> 'pending'
-                    RETURNING interrupt_id, status"""), {"t": row.thread_id})
-                resume = {iid: {"outcome": status} for iid, status in rows}
+            decided = await self._collect(s, row.thread_id)
             await s.commit()
-            return Decided(thread_id=row.thread_id, resume=resume or None)
+            return decided
+
+    async def expire_due(self) -> list[Decided]:
+        """기한(due_at)이 지난 대기 건을 timeout 으로 닫고, 대기 건이 다 닫힌 실행마다 이어 갈 값을 돌려준다."""
+        async with self.sessions() as s:
+            threads = (await s.scalars(text("""
+                SELECT DISTINCT thread_id FROM approval_request
+                WHERE status = 'pending' AND due_at IS NOT NULL AND due_at <= clock_timestamp()"""))).all()
+            out = []
+            for thread in threads:
+                await s.execute(text("SELECT id FROM approval_request WHERE thread_id = :t FOR UPDATE"), {"t": thread})
+                await s.execute(text("""
+                    UPDATE approval_request SET status = 'timeout', decided_at = now()
+                    WHERE thread_id = :t AND status = 'pending' AND due_at <= clock_timestamp()"""), {"t": thread})
+                if (decided := await self._collect(s, thread)).resume:
+                    out.append(decided)
+            await s.commit()
+            return out
+
+    @staticmethod
+    async def _collect(s: AsyncSession, thread: str) -> Decided:
+        """그 실행에 남은 대기 건이 없으면 아직 이어 가지 않은 결정을 모두 모아 표시한다 (한 번만 이어 가게)."""
+        waiting = await s.scalar(text(
+            "SELECT count(*) FROM approval_request WHERE thread_id = :t AND status = 'pending'"), {"t": thread})
+        if waiting:
+            return Decided(thread_id=thread, resume=None)
+        rows = await s.execute(text("""
+            UPDATE approval_request SET resumed_at = now()
+            WHERE thread_id = :t AND resumed_at IS NULL AND status <> 'pending'
+            RETURNING interrupt_id, status"""), {"t": thread})
+        return Decided(thread_id=thread, resume={iid: {"outcome": status} for iid, status in rows} or None)
 
 
 # ── 실행 ────────────────────────────────────────────────

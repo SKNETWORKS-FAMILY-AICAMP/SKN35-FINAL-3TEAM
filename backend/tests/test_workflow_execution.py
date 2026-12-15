@@ -5,7 +5,6 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from sqlalchemy import select
 
-from agents.workflow.compiler import WorkflowGraph
 from app.services.agent_execution import AgentExecution
 from app.services.runs import DbApprovalStore, Runner
 from app.services.workflow_execution import run_workflow
@@ -51,10 +50,14 @@ async def test_published_workflow_passes_results_and_uses_callers_department(db_
             }))
         # A newer publication must not replace the version pinned in the release.
         session.add(AgentVersion(agent_id=agents[1].id, version_no=2, spec={"name": "unusable"}))
+        tasks = {"A": "{{input.request}}", "B": "{{A.reply}}", "C": "{{B.reply}}"}
         graph = {
-            "nodes": [{"id": node, "kind": "agent", "agent_id": agent.id, "version_no": 1}
-                      for agent, node in zip(agents, "ABC", strict=True)],
-            "edges": [{"source": "A", "target": "B"}, {"source": "B", "target": "C"}],
+            "inputs": [{"key": "request", "type": "string", "description": ""}],
+            "nodes": [{"id": "S", "type": "start", "data": {"label": "시작"}},
+                      *({"id": node, "type": "agent", "data": {"label": node, "agent_id": agent.id, "version_no": 1,
+                                                                "task": tasks[node], "outputs": []}}
+                        for agent, node in zip(agents, "ABC", strict=True))],
+            "edges": [{"source": "S", "target": "A"}, {"source": "A", "target": "B"}, {"source": "B", "target": "C"}],
         }
         workflows = [Workflow(owner_user_id=user.id, name="A to C", draft_graph={}) for user in users]
         session.add_all(workflows)
@@ -86,10 +89,11 @@ async def test_published_workflow_passes_results_and_uses_callers_department(db_
             "C": WorkflowModel(expected_input=report_input, messages=iter([f"report: {report_input}"])),
         }
         execution = AgentExecution(tools, models.__getitem__, factory, saver, Runner(DbApprovalStore(db_sessions)))
-        run_id, outcome = await run_workflow(workflow.id, 1, user.login_id, "request", execution,
+        run_id, outcome = await run_workflow(workflow.id, 1, user.login_id, {"request": "request"}, execution,
                                              sessions=db_sessions, models=catalog)
         assert outcome.status == "completed"
-        assert outcome.state["outputs"] == {"A": "analyzed request", "B": report_input, "C": f"report: {report_input}"}
+        assert {k: v["reply"] for k, v in outcome.state["values"].items() if k != "S"} == {
+            "A": "analyzed request", "B": report_input, "C": f"report: {report_input}"}
         async with db_sessions() as session:
             run = await session.get(WorkflowRun, run_id)
             audit = (await session.scalars(select(AuditLog).where(AuditLog.run_id == run_id))).one()
@@ -98,10 +102,3 @@ async def test_published_workflow_passes_results_and_uses_callers_department(db_
             assert audit.principal_snapshot["dept_id"] == user.dept_id
             assert (audit.decision, audit.executed) == (("allow", True) if index == 0 else ("deny", False))
 
-
-def test_order_is_defined_by_edges():
-    graph = WorkflowGraph.model_validate({
-        "nodes": [{"id": node, "kind": "agent", "agent_id": 1, "version_no": 1} for node in "CBA"],
-        "edges": [{"source": "B", "target": "C"}, {"source": "A", "target": "B"}],
-    })
-    assert [node.id for node in graph.ordered_nodes()] == list("ABC")

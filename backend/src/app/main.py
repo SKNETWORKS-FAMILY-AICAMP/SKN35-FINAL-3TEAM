@@ -15,7 +15,8 @@ from app.services.runs import DbApprovalStore, Runner
 from core.checkpoint import open_checkpointer
 from core.middleware.injection_guard import InjectionGuard
 from core.middleware.memory import UserMemoryBackend, memory_config
-from core.middleware.stack import GuardDeps, load_middleware_config, middleware_factory
+from agents.workflow.compiler import load_workflow_config
+from core.middleware.stack import GuardDeps, load_middleware_config, middleware_factory, tool_middleware
 from core.models import build_chat_model, load_catalog
 from core.tools.catalog import build_tools
 from db.engine import dispose_engine, session_scope
@@ -47,9 +48,14 @@ async def lifespan(_app: FastAPI):
                 middleware=middleware_factory(middleware_config, guards, models),
                 checkpointer=checkpointer,
                 runner=Runner(DbApprovalStore()),
+                tool_middleware=lambda: tool_middleware(middleware_config, guards, None),
             )
             _app.state.live_runs = LiveRuns(_app.state.agent_execution)
-            yield
+            sweeper = asyncio.create_task(_app.state.live_runs.sweep(load_workflow_config().sweep_seconds))
+            try:
+                yield
+            finally:
+                sweeper.cancel()
     finally:
         await dispose_engine()
 

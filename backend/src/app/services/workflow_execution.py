@@ -1,10 +1,10 @@
-"""Run a stored workflow release with the active employee's permissions.
+"""게시한 워크플로를 실행한 사람 권한으로 돌린다.
 
-편집기 그래프(프론트 WorkflowGraph: start·end·agent·note … 노드)를 저장한 그대로 두고, 실행할 때 엔진 그래프
-(agents/workflow/compiler.py: 에이전트 순차 연결)로 바꾼다. 엔진이 아직 못 돌리는 노드가 있으면 UnsupportedGraph.
+편집기 그래프(프론트 WorkflowGraph)를 저장한 그대로 두고, 실행할 때 agents/workflow/compiler.py 로 그래프를 만든다.
+여기서는 칸이 가리키는 것을 DB·설정에서 찾는다: 에이전트 게시 버전, 승인자, 툴, 하위 워크플로, 알림 받는 사람.
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -14,8 +14,8 @@ from langgraph.graph.state import CompiledStateGraph
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agents.workflow.compiler import WorkflowGraph, compile_workflow
-from agents.workflow.nodes import PublishedAgent
+from agents.workflow import nodes as n
+from agents.workflow.compiler import EditorGraph, GraphError, Parts, WorkflowConfig, compile_workflow, load_workflow_config
 from app.services.agent_execution import AGENT_SPEC, AgentExecution
 from app.services.agent_sharing import ShareDenied, ShareNotFound, can_use_agent
 from app.services.auth import principal_for
@@ -23,54 +23,11 @@ from app.services.runs import RunOutcome, SessionFactory
 from core.models import ModelCatalog, load_catalog
 from core.run_context import RunContext
 from db.engine import session_scope
-from db.models import AgentVersion, User, Workflow, WorkflowRelease, WorkflowRun
+from db.models import AgentVersion, MailAccount, Notification, User, Workflow, WorkflowRelease, WorkflowRun
 
-# 엔진이 지금 돌릴 수 있는 편집기 노드. start·end·note 는 엔진 그래프에서 빠지고 agent 만 남는다.
-RUNNABLE_NODES = frozenset({"start", "end", "note", "agent"})
+MAIL_TOOL = "send_mail"  # 메일 알림 칸이 부르는 툴 (config/tools.yaml)
 
-
-class UnsupportedGraph(ValueError):
-    """엔진이 아직 돌릴 수 없는 그래프 (노드 종류·연결 모양)."""
-
-
-def engine_graph(graph: Mapping[str, Any]) -> WorkflowGraph:
-    """편집기 그래프 → 엔진 그래프. 이미 엔진 모양({kind: agent})이면 그대로 읽는다."""
-    nodes = list(graph.get("nodes") or [])
-    if nodes and all("kind" in node for node in nodes):
-        return WorkflowGraph.model_validate(graph)
-    # 화면에 보이는 노드 이름으로 알려 준다 (이름이 없으면 종류)
-    unsupported = [(node.get("data") or {}).get("label") or str(node.get("type"))
-                   for node in nodes if node.get("type") not in RUNNABLE_NODES]
-    if unsupported:
-        raise UnsupportedGraph(f"아직 실행 엔진이 지원하지 않는 노드가 있습니다: {', '.join(dict.fromkeys(unsupported))}")
-    agents = {node["id"]: node["data"] for node in nodes if node.get("type") == "agent"}
-    if not agents:
-        raise UnsupportedGraph("에이전트 노드가 하나 이상 있어야 합니다.")
-    try:
-        spec = WorkflowGraph.model_validate({
-            "nodes": [{"id": node_id, "kind": "agent", "agent_id": data["agent_id"], "version_no": data["version_no"]}
-                      for node_id, data in agents.items()],
-            "edges": [{"source": edge["source"], "target": edge["target"]} for edge in graph.get("edges") or []
-                      if edge["source"] in agents and edge["target"] in agents],
-        })
-        spec.ordered_nodes()
-    except ValueError as error:
-        raise UnsupportedGraph(str(error)) from error
-    return spec
-
-
-def bookend_nodes(graph: Mapping[str, Any]) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """편집기의 시작·종료 노드 id. 엔진 그래프엔 없어서 실행 화면에는 따로 알린다."""
-    nodes = graph.get("nodes") or []
-    return (tuple(node["id"] for node in nodes if node.get("type") == "start"),
-            tuple(node["id"] for node in nodes if node.get("type") == "end"))
-
-
-def workflow_message(inputs: Mapping[str, Any]) -> str:
-    """실행 입력 → 첫 에이전트에게 줄 요청 한 덩어리 (엔진은 지금 글 하나만 받는다)."""
-    if len(inputs) == 1:
-        return str(next(iter(inputs.values())))
-    return "\n".join(f"{key}: {value}" for key, value in inputs.items())
+UnsupportedGraph = GraphError  # 라우터가 422 로 돌려준다
 
 
 def _max_input_grade(spec: dict, models: ModelCatalog) -> int | None:
@@ -79,21 +36,100 @@ def _max_input_grade(spec: dict, models: ModelCatalog) -> int | None:
     return min((model.max_doc_grade or 0 for model in used if model.external), default=None)
 
 
-async def _compile(session: AsyncSession, release: WorkflowRelease, login_id: str, execution: AgentExecution,
-                   models: ModelCatalog) -> CompiledStateGraph:
-    graph_spec = engine_graph(release.graph)
-    agents = {}
-    for node in graph_spec.ordered_nodes():
-        if not await can_use_agent(session, node.agent_id, login_id):
-            raise ShareDenied(f"{node.id}: 이 에이전트를 실행할 권한이 없습니다.")
-        spec = await session.scalar(select(AgentVersion.spec).where(
-            AgentVersion.agent_id == node.agent_id, AgentVersion.version_no == node.version_no,
-        ))
+@dataclass(frozen=True)
+class _Resolver:
+    session: AsyncSession
+    user: User
+    execution: AgentExecution
+    models: ModelCatalog
+    config: WorkflowConfig
+    sessions: SessionFactory
+
+    async def compile(self, release: WorkflowRelease, *, depth: int = 0, seen: tuple[UUID, ...] = (),
+                      nested: bool = False) -> CompiledStateGraph:
+        graph = EditorGraph.parse(release.graph)
+        parts = Parts(
+            agents={node.id: await self._agent(node) for node in graph.of_type("agent", "loop")},
+            approvers={node.id: await self._login(node, node.data.approver_user_id) for node in graph.of_type("approval")},
+            tools={node.id: self._tool(node, node.data.tool_id) for node in graph.of_type("tool")},
+            tool_guards=self.execution.tool_middleware,
+            subworkflows={node.id: await self._child(node, depth, (*seen, release.workflow_id))
+                          for node in graph.of_type("subworkflow")},
+            recipients={node.id: await self._recipients(node) for node in graph.of_type("notify")
+                        if node.data.channel == "inbox"},
+            mail={node.id: (self._tool(node, MAIL_TOOL), await self._emails(node)) for node in graph.of_type("notify")
+                  if node.data.channel == "mail"},
+            notifier=self._notify,
+        )
+        return compile_workflow(graph, parts, config=self.config,
+                                checkpointer=None if nested else self.execution.checkpointer)
+
+    async def _agent(self, node) -> n.PublishedAgent:
+        d = node.data
+        if not await can_use_agent(self.session, d.agent_id, self.user.login_id):
+            raise ShareDenied(f"{node.name}: 이 에이전트를 실행할 권한이 없습니다.")
+        spec = await self.session.scalar(select(AgentVersion.spec).where(
+            AgentVersion.agent_id == d.agent_id, AgentVersion.version_no == d.version_no))
         if spec is None:
-            raise ShareNotFound(f"{node.id}: 지정한 에이전트 게시 버전이 없습니다.")
-        agents[node.id] = PublishedAgent(node.agent_id, execution.build(spec, nested=True),
-                                         _max_input_grade(spec, models))
-    return compile_workflow(graph_spec, agents, execution.checkpointer)
+            raise ShareNotFound(f"{node.name}: 지정한 에이전트 게시 버전이 없습니다.")
+        graph = self.execution.build(spec, nested=True, response_format=n.output_schema(node.id, d.outputs))
+        return n.PublishedAgent(d.agent_id, graph, _max_input_grade(spec, self.models))
+
+    async def _login(self, node, user_id: int | None) -> str | None:
+        if user_id is None:
+            return None
+        login = await self.session.scalar(select(User.login_id).where(User.id == user_id, User.is_active))
+        if login is None:
+            raise GraphError(f"{node.name}: 승인자를 찾을 수 없습니다.")
+        return login
+
+    def _tool(self, node, tool_id: str):
+        tool = self.execution.tools.get(tool_id)
+        if tool is None:
+            raise GraphError(f"{node.name}: 쓸 수 없는 툴입니다 ({tool_id}).")
+        return tool
+
+    async def _child(self, node, depth: int, seen: tuple[UUID, ...]) -> CompiledStateGraph:
+        if depth + 1 > self.config.max_subworkflow_depth:
+            raise GraphError(f"{node.name}: 하위 워크플로는 {self.config.max_subworkflow_depth}단계까지만 부를 수 있습니다.")
+        try:
+            workflow_id = UUID(node.data.workflow_id)
+        except ValueError as error:
+            raise GraphError(f"{node.name}: 하위 워크플로 id 가 올바르지 않습니다.") from error
+        if workflow_id in seen:
+            raise GraphError(f"{node.name}: 자기 자신을 하위 워크플로로 부를 수 없습니다.")
+        release = await self.session.scalar(select(WorkflowRelease).join(Workflow).where(
+            WorkflowRelease.workflow_id == workflow_id, WorkflowRelease.release_no == node.data.release_no,
+            Workflow.owner_user_id == self.user.id))
+        if release is None:
+            raise ShareNotFound(f"{node.name}: 실행할 수 있는 하위 워크플로 게시본이 없습니다.")
+        return await self.compile(release, depth=depth + 1, seen=seen, nested=True)
+
+    async def _recipients(self, node) -> Sequence[int]:
+        ids = list(node.data.to_user_ids) or [self.user.id]
+        found = set((await self.session.scalars(select(User.id).where(User.id.in_(ids), User.is_active))).all())
+        if missing := [i for i in ids if i not in found]:
+            raise GraphError(f"{node.name}: 받는 사람을 찾을 수 없습니다 ({', '.join(map(str, missing))}).")
+        return ids
+
+    async def _emails(self, node) -> Sequence[str]:
+        ids = await self._recipients(node)
+        rows = dict((await self.session.execute(select(MailAccount.owner_user_id, MailAccount.email)
+                                                .where(MailAccount.owner_user_id.in_(ids)))).all())
+        if missing := [i for i in ids if i not in rows]:
+            raise GraphError(f"{node.name}: 메일 계정을 연결하지 않은 받는 사람이 있습니다 ({', '.join(map(str, missing))}).")
+        return [rows[i] for i in ids]
+
+    async def _notify(self, user_ids: Sequence[int], title: str, body: str, run_id: str | None) -> None:
+        async with self.sessions() as session:
+            session.add_all([Notification(user_id=uid, kind="workflow", title=title[:200], body=body,
+                                          run_id=UUID(run_id) if run_id else None) for uid in user_ids])
+            await session.commit()
+
+
+def check_graph(graph: Mapping[str, Any]) -> None:
+    """게시 전 모양 검사 (DB 를 보지 않는다). 안 되면 GraphError."""
+    EditorGraph.parse(graph)
 
 
 @dataclass(frozen=True)
@@ -101,8 +137,15 @@ class PreparedRun:
     run_id: UUID
     graph: CompiledStateGraph
     ctx: RunContext
-    starts: tuple[str, ...] = ()  # 편집기 시작 노드 (실행을 시작하면 완료로 알린다)
-    ends: tuple[str, ...] = ()  # 편집기 종료 노드 (실행이 끝나면 완료로 알린다)
+
+
+async def _prepare(session: AsyncSession, user: User, release: WorkflowRelease, run_id: UUID,
+                   execution: AgentExecution, sessions: SessionFactory, models: ModelCatalog | None) -> PreparedRun:
+    resolver = _Resolver(session, user, execution, models or load_catalog(), load_workflow_config(), sessions)
+    graph = await resolver.compile(release)
+    principal = await principal_for(session, user)
+    thread_id = str(run_id)
+    return PreparedRun(run_id, graph, RunContext(principal, session_id=thread_id, run_id=thread_id))
 
 
 async def open_workflow_run(
@@ -110,7 +153,6 @@ async def open_workflow_run(
     sessions: SessionFactory = session_scope, models: ModelCatalog | None = None,
 ) -> PreparedRun:
     """게시본을 읽어 그래프를 만들고 workflow_run 한 줄을 연다 (실행은 하지 않는다)."""
-    models = models or load_catalog()
     async with sessions() as session:
         user = await session.scalar(select(User).where(User.login_id == login_id, User.is_active))
         if user is None:
@@ -121,24 +163,25 @@ async def open_workflow_run(
         ))
         if release is None:
             raise ShareNotFound("실행할 수 있는 워크플로 게시본이 없습니다.")
-        graph = await _compile(session, release, login_id, execution, models)
-        principal = await principal_for(session, user)
+        _check_inputs(release.graph, inputs)
         run = WorkflowRun(workflow_id=workflow_id, release_no=release_no, user_id=user.id,
                           trigger="manual", status="running", inputs=dict(inputs))
         session.add(run)
         await session.flush()
-        run_id = run.id
+        prepared = await _prepare(session, user, release, run.id, execution, sessions, models)
         await session.commit()
-    thread_id = str(run_id)
-    return PreparedRun(run_id, graph, RunContext(principal, session_id=thread_id, run_id=thread_id),
-                       *bookend_nodes(release.graph))
+    return prepared
+
+
+def _check_inputs(graph: Mapping[str, Any], inputs: Mapping[str, Any]) -> None:
+    if missing := [f["key"] for f in graph.get("inputs") or [] if f.get("key") not in inputs]:
+        raise GraphError(f"실행 입력이 빠졌습니다: {', '.join(missing)}")
 
 
 async def reopen_workflow_run(
     run_id: UUID, execution: AgentExecution, *, sessions: SessionFactory = session_scope, models: ModelCatalog | None = None,
 ) -> PreparedRun:
-    """승인으로 멈춘 실행을 이어 가려고, 처음 실행한 사람 권한으로 같은 그래프를 다시 만든다."""
-    models = models or load_catalog()
+    """승인·대기로 멈춘 실행을 이어 가려고, 처음 실행한 사람 권한으로 같은 그래프를 다시 만든다."""
     async with sessions() as session:
         run = await session.get(WorkflowRun, run_id)
         if run is None:
@@ -146,44 +189,37 @@ async def reopen_workflow_run(
         user = await session.get(User, run.user_id)
         release = await session.scalar(select(WorkflowRelease).where(
             WorkflowRelease.workflow_id == run.workflow_id, WorkflowRelease.release_no == run.release_no))
-        graph = await _compile(session, release, user.login_id, execution, models)
-        principal = await principal_for(session, user)
-    thread_id = str(run_id)
-    return PreparedRun(run_id, graph, RunContext(principal, session_id=thread_id, run_id=thread_id),
-                       *bookend_nodes(release.graph))
+        return await _prepare(session, user, release, run_id, execution, sessions, models)
 
 
 async def finish_workflow_run(run_id: UUID, outcome: RunOutcome | None, *, sessions: SessionFactory = session_scope) -> None:
-    """실행 결과를 workflow_run 에 적는다. outcome 이 없으면 실패."""
+    """실행 결과를 workflow_run 에 적는다. outcome 이 없으면 실패, 반려로 멈췄으면 cancelled."""
     async with sessions() as session:
         run = await session.get(WorkflowRun, run_id)
         if outcome is None:
             run.status = "failed"
             run.error = "워크플로 단계 실행에 실패했습니다."
         else:
-            run.status = outcome.status
-            run.output = {"reply": outcome.reply, "nodes": outcome.state.get("outputs", {})}
+            stopped = outcome.state.get("stopped")
+            run.status = "cancelled" if stopped and outcome.status == "completed" else outcome.status
+            run.error = stopped.get("reason") if stopped else None
+            run.output = {"result": outcome.state.get("result") or {}, "reply": outcome.reply,
+                          "nodes": outcome.state.get("values") or {}}
         if run.status != "waiting":
             run.finished_at = datetime.now(timezone.utc)
         await session.commit()
 
 
 async def run_workflow(
-    workflow_id: UUID,
-    release_no: int,
-    login_id: str,
-    message: str,
-    execution: AgentExecution,
-    *,
-    sessions: SessionFactory = session_scope,
-    models: ModelCatalog | None = None,
+    workflow_id: UUID, release_no: int, login_id: str, inputs: Mapping[str, Any], execution: AgentExecution, *,
+    sessions: SessionFactory = session_scope, models: ModelCatalog | None = None,
 ) -> tuple[UUID, RunOutcome]:
-    """Load the employee's release, then start a new run of its pinned agent versions."""
-    prepared = await open_workflow_run(workflow_id, release_no, login_id, {"message": message}, execution,
+    """요청 안에서 끝까지 돌린다 (시험·스크립트용. 화면은 LiveRuns 로 뒤에서 돌린다)."""
+    prepared = await open_workflow_run(workflow_id, release_no, login_id, inputs, execution,
                                        sessions=sessions, models=models)
     try:
         outcome = await execution.runner.start(prepared.graph, thread_id=str(prepared.run_id), ctx=prepared.ctx,
-                                               inputs={"message": message})
+                                               inputs={"inputs": dict(inputs)})
     except Exception:
         await finish_workflow_run(prepared.run_id, None, sessions=sessions)
         raise

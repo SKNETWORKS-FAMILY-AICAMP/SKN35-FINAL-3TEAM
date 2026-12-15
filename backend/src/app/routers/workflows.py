@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 
 from app.routers.auth import CurrentUser, Database
 from app.routers.runs import Live
-from app.services.workflow_execution import UnsupportedGraph, engine_graph, open_workflow_run, workflow_message
+from app.services.workflow_execution import UnsupportedGraph, check_graph, open_workflow_run
 from db.models import Dept, User, Workflow, WorkflowRelease
 
 router = APIRouter(prefix="/api/workflows", tags=["workflows"])
@@ -103,7 +103,7 @@ async def save_draft(body: DraftIn, workflow: Owned, session: Database):
 @router.post("/{workflow_id}/releases", status_code=201)
 async def publish(workflow: Owned, user: CurrentUser, session: Database, body: ReleaseIn | None = None):
     try:
-        engine_graph(workflow.draft_graph)  # 실행할 수 없는 그래프는 배포하지 않는다
+        check_graph(workflow.draft_graph)  # 실행할 수 없는 그래프는 배포하지 않는다
     except UnsupportedGraph as error:
         raise HTTPException(422, str(error)) from error
     release = WorkflowRelease(workflow_id=workflow.id, release_no=(await session.scalar(_latest(workflow.id)) or 0) + 1,
@@ -127,5 +127,5 @@ async def start_run(body: RunIn, workflow: Owned, user: CurrentUser, session: Da
                                            sessions=live.sessions)
     except UnsupportedGraph as error:
         raise HTTPException(422, str(error)) from error
-    live.start_workflow(prepared, workflow_message(body.inputs))
+    live.start_workflow(prepared, body.inputs)
     return {"thread_id": str(prepared.run_id)}

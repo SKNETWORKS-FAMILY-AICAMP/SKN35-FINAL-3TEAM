@@ -276,12 +276,14 @@ class ChatSession(Base):
 
 class ApprovalRequest(Base):
     """승인 대기함. 툴 승인(권한 미들웨어의 interrupt)과 워크플로 승인 칸이 모두 여기 쌓인다.
-    (thread_id, interrupt_id) 로 멈춘 실행을 찾아 Command(resume=…) 로 이어 간다."""
+    (thread_id, interrupt_id) 로 멈춘 실행을 찾아 Command(resume=…) 로 이어 간다.
+    kind=wait 는 워크플로 대기 칸이다: 사람이 결정하지 않고 due_at 이 지나면 서버가 이어 간다 (승인함에 보이지 않음)."""
     __tablename__ = "approval_request"
     __table_args__ = (
         Index("uq_approval_interrupt", "thread_id", "interrupt_id", unique=True),
         Index("idx_approval_pending", "approver_user_id", "status"),
-        CheckConstraint("kind IN ('tool', 'workflow_step')", name="ck_approval_kind"),
+        Index("idx_approval_due", "due_at", postgresql_where=text("status = 'pending' AND due_at IS NOT NULL")),
+        CheckConstraint("kind IN ('tool', 'workflow_step', 'wait')", name="ck_approval_kind"),
         CheckConstraint("status IN ('pending', 'approved', 'rejected', 'timeout')", name="ck_approval_status"),
     )
     id: Mapped[int] = _id()
@@ -300,6 +302,7 @@ class ApprovalRequest(Base):
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     decided_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
     resumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # 이 결정으로 실행을 이어 간 시각 (두 번 재개 방지)
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # 이때까지 결정이 없으면 timeout (대기 칸은 이때 이어 감)
 
 
 # ── 권한·감사 ───────────────────────────────────────────
@@ -587,10 +590,10 @@ class MailArchive(Base):
 class Notification(Base):
     """직원 알림함. 받는 사람만 연다. 지우면 deleted_at 만 채운다."""
     __tablename__ = "notification"
-    __table_args__ = (CheckConstraint("kind IN ('maturity_alert', 'notice_result')", name="ck_notification_kind"),)
+    __table_args__ = (CheckConstraint("kind IN ('maturity_alert', 'notice_result', 'workflow')", name="ck_notification_kind"),)
     id: Mapped[int] = _id()
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    kind: Mapped[str] = mapped_column(String(30), nullable=False)  # maturity_alert | notice_result
+    kind: Mapped[str] = mapped_column(String(30), nullable=False)  # maturity_alert | notice_result | workflow (알림 칸)
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     body: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
     body_dropped: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))

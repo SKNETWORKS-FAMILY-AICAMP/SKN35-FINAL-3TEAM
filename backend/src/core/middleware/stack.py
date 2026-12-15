@@ -90,13 +90,20 @@ def _tools_with_effect(tools: Mapping[str, BaseTool], effects: Sequence[str]) ->
 
 def always_middleware(config: MiddlewareConfig, deps: GuardDeps, model: ModelSpec) -> list[AgentMiddleware]:
     a = config.always
-    stack: list[AgentMiddleware] = [
+    return [
         ModelRetryMiddleware(**a["model_retry"]),
         ModelCallLimitMiddleware(**a["model_call_limit"]),
         *_pii(a["pii"], model),
-        # 라벨은 주입 거르기보다 바깥: 안쪽 미들웨어가 ToolMessage 를 그대로 받아 거를 수 있게
-        DocLabelMiddleware(deps.doc_grades, model, deps.tools, **a["doc_label"]),
+        *tool_middleware(config, deps, model),
     ]
+
+
+def tool_middleware(config: MiddlewareConfig, deps: GuardDeps, model: ModelSpec | None) -> list[AgentMiddleware]:
+    """툴 호출에 거는 가드만 (라벨 · 주입 거르기 · 권한 · 재시도 · 시간 제한).
+    model=None 은 모델 없이 툴을 바로 부르는 워크플로 툴·알림 칸이 쓴다."""
+    a = config.always
+    # 라벨은 주입 거르기보다 바깥: 안쪽 미들웨어가 ToolMessage 를 그대로 받아 거를 수 있게
+    stack: list[AgentMiddleware] = [DocLabelMiddleware(deps.doc_grades, model, deps.tools, **a["doc_label"])]
     if deps.injection_guard is not None:
         stack.append(InjectionGuardMiddleware(deps.injection_guard, guarded_tools=deps.tools))
     stack.append(PermissionMiddleware(deps.checker, deps.audit, guarded_tools=deps.tools))

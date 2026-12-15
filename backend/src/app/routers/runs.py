@@ -39,14 +39,16 @@ def _decides(user: User):
 
 
 def _sees(user: User):
-    return or_(_decides(user), ApprovalRequest.requester_user_id == user.id)
+    # 대기 칸(kind wait)은 사람이 결정하지 않으므로 승인함에 보이지 않는다
+    return and_(ApprovalRequest.kind != "wait", or_(_decides(user), ApprovalRequest.requester_user_id == user.id))
 
 
 @router.get("/approvals")
 async def list_approvals(user: CurrentUser, session: Database,
                          box: Literal["to_decide", "requested"] = "to_decide",
                          status: Literal["pending", "done"] = "pending"):
-    mine = _decides(user) if box == "to_decide" else ApprovalRequest.requester_user_id == user.id
+    mine = and_(ApprovalRequest.kind != "wait",
+                _decides(user) if box == "to_decide" else ApprovalRequest.requester_user_id == user.id)
     state = ApprovalRequest.status == "pending" if status == "pending" else ApprovalRequest.status != "pending"
     rows = (await session.scalars(select(ApprovalRequest).where(mine, state)
                                   .order_by(ApprovalRequest.created_at.desc()).limit(200))).all()
