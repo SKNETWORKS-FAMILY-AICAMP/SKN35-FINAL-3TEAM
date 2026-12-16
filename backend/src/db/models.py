@@ -136,6 +136,17 @@ class AgentVersion(Base):
     published_at: Mapped[datetime] = _now()
 
 
+class DocumentCollection(Base):
+    __tablename__ = "document_collection"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    description: Mapped[str | None] = mapped_column(Text)
+    item_keys: Mapped[list[str]] = mapped_column(ARRAY(Text))
+    updated_at: Mapped[datetime] = _now()
+
+
 class UserMemory(Base):
     """사용자 기억. agent_id 가 비면 모든 에이전트가 읽는 공통 메모, 있으면 그 에이전트 전용 메모.
     에이전트가 대화 중에 적고(/memories/me.md · agent.md), 사용자는 내 기억 화면에서 보고 고치고 지운다."""
