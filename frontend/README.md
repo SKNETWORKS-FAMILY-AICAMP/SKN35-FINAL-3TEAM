@@ -66,12 +66,8 @@ src/
 
 ## 서버에는 있는데 아직 화면에 없는 것
 
-- 채팅 첨부 파일: `/api/attachments`, 메시지 보낼 때 `attachment_ids`
-- 사내 메일·드라이브 계정 연결: `GET /api/connections`, `POST /api/connections/:provider/connect`
-- 워크플로: 목록의 상태·단계 수·트리거·마지막 실행·소유자, 통계 `GET /api/workflows/stats`, 실행 기록 `GET /api/workflows/:id/runs`, 트리거(예약·메일·문서) `GET·PUT /api/workflows/:id/triggers`, 시험 실행 `POST /api/workflows/:id/test-runs`
-- 관리자: 화면 역할 만들기 `POST /api/admin/screen-roles`, 사용자에게 역할 배정 `PUT·DELETE /api/admin/screen-roles/:role/users/:user_id`, 역할 목록 `GET /api/admin/roles`, 비밀번호 재설정 코드 `POST /api/admin/users/:id/password-reset` 과 재설정 `POST /api/auth/password-reset`, 관리자 로그인 `POST /api/auth/admin/login`, MCP 연결 기록 `GET /api/admin/mcp-servers/:id/history`
-- 템플릿 미리보기 `POST /api/templates/:id/preview`, 내 에이전트를 템플릿으로 `POST /api/agents/:id/template`
-- 정책 규칙의 `mode`(enforce·observe·mask), 화면 권한 키 `admin_knowledge`(전사 문서)
+- 첨부 공유: 공유 요청 `POST /api/attachments/:id/shares`, 목록 `GET /api/attachments/shares`, 취소 `POST /api/attachments/shares/:id/revoke`, 대상 찾기 `GET /api/attachments/share-targets`
+- 사용자별 역할 배정 현황 (서버에 조회 API 가 없어 화면은 역할별 인원 수만 보여 준다)
 
 ## 서버에 아직 없는 것
 

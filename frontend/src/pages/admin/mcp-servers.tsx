@@ -1,7 +1,7 @@
 // 관리자: MCP 서버. 등록하면 서버가 연결해 도구 목록을 받아 오고, 켠 서버의 켠 도구만 빌더 '도구' 단계에 보인다.
 // 주소·토큰은 화면에서 넣지 않는다. 운영자가 서버 환경변수(ARGUS_MCP_PROFILES)로 정해 둔 프로필 중에서 고른다.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Clock, KeyRound, Plug, Plus, RefreshCw, Settings2, Trash2, Zap } from 'lucide-react'
+import { Clock, History, KeyRound, Plug, Plus, RefreshCw, Settings2, Trash2, Zap } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { api } from '@/api/client'
@@ -13,6 +13,7 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
+import { McpHistoryDialog } from '@/features/admin/mcp-history-dialog'
 import { cn, errorMessage, formatTime } from '@/lib/utils'
 
 const STATUS: Record<McpStatus, { label: string }> = {
@@ -147,6 +148,7 @@ export default function McpServersPage() {
   const invalidate = useInvalidate()
   const q = useQuery({ queryKey: ['admin-mcp-servers'], queryFn: api.admin.mcpServers })
   const [editing, setEditing] = useState<{ server: McpServer | null } | null>(null)
+  const [history, setHistory] = useState<McpServer | null>(null)
   const toggle = useMutation({
     mutationFn: (s: McpServer) => api.admin.updateMcpServer(s.id, { ...toSave(s), enabled: !s.enabled }),
     onSuccess: invalidate,
@@ -226,6 +228,7 @@ export default function McpServersPage() {
               <Switch aria-label={`${s.label} 켜기`} checked={s.enabled} onCheckedChange={() => toggle.mutate(s)} />
               <div className="flex items-center">
                 <Button size="icon-sm" variant="ghost" title="다시 연결" aria-label={`${s.label} 다시 연결`} disabled={refresh.isPending} onClick={() => refresh.mutate(s.id)}><RefreshCw /></Button>
+                <Button size="icon-sm" variant="ghost" title="연결 기록" aria-label={`${s.label} 연결 기록`} onClick={() => setHistory(s)}><History /></Button>
                 <Button size="icon-sm" variant="ghost" title="설정" aria-label={`${s.label} 설정`} onClick={() => setEditing({ server: s })}><Settings2 /></Button>
                 {!s.builtin && (
                   <Button size="icon-sm" variant="ghost" title="지우기" aria-label={`${s.label} 지우기`}
@@ -238,6 +241,7 @@ export default function McpServersPage() {
         {q.isSuccess && !servers.length && <p className="rounded-xl border bg-card py-12 text-center text-muted-foreground">등록한 MCP 서버가 없어요.</p>}
       </div>
       {editing && <ServerSheet server={editing.server} onClose={() => setEditing(null)} />}
+      {history && <McpHistoryDialog server={history} onClose={() => setHistory(null)} />}
     </div>
   )
 }

@@ -10,8 +10,9 @@ import { useState, type ReactNode } from 'react'
 import { Link, NavLink, useParams } from 'react-router'
 import { toast } from 'sonner'
 import { api } from '@/api/client'
-import { useCan, useCatalog, useStartChat } from '@/api/hooks'
+import { useCan, useCatalog, useMe, useStartChat } from '@/api/hooks'
 import type { AgentDetail, AgentSpec, Catalog } from '@/api/types'
+import { userApi } from '@/api/user-extra'
 import { LoadError, QueryStatus } from '@/components/layout'
 import { useCrumb } from '@/components/shell'
 import { Button } from '@/components/ui/button'
@@ -165,7 +166,7 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
   const [picker, setPicker] = useState<Picker>(null)
   const [draft, setDraft] = useState<Draft>(() => toDraft(agent)) // 화면에서 고치는 초안 (저장 전까지 서버 값과 따로)
   const [dirty, setDirty] = useState(false)
-  const [dialog, setDialog] = useState<'publish' | 'share' | 'versions' | null>(null)
+  const [dialog, setDialog] = useState<'publish' | 'share' | 'versions' | 'template' | null>(null)
   const [note, setNote] = useState('')
   const [shareScope, setShareScope] = useState<'dept' | 'company'>('dept')
   const [testRound, setTestRound] = useState(0) // 올리면 시험 대화를 새로 시작
@@ -213,6 +214,16 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
     onError: (e) => toast.error(errorMessage(e)),
   })
 
+  // 내 에이전트를 템플릿으로 (POST /api/agents/:id/template): 서버는 내가 만든 active 에이전트이고 배포한 판이 있을 때만 받는다.
+  // 마지막 배포 판으로 꺼진 템플릿을 만들고, 관리자가 켜야 템플릿 목록에 나온다.
+  const me = useMe().data
+  const canTemplate = !!me && agent.owner.id === me.id && agent.status === 'active' && !!agent.latest_version_no
+  const toTemplate = useMutation({
+    mutationFn: () => userApi.templates.fromAgent(agentId),
+    onSuccess: () => { setDialog(null); toast.success('템플릿으로 등록했어요. 관리자가 켜면 템플릿 목록에 나와요.') },
+    onError: (e) => toast.error(errorMessage(e)),
+  })
+
   const canEdit = can('agents.edit')
   const modelId = spec.model_id ?? catalog.default_model
   const model = catalog.models.find((m) => m.id === modelId)
@@ -234,6 +245,8 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
           <Button variant="ghost" size="sm" onClick={() => setDialog('versions')}><History /> 버전 기록 {agent.versions.length}</Button>
           {can('agents.share') && agent.can_request_share &&
             <Button variant="ghost" size="icon-sm" title="공유 요청" aria-label="공유 요청" disabled={!agent.latest_version_no} onClick={() => setDialog('share')}><Share2 /></Button>}
+          {canTemplate &&
+            <Button variant="ghost" size="icon-sm" title="템플릿으로 등록" aria-label="템플릿으로 등록" onClick={() => setDialog('template')}><LayoutTemplate /></Button>}
           {canEdit && <Button variant="outline" size="sm" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>저장</Button>}
           {can('agents.publish') && <Button size="sm" onClick={() => setDialog('publish')}>배포하기</Button>}
         </div>
@@ -442,6 +455,19 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
           </Select>
           <Textarea placeholder="요청 사유 (선택)" value={note} onChange={(e) => setNote(e.target.value)} />
           <DialogFooter><Button onClick={() => share.mutate()} disabled={share.isPending}>요청</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={dialog === 'template'} onOpenChange={(o) => setDialog(o ? 'template' : null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>템플릿으로 등록할까요?</DialogTitle>
+            <DialogDescription>
+              마지막으로 배포한 v{agent.latest_version_no} 그대로 우리 부서 템플릿이 만들어져요. 저장만 하고 배포하지 않은 변경은 들어가지 않아요.
+              처음엔 꺼진 상태라, 관리자가 켜면 템플릿 목록에 나와요.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter><Button onClick={() => toTemplate.mutate()} disabled={toTemplate.isPending}>등록</Button></DialogFooter>
         </DialogContent>
       </Dialog>
 

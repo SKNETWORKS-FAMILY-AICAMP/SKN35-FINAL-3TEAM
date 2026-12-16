@@ -1,14 +1,18 @@
 // [hm] 템플릿 (피그마 U10): 관리자가 켠 추천 템플릿(GET /api/templates)을 카드로 보여 주고, 고르면 새 에이전트 화면에서 그 템플릿으로 시작한다.
-// 시안에 있는 분류 칩·사용 횟수·'내 에이전트를 템플릿으로'·'미리 써 보기'는 서버에 해당 값·API 가 없어 넣지 않았다.
+// '미리 써 보기'(POST /api/templates/:id/preview)는 카드 아래 단추로 연다. '내 에이전트를 템플릿으로'는 에이전트 빌더에 있다.
+// 시안에 있는 분류 칩·사용 횟수는 서버에 해당 값이 없어 넣지 않았다.
 import { useQuery } from '@tanstack/react-query'
-import { ArrowRight, LayoutTemplate } from 'lucide-react'
+import { ArrowRight, LayoutTemplate, Play } from 'lucide-react'
+import { useState } from 'react'
 import { Link } from 'react-router'
 import { api } from '@/api/client'
+import type { AgentTemplate } from '@/api/types'
 import { useCan } from '@/api/hooks'
 import { PageHeader, QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { specLine, startHref } from '@/features/templates/template'
 import { TemplateCard } from '@/features/templates/template-card'
+import { TemplatePreviewDialog } from '@/features/templates/template-preview'
 
 export default function TemplatesPage() {
   const query = useQuery({ queryKey: ['templates'], queryFn: api.templates.list })
@@ -16,6 +20,7 @@ export default function TemplatesPage() {
   const canStart = can('new')
   const list = [...(query.data ?? [])].sort((a, b) => b.updated_at.localeCompare(a.updated_at))
   const top = list.find((t) => t.ready)
+  const [previewing, setPreviewing] = useState<AgentTemplate | null>(null)
 
   return (
     <div className="pb-14">
@@ -30,13 +35,16 @@ export default function TemplatesPage() {
               <h2 className="truncate text-xl font-bold">{top.name}</h2>
               {top.description && <p className="line-clamp-2 text-sm text-white/90">{top.description}</p>}
               <p className="text-xs text-white/80">{specLine(top)}</p>
-              {canStart && (
-                <div className="pt-2">
+              <div className="flex flex-wrap gap-2 pt-2">
+                {canStart && (
                   <Button asChild variant="secondary" className="bg-white text-neutral-900 hover:bg-white/90">
                     <Link to={startHref(top.id)}>이 템플릿으로 시작 <ArrowRight /></Link>
                   </Button>
-                </div>
-              )}
+                )}
+                <Button variant="outline" className="border-white/40 bg-transparent text-white hover:bg-white/15 hover:text-white" onClick={() => setPreviewing(top)}>
+                  <Play /> 미리 써 보기
+                </Button>
+              </div>
             </div>
             <span aria-hidden className="hidden size-28 shrink-0 place-items-center rounded-3xl bg-white/15 md:grid">
               <LayoutTemplate className="size-12" />
@@ -54,11 +62,12 @@ export default function TemplatesPage() {
           <section className="grid gap-3">
             <h2 className="text-sm font-semibold text-strong">전체 <span className="text-muted-foreground">{list.length}</span></h2>
             <div className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-4">
-              {list.map((t) => <TemplateCard key={t.id} t={t} canStart={canStart} />)}
+              {list.map((t) => <TemplateCard key={t.id} t={t} canStart={canStart} onPreview={setPreviewing} />)}
             </div>
           </section>
         )}
       </div>
+      <TemplatePreviewDialog template={previewing} canStart={canStart} onClose={() => setPreviewing(null)} />
     </div>
   )
 }
