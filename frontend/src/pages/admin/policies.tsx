@@ -3,9 +3,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus, X } from 'lucide-react'
 import { Fragment, useState } from 'react'
 import { toast } from 'sonner'
+import { adminExtra, type PolicyMode, type PolicyRuleWithMode } from '@/api/admin-extra'
 import { api } from '@/api/client'
 import { useCatalog } from '@/api/hooks'
-import type { ConditionOp, PolicyCondition, PolicyRule } from '@/api/types'
+import type { ConditionOp, PolicyCondition } from '@/api/types'
 import { PageHeader, QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -21,18 +22,25 @@ const OPS: ConditionOp[] = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in', 'not_in'
 const ANY_TOOL = '*'
 const TONE = { allow: 'bg-success/10 text-success', ask: 'bg-warning/10 text-warning', deny: 'bg-destructive/10 text-destructive' } as const
 const MEANING = { ask: '실행 전에 승인함으로 보내 승인을 받아요', deny: '실행하지 않고 사유를 알려요', allow: '그대로 실행해요' } as const
+// 적용 방식 (policy_rule.mode). 관찰·가림 규칙은 결정을 바꾸지 않고, 맞으면 감사 로그에 남긴다 (core/middleware/permission.py)
+const MODES: { value: PolicyMode; label: string; meaning: string; tone: string }[] = [
+  { value: 'enforce', label: '적용', meaning: '결정대로 실제로 허용·거부·승인 요청을 해요', tone: 'bg-accent text-accent-foreground' },
+  { value: 'observe', label: '관찰', meaning: '막지 않고, 맞으면 감사 로그에만 남겨요', tone: 'bg-tile-cyan/15 text-tile-cyan' },
+  { value: 'mask', label: '가림', meaning: '실행은 하되 도구 응답을 가리고 감사 로그에 남겨요', tone: 'bg-tile-violet/15 text-tile-violet' },
+]
+const modeOf = (r: PolicyRuleWithMode) => MODES.find((m) => m.value === (r.mode ?? 'enforce')) ?? MODES[0]
 
-const blank = (): PolicyRule => ({ policy_rule_id: '', priority: 100, tool: ANY_TOOL, decision: 'ask', roles: [], conditions: [], reason: '', enabled: true })
+const blank = (): PolicyRuleWithMode => ({ policy_rule_id: '', priority: 100, tool: ANY_TOOL, decision: 'ask', mode: 'enforce', roles: [], conditions: [], reason: '', enabled: true })
 
 // 값 칸에 적은 글을 JSON 으로 읽어 본다 (숫자·true·["a","b"]). 안 되면 글 그대로.
 const parseValue = (s: string): unknown => { try { return JSON.parse(s) } catch { return s } }
 const showValue = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v))
 
-function RuleDialog({ rule, isNew, onClose }: { rule: PolicyRule; isNew: boolean; onClose: () => void }) {
+function RuleDialog({ rule, isNew, onClose }: { rule: PolicyRuleWithMode; isNew: boolean; onClose: () => void }) {
   const qc = useQueryClient()
   const tools = useCatalog().data?.tools ?? []
   const [r, setR] = useState(rule)
-  const set = <K extends keyof PolicyRule>(k: K, v: PolicyRule[K]) => setR((x) => ({ ...x, [k]: v }))
+  const set = <K extends keyof PolicyRuleWithMode>(k: K, v: PolicyRuleWithMode[K]) => setR((x) => ({ ...x, [k]: v }))
   const conds = r.conditions ?? []
   const setCond = (i: number, c: Partial<PolicyCondition>) => set('conditions', conds.map((x, j) => (j === i ? { ...x, ...c } : x)))
 
@@ -64,9 +72,16 @@ function RuleDialog({ rule, isNew, onClose }: { rule: PolicyRule; isNew: boolean
           </div>
           <div className="space-y-1">
             <Label>결정</Label>
-            <Select value={r.decision} onValueChange={(v) => set('decision', v as PolicyRule['decision'])}>
+            <Select value={r.decision} onValueChange={(v) => set('decision', v as PolicyRuleWithMode['decision'])}>
               <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
               <SelectContent>{Object.entries(DECISION).map(([k, d]) => <SelectItem key={k} value={k}>{d.label}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
+          <div className="col-span-2 space-y-1">
+            <Label>적용 방식</Label>
+            <Select value={r.mode ?? 'enforce'} onValueChange={(v) => set('mode', v as PolicyMode)}>
+              <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+              <SelectContent>{MODES.map((m) => <SelectItem key={m.value} value={m.value}>{m.label} · {m.meaning}</SelectItem>)}</SelectContent>
             </Select>
           </div>
           <div className="col-span-2 space-y-1">
@@ -105,12 +120,12 @@ function RuleDialog({ rule, isNew, onClose }: { rule: PolicyRule; isNew: boolean
 export default function PoliciesPage() {
   const qc = useQueryClient()
   const q = useQuery({ queryKey: ['policy-rules'], queryFn: api.admin.rules })
-  const data = q.data ?? []
-  const [editing, setEditing] = useState<{ rule: PolicyRule; isNew: boolean } | null>(null)
+  const data: PolicyRuleWithMode[] = q.data ?? []
+  const [editing, setEditing] = useState<{ rule: PolicyRuleWithMode; isNew: boolean } | null>(null)
   const [tab, setTab] = useState<'all' | 'on' | 'off'>('all')
 
   const update = useMutation({
-    mutationFn: (r: PolicyRule) => api.admin.updateRule(r.policy_rule_id, r),
+    mutationFn: ({ id, on }: { id: string; on: boolean }) => adminExtra.setRuleEnabled(id, on), // PATCH: 켜짐만 바꾼다
     onSuccess: () => qc.invalidateQueries({ queryKey: ['policy-rules'] }),
     onError: (e) => toast.error(errorMessage(e)),
   })
@@ -162,9 +177,12 @@ export default function PoliciesPage() {
                       <span className={cn('inline-flex h-6 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium whitespace-nowrap', TONE[r.decision])}>
                         <i aria-hidden className="size-1.5 rounded-full bg-current" />{DECISION[r.decision].label}
                       </span>
+                      {modeOf(r).value !== 'enforce' && (
+                        <span title={modeOf(r).meaning} className={cn('mt-1 ml-1 inline-flex h-5 items-center rounded-full px-2 text-[11px] font-medium whitespace-nowrap', modeOf(r).tone)}>{modeOf(r).label}</span>
+                      )}
                     </TableCell>
                     <TableCell className="text-sm whitespace-normal">{r.roles.length ? r.roles.join(', ') : '모든 사용자'}</TableCell>
-                    <TableCell><Switch aria-label={`${r.policy_rule_id} 켜기`} checked={r.enabled} onCheckedChange={(on) => update.mutate({ ...r, enabled: on })} /></TableCell>
+                    <TableCell><Switch aria-label={`${r.policy_rule_id} 켜기`} checked={r.enabled} onCheckedChange={(on) => update.mutate({ id: r.policy_rule_id, on })} /></TableCell>
                     <TableCell className="pr-4 text-right whitespace-nowrap">
                       <Button size="sm" variant="outline" onClick={() => setEditing({ rule: r, isNew: false })}>편집</Button>{' '}
                       <Button size="sm" variant="ghost" onClick={() => confirm(`${r.policy_rule_id} 규칙을 지울까요?`) && remove.mutate(r.policy_rule_id)}>지우기</Button>
@@ -188,6 +206,15 @@ export default function PoliciesPage() {
               <Fragment key={d}>
                 <dt><span className={cn('inline-flex h-6 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium whitespace-nowrap', TONE[d])}><i aria-hidden className="size-1.5 rounded-full bg-current" />{DECISION[d].label}</span></dt>
                 <dd className="text-muted-foreground">{MEANING[d]}</dd>
+              </Fragment>
+            ))}
+          </dl>
+          <h2 className="mt-5 border-t pt-4 text-base font-bold">적용 방식</h2>
+          <dl className="mt-3 grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-3 text-[13px]">
+            {MODES.map((m) => (
+              <Fragment key={m.value}>
+                <dt><span className={cn('inline-flex h-6 items-center rounded-full px-2.5 text-xs font-medium whitespace-nowrap', m.tone)}>{m.label}</span></dt>
+                <dd className="text-muted-foreground">{m.meaning}</dd>
               </Fragment>
             ))}
           </dl>

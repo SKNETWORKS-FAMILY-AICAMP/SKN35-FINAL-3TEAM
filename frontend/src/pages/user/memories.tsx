@@ -9,6 +9,7 @@ import type { UserMemory } from '@/api/types'
 import { PageHeader, Panel, QueryStatus } from '@/components/layout'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { ConnectionList } from '@/features/connections/connections'
 import { Textarea } from '@/components/ui/textarea'
 import { errorMessage, formatTime } from '@/lib/utils'
 
@@ -28,6 +29,13 @@ export default function MemoriesPage() {
           ))}
           {!agents.length && <p className="text-sm text-muted-foreground">에이전트별 메모는 아직 없어요.</p>}
         </> : <QueryStatus query={q} kind="cards" />}
+        <Panel className="space-y-3 p-5">
+          <div>
+            <h2 className="text-[15px] font-semibold">연결된 계정</h2>
+            <p className="text-xs text-muted-foreground">에이전트가 메일·드라이브 도구를 쓸 때 이 계정으로 읽고 써요.</p>
+          </div>
+          <ConnectionList />
+        </Panel>
       </div>
     </div>
   )

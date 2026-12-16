@@ -1,11 +1,12 @@
 // [hm] 추천 템플릿 카드 (피그마 U02 홈·U10 템플릿 공용)
-import { LayoutTemplate } from 'lucide-react'
+import { LayoutTemplate, Play } from 'lucide-react'
 import { Link } from 'react-router'
 import type { AgentTemplate } from '@/api/types'
 import { cn } from '@/lib/utils'
 import { specLine, startHref, tileOf } from './template'
 
-export function TemplateCard({ t, canStart }: { t: AgentTemplate; canStart: boolean }) {
+// onPreview 를 주면 카드 아래에 '미리 써 보기' 단추를 단다 (템플릿 화면). 준비 중인 템플릿은 서버가 409 를 주므로 단추를 끈다.
+export function TemplateCard({ t, canStart, onPreview }: { t: AgentTemplate; canStart: boolean; onPreview?: (t: AgentTemplate) => void }) {
   const body = (
     <>
       <div className={cn('flex h-[104px] items-end p-4 text-white', tileOf(t.id))}>
@@ -22,7 +23,17 @@ export function TemplateCard({ t, canStart }: { t: AgentTemplate; canStart: bool
     </>
   )
   const cls = 'grid overflow-hidden rounded-xl border bg-card text-left transition'
-  return canStart && t.ready
+  const card = canStart && t.ready
     ? <Link to={startHref(t.id)} className={cn(cls, 'hover:-translate-y-px hover:shadow-md')}>{body}</Link>
     : <div className={cn(cls, 'opacity-80')}>{body}</div>
+  if (!onPreview) return card
+  return (
+    <div className="grid content-start gap-2">
+      {card}
+      <button type="button" disabled={!t.ready} onClick={() => onPreview(t)}
+        className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border bg-card text-[13px] text-strong hover:bg-surface-2 hover:text-foreground disabled:pointer-events-none disabled:opacity-50">
+        <Play className="size-3.5" aria-hidden /> 미리 써 보기
+      </button>
+    </div>
+  )
 }
