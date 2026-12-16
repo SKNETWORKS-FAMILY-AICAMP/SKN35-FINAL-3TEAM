@@ -1,6 +1,6 @@
 // [hm] 홈 (피그마 U02): 인사 + 맡길 일 입력창 + 바로 가기 + 추천 템플릿 3개.
 // 입력창에 적은 글은 새 에이전트 화면의 'AI로 생성' 칸으로 넘긴다 (router state, 주소에 안 남김).
-// 시안의 '사내 메일·드라이브 연결' 안내(GET /api/connections, POST /api/connections/:provider/connect)와 모델 고르기는 아직 안 그렸다.
+// 맨 위 '사내 메일·드라이브 연결' 안내는 연결 안 된 계정이 있을 때만 보인다 (features/connections). 시안의 모델 고르기는 아직 안 그렸다.
 import { useQuery } from '@tanstack/react-query'
 import { ArrowRight, ArrowUp, Bot, ChevronRight, FileText, LayoutTemplate, MessageSquare, Workflow } from 'lucide-react'
 import { useState } from 'react'
@@ -9,6 +9,7 @@ import { api } from '@/api/client'
 import { useCan, useMe } from '@/api/hooks'
 import { QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
+import { ConnectionBanner } from '@/features/connections/connections'
 import { TemplateCard } from '@/features/templates/template-card'
 
 export default function HomePage() {
@@ -36,6 +37,7 @@ export default function HomePage() {
 
   return (
     <div className="mx-auto grid max-w-[780px] gap-8 px-8 pt-16 pb-14">
+      <ConnectionBanner />
       <div className="grid gap-2 text-center">
         <h1 className="text-[28px] font-bold tracking-tight">안녕하세요{me?.name ? `, ${me.name}님` : ''}</h1>
         <p className="text-sm text-strong">오늘은 어떤 일을 에이전트에게 맡길까요?</p>

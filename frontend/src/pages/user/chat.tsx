@@ -140,8 +140,9 @@ export default function ChatPage() {
               placeholder={can('chat.send')
                 ? (session.agent_name ? `${session.agent_name}에게 이어서 요청하기…` : undefined)
                 : '메시지를 보낼 권한이 없어요.'}
-              send={(text) => {
-                const r = api.chat.send(session.id, { text })
+              attachments={can('chat.send')}
+              send={(text, _thread, attachmentIds) => {
+                const r = api.chat.send(session.id, { text, ...(attachmentIds.length ? { attachment_ids: attachmentIds } : {}) })
                 r.then(() => qc.invalidateQueries({ queryKey: ['chat-sessions'] }))
                 return r
               }}

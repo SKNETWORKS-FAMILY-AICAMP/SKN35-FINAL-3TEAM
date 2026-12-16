@@ -6,9 +6,12 @@ import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
 import type { Approval, ChatMessage, RunStarted, RunStep, StreamEvent } from '@/api/types'
+import type { MessageAttachment } from '@/api/user-extra'
 import { Button } from '@/components/ui/button'
 import { ApprovalCard, ApprovalCardById } from '@/features/approvals/approval-card'
 import { AgentIcon } from '@/features/chat/agent-icon'
+import { useAttachmentTray } from '@/features/chat/attachment-tray'
+import { AttachButtons, AttachmentChips, SentAttachments } from '@/features/chat/attachments'
 import { Markdown } from '@/features/chat/markdown'
 import { cn, errorMessage } from '@/lib/utils'
 import { useThreadEvents } from '@/providers/stream'
@@ -53,17 +56,22 @@ function Steps({ steps }: { steps: RunStep[] }) {
 
 const NO_MESSAGES: ChatMessage[] = []
 
-export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESSAGES, send, placeholder, disabled, agentId }: {
+// 대화 기록의 사용자 메시지에는 붙인 파일 목록이 같이 온다 (서버 live_runs.py 의 attachments)
+type Shown = ChatMessage & { attachments?: MessageAttachment[] }
+
+export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESSAGES, send, placeholder, disabled, agentId, attachments = false }: {
   threadId?: string | null // 없으면 첫 send 가 돌려준 thread_id 를 쓴다 (테스트 채팅)
   initialMessages?: ChatMessage[] // 처음 한 번만 읽는다. 대화가 바뀌면 key 로 새로 그린다
-  send: (text: string, threadId: string | null) => Promise<RunStarted>
+  send: (text: string, threadId: string | null, attachmentIds: number[]) => Promise<RunStarted> // attachmentIds: 다 읽은 첨부 (attachments 를 켤 때만 찬다)
   placeholder?: string
   disabled?: boolean
   agentId?: number | null // 답 옆 아이콘 색 (채팅 목록과 같은 색)
+  attachments?: boolean // 파일 붙이기 (작업 채팅만. 빌더 시험 대화는 서버가 첨부를 안 받는다)
 }) {
   const qc = useQueryClient()
   const [threadId, setThreadId] = useState(initialThreadId ?? null)
-  const [messages, setMessages] = useState(initialMessages)
+  const [messages, setMessages] = useState<Shown[]>(initialMessages)
+  const tray = useAttachmentTray()
   const [approvals, setApprovals] = useState<Record<number, Approval>>({})
   const [running, setRunning] = useState(false)
   const [failure, setFailure] = useState<string | null>(null) // 마지막 실행이 실패했으면 그 이유
@@ -112,13 +120,16 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
 
   const submit = async () => {
     const t = text.trim()
-    if (!t || running) return
+    if (!t || running || tray.blocked) return
+    const files = tray.ready
     setText('')
-    setMessages((ms) => [...ms, { id: `local-${Date.now()}`, role: 'user', content: t, created_at: new Date().toISOString() }])
+    setMessages((ms) => [...ms, { id: `local-${Date.now()}`, role: 'user', content: t, created_at: new Date().toISOString(),
+      attachments: files.map((f) => ({ file_id: String(f.id), filename: f.filename })) }])
     setRunning(true)
     setFailure(null)
     try {
-      const r = await send(t, threadId)
+      const r = await send(t, threadId, files.map((f) => f.id))
+      tray.clear()
       setThreadId(r.thread_id)
     } catch (e) {
       setRunning(false)
@@ -132,8 +143,9 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
        <div className="mx-auto grid w-full max-w-[860px] gap-6 px-6 pt-7 pb-4">
         {!messages.length && <p className="pt-10 text-center text-sm text-muted-foreground">메시지를 보내 대화를 시작하세요.</p>}
         {messages.map((m) => m.role === 'user' ? (
-          <div key={m.id} className="max-w-[min(640px,82%)] justify-self-end rounded-2xl bg-surface-2 px-4 py-3 leading-relaxed whitespace-pre-wrap">
-            {m.content}
+          <div key={m.id} className="grid max-w-[min(640px,82%)] justify-items-end gap-1.5 justify-self-end">
+            {!!m.attachments?.length && <SentAttachments files={m.attachments} />}
+            <div className="rounded-2xl bg-surface-2 px-4 py-3 leading-relaxed whitespace-pre-wrap">{m.content}</div>
           </div>
         ) : (
           <div key={m.id} className="grid grid-cols-[32px_minmax(0,1fr)] items-start gap-3">
@@ -168,6 +180,7 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
       </div>
       <form className="mx-auto w-full max-w-[860px] px-6 pt-2 pb-5" onSubmit={(e) => { e.preventDefault(); void submit() }}>
         <div className={cn('rounded-2xl border bg-card px-4 pt-3 pb-2.5 shadow-xs focus-within:border-ring', disabled && 'opacity-60')}>
+          {attachments && <AttachmentChips tray={tray} />}
           <textarea
             className="block max-h-48 min-h-10 w-full resize-none bg-transparent text-sm leading-relaxed outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
             autoFocus
@@ -185,8 +198,9 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
             }}
           />
           <div className="flex items-center justify-end gap-2">
-            <span className="text-xs text-muted-foreground">Enter 보내기 · Shift+Enter 줄바꿈</span>
-            <Button type="submit" size="icon-sm" className="rounded-full" disabled={disabled || running || !text.trim()} aria-label="보내기" title="보내기">
+            {attachments && <div className="mr-auto flex items-center gap-0.5"><AttachButtons tray={tray} disabled={disabled} /></div>}
+            <span className="text-xs text-muted-foreground">{attachments && tray.blocked ? tray.blocked : 'Enter 보내기 · Shift+Enter 줄바꿈'}</span>
+            <Button type="submit" size="icon-sm" className="rounded-full" disabled={disabled || running || !text.trim() || (attachments && !!tray.blocked)} aria-label="보내기" title="보내기">
               <ArrowUp />
             </Button>
           </div>

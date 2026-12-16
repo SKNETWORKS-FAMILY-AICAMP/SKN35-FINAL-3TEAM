@@ -2,14 +2,17 @@
 // 한 사람이 역할을 여럿 가지면 가장 좁은 권한이 적용된다. 정하지 않은 칸은 제한 없음.
 // 바꾼 칸은 표시해 두었다가 역할별로 한 번에 저장한다.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, RotateCcw, Save, ShieldAlert } from 'lucide-react'
+import { Check, Plus, RotateCcw, Save, ShieldAlert } from 'lucide-react'
 import { Fragment, useState } from 'react'
 import { toast } from 'sonner'
+import { adminExtra } from '@/api/admin-extra'
 import { api } from '@/api/client'
 import type { Screen, ScreenAccess, ScreenPermissions } from '@/api/types'
 import { PageHeader, QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { CreateRoleDialog } from '@/features/admin/create-role-dialog'
+import { UserAccessPanel } from '@/features/admin/user-access-panel'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { cn, errorMessage } from '@/lib/utils'
 
@@ -19,7 +22,7 @@ const SECTIONS: { title: string; tone: string; screens: [Screen, string][] }[] =
     ['workflows', '워크플로'], ['templates', '템플릿 사용'], ['sharing', '부서·전사 공유 요청'],
   ] },
   { title: '관리자 콘솔', tone: 'bg-warning/10 text-warning', screens: [
-    ['dashboard', '대시보드'], ['admin_templates', '추천 템플릿'], ['mcp', 'MCP 서버'], ['policy', '정책 규칙'], ['audit', '감사 로그'],
+    ['dashboard', '대시보드'], ['admin_templates', '추천 템플릿'], ['admin_knowledge', '전사 문서'], ['mcp', 'MCP 서버'], ['policy', '정책 규칙'], ['audit', '감사 로그'],
   ] },
 ]
 // 칸 모양: 쓰기 = 채운 칩, 보기만 = 옅은 칩, 못 봄 = 회색, 제한 없음 = 점선
@@ -32,15 +35,20 @@ const CELL: Record<string, string> = {
 const UNSET = 'unset'
 const LEVELS: [ScreenAccess | typeof UNSET, string][] = [[UNSET, '제한 없음'], ['write', '쓰기'], ['read', '보기만'], ['none', '못 봄']]
 const ROLE_LABEL: Record<string, string> = { admin: '관리자', member: '직원', dept_head: '부서장' }
+const roleLabel = (name: string) => ROLE_LABEL[name] ?? name
 
 export default function PermissionsPage() {
   const qc = useQueryClient()
   const q = useQuery({ queryKey: ['admin-screen-roles'], queryFn: api.admin.screenRoles })
+  const counts = useQuery({ queryKey: ['admin-roles'], queryFn: adminExtra.roles })
   const [draft, setDraft] = useState<Record<string, ScreenPermissions>>({})
+  const [creating, setCreating] = useState(false)
+  const people = (role: string) => counts.data?.find((c) => c.role === role)?.active_user_count
 
   const roles = q.data ?? []
   const value = (role: string, saved: ScreenPermissions) => draft[role] ?? saved
   const changed = roles.filter((r) => draft[r.name])
+  const customRoles = roles.filter((r) => !(r.name in ROLE_LABEL))
 
   const set = (role: string, saved: ScreenPermissions, screen: Screen, level: string) => {
     const next = { ...value(role, saved) }
@@ -73,6 +81,7 @@ export default function PermissionsPage() {
   return (
     <div className="pb-10">
       <PageHeader title="화면 권한" description="역할마다 화면을 쓰기·보기만·못 봄으로 정해요. 업무 화면과 관리자 콘솔은 따로예요.">
+        <Button variant="outline" disabled={!q.data} onClick={() => setCreating(true)}><Plus /> 역할 만들기</Button>
         <Button variant="secondary" disabled={!changed.length || save.isPending} onClick={() => setDraft({})}><RotateCcw /> 되돌리기</Button>
         <Button disabled={!changed.length || save.isPending} onClick={() => save.mutate()}><Save /> {changed.length ? `${changed.length}개 역할 저장` : '변경 저장'}</Button>
       </PageHeader>
@@ -86,7 +95,8 @@ export default function PermissionsPage() {
                   <TableHead className="h-12 pl-5 text-xs font-normal text-muted-foreground">화면</TableHead>
                   {roles.map((r) => (
                     <TableHead key={r.name} className={cn('h-12 w-40 text-center text-sm font-medium', draft[r.name] && 'bg-warning/10')}>
-                      {ROLE_LABEL[r.name] ?? r.name}
+                      {roleLabel(r.name)}
+                      {people(r.name) != null && <span className="block text-[11px] font-normal text-muted-foreground">{people(r.name)}명</span>}
                       {draft[r.name] && <span className="block text-[11px] font-normal text-warning">바뀜</span>}
                     </TableHead>
                   ))}
@@ -110,7 +120,7 @@ export default function PermissionsPage() {
                           return (
                             <TableCell key={r.name} className="py-2 text-center">
                               <Select value={level} onValueChange={(v) => set(r.name, r.permissions, screen, v)}>
-                                <SelectTrigger size="sm" aria-label={`${label} · ${ROLE_LABEL[r.name] ?? r.name}`}
+                                <SelectTrigger size="sm" aria-label={`${label} · ${roleLabel(r.name)}`}
                                   className={cn('mx-auto h-7 w-28 justify-center gap-1 rounded-full border text-xs font-medium shadow-none [&_svg]:text-current [&_svg]:opacity-80', CELL[level])}>
                                   {level === 'write' && <Check aria-hidden className="size-3.5" />}
                                   <SelectValue />
@@ -134,7 +144,9 @@ export default function PermissionsPage() {
           <ShieldAlert aria-hidden className="size-4 shrink-0 text-warning" />
           한 사람이 역할을 여럿 가지면 가장 좁은 권한이 적용돼요. 정하지 않은 칸은 제한 없음이에요.
         </p>
+        {q.data && <UserAccessPanel customRoles={customRoles} label={roleLabel} />}
       </div>
+      {creating && <CreateRoleDialog roles={roles} label={roleLabel} onClose={() => setCreating(false)} />}
     </div>
   )
 }

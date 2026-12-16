@@ -38,6 +38,9 @@ const post = <R>(p: string, b?: unknown) => request<R>('POST', p, b ?? {})
 const put = <R>(p: string, b: unknown) => request<R>('PUT', p, b)
 const del = (p: string) => request<void>('DELETE', p)
 
+// 화면별로 따로 둔 API 파일(api/*-extra.ts)이 같은 요청 방식(쿠키·오류 문장)을 쓰게 내보낸다
+export const http = { get, post, put, del, patch: <R>(p: string, b: unknown) => request<R>('PATCH', p, b), qs }
+
 function agentSummary(agent: T.HomeAgent): T.AgentSummary {
   return { ...agent, status: 'active', owner: { id: agent.creator_id, name: agent.creator_name, dept_name: null } }
 }

@@ -8,11 +8,12 @@ import {
   type Connection, type Edge,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
-import { Bot, LayoutGrid, ListOrdered, Network, Play, Redo2, Sparkles, Undo2, X } from 'lucide-react'
+import { Bot, CalendarClock, FlaskConical, LayoutGrid, ListOrdered, Network, Play, Redo2, Sparkles, Undo2, X } from 'lucide-react'
 import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { useParams, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { api } from '@/api/client'
+import { workflowApi } from '@/api/workflow-extra'
 import { useCan, useCatalog } from '@/api/hooks'
 import { LoadError, QueryStatus } from '@/components/layout'
 import { useCrumb } from '@/components/shell'
@@ -21,12 +22,16 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { ApprovalCard } from '@/features/approvals/approval-card'
 import { Inspector } from '@/features/workflow/inspector'
+import { RunHistory } from '@/features/workflow/run-history'
+import { toScalars } from '@/features/workflow/run-input-values'
+import { RunInputFields } from '@/features/workflow/run-inputs'
+import { TriggerSettings } from '@/features/workflow/triggers'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   autoLayout, branchesOf, fieldPaths, fromFlow, KINDS, kindOf, nodeTypes, START_ID, TILE, toFlow, toFlowEdge, upstreamOf, type FlowNode, type RunStatus,
 } from '@/features/workflow/nodes'
@@ -104,9 +109,10 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
   const [name, setName] = useState(workflow.name)
   const [dirty, setDirty] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [dialog, setDialog] = useState<'draft' | 'publish' | 'run' | null>(null)
+  const [dialog, setDialog] = useState<'draft' | 'publish' | 'run' | 'test' | 'triggers' | null>(null)
   const [text, setText] = useState('')
   const [runInputs, setRunInputs] = useState<Record<string, string>>({})
+  const [testOne, setTestOne] = useState(false) // 시험 실행: 고른 단계 하나만
   const [tab, setTab] = useState('settings')
   // 보기(단계 목록/캔버스)는 주소 ?view= 에 둔다. 새로 만들면 캔버스로 열린다
   const [params, setParams] = useSearchParams()
@@ -114,7 +120,7 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
   const setView = (v: typeof view) => setParams((p) => { p.set('view', v); return p }, { replace: true })
   const [draftModel, setDraftModel] = useState<string>()
   const catalog = useCatalog().data
-  const [run, setRun] = useState<{ threadId: string; status: string; nodes: Record<string, RunStatus>; approvals: Approval[]; log: string[] } | null>(null)
+  const [run, setRun] = useState<{ threadId: string; test: boolean; status: string; nodes: Record<string, RunStatus>; approvals: Approval[]; log: string[] } | null>(null)
   const [hist, setHist] = useState<{ past: Snap[]; future: Snap[] }>({ past: [], future: [] })
   const lastEdit = useRef<{ key: string; at: number } | null>(null)
   const [clip, setClip] = useState<Clip & { pasted: number }>({ nodes: [], edges: [], pasted: 0 })
@@ -339,11 +345,24 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
     onSuccess: (r) => { replaceGraph(r.graph); setDialog(null); setText(''); toast.success(r.summary) },
     onError: (e) => toast.error(errorMessage(e)),
   })
+  const watchRun = (threadId: string, test: boolean) => {
+    setRun({ threadId, test, status: 'running', nodes: {}, approvals: [], log: [] })
+    setDialog(null)
+    setTab('run')
+    qc.invalidateQueries({ queryKey: ['workflow', workflow.id, 'runs'] })
+  }
   const start = useMutation({
-    mutationFn: () => api.workflows.run(workflow.id, {
-      inputs: Object.fromEntries(workflow.draft_graph.inputs.map((f) => [f.key, f.type === 'number' ? Number(runInputs[f.key]) : f.type === 'boolean' ? runInputs[f.key] === 'true' : runInputs[f.key] ?? ''])),
-    }),
-    onSuccess: (r) => { setRun({ threadId: r.thread_id, status: 'running', nodes: {}, approvals: [], log: [] }); setDialog(null); setTab('run') },
+    mutationFn: () => api.workflows.run(workflow.id, { inputs: toScalars(workflow.draft_graph.inputs, runInputs) }),
+    onSuccess: (r) => watchRun(r.thread_id, false),
+    onError: (e) => toast.error(errorMessage(e)),
+  })
+  // 시험 실행은 서버에 저장된 초안으로 돈다 → 저장 안 한 변경이 있으면 먼저 저장
+  const testRun = useMutation({
+    mutationFn: async () => {
+      if (dirty) onSaved(await saveDraft())
+      return workflowApi.testRun(workflow.id, { inputs: toScalars(inputs, runInputs), node_id: testOne && selected ? selected.id : undefined })
+    },
+    onSuccess: (r) => watchRun(r.thread_id, true),
     onError: (e) => toast.error(errorMessage(e)),
   })
 
@@ -352,7 +371,10 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
     const label = (id: string) => nodes.find((n) => n.id === id)?.data.label ?? id
     switch (e.type) {
       case 'run_started': return { ...r, status: 'running' }
-      case 'run_finished': return { ...r, status: e.status, log: [...r.log, `실행 ${RUN_LABEL[e.status]}`] }
+      case 'run_finished':
+        qc.invalidateQueries({ queryKey: ['workflow', workflow.id, 'runs'] })
+        qc.invalidateQueries({ queryKey: ['workflows'] })
+        return { ...r, status: e.status, log: [...r.log, `${r.test ? '시험 실행' : '실행'} ${RUN_LABEL[e.status]}${e.error ? ` · ${e.error}` : ''}`] }
       case 'node': return { ...r, nodes: { ...r.nodes, [e.node_id]: e.status },
         log: e.status === 'running' ? r.log : [...r.log, `${label(e.node_id)}: ${e.status}${e.output ? ` ${JSON.stringify(e.output)}` : ''}`] }
       case 'approval_required': return { ...r, approvals: [e.approval, ...r.approvals] }
@@ -383,6 +405,8 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
             <Button variant="ghost" size="icon" title="다시 실행 (Ctrl/⌘+Shift+Z)" disabled={!hist.future.length} onClick={redo}><Redo2 /></Button>
             <Button variant="outline" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>저장</Button>
           </>}
+          <Button variant="outline" onClick={() => setDialog('triggers')}><CalendarClock /> 트리거</Button>
+          {can('workflows.run') && <Button variant="outline" onClick={() => setDialog('test')}><FlaskConical /> 시험 실행</Button>}
           {can('workflows.run') && <Button variant="outline" disabled={!workflow.latest_release_no} onClick={() => setDialog('run')}><Play /> 실행</Button>}
           {can('workflows.publish') && <Button onClick={() => setDialog('publish')}>배포하기</Button>}
         </div>
@@ -523,6 +547,7 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
           <TabsList className="m-3 self-start">
             <TabsTrigger value="settings">설정</TabsTrigger>
             <TabsTrigger value="run">실행{run && ` · ${RUN_LABEL[run.status] ?? run.status}`}</TabsTrigger>
+            <TabsTrigger value="history">기록</TabsTrigger>
           </TabsList>
           <TabsContent value="settings" className="min-h-0 flex-1 overflow-auto">
             <Inspector
@@ -547,13 +572,17 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
             />
           </TabsContent>
           <TabsContent value="run" className="min-h-0 flex-1 space-y-3 overflow-auto p-4">
-            {!run && <p className="text-sm text-muted-foreground">실행을 누르면 진행 상황이 여기 나와요.</p>}
+            {!run && <p className="text-sm text-muted-foreground">실행·시험 실행을 누르면 진행 상황이 여기 나와요.</p>}
+            {run?.test && <p className="text-xs text-muted-foreground">저장한 초안으로 도는 시험 실행이에요.</p>}
             {run?.approvals.map((a) => <ApprovalCard key={a.id} approval={a} compact />)}
             {run && (
               <ol className="space-y-1 text-xs text-muted-foreground">
                 {run.log.map((l, i) => <li key={i} className="font-mono">{l}</li>)}
               </ol>
             )}
+          </TabsContent>
+          <TabsContent value="history" className="min-h-0 flex-1 overflow-auto p-4">
+            <RunHistory workflowId={workflow.id} activeId={run?.threadId} />
           </TabsContent>
         </Tabs>
       </div>
@@ -587,13 +616,35 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
             <DialogTitle>v{workflow.latest_release_no} 실행</DialogTitle>
             <DialogDescription>{dirty || workflow.updated_at > (workflow.releases[0]?.published_at ?? '') ? '배포 안 한 변경은 들어가지 않아요. ' : ''}사람 승인 노드에 닿으면 멈추고 승인 대기함에 쌓여요.</DialogDescription>
           </DialogHeader>
-          {workflow.draft_graph.inputs.map((f) => (
-            <div key={f.key} className="space-y-1">
-              <Label>{f.key} <span className="text-xs text-muted-foreground">{f.description}</span></Label>
-              <Input value={runInputs[f.key] ?? ''} onChange={(e) => setRunInputs((r) => ({ ...r, [f.key]: e.target.value }))} />
-            </div>
-          ))}
+          <RunInputFields fields={workflow.draft_graph.inputs} values={runInputs} onChange={setRunInputs} />
           <DialogFooter><Button disabled={start.isPending} onClick={() => start.mutate()}>실행</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={dialog === 'test'} onOpenChange={(o) => setDialog(o ? 'test' : null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>시험 실행</DialogTitle>
+            <DialogDescription>배포하지 않고 지금 초안으로 돌려 봐요.{dirty ? ' 저장 안 한 변경은 먼저 저장해요.' : ''} 실행 통계에는 들어가지 않아요.</DialogDescription>
+          </DialogHeader>
+          {selected && selected.id !== START_ID && (
+            <label className="flex items-center gap-2 text-sm">
+              <Checkbox checked={testOne} onCheckedChange={(v) => setTestOne(v === true)} />
+              고른 단계 '{selected.data.label}'만 돌리기
+            </label>
+          )}
+          <RunInputFields fields={inputs} values={runInputs} onChange={setRunInputs} />
+          <DialogFooter><Button disabled={testRun.isPending} onClick={() => testRun.mutate()}>{testRun.isPending ? '시작하는 중…' : '시험 실행'}</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={dialog === 'triggers'} onOpenChange={(o) => setDialog(o ? 'triggers' : null)}>
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>트리거</DialogTitle>
+            <DialogDescription>켜 둔 트리거가 없으면 직접 실행할 때만 돌아요.</DialogDescription>
+          </DialogHeader>
+          <TriggerSettings workflowId={workflow.id} fields={workflow.draft_graph.inputs} released={!!workflow.latest_release_no} canEdit={can('workflows.triggers')} />
         </DialogContent>
       </Dialog>
     </div>
