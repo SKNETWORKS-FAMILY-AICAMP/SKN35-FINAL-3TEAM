@@ -7,17 +7,19 @@
   → 두 방식을 섞는다: 모든 쪽을 글자층으로 먼저 채울 수 있게 해 두고, 모델은 시간이 허락하는 만큼 '모델이 이득이 큰 쪽'부터 돌린다.
 
 흐름 (pipeline._parse_pdf_planned 가 쓴다)
-  classify_pages   쪽 종류: scan(글자층 없음) / rich(표·그림 선이 많음) / text(글만)
+  thin_pages       글자층이 있지만 거의 빈 쪽 (글자를 윤곽선·그림으로 그린 쪽)
+  classify_pages   쪽 종류: scan(글자층 없음·거의 빔) / rich(표·그림 선이 많음) / text(글만)
   estimate_seconds 종류별 쪽당 예상 시간의 합
   read_whole       짧은 문서(WHOLE_PAGES 쪽 이하)거나 예상 시간이 제한 시간 안이면 한 번에, 아니면 쪽 묶음으로
   plan_runs        모델 돌릴 순서: scan → rich → text, 같은 종류 안에서는 이어진 쪽을 최대 RUN_PAGES 쪽씩 묶는다
   pad_pages        묶음 문서들을 쪽 번호 그대로 잇기 위해(DoclingDocument.concatenate 는 앞 문서 마지막 쪽 다음부터 번호를 붙인다)
                    묶음 사이 빈 쪽을 앞 묶음에 빈 쪽으로 넣어 둔다
   fill_light       모델이 읽지 못한 쪽(글자층 있음)을 채운다:
-                   ① 선 표: 그려진 선 묶음마다 선 격자 표를 만든다 (line_tables — 엄격 격자, 안 되면 늘려 만들기, 트인 변은 가상 테두리).
+                   ① 선 표: 그려진 선 묶음마다 선 격자 표를 만든다 (line_fill.line_tables_on_page — 엄격 격자, 안 되면 늘려 만들기, 트인 변은 가상 테두리).
                       12-15 첫 실험에서 표를 뒤 후처리(arbiter)에 맡겼더니 통계표가 거의 표가 되지 않았다 — arbiter 가 새 표를
                       넣는 것은 한컴 칸 클립·체크박스 서식표뿐이라서. 표 글자가 문단으로 쏟아져 읽기 순서가 0.80 → 0.20.
                    ② 표 밖 낱말 → 문단. 표와 문단을 위→아래 순서로 본문에 넣는다.
+                   ③ 한 장에 두 쪽을 나란히 찍은 쪽(two_up_gutter)은 왼쪽 반을 다 넣고 오른쪽 반을 넣는다.
 """
 from __future__ import annotations
 
@@ -25,7 +27,8 @@ from statistics import median
 
 from docling_core.types.doc import ContentLayer, CoordOrigin, DocItemLabel, DoclingDocument, Size
 
-from knowledge.ingestion.parsers.pdf.apply import _prov, inside
+from knowledge.ingestion.parsers.pdf.apply import _prov
+from knowledge.ingestion.parsers.pdf.line_fill import line_tables_on_page
 from knowledge.ingestion.parsers.pdf.words import word_lines
 
 # 쪽당 예상 모델 시간(초, CPU). v7·12-15 재실험 관찰값: 글만 있는 쪽 ~10, 스캔(OCR) ~20, 큰 통계표 쪽 ~30 (생명표 1,001초/33쪽).
@@ -39,15 +42,53 @@ PRIORITY = ("scan", "rich", "text")
 EDGE_BAND = 0.06          # 쪽 위·아래 이 비율 안의 짧은 줄 = 머리말·꼬리말 후보
 EDGE_MAX_CHARS = 40
 PARA_GAP = 0.8            # 줄 사이 빈칸이 줄 높이 중앙값의 이 배수를 넘으면 새 문단
-MIN_TABLE_CELLS = 2       # 글자 든 칸이 이보다 적은 선 격자는 표로 보지 않는다 (글 상자·밑줄 묶음)
+THIN_CHARS = 100          # 글자층 글자(공백 뺌)가 이보다 적고
+THIN_INK = 0.01           # 글자층 낱말·선으로 설명되지 않는 잉크가 쪽 넓이의 이 비율 이상이면 (옛 시험셋: 글이 짧을 뿐인 쪽은 모두 0.003 미만)
+THIN_LINE = 40.0          # 이보다 긴 선(pt)만 표 선·괘선으로 보고 뺀다
+THIN_SCALE = 0.5          # 잉크를 재는 그림 배율 (1 = 72dpi)
+TWO_UP_RATIO = 1.2        # 너비가 높이의 이 배수 이상인 쪽에서만 '두 쪽 나란히'를 본다
+TWO_UP_MIDDLE = (0.45, 0.55)  # 빈 띠의 가운데가 있어야 할 자리 (쪽 너비 비율)
+TWO_UP_GAP = 0.03         # 빈 띠의 최소 폭 (쪽 너비 비율)
+TWO_UP_WORDS = 15         # 왼쪽·오른쪽 반에 낱말이 이만큼씩은 있어야 한다
 
 
 # ------------------------------------------------------------------ 쪽 계획
-def classify_pages(n_pages: int, words: dict | None, lines: dict | None) -> dict[int, str]:
-    """쪽 번호(1부터) → scan / rich / text."""
+def thin_pages(raw: bytes, words: dict | None, lines: dict | None) -> set[int]:
+    """글자층이 있지만 거의 빈 쪽 — 눈에 보이는 글자가 윤곽선이나 그림으로 그려져 글자층에는 몇 자뿐인 쪽.
+
+    왜: 낱말이 하나라도 있으면 '글자층 있는 쪽'으로 보아, 시간이 모자라면 그 몇 글자만 넣고 정상으로 넘겼다
+      (옛 시험셋 공공미술 조례 신구조문표 1쪽: 보이는 글은 한 쪽 가득, 글자층은 11자).
+    방법: 글자가 THIN_CHARS 보다 적은 쪽만 작게 그려, 글자층 낱말과 선 자리를 지우고 남은 잉크를 잰다.
+      그림뿐인 표지도 걸린다 — 모델(OCR)이 있어야 읽을 수 있는 쪽이라는 점은 같다."""
+    few = [p for p, ws in (words or {}).items() if ws and sum(len("".join(w[0].split())) for w in ws) < THIN_CHARS]
+    if not few:
+        return set()
+    import pypdfium2 as pdfium
+    out, pdf = set(), pdfium.PdfDocument(raw)
+    try:
+        for p in few:
+            page = pdf[p - 1]
+            img = page.render(scale=THIN_SCALE, grayscale=True).to_numpy()
+            ink = img.reshape(img.shape[0], img.shape[1], -1)[:, :, 0] < 160
+            total, pl = ink.size, (lines or {}).get(p)
+            boxes = [w[1:5] for w in words[p]]
+            if pl is not None:
+                boxes += [(x0, y, x1, y) for y, x0, x1 in pl.h if x1 - x0 >= THIN_LINE]       # 짧은 선은 글자 획일 수 있다
+                boxes += [(x, y0, x, y1) for x, y0, y1 in pl.v if y1 - y0 >= THIN_LINE]
+            for l, t, r, b in boxes:
+                ink[max(0, int(t * THIN_SCALE) - 1):int(b * THIN_SCALE) + 2, max(0, int(l * THIN_SCALE) - 1):int(r * THIN_SCALE) + 2] = False
+            if ink.sum() >= THIN_INK * total:
+                out.add(p)
+    finally:
+        pdf.close()
+    return out
+
+
+def classify_pages(n_pages: int, words: dict | None, lines: dict | None, thin: set | None = None) -> dict[int, str]:
+    """쪽 번호(1부터) → scan / rich / text. thin(글자층이 거의 빈 쪽)도 모델이 꼭 필요하므로 scan 이다."""
     kinds = {}
     for p in range(1, n_pages + 1):
-        if not (words or {}).get(p):
+        if not (words or {}).get(p) or p in (thin or ()):
             kinds[p] = "scan"
             continue
         pl = (lines or {}).get(p)
@@ -102,31 +143,27 @@ def pad_pages(doc: DoclingDocument, first: int, last: int, sizes: dict) -> None:
 
 
 # ------------------------------------------------------------------ 가벼운 읽기
-def line_tables_on_page(page_no: int, pl, ws: list) -> list[tuple[tuple, object]]:
-    """한 쪽의 선 묶음 → [(상자 l,t,r,b 왼쪽 위 원점, TableData)] — 겹치지 않게 큰 것부터.
-    후보는 arbiter 와 같은 line_candidates (가상 테두리 포함). 묶음마다 엄격 격자 → 안 되면 늘려 만들기."""
-    from knowledge.ingestion.parsers.pdf.line_tables import line_candidates
-    if pl is None or not ws:
-        return []
-    by_group: dict = {}
-    for c in line_candidates(page_no, pl, ws, virtual=True):
-        by_group.setdefault(c.raw["group"], []).append(c)
-    found = []
-    for cands in by_group.values():
-        for c in sorted(cands, key=lambda c: c.source != "line"):      # 엄격 격자 먼저
-            data = c.get_data()
-            if data is None or data.num_rows < 2 or data.num_cols < 2:
-                continue
-            if sum(1 for cell in data.table_cells if cell.text.strip()) < MIN_TABLE_CELLS:
-                continue
-            found.append((c.box, data))
-            break
-    found.sort(key=lambda x: -(x[0][2] - x[0][0]) * (x[0][3] - x[0][1]))
-    kept: list = []
-    for box, data in found:
-        if all(inside(box, k[0]) < 0.5 and inside(k[0], box) < 0.5 for k in kept):
-            kept.append((box, data))
-    return kept
+def two_up_gutter(width: float, height: float, words: list, tables: list) -> float | None:
+    """한 장에 두 쪽을 나란히 찍은 쪽이면 가운데 빈 띠의 x, 아니면 None.
+
+    왜: 가로로 긴 종이에 두 쪽을 찍은 PDF 는 왼쪽·오른쪽 쪽의 같은 높이 줄이 한 줄로 이어졌다
+      (옛 시험셋 주택공급 정례 공개: 읽기 순서 0.97 → 0.19).
+    조건: 가로로 긴 쪽, 가운데에 위에서 아래까지 어떤 낱말도 걸치지 않는 띠, 양쪽에 글이 충분, 그 띠를 가로지르는 표 없음."""
+    if width < TWO_UP_RATIO * height:
+        return None
+    lo, hi = TWO_UP_MIDDLE[0] * width, TWO_UP_MIDDLE[1] * width
+    end, best = 0.0, None
+    for l, r in sorted((w[1], w[3]) for w in words) + [(width, width)]:
+        if l - end >= TWO_UP_GAP * width and lo <= (end + l) / 2 <= hi and (best is None or l - end > best[1] - best[0]):
+            best = (end, l)
+        end = max(end, r)
+    if best is None:
+        return None
+    x = (best[0] + best[1]) / 2
+    left = sum(1 for w in words if w[3] <= x)
+    if min(left, len(words) - left) < TWO_UP_WORDS or any(b[0] < x < b[2] for b, _ in tables):
+        return None
+    return x
 
 
 def paragraphs(words: list, height: float, headings=None) -> list[tuple[str, tuple, DocItemLabel]]:
@@ -185,8 +222,9 @@ def _first_item_after(doc: DoclingDocument, page_no: int):
     return None
 
 
-def fill_light(doc: DoclingDocument, pages: list[int], words: dict, sizes: dict, lines: dict | None = None, learner=None):
+def fill_light(doc: DoclingDocument, pages: list[int], words: dict, sizes: dict, lc=None, learner=None):
     """pages 쪽(글자층 있음)에 선 표와 글자층 문단을 본문 순서에 맞춰 넣는다 → ({쪽: 넣은 항목 수}, [넣은 표 객체]).
+    lc(line_tables.LineCandidates): 그 문서의 선 격자 후보. 없으면 문단만 넣는다.
     learner(light_headings.HeadingLearner)가 있으면 제목 줄을 제목 항목으로 넣는다 (단계는 뒤에서 문서 전체로 정한다).
     위치 원점은 Docling 본문과 같은 왼쪽 아래(BOTTOMLEFT)."""
     added, tables = {}, []
@@ -197,15 +235,20 @@ def fill_light(doc: DoclingDocument, pages: list[int], words: dict, sizes: dict,
         pad_pages(doc, p, p, sizes)
         H = doc.pages[p].size.height
         sib = _first_item_after(doc, p)
-        tbls = line_tables_on_page(p, (lines or {}).get(p), ws)
+        tbls = line_tables_on_page(p, lc) if lc is not None else []
 
         def in_table(w):
             cx, cy = (w[1] + w[3]) / 2, (w[2] + w[4]) / 2
             return any(b[0] <= cx <= b[2] and b[1] <= cy <= b[3] for b, _ in tbls)
 
-        blocks = [(box[1], "text", (text, box, label)) for text, box, label in paragraphs(
-            [w for w in ws if not in_table(w)], H, (lambda lns, p=p: learner.page_headings(p, lns)) if learner else None)]
-        blocks += [(box[1], "table", (box, data)) for box, data in tbls]
+        mid = two_up_gutter(sizes[p][0], H, ws, tbls)          # 두 쪽 나란히 → 왼쪽 반(0)을 다 넣고 오른쪽 반(1)
+
+        def side(x):
+            return int(mid is not None and x > mid)
+        free = [w for w in ws if not in_table(w)]
+        blocks = [((s, box[1]), "text", (text, box, label)) for s in (0, 1) for text, box, label in paragraphs(
+            [w for w in free if side(w[1]) == s], H, (lambda lns, p=p: learner.page_headings(p, lns)) if learner else None)]
+        blocks += [((side(box[0]), box[1]), "table", (box, data)) for box, data in tbls]
         n = 0
         for _, kind, val in sorted(blocks, key=lambda b: b[0]):
             if kind == "table":

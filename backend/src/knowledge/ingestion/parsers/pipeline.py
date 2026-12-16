@@ -27,8 +27,10 @@
 
 PDF·이미지 후처리 순서 (2026-11-19 최종본 = 실험 PY15 설정과 같다)
   1) 글자 충실도(낱말): 둥근 따옴표·원문자·글꼴 지문 (text_fidelity) — 표 칸 글자가 낱말에서 오므로 먼저
-  2) 스캔 쪽 다시 읽기 (ocr_reread) → 그림 속 글자 꺼내기 (picture_text) → 쪽 안 병합 칸 되살리기 (table_spans)
-  3·4) 표 후보(칸 클립·선 격자·늘려 만들기·가상 테두리·규칙선)를 근거 순위로 고르고 한 번에 반영 (pdf/arbiter.py)
+  2) 스캔 쪽 다시 읽기 (ocr_reread) → 그림으로 읽힌 표 (line_fill) → 그림 속 글자 꺼내기 (picture_text)
+     → 모델이 쪼갠 열 잇기 (split_columns, 글자층 쪽만)
+  3·4) 표 자리마다 칸 클립·선 격자·모델 중 하나를 고르고, 표가 없는 자리를 채운다 (pdf/arbiter.py).
+       선 격자 후보는 문서마다 한 번만 만든다: 가상 테두리(open_edges) → 격자(line_tables) → 뭉친 칸 나누기(stacked_cells)
   5) 쪽 넘김 표 합치기 (table_merge)
   6) 글자 충실도(문서): 글 항목·표 칸의 따옴표·원문자
 
@@ -48,7 +50,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 # 파서 코드를 고치면 이 이름도 꼭 올린다: 저장된 파싱본은 이름이 같으면 다시 파싱하지 않고 그대로 쓴다 (tools/parse_doc.load_cache).
-PARSER_VERSION = "parsers 0.5.1 (PDF 쪽 계획 + 선 사이에 뭉친 행·열 나누기·그림으로 읽힌 표 되살리기 2026-12-15)"
+PARSER_VERSION = "parsers 0.5.2 (표 사이에서 가상 테두리 끊기·바깥 열 되살리기·나란한 상자·위아래 트인 표, 거의 빈 글자층, 두 쪽 나란히, 나란한 표·단계 상자·빈 바깥 열, 모델 표 보정은 쪼개진 열 잇기만 2026-12-16)"
 PDF_READ_THREADS = 1       # docling-parse 읽기 스레드 수 (이유는 _docling)
 SCHEMA = "parse_result/1"
 MODELS_ENV = "PARSER_MODELS_DIR"   # 모델 폴더 (heron 배치, TableFormer, RapidOcr) — 용량이 커서 git 에 넣지 않는다
@@ -244,10 +246,10 @@ class DocParser:
         from knowledge.ingestion.parsers.pdf.clip_tables import clip_candidates
         from knowledge.ingestion.parsers.pdf.evidence import read_evidence
         from knowledge.ingestion.parsers.pdf.arbiter import arrange_tables
+        from knowledge.ingestion.parsers.pdf.line_fill import pictures_to_tables
         from knowledge.ingestion.parsers.pdf.picture_text import lift_picture_text
-        from knowledge.ingestion.parsers.pdf.stacked_cells import pictures_to_tables, split_stacked_tables
+        from knowledge.ingestion.parsers.pdf.split_columns import join_split_columns
         from knowledge.ingestion.parsers.pdf.table_merge import merge_split_tables
-        from knowledge.ingestion.parsers.pdf.table_spans import fix_table_spans
         from knowledge.ingestion.parsers.pdf.text_fidelity import fix_doc
 
         def tag(obj, **kw):
@@ -269,20 +271,17 @@ class DocParser:
         if imgs:
             log["ocr_reread"] = ocr_reread.reread_doc(doc, self._ocr(), imgs).pages
         if fmt == "pdf" and lines and words:                    # 그림으로 읽힌 숫자 표 → 표 (그림 글자 꺼내기보다 먼저)
-            log["picture_tables"], made = pictures_to_tables(doc, lines, words)
+            log["picture_tables"], made = pictures_to_tables(doc, ev.line_candidates())
             for t in made:
                 tag(t, source="선 격자(그림 자리)")
         log["picture_text"] = lift_picture_text(doc, words if words is not None else {}).pictures
-        log["table_spans"] = fix_table_spans(doc, lines, words).tables
         if fmt == "pdf" and lines and words:
             log["hancom_pdf"] = ev.hancom
             if ev.underlines:                                   # 표 근거에서 뺀 글자 밑줄 수 (읽기 층)
                 log["underlines"] = {pg: len(u) for pg, u in ev.underlines.items()}
-            # ②→③→④: 후보(칸 클립·선 격자·규칙선)를 근거 순위로 고르고 한 번에 반영 (pdf/arbiter.py)
-            log.update(arrange_tables(doc, lines, words, clip_candidates(path, words, graphics=ev.graphics()), tag))
-            # 선 사이에 뭉친 행·열 나누기 — 선 격자 표만. 한컴 PDF 는 원본 칸 경계(칸 클립)를 알므로 건드리지 않는다 (pdf/stacked_cells.py)
-            if not ev.hancom:
-                log["stacked_cells"] = split_stacked_tables(doc, words, sources)
+            log["joined_cols"] = join_split_columns(doc, lines, words, skip=set(sources))      # 모델 표만 (pdf/split_columns.py)
+            # ②→③→④: 후보(칸 클립·선 격자)를 근거 순위로 고르고, 표가 없는 자리를 채운다 (pdf/arbiter.py)
+            log.update(arrange_tables(doc, ev.line_candidates(), clip_candidates(path, words, graphics=ev.graphics()), tag))
         mlog = merge_split_tables(doc, lines)
         log["table_merge"] = {"merged": mlog.merged, "refused": mlog.refused}
         if tflog is not None:
@@ -303,7 +302,7 @@ class DocParser:
            묶음 도중에 잘리지 않으니 '시간 다 쓴 뒤 읽기 순서 보정 건너뜀'도 생기지 않는다.
         3) 모델이 읽지 못한 쪽은 글자층 문단과 선 격자 표로 채운다.
         4) 글자층 쪽의 제목을 찾고, 제목 단계를 문서 전체로 다시 맞춘다 (pdf/light_headings.py).
-        글자층도 없고 모델도 못 돌린 쪽(스캔)만 partial 의 빠진 쪽으로 남는다."""
+        글자층이 없거나 거의 비었고(light_read.thin_pages) 모델도 못 돌린 쪽만 partial 의 빠진 쪽으로 남는다."""
         from docling.datamodel.base_models import DocumentStream
         from docling_core.types.doc import DoclingDocument
         from knowledge.ingestion.parsers.pdf import light_headings as lh, light_read as lr
@@ -314,12 +313,13 @@ class DocParser:
         n_pages = _count_pages(data)
         sizes = lr.page_sizes(data)
         n_pages = n_pages or len(sizes)
-        kinds = lr.classify_pages(n_pages, ev.words, ev.lines)
+        thin = lr.thin_pages(data, ev.words, ev.lines)         # 글자층이 거의 빈 쪽: 스캔처럼 모델이 꼭 필요하다
+        kinds = lr.classify_pages(n_pages, ev.words, ev.lines, thin)
         est = lr.estimate_seconds(kinds)
         limit = self.timeout_for(n_pages)
         converter = self._docling()
         plan = {"pages": n_pages, "limit_s": limit, "estimate_s": round(est), "kinds": {k: sum(1 for v in kinds.values() if v == k)
-                                                                                          for k in lr.PRIORITY}}
+                                                                                          for k in lr.PRIORITY}, "thin_pages": sorted(thin)}
         statuses, missing, docs = [], set(), []
         t0 = time.perf_counter()
         if lr.read_whole(kinds, limit):                                    # 한 번에 (예전 경로)
@@ -382,9 +382,10 @@ class DocParser:
                 plan["headings_error"] = f"{type(e).__name__}: {str(e)[:150]}"
             plan["seconds_styles"] = round(time.perf_counter() - t1, 1)
         n_heads = _count_headings(doc)
-        added, light_tables = lr.fill_light(doc, light_pages, ev.words or {}, sizes, ev.lines, learner)
+        added, light_tables = lr.fill_light(doc, light_pages, ev.words or {}, sizes, ev.line_candidates(), learner)
         plan["light_headings"] = _count_headings(doc) - n_heads
-        unread = sorted(p for p in range(1, n_pages + 1) if p not in model_pages and p not in light_pages)
+        # 글자층이 거의 빈 쪽은 있는 글자를 넣되, 대부분 못 읽은 것이므로 빠진 쪽으로 알린다
+        unread = sorted(p for p in range(1, n_pages + 1) if p not in model_pages and (p not in light_pages or p in thin))
         if many_runs or plan["light_headings"]:                # 묶음마다 따로 정한 제목 단계를 문서 전체로 다시
             lh.relevel(doc, self._heading_opts, styles)
             plan["headings_relevelled"] = True
@@ -395,13 +396,14 @@ class DocParser:
         sources: dict[int, dict] = {id(t): {"source": "선 격자(글자층 쪽)"} for t in light_tables}
         log.update(self._postprocess(doc, path, data, "pdf", sources, ev=ev))
         res = self._result(doc, name, info, sources, log, default_table_source="모델(TableFormer)")
-        if light_pages:
-            res.reason = f"{_page_ranges(light_pages)}쪽은 시간 안에 모델로 못 읽어 글자층으로 읽음"
-        if unread:                                             # 글자층 없는 쪽(스캔)을 모델로도 못 읽음
+        filled = [p for p in light_pages if p not in thin]
+        if filled:
+            res.reason = f"{_page_ranges(filled)}쪽은 시간 안에 모델로 못 읽어 글자층으로 읽음"
+        if unread:                                             # 글자층이 없거나 거의 빈 쪽을 모델로도 못 읽음
             res.status = "partial"
             res.missing_pages = unread
             res.reason = (f"시간 제한 {limit:,.0f}초 안에 {n_pages}쪽 중 {n_pages - len(unread)}쪽만 읽음 "
-                          f"(빠진 쪽: {_page_ranges(unread)} — 글자층 없는 쪽)" + (f"; {res.reason}" if res.reason else ""))
+                          f"(빠진 쪽: {_page_ranges(unread)} — 글자층이 없거나 거의 빈 쪽)" + (f"; {res.reason}" if res.reason else ""))
             res.log["partial"] = {"timed_out": True, "missing_pages": unread, "limit_s": limit}
         return res
 

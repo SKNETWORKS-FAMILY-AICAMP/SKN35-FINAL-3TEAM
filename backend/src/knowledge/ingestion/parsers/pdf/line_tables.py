@@ -4,7 +4,7 @@
 왜 필요한가
   한국 공문서 표는 대부분 테두리가 그려져 있다. 그런데 표 구조 모델(TableFormer)은 영어 논문·재무 표 위주로 학습돼
   병합 많은 서식표·결재란·넓은 격자에서 행·열을 자주 틀린다(시험셋 v2: 기본형 표 구조 일치 15/62).
-  모델 결과를 선으로 고치는 방식(table_spans)은 모델이 처음부터 틀리면 고칠 범위가 좁고 dev에 과적합됐다.
+  모델 결과를 선으로 고치는 방식(예전 table_spans)은 모델이 처음부터 틀리면 고칠 범위가 좁아 12-16 에 쪼개진 열 잇기(split_columns)만 남기고 뺐다.
   선이 그려진 표는 선 자체가 정답 구조이므로, 선으로 바로 만든다.
 
 방법
@@ -18,14 +18,17 @@
   7) 예전 Docling 표 자리 안이었지만 선 격자 밖인 낱말(표 아래 서명란 등)은 표 앞·뒤 본문 글자로 되살린다.
   안전장치: 원래 표 글자의 KEEP_CHARS 이상이 바꾼 뒤에도 나오지 않으면 바꾸지 않는다.
 
-하지 않는 일 (이번 단계)
-  - Docling이 못 찾은 표를 새로 넣지 않는다(글자 항목 정리가 필요 — 다음 단계).
-  - 선이 없거나 가로선만 있는 표, 낱말 위치가 없는 스캔은 건드리지 않는다.
-  - 바깥 테두리가 덜 그려졌거나(네 변 각 80% 미만) 안쪽 열 경계 세로선이 표 높이의 절반에 못 미치는 표도 건드리지 않는다.
-  - 선 묶음이 Docling 표보다 가로로 많이 좁은 표(양옆 열에 세로선이 없는 트인 표, WIDTH_COVER)도 건드리지 않는다.
-    단 OPEN_EDGES 가 켜져 있으면 먼저 트인 변에 가상 테두리를 합성한다(open_edges) — 그러면 선 묶음이 표 폭이 되어 통과한다.
-  - 가로선이 바깥 세로선 밖으로 튀어나간 표(한쪽만 트인 표, SIDE_TOL·OPEN_MIN)도 건드리지 않는다.
-  - 격자 맨 위·맨 아래의 얇은 빈 행(쪽에서 잘린 행 조각, EDGE_ROW)은 버린다.
+  이 파일은 후보를 만들고(line_candidates) 모델 표 자리에 맞는지 본다(line_choice). 근거끼리의 순위는 arbiter 가 정한다.
+
+트인 표
+  - 양옆이나 위·아래 테두리가 없으면 먼저 가상 테두리를 놓는다 (OPEN_EDGES, open_edges).
+  - 그래도 선 묶음이 모델 표보다 가로로 많이 좁거나(WIDTH_COVER) 가로선이 바깥 세로선 밖으로 나가면(SIDE_TOL·OPEN_MIN) 쓰지 않는다.
+엄격 격자와 늘려 만들기
+  - 엄격 격자(build_grid)는 바깥 테두리와 열 경계선이 충분히 그려진 표만 만든다. 포기하면 늘려 만들기(build_grid_greedy)를 쓴다.
+버리는 것
+  - 맨 위·맨 아래의 얇은 빈 행(EDGE_ROW), 위에서 아래까지 빈 칸 하나인 바깥 열.
+하지 않는 일
+  - 모델이 못 찾은 표 넣기는 line_fill·rule_tables 가 한다. 선이 없는 표, 낱말 위치가 없는 스캔은 건드리지 않는다.
 """
 from __future__ import annotations
 
@@ -35,11 +38,13 @@ from dataclasses import dataclass, field
 from knowledge.ingestion.parsers.pdf.thresholds import (DUP_CHARS, DUP_INSIDE, GREEDY_IOU, KEEP_CHARS,  # 고르기 기준 (5단계)
                                                        PAIR_IOU as MATCH_IOU, VIRTUAL_IOU)
 from knowledge.ingestion.parsers.pdf import apply
-from knowledge.ingestion.parsers.pdf.open_edges import close_open_edges
+from knowledge.ingestion.parsers.pdf.boxes import iou
+from knowledge.ingestion.parsers.pdf.candidates import TableCandidate
+from knowledge.ingestion.parsers.pdf.open_edges import close_open_edges, close_open_ends
 from knowledge.ingestion.parsers.pdf.pdf_lines import PageLines
-from knowledge.ingestion.parsers.pdf.words import order_words, word_lines
-from docling_core.types.doc import (BoundingBox, CoordOrigin, DocItemLabel, DoclingDocument, PictureItem, ProvenanceItem,
-                                    TableCell, TableData, TableItem, TextItem)
+from knowledge.ingestion.parsers.pdf.stacked_cells import lumped_values, split_lumps, value_cells
+from knowledge.ingestion.parsers.pdf.words import order_words
+from docling_core.types.doc import BoundingBox, CoordOrigin, DoclingDocument, TableCell, TableData, TableItem
 
 SNAP = 2.0          # 이만큼 안의 선 위치는 같은 경계로 본다 (pt)
 TOUCH = 3.0         # 선 끝이 이만큼 안이면 닿았다고 본다 (pt)
@@ -251,6 +256,23 @@ def _drop_empty_edge_rows(ys, filled):
     return lo, hi
 
 
+def _drop_empty_edge_cols(nr: int, nc: int, cells) -> tuple[int, int]:
+    """맨 왼쪽·오른쪽 열이 위에서 아래까지 빈 칸 하나면 버린다 → (남길 열 시작, 끝(미포함)).
+
+    왜: 사진 옆에 표를 붙여 놓으면 사진 자리와 겹테두리 틈이 빈 열로 붙는다 (옛 시험셋 요양원 3쪽: 7x3 이 7x6, 12-16).
+    행마다 나뉜 빈 열(채워 넣을 '비고' 칸)은 서식의 열이므로 그대로 둔다."""
+    blank = {(c0, c1) for r0, r1, c0, c1, txt in cells if not txt and r0 == 0 and r1 == nr and nr > 1}
+    lo, hi, go = 0, nc, True
+    while go:
+        go = False
+        for c0, c1 in blank:
+            if c0 == lo and c1 < hi:
+                lo, go = c1, True
+            elif c1 == hi and c0 > lo:
+                hi, go = c0, True
+    return lo, hi
+
+
 def grid_table(hs, vs, words, greedy=False) -> TableData | None:
     g = build_grid_greedy(hs, vs) if greedy else build_grid(hs, vs)
     if g is None:
@@ -263,30 +285,26 @@ def grid_table(hs, vs, words, greedy=False) -> TableData | None:
         filled_cells.append((r0, r1, c0, c1, " ".join(w[0] for w in inside)))
     filled = {r for r0, r1, _, _, txt in filled_cells if txt for r in range(r0, r1)}
     lo, hi = _drop_empty_edge_rows(ys, filled)
+    xlo, xhi = _drop_empty_edge_cols(len(ys) - 1, len(xs) - 1, filled_cells)
     out = []
     for r0, r1, c0, c1, text in filled_cells:
         r0, r1 = max(r0, lo), min(r1, hi)
         if r1 <= r0:
             continue                                     # 버린 빈 조각 행에만 있던 칸
+        if c1 <= xlo or c0 >= xhi:
+            continue                                     # 버린 바깥 빈 열
         l, t, r, b = xs[c0], ys[r0], xs[c1], ys[r1]
-        out.append(TableCell(start_row_offset_idx=r0 - lo, end_row_offset_idx=r1 - lo, start_col_offset_idx=c0, end_col_offset_idx=c1,
+        out.append(TableCell(start_row_offset_idx=r0 - lo, end_row_offset_idx=r1 - lo, start_col_offset_idx=c0 - xlo, end_col_offset_idx=c1 - xlo,
                              row_span=r1 - r0, col_span=c1 - c0, text=text,
                              bbox=BoundingBox(l=l, t=t, r=r, b=b, coord_origin=CoordOrigin.TOPLEFT)))
-    return TableData(num_rows=hi - lo, num_cols=len(xs) - 1, table_cells=out)
-
-
-def _iou(a, b):
-    x0, y0, x1, y1 = max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])
-    inter = max(0.0, x1 - x0) * max(0.0, y1 - y0)
-    u = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
-    return inter / u if u > 0 else 0.0
+    return TableData(num_rows=hi - lo, num_cols=xhi - xlo, table_cells=out)
 
 
 def _kept_share(old: TableData, new: TableData, words, old_box, new_box) -> float:
     """원래 표 칸 글자(공백 뺌) 중 바꾼 뒤에도 나오는 비율 = 새 표 칸 글자 + 되살릴 낱말(예전 표 자리 안, 새 격자 밖)에 있는 것.
 
     왜: 낱말 위치가 선 격자 칸과 어긋나는 문서가 있다(시험셋 v3 사옥임대관리지침: 1·2쪽 표가 바뀐 뒤 칸 글자가 0 →
-    보존율 0.80 → 0.60). 표 보정(table_spans)의 '글자 수 보존' 검사와 같은 종류의 안전장치다.
+    보존율 0.80 → 0.60).
     원래 표 글자가 없으면(1.0) 막지 않는다."""
     before = Counter("".join("".join(c.text.split()) for c in old.table_cells))
     if not before:
@@ -302,49 +320,64 @@ def _kept_share(old: TableData, new: TableData, words, old_box, new_box) -> floa
 
 
 # ------------------------------------------------------------------ 후보 (설계: 파서 구조 정리 2단계)
-def line_candidates(page_no: int, pl: PageLines, ws: list, virtual: bool) -> list:
+def line_candidates(page_no: int, pl: PageLines, ws: list, virtual: bool, splits: bool = False) -> list:
     """한 쪽의 선 묶음마다 후보 두 개 — 엄격 격자(line)와 늘려 만들기 격자(line_greedy). 문서를 고치지 않는다.
 
     virtual: 양옆이 트인 표에 가상 세로 테두리를 더한 선으로 묶는다 (kordoc closeOpenTableEdges 이식, open_edges) —
       안쪽 세로선이 가로 괘선 묶음과 실제로 교차할 때만 합성하므로, 선 없는 글 영역에는 생기지 않는다.
+    splits: 한 칸에 뭉친 숫자를 나눈 격자를 낸다 (stacked_cells). 나눈 후보는 flags["split"] 에 전후 크기가 남는다.
     격자는 처음 쓸 때 만든다(get_data) — 예전처럼 고른 묶음만 계산한다.
     box: 선 묶음 상자(세로선 x 범위 × 가로선 y 범위), raw: 선 묶음(hs, vs)·묶음 번호."""
-    from knowledge.ingestion.parsers.pdf.candidates import TableCandidate
-
     virt: set = set()
+    ends: list = []
     if virtual:
-        added = close_open_edges(pl.h, pl.v)
-        pl, virt = PageLines(pl.height, list(pl.h), list(pl.v) + added), set(added)
+        ends = close_open_ends(pl.h, pl.v, ws)                # 위·아래가 트인 표 (쪽 넘김)
+        hs = list(pl.h) + ends
+        added = close_open_edges(hs, pl.v, ws)
+        pl, virt = PageLines(pl.height, hs, list(pl.v) + added), set(added) | set(ends)
     out = []
     for gi, (hs, vs) in enumerate(_groups(pl)):
         box = (min(v[0] for v in vs), min(h[0] for h in hs), max(v[0] for v in vs), max(h[0] for h in hs))
         raw = {"group": gi, "hs": hs, "vs": vs}
-        flags = {"virtual_edges": True} if any(v in virt for v in vs) else {}
-        out.append(TableCandidate("line", page_no, box, None, flags=dict(flags), raw=raw,
-                                  build=lambda hs=hs, vs=vs: grid_table(hs, vs, ws)))
-        out.append(TableCandidate("line_greedy", page_no, box, None, flags={**flags, "greedy": True}, raw=raw,
-                                  build=lambda hs=hs, vs=vs: grid_table(hs, vs, ws, greedy=True)))
+        flags = {"virtual_edges": True} if any(x in virt for x in hs + vs) else {}
+        if sum(h in ends for h in hs) == 2:
+            flags["open_ends"] = True                            # 위·아래가 모두 트임 = 쪽을 넘어가는 표의 중간 쪽
+        for source, greedy in (("line", False), ("line_greedy", True)):
+            c = TableCandidate(source, page_no, box, None, flags={**flags, **({"greedy": True} if greedy else {})}, raw=raw)
+            c.build = lambda c=c, greedy=greedy: _grid(c, ws, greedy, splits)
+            out.append(c)
     return out
 
 
+def _grid(c: TableCandidate, ws: list, greedy: bool, splits: bool) -> TableData | None:
+    """후보 c 의 격자. splits 면 뭉친 칸을 나눈 것 — 뒤 단계는 모두 나눈 격자를 보고 판단한다."""
+    data = grid_table(c.raw["hs"], c.raw["vs"], ws, greedy)
+    new = split_lumps(data, ws) if splits and data is not None else None
+    if new is None:
+        return data
+    c.flags["split"] = f"{data.num_rows}x{data.num_cols} → {new.num_rows}x{new.num_cols}"
+    return new
+
+
 class LineCandidates:
-    """쪽·가상 테두리 여부마다 선 격자 후보를 한 번만 만든다 (격자는 처음 쓸 때 만든다)."""
+    """문서의 선 격자 후보. 쪽마다 한 번만 만들어 글자층 쪽 채우기·그림 자리·고르기·나란한 상자가 같은 후보를 본다
+    (전에는 단계마다 다시 만들었다, 12-16). 후보의 칸은 함께 보므로, 문서에 넣을 때는 사본을 넣는다."""
 
-    def __init__(self, lines: dict, words: dict):
-        self.lines, self.words, self._cache = lines or {}, words or {}, {}
+    def __init__(self, lines: dict | None, words: dict | None, splits: bool = True):
+        """splits: 뭉친 칸을 나눌까. 한컴 PDF 는 원본 칸 경계(칸 클립)를 알므로 나누지 않는다."""
+        self.lines, self.words, self.splits, self._cache = lines or {}, words or {}, splits, {}
 
-    def get(self, page_no: int, virtual: bool) -> list:
-        key = (page_no, virtual)
-        if key not in self._cache:
+    def get(self, page_no: int) -> list:
+        if page_no not in self._cache:
             pl, ws = self.lines.get(page_no), self.words.get(page_no)
-            self._cache[key] = line_candidates(page_no, pl, ws, virtual) if pl is not None and ws else []
-        return self._cache[key]
+            self._cache[page_no] = line_candidates(page_no, pl, ws, OPEN_EDGES, self.splits) if pl is not None and ws else []
+        return self._cache[page_no]
 
 
-def line_choice(doc: DoclingDocument, t: TableItem, pc: list, ws: list, strict_ok: bool = True, greedy_ok: bool = False):
+def line_choice(doc: DoclingDocument, t: TableItem, pc: list, ws: list):
     """③ 고르기 — 모델 표 t 자리에 쓸 선 격자 후보와 그 칸 구조. 문서를 고치지 않는다.
 
-    pc: 그 쪽 선 격자 후보 (line_candidates). strict_ok: 엄격 격자를 써 볼지, greedy_ok: 엄격 격자가 포기하면 늘려 만들기를 써 볼지.
+    pc: 그 쪽 선 격자 후보 (LineCandidates.get). 엄격 격자를 먼저 쓰고, 그것이 포기하면 늘려 만들기를 쓴다.
     반환: (선택 | None, 거절 이유 | None). 짝 선 묶음이 없으면 (None, None) — 기록하지 않는 거절.
       선택 = {cand, data, greedy, gbox(선 묶음 상자), tbox(모델 표 상자), iou, virtual_edges}"""
     p = t.prov[0]
@@ -355,9 +388,9 @@ def line_choice(doc: DoclingDocument, t: TableItem, pc: list, ws: list, strict_o
     for c in pc:
         if c.source != "line":
             continue
-        iou = _iou(tbox, c.box)
-        if iou > best_iou:
-            best, best_iou = c, iou
+        o = iou(tbox, c.box)
+        if o > best_iou:
+            best, best_iou = c, o
     if best is None or best_iou < MATCH_IOU:
         return None, None
     greedy_c = next(c for c in pc if c.source == "line_greedy" and c.raw["group"] == best.raw["group"])
@@ -376,9 +409,9 @@ def line_choice(doc: DoclingDocument, t: TableItem, pc: list, ws: list, strict_o
     side = _open_side(hs, gl, gr)
     if side:
         return None, f"한쪽이 트인 표({side})"
-    data = best.get_data() if strict_ok else None
+    data = best.get_data()
     greedy = False
-    if data is None and greedy_ok and best_iou >= GREEDY_IOU:
+    if data is None and GREEDY and best_iou >= GREEDY_IOU:
         # 우리 격자가 포기한 표(바깥 테두리 덜 그려짐·ㄱ자 병합)는 kordoc 방식(왼쪽 위부터 늘리기)으로 다시 만든다
         data, greedy = greedy_c.get_data(), True
     if data is None:
@@ -391,41 +424,24 @@ def line_choice(doc: DoclingDocument, t: TableItem, pc: list, ws: list, strict_o
             "iou": best_iou, "virtual_edges": used_virtual}, None
 
 
-def apply_line_tables(doc: DoclingDocument, lines: dict[int, PageLines], words: dict[int, list],
-                      relaxed: bool = True, cands: "LineCandidates | None" = None) -> LineTableLog:
-    """선 격자만으로 표를 고르고 바꾸는 단독 경로 (단위 테스트·실험용). 파서 본 경로는 고르기 층(arbiter.arrange_tables)이
-    같은 line_choice 를 다른 근거와 함께 순위로 고른다.
+def lumps_more(old: TableData, new: TableData) -> str | None:
+    """선 격자(new)가 모델 표(old)보다 숫자를 한 칸에 더 뭉치면 그 이유, 아니면 None.
 
-    relaxed: 가상 테두리(OPEN_EDGES)·늘려 만들기(GREEDY)를 쓸지."""
-    log = LineTableLog()
-    cands = cands if cands is not None else LineCandidates(lines, words)
-    tables = [t for t, _ in doc.iterate_items() if isinstance(t, TableItem) and len(t.prov) == 1]
-    for t in tables:
-        p = t.prov[0]
-        ws = words.get(p.page_no)
-        if lines.get(p.page_no) is None or not ws:
-            continue
-        # ③ 고르기 (지금 규칙): line_choice — 문서를 고치지 않고 쓸 격자와 이유만 돌려준다
-        ch, why = line_choice(doc, t, cands.get(p.page_no, OPEN_EDGES and relaxed), ws,
-                              strict_ok=True, greedy_ok=GREEDY and relaxed)
-        if ch is None:
-            if why:
-                log.skipped.append({"page": p.page_no, "why": why})
-            continue
-        data, greedy, gbox, tbox, best_iou, used_virtual = (ch["data"], ch["greedy"], ch["gbox"], ch["tbox"], ch["iou"],
-                                                            ch["virtual_edges"])
-        before = f"{t.data.num_rows}x{t.data.num_cols}"
-        # 후보는 여러 표·여러 호출이 함께 본다 — 표에는 사본을 넣는다 (뒤 단계가 칸을 고쳐도 후보가 변하지 않게,
-        # 예전처럼 표마다 따로 만든 격자와 같게)
-        data = data.model_copy(deep=True)
-        # ④ 반영 (pdf/apply.py): 구조·자리 바꾸기 → 자리 안 중복 글 지우기 → 예전 자리 밖 낱말 되살리기
-        apply.set_table(doc, t, data, gbox)
-        dropped = apply.drop_duplicates(doc, t, p.page_no, gbox, DUP_INSIDE, DUP_CHARS)
-        restored = apply.restore_outside_words(doc, t, p.page_no, tbox, gbox, ws)
-        log.items.append(t)
-        log.replaced.append({"page": p.page_no, "ref": t.self_ref, "before": before, "after": f"{data.num_rows}x{data.num_cols}",
-                             "iou": round(best_iou, 2), **({"virtual_edges": True} if used_virtual else {}),
-                             **({"greedy": True} if greedy else {}),
-                             **({"dropped": dropped} if dropped else {}),
-                             **({"restored": restored} if restored else {})})
-    return log
+    왜: 안쪽 선이 없는 통계표에서 선 격자는 선 없는 행·열의 숫자를 한 칸에 넣는다. 뭉친 칸 나누기로도 안 풀리면 모델이 나눠 읽은 표가 낫다
+      (12-16 확인: 장래인구추계 10쪽은 3행 14열의 숫자가 한 칸, 23쪽은 9행 → 4행).
+    모델 표가 숫자를 실제로 더 많은 칸에 나눠 놓았을 때만이다 — 내용 없는 모델 표(1x1)는 뭉친 숫자도 0이다."""
+    a, b = lumped_values(old), lumped_values(new)
+    return f"숫자가 한 칸에 더 뭉침({a} → {b})" if b > a and value_cells(old) > value_cells(new) else None
+
+
+def put_line_table(doc: DoclingDocument, t: TableItem, ch: dict, ws: list) -> dict:
+    """④ 반영 — line_choice 가 고른 격자를 표 t 에 넣는다: 구조·자리 바꾸기 → 자리 안 중복 글 지우기 → 예전 자리 밖 낱말 되살리기.
+    반환: 기록."""
+    pg, before = t.prov[0].page_no, f"{t.data.num_rows}x{t.data.num_cols}"
+    apply.set_table(doc, t, ch["data"].model_copy(deep=True), ch["gbox"])          # 후보는 함께 보므로 표에는 사본
+    dropped = apply.drop_duplicates(doc, t, pg, ch["gbox"], DUP_INSIDE, DUP_CHARS)
+    restored = apply.restore_outside_words(doc, t, pg, ch["tbox"], ch["gbox"], ws)
+    return {"page": pg, "ref": t.self_ref, "before": before, "after": f"{t.data.num_rows}x{t.data.num_cols}", "iou": round(ch["iou"], 2),
+            **({"virtual_edges": True} if ch["virtual_edges"] else {}), **({"greedy": True} if ch["greedy"] else {}),
+            **({"split": ch["cand"].flags["split"]} if "split" in ch["cand"].flags else {}),
+            **({"dropped": dropped} if dropped else {}), **({"restored": restored} if restored else {})}

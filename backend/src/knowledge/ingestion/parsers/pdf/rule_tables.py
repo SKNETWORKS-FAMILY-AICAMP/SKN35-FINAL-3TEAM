@@ -40,6 +40,7 @@ from knowledge.ingestion.parsers.pdf.thresholds import (DUP_CHARS, KEEP_CHARS, R
                                                        RULE_TABLE_OVERLAP as OVERLAP)
 from knowledge.ingestion.parsers.pdf import apply
 from knowledge.ingestion.parsers.pdf import table_merge as TM     # 본문 순서·본문 맨 아래 (쪽 넘는 표 조각 근거)
+from knowledge.ingestion.parsers.pdf.boxes import area, inter, item_box
 from knowledge.ingestion.parsers.pdf.pdf_lines import PageLines
 from knowledge.ingestion.parsers.pdf.words import word_lines
 from docling_core.types.doc import (BoundingBox, CoordOrigin, DoclingDocument, ProvenanceItem, TableCell, TableData,
@@ -308,19 +309,6 @@ def _chars(text: str) -> Counter:
     return Counter("".join(text.split()))
 
 
-def _box(doc, prov):
-    b = prov.bbox.to_top_left_origin(doc.pages[prov.page_no].size.height)
-    return (b.l, b.t, b.r, b.b)
-
-
-def _area(a):
-    return max(0.0, a[2] - a[0]) * max(0.0, a[3] - a[1])
-
-
-def _inter(a, b):
-    return _area((max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])))
-
-
 # ------------------------------------------------------------------ 후보 (설계: 파서 구조 정리 2단계)
 def rule_candidates(page_no: int, pl: PageLines, ws: list, page_w: float, chain: bool = False) -> list:
     """한 쪽의 규칙선 표 후보 — 표 자리(find_regions)마다 하나. 문서를 고치지 않는다.
@@ -379,7 +367,7 @@ def apply_rule_tables(doc: DoclingDocument, lines: dict[int, PageLines], words: 
         if not ws or page_no not in doc.pages:
             continue
         W = doc.pages[page_no].size.width
-        tables = [_box(doc, p) for t, _ in doc.iterate_items() if isinstance(t, TableItem) for p in t.prov if p.page_no == page_no]
+        tables = [item_box(doc, p) for t, _ in doc.iterate_items() if isinstance(t, TableItem) for p in t.prov if p.page_no == page_no]
         cands = [(c, False) for c in rule_candidates(page_no, pl, ws, W)]
         # 쪽을 넘는 표 조각(신구조문표처럼 쪽마다 머리 행 + 긴 칸 하나): 이웃 쪽에 이어짐 근거가 있을 때만 완화한 자리를 더 본다.
         #   완화 자리와 겹치는 평소 자리는 완화 자리로 바꾼다 (같은 선 묶음을 둘로 넣지 않게).
@@ -388,15 +376,15 @@ def apply_rule_tables(doc: DoclingDocument, lines: dict[int, PageLines], words: 
             plain = {c.box for c, _ in cands}
             for c in rule_candidates(page_no, pl, ws, W, chain=True):
                 if c.box not in plain:
-                    cands = [(o, f) for o, f in cands if _inter(o.box, c.box) == 0] + [(c, True)]
+                    cands = [(o, f) for o, f in cands if inter(o.box, c.box) == 0] + [(c, True)]
             cands.sort(key=lambda x: x[0].box[1])
         for cand, chain in cands:
             box = cand.box
-            if any(_inter(box, tb) >= OVERLAP * min(_area(box), _area(tb)) for tb in tables):
+            if any(inter(box, tb) >= OVERLAP * min(area(box), area(tb)) for tb in tables):
                 continue                                   # Docling 표가 있는 자리 → line_tables 몫
             items = [it for it, _ in doc.iterate_items()
                      if isinstance(it, TextItem) and getattr(it, "prov", None) and it.prov[0].page_no == page_no
-                     and (lambda b: box[0] <= (b[0] + b[2]) / 2 <= box[2] and box[1] <= (b[1] + b[3]) / 2 <= box[3])(_box(doc, it.prov[0]))]
+                     and (lambda b: box[0] <= (b[0] + b[2]) / 2 <= box[2] and box[1] <= (b[1] + b[3]) / 2 <= box[3])(item_box(doc, it.prov[0]))]
             # 항목 수 기준은 장식선(쪽 구분선·머리말 선)을 거르려는 것. 쪽을 넘는 표 조각은 이웃 쪽 표가 근거라
             # 항목 수를 묻지 않는다 (신구조문표 4쪽: 칸 2개에 조문 11개, 2026-12-02). 대신 아래에서 이어짐을 확인한다.
             if len(items) < MIN_ITEMS and not chain:

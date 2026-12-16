@@ -4,7 +4,7 @@
 왜 필요한가
   글자층 PDF는 표 테두리가 선(도형)으로 들어 있어 pdf_lines로 읽는다. 스캔 PDF는 쪽 전체가 그림이라
   선 정보가 없다. 하지만 그림 속에는 테두리가 그대로 보이므로, 그림에서 긴 직선만 골라내면
-  글자층 PDF와 같은 '선 기준' 표 보정(병합 칸·열 맞추기)을 스캔에도 쓸 수 있다.
+  쪽 넘김 표 합치기(table_merge)가 스캔에서도 선으로 열을 맞출 수 있다.
 
 방법 (OpenCV 형태학 연산)
   1) 쪽을 RENDER_DPI로 그린다(pypdfium2 — Docling이 쓰는 것과 같은 렌더러).
@@ -77,7 +77,7 @@ def read_image_lines(pdf_bytes: bytes, pages: set[int] | None = None) -> dict[in
 
 
 def read_lines(pdf_bytes: bytes) -> dict[int, PageLines]:
-    """표 보정용 선: 쪽마다 글자층 선을 쓰고, 글자층 선이 하나도 없는 쪽(스캔)은 그림에서 찾는다."""
+    """표 근거로 쓸 선: 쪽마다 글자층 선을 쓰고, 글자층 선이 하나도 없는 쪽(스캔)은 그림에서 찾는다."""
     from knowledge.ingestion.parsers.pdf.pdf_lines import read_pdf_lines
 
     vec = read_pdf_lines(pdf_bytes)

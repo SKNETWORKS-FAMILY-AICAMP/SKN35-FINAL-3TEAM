@@ -3,7 +3,9 @@ from docling_core.types.doc import (BoundingBox, CoordOrigin, DocItemLabel, Docl
                                     TableCell, TableData, TableItem)
 
 from knowledge.ingestion.parsers.pdf.pdf_lines import PageLines
-from knowledge.ingestion.parsers.pdf.stacked_cells import pictures_to_tables, split_stacked, split_stacked_tables
+from knowledge.ingestion.parsers.pdf.line_fill import pictures_to_tables
+from knowledge.ingestion.parsers.pdf.line_tables import LineCandidates
+from knowledge.ingestion.parsers.pdf.stacked_cells import split_spans, split_stacked
 
 H = 8.0
 
@@ -98,13 +100,12 @@ def _prov(l, t, r, b):
     return ProvenanceItem(page_no=1, charspan=(0, 0), bbox=BoundingBox(l=l, t=t, r=r, b=b, coord_origin=CoordOrigin.TOPLEFT))
 
 
-def test_only_line_grid_tables_are_split():
-    """원본 칸 경계를 아는 표(칸 클립)와 모델 표는 여러 줄이 진짜 한 칸일 수 있어 그대로 둔다."""
+def test_line_candidates_split_unless_hancom():
+    """선 격자 후보는 뭉친 칸을 나눈 모양으로 나온다. 한컴 PDF(splits=False)는 여러 줄이 진짜 한 칸일 수 있어 그대로."""
     ws = HEAD + [x for i, y in enumerate((30, 42, 54)) for x in (w(str(2025 + i), 25, y), w(f"{i}.1", 75, y), w(f"{i}.5", 125, y))]
-    doc = _doc()
-    a, b, c = (doc.add_table(data=grid([0, 50, 100, 150], [0, 20, 60], ws), prov=_prov(0, 0, 150, 60)) for _ in range(3))
-    log = split_stacked_tables(doc, {1: ws}, {id(a): {"source": "선 격자"}, id(b): {"source": "칸 클립"}})
-    assert (a.data.num_rows, b.data.num_rows, c.data.num_rows) == (4, 2, 2) and len(log) == 1
+    lines = {1: _ruled([0, 50, 100, 150], [0, 20, 60])}
+    a, b = (LineCandidates(lines, {1: ws}, splits=x).get(1)[0] for x in (True, False))
+    assert (a.get_data().num_rows, b.get_data().num_rows) == (4, 2) and a.flags["split"] == "2x3 → 4x3"
 
 
 def _ruled(xs, ys):
@@ -125,7 +126,7 @@ def test_number_table_read_as_picture_becomes_table():
     ws += [x for r in range(5) for x in (w(str(2025 + r), 25, 80 + 20 * r), w(f"{r}.1", 75, 80 + 20 * r), w(f"{r}.2", 125, 80 + 20 * r))]
     doc = _doc()
     _picture(doc, ws)
-    log, made = pictures_to_tables(doc, {1: _ruled(xs, ys)}, {1: ws})
+    log, made = pictures_to_tables(doc, LineCandidates({1: _ruled(xs, ys)}, {1: ws}))
     items = [it for it, _ in doc.iterate_items()]
     assert len(made) == 1 and (made[0].data.num_rows, made[0].data.num_cols) == (6, 3)
     assert not any(isinstance(it, PictureItem) for it in items)
@@ -137,5 +138,30 @@ def test_ruled_text_box_stays_a_picture():
     ws = [w("내용", x, 60 + 20 * r) for r in range(6) for x in (25, 75, 125)]
     doc = _doc()
     _picture(doc, ws)
-    log, made = pictures_to_tables(doc, {1: _ruled(xs, ys)}, {1: ws})
+    log, made = pictures_to_tables(doc, LineCandidates({1: _ruled(xs, ys)}, {1: ws}))
     assert not made and any(isinstance(it, PictureItem) for it, _ in doc.iterate_items())
+
+
+# ------------------------------------------------------------------ 여러 열에 걸친 숫자 칸 (12-16)
+def test_values_in_spanning_cell_go_to_their_columns():
+    body = [w("12", 25, 30), w("34", 75, 30), w("56", 125, 30), w("1", 25, 50), w("2", 75, 50), w("3", 125, 50)]
+    data = grid([0, 50, 100, 150], [0, 20, 40, 60], HEAD + body, spans=[(1, 2, 0, 3)])
+    assert rows(split_spans(data, HEAD + body)) == [["연도", "남자", "여자"], ["12", "34", "56"], ["1", "2", "3"]]
+
+
+def test_real_merged_cells_stay():
+    """글자가 섞인 칸, 값이 하나뿐인 칸, 한 열에 값이 둘인 칸은 그대로."""
+    for body in ([w("합계", 25, 30), w("56", 125, 30)], [w("56", 75, 30)], [w("1", 10, 30), w("2", 30, 30), w("3", 125, 30)]):
+        data = grid([0, 50, 100, 150], [0, 20, 40], HEAD + body, spans=[(1, 2, 0, 3)])
+        assert split_spans(data, HEAD + body) is None
+
+
+def test_row_name_and_values_in_spanning_cell():
+    """세로선 없는 행에서 이름과 값이 한 칸이 된 경우: 나머지 열이 모두 값 하나씩이면 나눈다. 한 열이라도 비면 그대로."""
+    tail = [w("가", 25, 50), w("2", 75, 50), w("3", 125, 50)]
+    body = [w("코로나19", 25, 30), w("0.4", 75, 30), w("0.5", 125, 30)] + tail
+    data = grid([0, 50, 100, 150], [0, 20, 40, 60], HEAD + body, spans=[(1, 2, 0, 3)])
+    assert rows(split_spans(data, HEAD + body))[1] == ["코로나19", "0.4", "0.5"]
+    body = [w("제3조", 25, 30), w("0.5", 125, 30)] + tail
+    data = grid([0, 50, 100, 150], [0, 20, 40, 60], HEAD + body, spans=[(1, 2, 0, 3)])
+    assert split_spans(data, HEAD + body) is None

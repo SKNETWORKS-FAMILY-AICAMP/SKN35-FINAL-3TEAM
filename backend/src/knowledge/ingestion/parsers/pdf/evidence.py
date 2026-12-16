@@ -12,7 +12,7 @@
   underlines {쪽: [(y, x0, x1)]}  가려 낸 글자 밑줄 (기록용)
   words    {쪽: [(글자, l, t, r, b)]}  글자층 낱말, 왼쪽 위 원점 — 따옴표·원문자·한컴 기호를 바로잡은 것 (text_fidelity)
   quotes   {쪽: [...]}  pdfium 글자 상자의 원본 글자 — 문서 글자 바로잡기(fix_doc)에 다시 쓴다
-  hancom   한컴 PDF 인가 (만든 프로그램 메타데이터) — 기록용. 4b 이후 고르기는 한컴 여부로 갈리지 않는다
+  hancom   한컴 PDF 인가 (만든 프로그램 메타데이터) — 선 격자의 뭉친 칸을 나눌지만 가른다 (line_candidates). 고르기 순위는 같다
            (칸 클립 만들기의 바깥 테두리 벗기기는 clip_tables 가 그리기 정보의 만든 프로그램으로 따로 판단)
   graphics {쪽: PageGraphics}  칸 클립·획·채움 (pypdf) — 처음 쓸 때 한 번만 읽는다
 이미지 파일은 근거가 없다(모두 None) — 스캔 다시 읽기만 탄다.
@@ -35,6 +35,7 @@ class DocEvidence:
     hancom: bool = False
     underlines: dict = field(default_factory=dict)
     _graphics: dict | None = field(default=None, repr=False)
+    _line_cands: object | None = field(default=None, repr=False)
 
     def graphics(self) -> dict:
         """칸 클립·획·채움 (처음 부를 때 읽고 기억한다)."""
@@ -42,6 +43,13 @@ class DocEvidence:
             from knowledge.ingestion.parsers.pdf.pdf_graphics import read_page_graphics
             self._graphics = read_page_graphics(self.path)
         return self._graphics
+
+    def line_candidates(self):
+        """이 문서의 선 격자 후보 (line_tables.LineCandidates) — 한 번 만들어 모든 단계가 같이 쓴다."""
+        if self._line_cands is None:
+            from knowledge.ingestion.parsers.pdf.line_tables import LineCandidates
+            self._line_cands = LineCandidates(self.lines, self.words, splits=not self.hancom)
+        return self._line_cands
 
     def scan_pages(self, doc) -> set[int]:
         """글자층 낱말이 없는 쪽 (스캔). 이미지 파일·근거 없음이면 빈 집합."""

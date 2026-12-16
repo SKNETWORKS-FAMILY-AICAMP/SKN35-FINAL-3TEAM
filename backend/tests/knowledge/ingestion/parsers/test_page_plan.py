@@ -8,8 +8,9 @@ import pytest
 from docling_core.types.doc import CoordOrigin, DocItemLabel, DoclingDocument, Size
 
 from knowledge.ingestion.parsers import pipeline as P
-from knowledge.ingestion.parsers.pdf import light_headings as lh, light_read as lr
+from knowledge.ingestion.parsers.pdf import light_headings as lh, light_read as lr, line_fill as lf
 from knowledge.ingestion.parsers.pdf.apply import _prov
+from knowledge.ingestion.parsers.pdf.line_tables import LineCandidates
 from knowledge.ingestion.parsers.pdf.pdf_lines import PageLines
 
 
@@ -118,7 +119,7 @@ def test_fill_light_makes_ruled_table_and_keeps_text_outside():
           ("대출", 120, 238, 160, 252), ("30,866", 220, 238, 270, 252), ("31,000", 320, 238, 370, 252),
           ("끝글", 100, 320, 140, 332)]
     d = _doc_with_pages([1])
-    added, tables = lr.fill_light(d, [1], {1: ws}, sizes, {1: pl})
+    added, tables = lr.fill_light(d, [1], {1: ws}, sizes, LineCandidates({1: pl}, {1: ws}))
     assert len(tables) == 1 and added == {1: 3}
     t = tables[0].data
     assert (t.num_rows, t.num_cols) == (2, 3)
@@ -132,7 +133,8 @@ def test_fill_light_ignores_single_box():
     sizes = {1: (600, 800)}
     pl = PageLines(height=800, h=[(200, 100, 400), (260, 100, 400)], v=[(100, 200, 260), (400, 200, 260)])
     d = _doc_with_pages([1])
-    added, tables = lr.fill_light(d, [1], {1: [("상자", 120, 220, 160, 232)]}, sizes, {1: pl})
+    ws = {1: [("상자", 120, 220, 160, 232)]}
+    added, tables = lr.fill_light(d, [1], ws, sizes, LineCandidates({1: pl}, ws))
     assert tables == [] and added == {1: 1}
 
 
@@ -230,3 +232,75 @@ def test_pdf_read_uses_one_thread():
     from docling.datamodel.base_models import InputFormat
     conv = P.DocParser(models_dir=_models_dir(), timeout=600)._docling()
     assert conv.format_to_options[InputFormat.PDF].backend_options.parser_threads == 1
+
+
+# ------------------------------------------------------------------ 옛 시험셋 진단에서 나온 문제 (12-16)
+def _pdf(draw_text_as_picture: bool) -> bytes:
+    """글자층에는 두 글자뿐인 한 쪽. draw_text_as_picture=True 면 글자층에 없는 검은 그림이 함께 있다."""
+    import io
+
+    from PIL import Image, ImageDraw
+    img = Image.new("RGB", (600, 800), "white")
+    if draw_text_as_picture:
+        d = ImageDraw.Draw(img)
+        for y in range(100, 700, 20):
+            d.rectangle((60, y, 540, y + 6), fill="black")
+    buf = io.BytesIO()
+    img.save(buf, "PDF", resolution=72)
+    return buf.getvalue()
+
+
+def test_nearly_empty_text_layer_is_scan():
+    """글자층이 몇 자뿐인데 보이는 잉크가 많은 쪽 = scan. 글이 짧을 뿐인 쪽은 그대로."""
+    words = {1: [("제목", 60, 40, 90, 52)]}
+    assert lr.thin_pages(_pdf(True), words, {}) == {1}
+    assert lr.thin_pages(_pdf(False), words, {}) == set()
+    assert lr.thin_pages(_pdf(True), {1: [("글" * 200, 60, 40, 540, 52)]}, {}) == set()
+    assert lr.classify_pages(2, {1: words[1], 2: words[1]}, {}, thin={1}) == {1: "scan", 2: "text"}
+
+
+def _two_up_words():
+    ws = []
+    for i in range(10):
+        y = 100 + 14 * i
+        ws += [(f"왼{i}", 50, y, 150, y + 10), ("가", 160, y, 350, y + 10), (f"오{i}", 450, y, 550, y + 10), ("나", 560, y, 750, y + 10)]
+    return ws
+
+
+def test_two_up_sheet_reads_left_half_first():
+    ws = _two_up_words()
+    assert lr.two_up_gutter(800, 600, ws, []) == 400
+    assert lr.two_up_gutter(600, 800, ws, []) is None                                   # 세로로 긴 쪽
+    assert lr.two_up_gutter(800, 600, ws + [("제목", 300, 50, 500, 62)], []) is None      # 가운데를 지나는 글
+    assert lr.two_up_gutter(800, 600, ws, [((50, 90, 750, 300), None)]) is None          # 가운데를 지나는 표
+    d = DoclingDocument(name="t")
+    lr.fill_light(d, [1], {1: ws}, {1: (800, 600)})
+    assert [t.text[:2] for t in d.texts] == ["왼0", "오0"]
+
+
+def test_side_by_side_boxes_become_one_table():
+    """같은 높이의 한 열 상자 두 개 → 가운데 빈 폭(화살표)까지 한 표. 행 경계가 다르면 그대로 글."""
+    def page(shift):
+        ys = [100, 120, 160]
+        h = [(y, 50, 200) for y in ys] + [(y + shift, 260, 410) for y in ys]
+        v = [(x, 100, 160) for x in (50, 200)] + [(x, 100 + shift, 160 + shift) for x in (260, 410)]
+        return PageLines(height=800, h=h, v=v)
+    ws = [("올해", 60, 105, 90, 115), ("내년", 270, 105, 300, 115), ("가", 60, 130, 70, 140), ("▷", 225, 130, 235, 140), ("나", 270, 130, 280, 140)]
+    (box, data), = lf.line_tables_on_page(1, LineCandidates({1: page(0)}, {1: ws}))
+    assert (data.num_rows, data.num_cols) == (2, 3)
+    assert [c.text for c in data.table_cells] == ["올해", "", "내년", "가", "▷", "나"]
+    assert lf.line_tables_on_page(1, LineCandidates({1: page(10)}, {1: ws})) == []
+
+
+def test_side_by_side_boxes_are_added_where_model_read_text():
+    """모델 경로: 상자 글을 문단으로 읽은 자리에 표를 넣고 그 문단은 지운다. 그 자리에 표가 이미 있으면 그대로."""
+    ys = [100, 120, 160]
+    pl = PageLines(height=800, h=[(y, a, b) for y in ys for a, b in ((50, 200), (260, 410))], v=[(x, 100, 160) for x in (50, 200, 260, 410)])
+    ws = [("올해", 60, 105, 90, 115), ("내년", 270, 105, 300, 115), ("가", 60, 130, 70, 140), ("나", 270, 130, 280, 140)]
+    d = _doc_with_pages([1])
+    for text, box in (("앞", (50, 50, 100, 60)), ("올해 가", (60, 105, 90, 140)), ("내년 나", (270, 105, 300, 140)), ("뒤", (50, 200, 100, 210))):
+        d.add_text(label=DocItemLabel.TEXT, text=text, prov=_prov(d, 1, box, CoordOrigin.BOTTOMLEFT))
+    log, made = lf.add_side_by_side(d, LineCandidates({1: pl}, {1: ws}))
+    assert log == [{"page": 1, "size": "2x3"}] and [t.text for t in d.texts] == ["앞", "뒤"]
+    assert d.body.children.index(made[0].get_ref()) == 1
+    assert lf.add_side_by_side(d, LineCandidates({1: pl}, {1: ws})) == ([], [])
