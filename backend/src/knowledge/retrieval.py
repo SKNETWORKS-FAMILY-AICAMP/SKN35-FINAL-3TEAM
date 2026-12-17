@@ -9,6 +9,8 @@
   - 공개 범위: scope = 'company' 이면 누구나, 'dept' 이면 owner_dept_id = 사용자 dept_id (하네스 can_read_chunk 와 같은 값),
     'job' 이면 문서 업무 분류(doc.domain) = 사용자 직무(job) (0024, 2026-12-03 문서 중심 권한)
   - 에이전트 고정 문서: doc_ids 를 주면 그 문서 안에서만 (검색 범위 = 고정 문서 ∩ 볼 수 있는 문서)
+  - 개인 문서(scope 'personal'): 에이전트에 고정했을 때만, 실행자가 볼 수 있는 것만 (personal = 그 조건 SQL,
+    app/services/attachments.knowledge_docs). 고정하지 않은 전체 검색에는 넣지 않는다.
 문서 상태: 현재 버전(doc_version.is_current) · 처리 끝남(status = 'ready') · 문서 사용 중(doc.status = 'active')만.
 
 pgvector HNSW 는 거리 순으로 후보를 뽑은 뒤 WHERE 조건을 거르므로, 권한 조건이 많이 걸러내면 결과가 k개보다 적을 수 있다.
@@ -53,20 +55,33 @@ def _live() -> list:
     return [Doc.scope != "personal", DocVersion.is_current.is_(True), DocVersion.status == "ready", Doc.status == "active"]
 
 
+def _company(*, dept_id: int | None, security_grade: int, job: str | None):
+    return and_(*_live(), Doc.security_grade <= security_grade, _scope(Doc, dept_id=dept_id, job=job))
+
+
+def _personal(personal):
+    """실행자가 볼 수 있는 개인 문서의 지금 버전 (볼 수 있는지는 personal 조건이, 등급은 공유 판단이 정한다)."""
+    return and_(personal, DocVersion.is_current.is_(True), DocVersion.status == "ready")
+
+
 def doc_conditions(*, dept_id: int | None, security_grade: int, job: str | None = None,
-                   doc_ids: Iterable[int] | None = None) -> list:
-    """사용자가 볼 수 있는 문서 조건 (권한 + 문서 상태). doc_ids 를 주면 그 문서 안에서만."""
-    conditions = [*_live(), Doc.security_grade <= security_grade, _scope(Doc, dept_id=dept_id, job=job)]
-    if doc_ids is not None:
-        conditions.append(Doc.id.in_(list(doc_ids)))
-    return conditions
+                   doc_ids: Iterable[int] | None = None, personal=None) -> list:
+    """사용자가 볼 수 있는 문서 조건 (권한 + 문서 상태). doc_ids 를 주면 그 문서 안에서만.
+    personal(개인 문서 조건)은 doc_ids 와 같이 줄 때만 쓴다."""
+    allowed = _company(dept_id=dept_id, security_grade=security_grade, job=job)
+    if personal is not None and doc_ids is not None:
+        allowed = or_(allowed, _personal(personal))
+    return [allowed, *([Doc.id.in_(list(doc_ids))] if doc_ids is not None else [])]
 
 
 def readable_conditions(*, dept_id: int | None, security_grade: int, job: str | None = None,
-                        doc_ids: Iterable[int] | None = None) -> list:
+                        doc_ids: Iterable[int] | None = None, personal=None) -> list:
     """사용자가 볼 수 있는 청크 조건 (권한 + 문서 상태). 검색과 원문 열람이 같은 조건을 쓴다."""
-    return [*doc_conditions(dept_id=dept_id, security_grade=security_grade, job=job, doc_ids=doc_ids),
-            Chunk.security_grade <= security_grade, _scope(Chunk, dept_id=dept_id, job=job),
+    allowed = and_(_company(dept_id=dept_id, security_grade=security_grade, job=job),
+                   Chunk.security_grade <= security_grade, _scope(Chunk, dept_id=dept_id, job=job))
+    if personal is not None and doc_ids is not None:
+        allowed = or_(allowed, _personal(personal))
+    return [allowed, *([Doc.id.in_(list(doc_ids))] if doc_ids is not None else []),
             *([Chunk.flagged.is_(None)] if hide_flagged() else [])]  # 적재 때 지시문 판정에 걸린 청크 (core/safeguard.py)
 
 
@@ -78,10 +93,11 @@ def _base_select(*extra):
 
 
 def build_query(qvec: list[float], *, dept_id: int | None, security_grade: int, k: int, job: str | None = None,
-                doc_ids: Iterable[int] | None = None):
+                doc_ids: Iterable[int] | None = None, personal=None):
     """검색 SQL (권한·문서 상태 조건 포함). 테스트에서 SQL 모양을 확인할 수 있게 따로 둔다."""
     dist = Chunk.embedding.cosine_distance(qvec).label("distance")
-    conditions = readable_conditions(dept_id=dept_id, security_grade=security_grade, job=job, doc_ids=doc_ids)
+    conditions = readable_conditions(dept_id=dept_id, security_grade=security_grade, job=job, doc_ids=doc_ids,
+                                     personal=personal)
     return (_base_select(dist)
             .where(Chunk.embedding.is_not(None), *conditions)
             .order_by(dist)
@@ -99,9 +115,9 @@ def _row(r, score: float | None = None) -> dict:
 
 async def search_chunks(session: AsyncSession, query: str | list[float], *, dept_id: int | None, security_grade: int,
                         k: int = 5, embedder=None, iterative_scan: bool = True, job: str | None = None,
-                        doc_ids: Iterable[int] | None = None) -> list[dict]:
+                        doc_ids: Iterable[int] | None = None, personal=None) -> list[dict]:
     """질문(글 또는 이미 만든 벡터) → 볼 수 있는 청크 상위 k개. score = 1 - 코사인 거리.
-    doc_ids: 에이전트에 고정한 문서 (None 이면 볼 수 있는 문서 전체)."""
+    doc_ids: 에이전트에 고정한 문서 (None 이면 볼 수 있는 문서 전체). personal: 고정한 개인 문서 중 볼 수 있는 것."""
     if isinstance(query, str):
         if embedder is None:
             raise ValueError("질문이 글이면 embedder 가 필요함 (KureEmbedder)")
@@ -110,7 +126,8 @@ async def search_chunks(session: AsyncSession, query: str | list[float], *, dept
         qvec = list(query)
     if iterative_scan:
         await session.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
-    query_sql = build_query(qvec, dept_id=dept_id, security_grade=security_grade, k=k, job=job, doc_ids=doc_ids)
+    query_sql = build_query(qvec, dept_id=dept_id, security_grade=security_grade, k=k, job=job, doc_ids=doc_ids,
+                            personal=personal)
     rows = (await session.execute(query_sql)).mappings().all()
     return [_row(r, 1.0 - float(r["distance"])) for r in rows]
 
@@ -162,11 +179,12 @@ def index_text(row) -> str:
 
 async def hybrid_search(session: AsyncSession, query: str, qvec: list[float], *, dept_id: int | None,
                         security_grade: int, k: int = 5, iterative_scan: bool = True, job: str | None = None,
-                        doc_ids: Iterable[int] | None = None) -> list[dict]:
-    """벡터 순위와 낱말 순위를 합친 상위 k개. 결과 모양·권한 조건·score(코사인)는 search_chunks 와 같다."""
+                        doc_ids: Iterable[int] | None = None, personal=None) -> list[dict]:
+    """벡터 순위와 낱말 순위를 합친 상위 k개. 낱말 색인은 사내 문서만 담는다 (개인 문서는 벡터 순위로만). 결과 모양·권한 조건·score(코사인)는 search_chunks 와 같다."""
     doc_ids = list(doc_ids) if doc_ids is not None else None
     vector_rows = await search_chunks(session, qvec, dept_id=dept_id, security_grade=security_grade,
-                                      k=max(k, VECTOR_POOL), iterative_scan=iterative_scan, job=job, doc_ids=doc_ids)
+                                      k=max(k, VECTOR_POOL), iterative_scan=iterative_scan, job=job, doc_ids=doc_ids,
+                                      personal=personal)
     index = await keyword_cache.get(session)
     # 무게가 0 이면 낱말 순위는 합쳐도 영향이 없으니 찾지 않는다 (낱말로만 찾은 청크를 DB 에서 다시 읽는 일도 줄어든다)
     keyword_ids = ([chunk_id for chunk_id, _ in index.search(query, KEYWORD_POOL, doc_ids=doc_ids)]
@@ -180,7 +198,8 @@ async def hybrid_search(session: AsyncSession, query: str, qvec: list[float], *,
     missing = [c for c in keyword_ids if c not in by_id]
     if missing:   # 낱말로만 찾은 청크: 같은 권한 조건으로 다시 읽고 코사인 점수도 붙인다
         dist = Chunk.embedding.cosine_distance(qvec).label("distance")
-        conditions = readable_conditions(dept_id=dept_id, security_grade=security_grade, job=job, doc_ids=doc_ids)
+        conditions = readable_conditions(dept_id=dept_id, security_grade=security_grade, job=job, doc_ids=doc_ids,
+                                         personal=personal)
         rows = (await session.execute(_base_select(dist).where(Chunk.id.in_(missing), *conditions))).mappings().all()
         for r in rows:
             by_id[r["id"]] = _row(r, 1.0 - float(r["distance"]) if r["distance"] is not None else 0.0)
@@ -207,9 +226,10 @@ async def search_for_principal(session: AsyncSession, query: str, principal, **k
 
 
 async def get_chunk(session: AsyncSession, chunk_id: int, *, dept_id: int | None, security_grade: int,
-                    job: str | None = None, doc_ids: Iterable[int] | None = None) -> dict | None:
+                    job: str | None = None, doc_ids: Iterable[int] | None = None, personal=None) -> dict | None:
     """청크 하나를 같은 권한 조건으로 읽는다. 없거나 볼 수 없으면 None (둘을 구분하지 않음)."""
-    conditions = readable_conditions(dept_id=dept_id, security_grade=security_grade, job=job, doc_ids=doc_ids)
+    conditions = readable_conditions(dept_id=dept_id, security_grade=security_grade, job=job, doc_ids=doc_ids,
+                                     personal=personal)
     q = _base_select().where(Chunk.id == chunk_id, *conditions)
     r = (await session.execute(q)).mappings().first()
     return _row(r) if r is not None else None

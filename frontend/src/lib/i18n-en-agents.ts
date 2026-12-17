@@ -132,6 +132,7 @@ export const EN_AGENTS: Record<string, string> = {
   '버전 메모 (선택)': 'Version note (optional)',
   '배포': 'Publish',
   '관리자가 승인하면 다른 사람도 이 에이전트를 쓸 수 있어요.': 'Once an admin approves, others can use this agent.',
+  '지식에 고른 개인 문서 {n}개는 공유받은 사람이 쓸 때 검색되지 않아요. 그 사람에게도 공유된 문서만 찾아요.': 'The {n} personal documents picked as knowledge are not searched when others use this agent. Only documents also shared with them are searched.',
   '부서에 공유': 'Share with department',
   '전사에 공유': 'Share company-wide',
   '요청 사유 (선택)': 'Reason (optional)',

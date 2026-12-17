@@ -16,6 +16,7 @@ from app.routers.auth import current_user
 from app.services.attachments import expire, now
 from app.services.share_check import check_pending
 from core.tools.attachment import DbAttachmentTool
+from core.tools.db_docs import DbReadDocTool, DbSearchDocsTool
 from db.engine import get_session
 from db.models import Chunk, Dept, Doc, DocFile, DocShare, DocVersion, IngestJob, User, UserRole
 from knowledge.ingestion.parser_process import ParserCrashed
@@ -135,6 +136,48 @@ async def test_library_upload_keeps_original_private_and_survives_attachment_exp
     listing = await world.call("owner", "GET", "/document-uploads", params={"q": "library"})
     assert [(row["id"], row["status"]) for row in listing.json()] == [(doc_id, "ready")]
     assert (await world.call("owner", "GET", path)).content == original
+
+
+async def test_personal_docs_as_agent_knowledge(world):
+    """'내 문서'에 올린 문서·공유받은 문서를 지식으로 고르고, 검색은 고정했을 때만 실행자 기준으로 한다."""
+    uploaded = await world.call("owner", "POST", "/document-uploads", files={"file": ("지식.pdf", b"%PDF-1.4 k")})
+    lib = uploaded.json()["id"]
+    await run_job(world.sessions, await claim(world.sessions, "attachment"), FakeParser(parsed()), FakeEmbedder())
+    chat = await world.upload(result=parsed())
+
+    async def listed(name):
+        return {d["id"]: d["scope"] for d in (await world.call(name, "GET", "/knowledge/documents")).json()}
+
+    async def call(name, tool, arguments, pinned):
+        user = world.users[name]
+        principal = Principal(user.login_id, (), {"dept_id": user.dept_id, "security_grade": user.security_grade})
+        context = {"knowledge": pinned} if pinned is not None else {}
+        return await tool.run(ToolCall("c", tool.spec.name, arguments, principal, "s", context=context))
+
+    async def found(name, pinned):
+        result = await call(name, DbSearchDocsTool(FakeEmbedder(), session_factory=world.sessions), {"query": "한도"}, pinned)
+        return {int(m["doc_id"]): m["chunk_id"] for m in result.data["matches"]}
+
+    # 고르는 목록: 내가 '내 문서'에 올린 것만 (내 채팅 첨부는 빼고), 남에게는 안 보인다
+    mine = await listed("owner")
+    assert mine.get(lib) == "personal" and chat not in mine
+    assert lib not in await listed("peer")
+    # 검색: 고정했을 때만, 볼 수 있는 사람만
+    hits = await found("owner", [lib])
+    assert set(hits) == {lib}
+    assert lib not in await found("owner", None)  # 고정하지 않은 전체 검색에는 넣지 않는다
+    assert await found("peer", [lib]) == {}  # 에이전트를 공유받아도 내 문서는 못 찾는다
+    assert not (await call("peer", DbReadDocTool(session_factory=world.sessions), {"chunk_id": hits[lib]}, [lib])).ok
+
+    # 공유가 열리면 그 사람도 고르고 찾는다 (같은 부서의 다른 사람은 여전히 못 찾는다)
+    async with world.sessions() as s:
+        s.add(DocShare(doc_id=lib, requested_by=world.users["owner"].id, target_user_id=world.users["peer"].id,
+                       status="active", ai_grade=1))
+        await s.commit()
+    assert (await listed("peer")).get(lib) == "personal"
+    assert set(await found("peer", [lib])) == {lib}
+    assert (await call("peer", DbReadDocTool(session_factory=world.sessions), {"chunk_id": hits[lib]}, [lib])).ok
+    assert await found("junior", [lib]) == {}
 
 
 async def test_missing_pages_wait_for_owner(world):

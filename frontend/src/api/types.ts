@@ -619,11 +619,12 @@ export interface ApiError {
 }
 
 // ── 지식 (RAG 문서) ──
-// GET /api/documents?q=&category= : 내가 볼 수 있는 사내 문서 (doc 표). 빌더 '지식' 단계에서 고른다
+// GET /api/knowledge/documents?q=&category= : 내가 볼 수 있는 사내 문서 + 지식으로 쓸 수 있는 개인 문서 (doc 표). 빌더 '지식' 단계에서 고른다
 export interface KnowledgeDoc {
   id: number
   title: string
-  category: string // 내규 | 매뉴얼 | 상품 | 법령 | 공문
+  category: string // 내규 | 매뉴얼 | 상품 | 법령 | 공문 | 개인 문서
+  scope: 'company' | 'dept' | 'job' | 'personal' // personal = 내가 올린 문서·나에게 공유된 문서 (실행자가 볼 수 있을 때만 검색)
   security_grade: number
   owner_dept: string
   updated_at: ISODate
