@@ -1,9 +1,15 @@
+import { getChosenLang, type Lang } from "@/lib/i18n"
+
 export { cn } from "cn"
 
-const timeFmt = new Intl.DateTimeFormat("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })
+const timeFmt = {
+  ko: new Intl.DateTimeFormat("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }),
+  en: new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }),
+}
 
-export function formatTime(iso: string | null | undefined) {
-  return iso ? timeFmt.format(new Date(iso)) : "-"
+// 고른 언어 모양으로 (채팅 안 카드는 useLang() 값을 넘겨 한국어로)
+export function formatTime(iso: string | null | undefined, lang: Lang = getChosenLang()) {
+  return iso ? timeFmt[lang].format(new Date(iso)) : "-"
 }
 
 export function errorMessage(e: unknown) {

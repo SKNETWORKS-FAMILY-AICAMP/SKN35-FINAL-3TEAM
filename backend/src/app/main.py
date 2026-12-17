@@ -8,11 +8,12 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from agents.workflow.compiler import load_workflow_config
-from app.routers import (admin, agents, attachments, auth, chat, collections, connections, documents, knowledge, memories, runs,
+from app.routers import (admin, agents, attachments, auth, chat, collections, connections, documents, inbox, knowledge, memories, runs,
                          screen_roles, templates, workflows)
 from app.services.agent_execution import AgentExecution
 from app.services.agent_sharing import ShareDenied, ShareError, ShareNotFound
 from app.services.documents import DocumentStore, load_forms
+from app.services.inbox import DbInboxStore, InboxStore
 from app.services.live_runs import LiveRuns
 from app.services.mcp_servers import McpError, McpHub
 from app.services.runs import DbApprovalStore, Runner
@@ -38,6 +39,8 @@ async def lifespan(_app: FastAPI):
     _app.state.live_runs = None
     _app.state.mcp_hub = None
     _app.state.documents = DocumentStore(root / "data" / "documents.sqlite3", load_forms(config_path("document_forms")))
+    _app.state.inbox = DbInboxStore(session_scope)
+    _app.state.legacy_inbox = InboxStore(root / "data" / "inbox.sqlite3")
     try:
         if not os.environ.get("DATABASE_URL"):
             yield
@@ -45,7 +48,7 @@ async def lifespan(_app: FastAPI):
         wraps: list = []
         # 사내 문서 검색·첨부 판독: 임베딩 모델 경로가 있으면 팀 DB(pgvector), 없으면 예시 파일·파일 첨부
         doc_tools, attachment_tool = doc_tools_from_env()
-        tools = await build_tools(root / "data", documents=_app.state.documents, doc_tools=doc_tools,
+        tools = await build_tools(root / "data", documents=_app.state.documents, inbox=_app.state.inbox, doc_tools=doc_tools,
                                   attachment_tool=attachment_tool, expose_wrap=wraps.append)
         _app.state.mcp_hub = McpHub(tools, wrap=wraps[0])  # 관리자가 등록한 MCP 서버의 툴을 같은 목록에 넣고 뺀다
         await _app.state.mcp_hub.start()
@@ -91,7 +94,7 @@ app.include_router(connections.router)
 app.include_router(screen_roles.router)
 app.include_router(workflows.integration_router)
 for router in (agents.router, admin.router, attachments.router, attachments.library_router, chat.router, collections.router, documents.router,
-               knowledge.router, knowledge.admin_router,
+               inbox.router, knowledge.router, knowledge.admin_router,
                memories.router, runs.router, templates.router, workflows.router):
     app.include_router(router, dependencies=[Depends(screen_roles.enforce_screen)])
 

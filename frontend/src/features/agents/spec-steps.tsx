@@ -14,6 +14,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { StatusPill, Tile } from '@/features/agents/agent-tile'
+import { useT } from '@/lib/i18n'
 import { cn, formatTime } from '@/lib/utils'
 
 export type StepKey = 'role' | 'model' | 'tools' | 'knowledge' | 'team' | 'safety' | 'test'
@@ -60,15 +61,16 @@ function Choice({ on, tone = 'primary', disabled, className, onClick, children }
 }
 
 export function RoleStep({ spec, description, onChange, onDescription }: Omit<StepProps, 'catalog'> & { description: string | null; onDescription: (d: string | null) => void }) {
+  const t = useT()
   return (
     <div className="space-y-4">
       <div className="space-y-1.5">
-        <Label>시스템 프롬프트</Label>
+        <Label>{t('시스템 프롬프트')}</Label>
         <Textarea rows={9} value={spec.system_prompt} onChange={(e) => onChange({ ...spec, system_prompt: e.target.value })}
-          placeholder="예: 너는 여신 심사 보조 담당이다. 답에는 근거 조문을 꼭 적는다." />
+          placeholder={t('예: 너는 여신 심사 보조 담당이다. 답에는 근거 조문을 꼭 적는다.')} />
       </div>
       <div className="space-y-1.5">
-        <Label>한 줄 설명 <span className="font-normal text-muted-foreground">(목록에 보여요)</span></Label>
+        <Label>{t('한 줄 설명')} <span className="font-normal text-muted-foreground">{t('(목록에 보여요)')}</span></Label>
         <Input value={description ?? ''} onChange={(e) => onDescription(e.target.value || null)} />
       </div>
     </div>
@@ -76,6 +78,7 @@ export function RoleStep({ spec, description, onChange, onDescription }: Omit<St
 }
 
 export function ModelStep({ spec, catalog, onChange }: StepProps) {
+  const t = useT()
   const modelId = spec.model_id ?? catalog.default_model
   const model = catalog.models.find((m) => m.id === modelId)
   return (
@@ -88,16 +91,16 @@ export function ModelStep({ spec, catalog, onChange }: StepProps) {
           <div className="text-base font-bold">{m.label}</div>
           <div className="mt-2 flex flex-wrap gap-1.5 text-xs">
             <span className={cn('rounded-md px-2 py-0.5', m.external ? 'bg-warning/10 text-warning' : 'bg-success/10 text-success')}>
-              {m.external ? '외부 모델' : '사내 모델'}
+              {m.external ? t('외부 모델') : t('사내 모델')}
             </span>
-            {m.small && <span className="rounded-md bg-muted px-2 py-0.5 text-muted-foreground">가벼운 모델</span>}
-            {m.id === catalog.default_model && <span className="rounded-md bg-muted px-2 py-0.5 text-muted-foreground">기본값</span>}
-            {m.available === false && <span className="rounded-md bg-destructive/10 px-2 py-0.5 text-destructive">서버 설정 없음 · 지금 못 써요</span>}
+            {m.small && <span className="rounded-md bg-muted px-2 py-0.5 text-muted-foreground">{t('가벼운 모델')}</span>}
+            {m.id === catalog.default_model && <span className="rounded-md bg-muted px-2 py-0.5 text-muted-foreground">{t('기본값')}</span>}
+            {m.available === false && <span className="rounded-md bg-destructive/10 px-2 py-0.5 text-destructive">{t('서버 설정 없음 · 지금 못 써요')}</span>}
           </div>
           <p className="mt-2 text-xs text-muted-foreground">
             {m.external
-              ? (m.max_doc_grade == null ? '사내 문서는 보내지 않아요. 개인정보는 가려서 보내요.' : `${m.max_doc_grade}등급 문서까지만 보내요. 개인정보는 가려서 보내요.`)
-              : '회사 안에서 돌아요. 등급 문서도 다룰 수 있어요.'}
+              ? (m.max_doc_grade == null ? t('사내 문서는 보내지 않아요. 개인정보는 가려서 보내요.') : t('{n}등급 문서까지만 보내요. 개인정보는 가려서 보내요.', { n: m.max_doc_grade }))
+              : t('회사 안에서 돌아요. 등급 문서도 다룰 수 있어요.')}
           </p>
         </Choice>
       ))}
@@ -109,14 +112,15 @@ export function ModelStep({ spec, catalog, onChange }: StepProps) {
 
 // 모델 파라미터: 범위·기본값은 카탈로그가 준다. 바꾼 값만 spec.model_params 에 담는다
 export function ModelParamsPanel({ spec, model, onChange }: { spec: AgentSpec; model: ModelOption; onChange: (s: AgentSpec) => void }) {
+  const t = useT()
   const p = model.params!
   const v = spec.model_params ?? {}
   const set = (patch: Partial<NonNullable<AgentSpec['model_params']>>) => onChange({ ...spec, model_params: { ...v, ...patch } })
   return (
     <div className="space-y-4 rounded-xl border bg-surface-2/50 p-4">
       <div className="flex items-center justify-between">
-        <div className="font-semibold">파라미터 <span className="text-xs font-normal text-muted-foreground">{model.label}</span></div>
-        <Button size="sm" variant="ghost" disabled={!spec.model_params} onClick={() => onChange({ ...spec, model_params: undefined })}><RotateCcw /> 기본값으로</Button>
+        <div className="font-semibold">{t('파라미터')} <span className="text-xs font-normal text-muted-foreground">{model.label}</span></div>
+        <Button size="sm" variant="ghost" disabled={!spec.model_params} onClick={() => onChange({ ...spec, model_params: undefined })}><RotateCcw /> {t('기본값으로')}</Button>
       </div>
       <div className="grid gap-4 sm:grid-cols-2">
         {p.temperature && (
@@ -124,12 +128,12 @@ export function ModelParamsPanel({ spec, model, onChange }: { spec: AgentSpec; m
             <Label className="flex justify-between">Temperature <span className="font-mono text-muted-foreground">{v.temperature ?? p.temperature.default}</span></Label>
             <input type="range" className="w-full accent-primary" min={p.temperature.min} max={p.temperature.max} step={p.temperature.step}
               value={v.temperature ?? p.temperature.default} onChange={(e) => set({ temperature: Number(e.target.value) })} />
-            <p className="text-xs text-muted-foreground">낮을수록 같은 질문에 같은 답, 높을수록 다양한 답을 내요.</p>
+            <p className="text-xs text-muted-foreground">{t('낮을수록 같은 질문에 같은 답, 높을수록 다양한 답을 내요.')}</p>
           </div>
         )}
         {p.max_tokens && (
           <div className="space-y-1.5">
-            <Label>최대 출력 토큰</Label>
+            <Label>{t('최대 출력 토큰')}</Label>
             <Input type="number" min={p.max_tokens.min} max={p.max_tokens.max} step={p.max_tokens.step}
               value={v.max_tokens ?? p.max_tokens.default} onChange={(e) => set({ max_tokens: Number(e.target.value) })} />
             <p className="text-xs text-muted-foreground">{p.max_tokens.min.toLocaleString()} ~ {p.max_tokens.max.toLocaleString()}</p>
@@ -137,7 +141,7 @@ export function ModelParamsPanel({ spec, model, onChange }: { spec: AgentSpec; m
         )}
         {p.reasoning_effort && (
           <div className="space-y-1.5">
-            <Label>추론 강도 (reasoning effort)</Label>
+            <Label>{t('추론 강도 (reasoning effort)')}</Label>
             <Select value={v.reasoning_effort ?? p.reasoning_effort.default} onValueChange={(e) => set({ reasoning_effort: e })}>
               <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
               <SelectContent>{p.reasoning_effort.choices.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}</SelectContent>
@@ -161,17 +165,18 @@ const MCP_STATUS: Record<McpStatus, { label: string; dot: string }> = {
 // 도구 고르기 (피그마 U07 도구 추가 모달의 본문): 분류·MCP 서버 칩 + 검색 + 3칸 카드. 분류·서버 이름은 카탈로그에서만 온다.
 // 빌더의 '도구 추가' 창과 관리자 템플릿 편집의 도구 단계가 같이 쓴다.
 export function ToolBrowser({ catalog, selected, onChange }: { catalog: Catalog; selected: string[]; onChange: (ids: string[]) => void }) {
+  const t = useT()
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('') // '' 전체 · 'c:분류' · 'm:서버 id'
   const servers = catalog.mcp_servers ?? []
   const server = filter.startsWith('m:') ? servers.find((x) => x.id === filter.slice(2)) : undefined
-  const categories = [...new Set(catalog.tools.map((t) => t.category ?? NO_CATEGORY))]
+  const categories = [...new Set(catalog.tools.map((tool) => tool.category ?? NO_CATEGORY))]
   const q = query.trim().toLowerCase()
-  const inFilter = (t: Catalog['tools'][number]) => !filter
-    || (filter.startsWith('c:') ? (t.category ?? NO_CATEGORY) === filter.slice(2) : t.mcp_server === filter.slice(2))
-  const shown = catalog.tools.filter((t) => inFilter(t) && (!q || [t.display_name, t.id, t.description, t.category].some((v) => v?.toLowerCase().includes(q))))
-  const down = (t: Catalog['tools'][number]) => !!t.mcp_server && servers.find((x) => x.id === t.mcp_server)?.status !== 'connected'
-  const serverTools = server ? catalog.tools.filter((t) => t.mcp_server === server.id).map((t) => t.id) : []
+  const inFilter = (tool: Catalog['tools'][number]) => !filter
+    || (filter.startsWith('c:') ? (tool.category ?? NO_CATEGORY) === filter.slice(2) : tool.mcp_server === filter.slice(2))
+  const shown = catalog.tools.filter((tool) => inFilter(tool) && (!q || [tool.display_name, tool.id, tool.description, tool.category].some((v) => v?.toLowerCase().includes(q))))
+  const down = (tool: Catalog['tools'][number]) => !!tool.mcp_server && servers.find((x) => x.id === tool.mcp_server)?.status !== 'connected'
+  const serverTools = server ? catalog.tools.filter((tool) => tool.mcp_server === server.id).map((tool) => tool.id) : []
 
   const chip = (key: string, label: ReactNode, count: number) => (
     <button key={key} type="button" onClick={() => setFilter(key)} aria-pressed={filter === key}
@@ -185,42 +190,42 @@ export function ToolBrowser({ catalog, selected, onChange }: { catalog: Catalog;
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex flex-1 flex-wrap items-center gap-1.5">
-          {chip('', '전체', catalog.tools.length)}
-          {categories.map((c) => chip(`c:${c}`, c, catalog.tools.filter((t) => (t.category ?? NO_CATEGORY) === c).length))}
+          {chip('', t('전체'), catalog.tools.length)}
+          {categories.map((c) => chip(`c:${c}`, c === NO_CATEGORY ? t(c) : c, catalog.tools.filter((tool) => (tool.category ?? NO_CATEGORY) === c).length))}
           {servers.map((x) => chip(`m:${x.id}`, <><i aria-hidden className={cn('size-1.5 rounded-full', MCP_STATUS[x.status].dot)} />MCP · {x.label}</>, x.tool_count))}
         </div>
         <div className="relative w-56">
           <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
-          <Input className="h-8 bg-surface-2 pl-9" placeholder="도구 이름·기능 검색" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="도구 검색" />
+          <Input className="h-8 bg-surface-2 pl-9" placeholder={t('도구 이름·기능 검색')} value={query} onChange={(e) => setQuery(e.target.value)} aria-label={t('도구 검색')} />
         </div>
       </div>
       {server && (
         <div className="flex flex-wrap items-center gap-2 rounded-lg bg-surface-2 px-3 py-2 text-[13px] text-muted-foreground">
-          <i aria-hidden className={cn('size-1.5 rounded-full', MCP_STATUS[server.status].dot)} />{server.label} · {MCP_STATUS[server.status].label}
+          <i aria-hidden className={cn('size-1.5 rounded-full', MCP_STATUS[server.status].dot)} />{server.label} · {t(MCP_STATUS[server.status].label)}
           <span className="ml-auto flex gap-1.5">
-            <Button size="sm" variant="outline" disabled={server.status !== 'connected'} onClick={() => onChange([...new Set([...selected, ...serverTools])])}>이 서버 도구 모두 고르기</Button>
-            <Button size="sm" variant="ghost" onClick={() => onChange(selected.filter((id) => !serverTools.includes(id)))}>모두 빼기</Button>
+            <Button size="sm" variant="outline" disabled={server.status !== 'connected'} onClick={() => onChange([...new Set([...selected, ...serverTools])])}>{t('이 서버 도구 모두 고르기')}</Button>
+            <Button size="sm" variant="ghost" onClick={() => onChange(selected.filter((id) => !serverTools.includes(id)))}>{t('모두 빼기')}</Button>
           </span>
         </div>
       )}
-      {!shown.length && <p className="py-8 text-center text-sm text-muted-foreground">{q ? `'${query}' 에 맞는 도구가 없어요.` : '여기에는 도구가 없어요.'}</p>}
+      {!shown.length && <p className="py-8 text-center text-sm text-muted-foreground">{q ? t("'{query}' 에 맞는 도구가 없어요.", { query }) : t('여기에는 도구가 없어요.')}</p>}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {shown.map((t) => {
-          const on = selected.includes(t.id)
-          const off = down(t) && !on
+        {shown.map((tool) => {
+          const on = selected.includes(tool.id)
+          const off = down(tool) && !on
           return (
-            <button key={t.id} type="button" disabled={off} aria-pressed={on} onClick={() => onChange(toggle(selected, t.id))}
+            <button key={tool.id} type="button" disabled={off} aria-pressed={on} onClick={() => onChange(toggle(selected, tool.id))}
               className={cn('flex min-w-0 items-center gap-3 rounded-xl border bg-card p-3.5 text-left transition enabled:hover:border-input disabled:cursor-not-allowed disabled:opacity-55',
                 on && 'border-primary bg-accent/50 ring-1 ring-primary enabled:hover:border-primary')}>
-              <Tile id={t.id} icon={t.mcp_server ? Plug : Wrench} size="sm" />
+              <Tile id={tool.id} icon={tool.mcp_server ? Plug : Wrench} size="sm" />
               <span className="min-w-0 flex-1">
                 <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-                  <span className="truncate text-[15px] font-semibold">{t.display_name}</span>
-                  {(t.needs_approval || t.effect !== 'read') && <StatusPill tone="warning" className="h-5 px-2 text-[11px]">{EFFECT[t.effect]} · 승인</StatusPill>}
-                  {t.mcp_server && <span className="rounded-full border px-2 text-[11px] text-muted-foreground">MCP</span>}
-                  {down(t) && <span className="rounded-full bg-destructive/10 px-2 text-[11px] text-destructive">연결 끊김</span>}
+                  <span className="truncate text-[15px] font-semibold">{tool.display_name}</span>
+                  {(tool.needs_approval || tool.effect !== 'read') && <StatusPill tone="warning" className="h-5 px-2 text-[11px]">{t('{effect} · 승인', { effect: t(EFFECT[tool.effect]) })}</StatusPill>}
+                  {tool.mcp_server && <span className="rounded-full border px-2 text-[11px] text-muted-foreground">MCP</span>}
+                  {down(tool) && <span className="rounded-full bg-destructive/10 px-2 text-[11px] text-destructive">{t('연결 끊김')}</span>}
                 </span>
-                {t.description && <span className="mt-0.5 block truncate text-xs text-muted-foreground">{t.description}</span>}
+                {tool.description && <span className="mt-0.5 block truncate text-xs text-muted-foreground">{tool.description}</span>}
               </span>
               <span aria-hidden className={cn('grid size-5 shrink-0 place-items-center rounded-full border-2 border-input', on && 'border-primary bg-primary text-primary-foreground')}>
                 {on && <Check className="size-3" strokeWidth={3} />}
@@ -246,24 +251,25 @@ export function ToolsStep({ spec, catalog, onChange }: StepProps) {
 
 // 실행 전 승인 (Human-in-the-loop): 쓰기·발송 도구는 늘 켜져 있고, 읽기 도구는 골라서 켠다 (spec.interrupt_on)
 export function ApprovalPanel({ spec, catalog, onChange }: StepProps) {
-  const picked = catalog.tools.filter((t) => spec.tools.includes(t.id))
+  const t = useT()
+  const picked = catalog.tools.filter((tool) => spec.tools.includes(tool.id))
   if (!picked.length) return null
   const extra = spec.interrupt_on ?? []
   return (
     <div className="rounded-xl border bg-card">
       <div className="border-b px-4 py-3">
-        <div className="font-semibold">실행 전 승인 (Human-in-the-loop)</div>
-        <p className="text-xs text-muted-foreground">켜 둔 도구는 실행하기 전에 멈추고 승인함에서 승인을 받아요. 쓰기·발송 도구는 항상 승인을 받아요.</p>
+        <div className="font-semibold">{t('실행 전 승인 (Human-in-the-loop)')}</div>
+        <p className="text-xs text-muted-foreground">{t('켜 둔 도구는 실행하기 전에 멈추고 승인함에서 승인을 받아요. 쓰기·발송 도구는 항상 승인을 받아요.')}</p>
       </div>
       <ul className="divide-y">
-        {picked.map((t) => {
-          const always = t.effect !== 'read'
+        {picked.map((tool) => {
+          const always = tool.effect !== 'read'
           return (
-            <li key={t.id} className="flex items-center gap-3 px-4 py-2.5 text-sm">
-              <span className="min-w-0 flex-1 truncate">{t.display_name} <code className="text-xs text-muted-foreground">{t.id}</code></span>
-              <span className="text-xs text-muted-foreground">{always ? `${EFFECT[t.effect]} · 항상` : EFFECT[t.effect]}</span>
-              <Switch aria-label={`${t.display_name} 실행 전 승인`} checked={always || extra.includes(t.id)} disabled={always}
-                onCheckedChange={(v) => onChange({ ...spec, interrupt_on: v ? [...extra, t.id] : extra.filter((id) => id !== t.id) })} />
+            <li key={tool.id} className="flex items-center gap-3 px-4 py-2.5 text-sm">
+              <span className="min-w-0 flex-1 truncate">{tool.display_name} <code className="text-xs text-muted-foreground">{tool.id}</code></span>
+              <span className="text-xs text-muted-foreground">{always ? t('{effect} · 항상', { effect: t(EFFECT[tool.effect]) }) : t(EFFECT[tool.effect])}</span>
+              <Switch aria-label={t('{name} 실행 전 승인', { name: tool.display_name })} checked={always || extra.includes(tool.id)} disabled={always}
+                onCheckedChange={(v) => onChange({ ...spec, interrupt_on: v ? [...extra, tool.id] : extra.filter((id) => id !== tool.id) })} />
             </li>
           )
         })}
@@ -274,6 +280,7 @@ export function ApprovalPanel({ spec, catalog, onChange }: StepProps) {
 
 // 지식 (RAG): 에이전트가 참고할 사내 문서를 고정한다. 문서 검색 도구가 이 안에서만 찾는다
 export function KnowledgeStep({ spec, catalog, onChange }: StepProps) {
+  const t = useT()
   const [query, setQuery] = useState('')
   const docs = useQuery({ queryKey: ['documents', query.trim()], queryFn: () => api.documents(query.trim()) })
   const picked = spec.knowledge ?? []
@@ -285,15 +292,15 @@ export function KnowledgeStep({ spec, catalog, onChange }: StepProps) {
       <div className="flex flex-wrap items-center gap-3">
         <div className="relative w-72">
           <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input className="pl-9" placeholder="문서 제목·분류·부서로 검색" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <Input className="pl-9" placeholder={t('문서 제목·분류·부서로 검색')} value={query} onChange={(e) => setQuery(e.target.value)} />
         </div>
         <span className="text-[13px] text-muted-foreground">
-          {picked.length ? <>고른 문서 <b className="text-foreground">{picked.length}</b>개</> : '고른 문서 없음 · 권한 안의 전체 문서에서 찾아요'}
+          {picked.length ? t('고른 문서 {n}개', { n: picked.length }) : t('고른 문서 없음 · 권한 안의 전체 문서에서 찾아요')}
         </span>
-        {picked.length > 0 && <Button size="sm" variant="ghost" onClick={() => set([])}>모두 빼기</Button>}
+        {picked.length > 0 && <Button size="sm" variant="ghost" onClick={() => set([])}>{t('모두 빼기')}</Button>}
       </div>
-      {!catalog.tools.some((t) => t.uses_knowledge && spec.tools.includes(t.id)) && (
-        <p className="rounded-lg bg-warning/10 px-3 py-2 text-xs text-warning">문서 검색 도구를 연결하지 않았어요. 도구 단계에서 사내 문서 도구를 골라야 지식을 찾아 써요.</p>
+      {!catalog.tools.some((tool) => tool.uses_knowledge && spec.tools.includes(tool.id)) && (
+        <p className="rounded-lg bg-warning/10 px-3 py-2 text-xs text-warning">{t('문서 검색 도구를 연결하지 않았어요. 도구 단계에서 사내 문서 도구를 골라야 지식을 찾아 써요.')}</p>
       )}
       <QueryStatus query={docs} />
       {docs.data && (
@@ -310,13 +317,13 @@ export function KnowledgeStep({ spec, catalog, onChange }: StepProps) {
                       <span className="block truncate text-sm font-semibold">{d.title}</span>
                       <span className="text-xs text-muted-foreground">{d.category} · {d.owner_dept} · {formatTime(d.updated_at)}</span>
                     </span>
-                    {blocked && on && <span className="text-xs text-warning">외부 모델에 안 보내요</span>}
-                    <span className="rounded-md bg-muted px-2 py-0.5 text-xs text-muted-foreground">{d.security_grade}등급</span>
+                    {blocked && on && <span className="text-xs text-warning">{t('외부 모델에 안 보내요')}</span>}
+                    <span className="rounded-md bg-muted px-2 py-0.5 text-xs text-muted-foreground">{t('{n}등급', { n: d.security_grade })}</span>
                   </label>
                 </li>
               )
             })}
-            {!docs.data.length && <li className="px-4 py-8 text-center text-sm text-muted-foreground">맞는 문서가 없어요.</li>}
+            {!docs.data.length && <li className="px-4 py-8 text-center text-sm text-muted-foreground">{t('맞는 문서가 없어요.')}</li>}
           </ul>
         </div>
       )}
@@ -325,7 +332,7 @@ export function KnowledgeStep({ spec, catalog, onChange }: StepProps) {
 }
 
 export function TeamStep({ spec, catalog, onChange }: StepProps) {
-  const toolName = (id: string) => catalog.tools.find((t) => t.id === id)?.display_name ?? id
+  const toolName = (id: string) => catalog.tools.find((tool) => tool.id === id)?.display_name ?? id
   return (
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
       {catalog.subagents.map((s) => (

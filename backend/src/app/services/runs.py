@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
@@ -26,6 +27,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.run_context import RunContext
 from permission.contracts import ApprovalOutcome
+
+logger = logging.getLogger(__name__)
+
+# 실행 중 조각을 받는 함수 (namespace, mode, data). mode 는 "tasks"(노드 시작·끝) 또는 "updates"(노드 결과).
+# 서브그래프(서브에이전트) 안이면 namespace 가 비어 있지 않다.
+OnUpdate = Callable[[tuple[str, ...], str, Any], None]
 
 APPROVAL_OUTCOMES: frozenset[str] = frozenset(ApprovalOutcome.__args__)  # type: ignore[attr-defined]
 
@@ -218,16 +225,33 @@ class Runner:
         return {"configurable": {"thread_id": thread_id}}
 
     async def start(self, graph: CompiledStateGraph, *, thread_id: str, ctx: RunContext,
-                    inputs: Mapping[str, Any]) -> RunOutcome:
-        """새 메시지(또는 워크플로 입력)로 실행한다."""
-        await graph.ainvoke(dict(inputs), config=self.config(thread_id), context=ctx)
+                    inputs: Mapping[str, Any], on_update: OnUpdate | None = None) -> RunOutcome:
+        """새 메시지(또는 워크플로 입력)로 실행한다. on_update 를 주면 도는 중의 조각을 넘긴다 (진행 단계 표시)."""
+        await self._run(graph, dict(inputs), thread_id, ctx, on_update)
         return await self._settle(graph, thread_id, ctx)
 
     async def resume(self, graph: CompiledStateGraph, *, thread_id: str, ctx: RunContext,
-                     decisions: Mapping[str, Mapping[str, Any]]) -> RunOutcome:
+                     decisions: Mapping[str, Mapping[str, Any]], on_update: OnUpdate | None = None) -> RunOutcome:
         """decide() 가 돌려준 결정으로 멈춘 자리에서 이어 간다."""
-        await graph.ainvoke(Command(resume=dict(decisions)), config=self.config(thread_id), context=ctx)
+        await self._run(graph, Command(resume=dict(decisions)), thread_id, ctx, on_update)
         return await self._settle(graph, thread_id, ctx)
+
+    async def _run(self, graph: CompiledStateGraph, payload: Any, thread_id: str, ctx: RunContext,
+                   on_update: OnUpdate | None) -> None:
+        """그래프를 끝까지(또는 interrupt 까지) 돌린다. 같은 그래프·체크포인터라 승인으로 멈추고 이어 가는 흐름은 같다.
+
+        on_update 가 있으면 stream(tasks·updates, 서브그래프 포함)으로 돌리며 조각을 넘긴다. 넘기다 실패해도 실행은 계속한다.
+        """
+        config = self.config(thread_id)
+        if on_update is None:
+            await graph.ainvoke(payload, config=config, context=ctx)
+            return
+        async for namespace, mode, data in graph.astream(payload, config=config, context=ctx,
+                                                         stream_mode=["tasks", "updates"], subgraphs=True):
+            try:
+                on_update(tuple(namespace), mode, data)
+            except Exception:
+                logger.exception("진행 단계를 보내지 못했습니다: %s", thread_id)
 
     async def _settle(self, graph: CompiledStateGraph, thread_id: str, ctx: RunContext) -> RunOutcome:
         snapshot = await graph.aget_state(self.config(thread_id))

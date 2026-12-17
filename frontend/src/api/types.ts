@@ -278,13 +278,16 @@ export interface CreateChatSessionRequest {
   agent_id: number // 최신 배포 버전으로 시작한다
 }
 
-// 대화 중 진행 상황 한 줄 (도구 호출·서브에이전트·할 일)
+// 답이 나오기까지의 흐름 한 칸 (서버 services/run_steps.py). stage 가 흐름 그래프의 칸이다.
+export type RunStage = 'plan' | 'search' | 'subagent' | 'tool' | 'approval' | 'answer' | 'done'
 export interface RunStep {
   id: string
-  kind: 'tool' | 'subagent' | 'todo'
+  kind: 'tool' | 'subagent' | 'todo' | 'model' // model: 모델이 계획을 세우거나 답을 쓰는 단계
+  stage?: RunStage
   label: string
   status: 'running' | 'done' | 'failed' | 'waiting'
   detail?: string
+  nested?: boolean // 서브에이전트 안에서 부른 도구
 }
 
 // GET /api/chat/sessions/:id/messages

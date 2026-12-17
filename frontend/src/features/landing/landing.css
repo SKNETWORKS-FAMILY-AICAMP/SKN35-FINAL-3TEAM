@@ -1,0 +1,64 @@
+/* 소개 페이지 전용 스타일(디자인 캔버스 '시안 5'). 앱 전체에 새지 않게 모두 .lp 아래, 애니메이션 이름은 lp- 로 시작 */
+.lp a{color:#c9b6ff}
+.lp a:hover{color:#efe6ff}
+.lp *{box-sizing:border-box}
+.lp .navlink{color:rgba(236,235,255,.72);text-decoration:none;font-size:14px;padding:12px 0}
+.lp .navlink:hover{color:#fff}
+.lp .nav{transition:background .3s,border-color .3s,backdrop-filter .3s;border-bottom:1px solid transparent}
+.lp .nav.scrolled{background:rgba(7,5,26,.72);backdrop-filter:blur(14px);border-bottom-color:rgba(255,255,255,.07)}
+.lp .pill{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 20px;border-radius:999px;font:inherit;font-size:14px;font-weight:600;cursor:pointer;text-decoration:none;transition:transform .15s,box-shadow .2s,background .2s}
+.lp .pill:hover{transform:translateY(-1px)}
+.lp .pill.white{border:0;background:#f5f3ff;color:#0b0820}
+.lp .pill.white:hover{color:#0b0820;box-shadow:0 0 24px rgba(200,170,255,.55)}
+.lp .pill.grad{border:0;background:linear-gradient(90deg,#d36bff,#7d6cff 55%,#4c7bff);color:#fff;box-shadow:0 10px 30px rgba(140,100,255,.45)}
+.lp .pill.grad:hover{color:#fff}
+.lp .pill.ghost{border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.04);color:#ecebff}
+.lp .pill.ghost:hover{color:#fff;background:rgba(255,255,255,.09)}
+.lp .fb.off{display:none}
+.lp .chip{animation:lp-chip 6s ease infinite both}
+@keyframes lp-chip{0%,42%{opacity:0;transform:translateY(8px)}48%,84%{opacity:1;transform:none}92%,100%{opacity:0;transform:translateY(-4px)}}
+.lp .hin{animation:lp-hin 1s cubic-bezier(.2,.8,.2,1) both}
+@keyframes lp-hin{from{opacity:0;transform:translateY(18px)}}
+.lp .cue{animation:lp-cue 2.2s ease-in-out infinite}
+@keyframes lp-cue{0%{transform:scaleY(0);transform-origin:top}45%{transform:scaleY(1);transform-origin:top}55%{transform:scaleY(1);transform-origin:bottom}100%{transform:scaleY(0);transform-origin:bottom}}
+.lp.armed .rv{opacity:0;transform:translateY(36px);transition:opacity .9s ease,transform .9s cubic-bezier(.2,.8,.2,1)}
+.lp.armed .rv.in{opacity:1;transform:none}
+.lp.armed .rv.d1{transition-delay:.12s}
+.lp.armed .rv.d2{transition-delay:.24s}
+.lp.armed .rv.d3{transition-delay:.36s}
+.lp .float{animation:lp-float 5s ease-in-out infinite}
+@keyframes lp-float{0%,100%{transform:translateY(0)}50%{transform:translateY(-14px)}}
+.lp .spin{animation:lp-spin 14s linear infinite}
+@keyframes lp-spin{to{transform:rotate(360deg)}}
+.lp .blink{animation:lp-blink 2.4s ease-in-out infinite}
+@keyframes lp-blink{0%,100%{opacity:.35}50%{opacity:1}}
+.lp .flowdot{position:absolute;top:-2px;left:0;width:28px;height:5px;border-radius:3px;background:linear-gradient(90deg,rgba(201,168,255,0),#f0dcff);box-shadow:0 0 10px #c9a8ff;animation:lp-flow 2.6s linear infinite}
+@keyframes lp-flow{from{left:-10%}to{left:100%}}
+.lp .ring{animation:lp-ringglow 6s ease-in-out infinite}
+@keyframes lp-ringglow{0%,100%{opacity:.75}50%{opacity:1}}
+.lp .t{width:100%;border-collapse:separate;border-spacing:0;overflow:clip;border-radius:18px;border:1px solid rgba(255,255,255,.09);background:rgba(255,255,255,.025);font-size:13px}
+.lp .t th{text-align:left;font-weight:500;font-family:'IBM Plex Mono',Consolas,monospace;font-size:11.5px;letter-spacing:.04em;text-transform:uppercase;color:rgba(236,235,255,.55);padding:14px 18px;border-bottom:1px solid rgba(255,255,255,.08)}
+.lp .t td{padding:14px 18px;border-bottom:1px solid rgba(255,255,255,.06);color:rgba(236,235,255,.86)}
+.lp .t tbody tr:last-child td{border-bottom:0}
+@media (max-width: 860px){
+  .lp .navlinks{display:none !important}
+  .lp .h1{font-size:42px !important}
+  .lp .stmt{grid-template-columns:minmax(0,1fr) !important;gap:28px !important;min-height:0 !important;padding:64px 0 !important}
+  .lp .stmt .obj{margin:0 auto}
+  .lp .feat{grid-template-columns:minmax(0,1fr) !important;gap:36px !important}
+  .lp .feat .mock{order:2}
+  .lp .flow{flex-direction:column !important;align-items:stretch !important}
+  .lp .flow .conn{width:1px !important;height:28px !important;flex:none !important;margin:0 auto}
+  .lp .flow .flowdot{display:none}
+  .lp .ctrl{grid-template-columns:minmax(0,1fr) !important}
+  .lp .dep{grid-template-columns:minmax(0,1fr) !important}
+  .lp .depgrid{grid-template-columns:repeat(2,minmax(0,1fr)) !important}
+  .lp .chip{display:none}
+  .lp .tbox{overflow-x:auto}
+  .lp .big{font-size:84px !important}
+  .lp .cta h2{font-size:40px !important}
+}
+@media (prefers-reduced-motion: reduce){
+  .lp .chip,.lp .hin,.lp .cue,.lp .float,.lp .spin,.lp .blink,.lp .flowdot,.lp .ring,.lp .rise,.lp .fly{animation:none !important}
+  .lp.armed .rv{opacity:1;transform:none;transition:none}
+}

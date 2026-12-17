@@ -5,7 +5,8 @@
 - 새 실행을 시작하면 그 스레드의 이벤트 기록을 비우고, 승인 뒤 이어 가면 이어 붙인다. 도는 중에 늦게 연결한 화면은 기록을 처음부터 받고,
   끊겼다 다시 붙은 화면은 마지막으로 받은 id 뒤의 것만 받는다 (SSE id 줄, ?after=).
 - 기록과 구독은 이 서버 프로세스 메모리에 있다. 워커를 여럿 띄우면 Redis 같은 공용 큐로 바꿔야 한다.
-- 지금 실행기(Runner)는 끝난 뒤 결과만 주므로 답은 한 번에(message_delta 하나), 워크플로 칸은 끝난 것만 알린다.
+- 대화는 도는 중에 진행 단계(step: 계획·조회·서브에이전트·작업·승인·답 작성·완료)를 보내고, 답은 끝난 뒤 한 번에(message_delta 하나) 보낸다
+  (services/run_steps.py). 워크플로 칸은 끝난 것만 알린다.
 - sweep(): 승인 기한·대기 칸 시각이 지난 실행을 주기적으로 이어 간다.
 """
 
@@ -32,7 +33,8 @@ from app.services.agent_drafts import resolve_agent_refs
 from app.services.agent_execution import AgentExecution
 from app.services.agent_sharing import ShareNotFound
 from app.services.auth import principal_for
-from app.services.runs import Runner, RunOutcome, SessionFactory
+from app.services.run_steps import StepLabels, StepTracker, steps_from_messages
+from app.services.runs import OnUpdate, Runner, RunOutcome, SessionFactory
 from app.services.uploads import split_attachment_context
 from app.services.workflow_execution import PreparedRun, finish_workflow_run, reopen_workflow_run
 from core.run_context import RunContext, knowledge_of
@@ -171,23 +173,29 @@ def memory_written(state: Mapping[str, Any]) -> bool:
                for m in turn)
 
 
-async def chat_history(graph: CompiledStateGraph, session_id: str) -> list[dict]:
-    """대화 그래프 상태(체크포인터) → 프론트 ChatMessage (사람 말과 도구 호출이 없는 AI 답만)."""
+async def chat_history(graph: CompiledStateGraph, session_id: str, labels: StepLabels | None = None) -> list[dict]:
+    """대화 그래프 상태(체크포인터) → 프론트 ChatMessage (사람 말과 도구 호출이 없는 AI 답만).
+
+    AI 답에는 그 답까지의 흐름(계획·도구·서브에이전트·답 작성·완료)을 진행 단계(steps)로 붙인다 (run_steps.steps_from_messages).
+    """
     snapshot = await graph.aget_state(Runner.config(session_id))
     messages = (snapshot.values or {}).get("messages") or []
     at = snapshot.created_at  # 메시지마다 시각이 없어 마지막 저장 시각을 쓴다
-    out = []
+    labels = labels or StepLabels()
+    out, turn = [], []
     for index, message in enumerate(messages):
         if isinstance(message, HumanMessage):
             content, files = split_attachment_context(message.text)
             out.append({"id": message.id or f"{session_id}:{index}", "role": "user", "content": content,
                         "attachments": files, "created_at": at})
+            turn = []
             continue
-        elif isinstance(message, AIMessage) and not message.tool_calls and message.text:
-            role = "assistant"
-        else:
+        if not (isinstance(message, AIMessage) and not message.tool_calls and message.text):
+            turn.append(message)
             continue
-        out.append({"id": message.id or f"{session_id}:{index}", "role": role, "content": message.text, "created_at": at})
+        out.append({"id": message.id or f"{session_id}:{index}", "role": "assistant", "content": message.text,
+                    "steps": steps_from_messages([*turn, message], labels), "created_at": at})
+        turn = []
     return out
 
 
@@ -239,8 +247,8 @@ class LiveRuns:
         self.events.publish(thread_id, {"type": "run_finished", "status": "cancelled"})
 
     def start_chat(self, session_id: str, graph, ctx: RunContext, text: str) -> None:
-        go = lambda: self.execution.runner.start(graph, thread_id=session_id, ctx=ctx,  # noqa: E731
-                                                 inputs={"messages": [("user", text)]})
+        go = lambda on_update: self.execution.runner.start(graph, thread_id=session_id, ctx=ctx,  # noqa: E731
+                                                           inputs={"messages": [("user", text)]}, on_update=on_update)
         self._spawn(session_id, self._drive(session_id, "chat", go, reset=True, ctx=ctx))
 
     def start_test(self, thread_id: str, test: TestThread, graph, text: str) -> None:
@@ -254,8 +262,8 @@ class LiveRuns:
 
     def start_workflow(self, prepared: PreparedRun, inputs: Mapping[str, Any]) -> None:
         thread_id = str(prepared.run_id)
-        go = lambda: self.execution.runner.start(prepared.graph, thread_id=thread_id, ctx=prepared.ctx,  # noqa: E731
-                                                 inputs={"inputs": dict(inputs)})
+        go = lambda on_update: self.execution.runner.start(prepared.graph, thread_id=thread_id,  # noqa: E731
+                                                           ctx=prepared.ctx, inputs={"inputs": dict(inputs)})
         self._spawn(thread_id, self._drive(thread_id, "workflow", go, reset=True))
 
     def resume(self, thread_id: str, decisions: dict) -> None:
@@ -286,7 +294,8 @@ class LiveRuns:
             logger.exception("이어 갈 실행을 다시 만들지 못했습니다: %s", thread_id)
             self.events.publish(thread_id, {"type": "run_finished", "status": "failed", "error": "이어 갈 실행을 찾지 못했습니다."})
             return
-        go = lambda: self.execution.runner.resume(graph, thread_id=thread_id, ctx=ctx, decisions=decisions)  # noqa: E731
+        go = lambda on_update: self.execution.runner.resume(graph, thread_id=thread_id, ctx=ctx,  # noqa: E731
+                                                            decisions=decisions, on_update=on_update)
         await self._drive(thread_id, kind, go, ctx=ctx)
 
     async def _reopen(self, thread_id: str) -> tuple[Kind, Any, RunContext]:
@@ -308,7 +317,11 @@ class LiveRuns:
         graph, ctx = await reopen_chat(thread_id, self.execution, sessions=self.sessions)
         return "chat", graph, ctx
 
-    async def _drive(self, thread_id: str, kind: Kind, go: Callable[[], Awaitable[RunOutcome]], *, reset: bool = False,
+    def step_labels(self) -> StepLabels:
+        return StepLabels.load(self.execution.tools)
+
+    async def _drive(self, thread_id: str, kind: Kind, go: Callable[[OnUpdate | None], Awaitable[RunOutcome]], *,
+                     reset: bool = False,
                      ctx: RunContext | None = None) -> None:
         if kind == "workflow":
             async with self.sessions() as session:
@@ -317,10 +330,15 @@ class LiveRuns:
                     return
         publish = lambda event: self.events.publish(thread_id, event)  # noqa: E731
         self.events.publish(thread_id, {"type": "run_started", "thread_id": thread_id}, reset=reset)
+        message_id = uuid.uuid4().hex  # 진행 단계와 답이 같은 말풍선에 붙도록 먼저 정한다
+        steps = StepTracker(lambda step: publish({"type": "step", "message_id": message_id, "step": step}),
+                            self.step_labels()) if kind == "chat" else None
         try:
-            outcome = await go()
+            outcome = await go(steps.feed if steps else None)
         except Exception:
             logger.exception("실행 실패: %s", thread_id)
+            if steps:
+                steps.finish("failed")
             if kind == "workflow":
                 await finish_workflow_run(uuid.UUID(thread_id), None, sessions=self.sessions)
             elif ctx is not None:
@@ -328,7 +346,8 @@ class LiveRuns:
             publish({"type": "run_finished", "status": "failed", "error": "실행에 실패했습니다."})
             return
 
-        message_id = uuid.uuid4().hex
+        if steps:
+            steps.finish(outcome.status)
         if kind == "chat" and outcome.reply:
             publish({"type": "message_delta", "message_id": message_id, "text": outcome.reply})
         if kind == "workflow":

@@ -14,6 +14,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { useT } from '@/lib/i18n'
 import { cn, errorMessage } from '@/lib/utils'
 
 type View = 'all' | LibraryScope
@@ -32,6 +33,7 @@ const RULES: Record<View, { hint: string; short?: string; group?: (d: LibraryIte
 }
 
 export default function MyDocumentsPage() {
+  const t = useT()
   const [params, setParams] = useSearchParams()
   const openId = params.get('c')
   const [text, setText] = useState('')
@@ -47,9 +49,9 @@ export default function MyDocumentsPage() {
 
   return (
     <div>
-      <PageHeader title="내 문서함"
-        description="직접 올린 문서, 에이전트가 만든 문서, 읽을 수 있는 사내 문서를 한곳에서 봐요.">
-        <Button onClick={() => setUploadOpen(true)}><Upload />문서 올리기</Button>
+      <PageHeader title={t('내 문서함')}
+        description={t('직접 올린 문서, 에이전트가 만든 문서, 읽을 수 있는 사내 문서를 한곳에서 봐요.')}>
+        <Button onClick={() => setUploadOpen(true)}><Upload />{t('문서 올리기')}</Button>
       </PageHeader>
       <UploadDocumentDialog open={uploadOpen} onOpenChange={setUploadOpen} onUploaded={() => {
         setUploadOpen(false)
@@ -79,6 +81,7 @@ function Library({ query, text, setText, collections, view, setView }: {
   query: LibraryQuery; text: string; setText: (t: string) => void; collections?: CollectionsData
   view: View; setView: (view: View) => void
 }) {
+  const t = useT()
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [adding, setAdding] = useState(false)
   const items = query.data?.items ?? []
@@ -97,23 +100,23 @@ function Library({ query, text, setText, collections, view, setView }: {
             <button key={v} type="button" onClick={() => setView(v)} aria-pressed={view === v}
               className={cn('inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] text-strong hover:text-foreground', view === v && 'bg-card font-semibold text-foreground shadow-sm')}>
               {v !== 'all' && <i aria-hidden className={cn('size-1.5 rounded-full', SCOPE_DOT[v])} />}
-              {v === 'all' ? '전체' : LIBRARY_SCOPE_LABEL[v]} <span className="text-xs font-normal text-muted-foreground tabular-nums">{counts(v)}</span>
+              {v === 'all' ? t('전체') : t(LIBRARY_SCOPE_LABEL[v])} <span className="text-xs font-normal text-muted-foreground tabular-nums">{counts(v)}</span>
             </button>
           ))}
         </div>
         <div className="relative ml-auto">
           <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input className="h-9 w-64 bg-card pl-9" placeholder="문서 이름·부서·분류로 검색" maxLength={200} value={text} onChange={(e) => setText(e.target.value)} />
+          <Input className="h-9 w-64 bg-card pl-9" placeholder={t('문서 이름·부서·분류로 검색')} maxLength={200} value={text} onChange={(e) => setText(e.target.value)} />
         </div>
       </div>
       <div className="grid gap-2 rounded-[10px] bg-surface-2/60 px-3.5 py-2.5 text-xs text-strong">
-        <p className="flex items-center gap-2"><SlidersHorizontal className="size-3.5 text-muted-foreground" aria-hidden />{rule.hint}{view === 'all' && ' 위에서 범위를 고르면 아래 규칙대로 정리돼요.'}</p>
+        <p className="flex items-center gap-2"><SlidersHorizontal className="size-3.5 text-muted-foreground" aria-hidden />{t(rule.hint)}{view === 'all' && ` ${t('위에서 범위를 고르면 아래 규칙대로 정리돼요.')}`}</p>
         {view === 'all' && (
           <div className="flex flex-wrap gap-1.5">
             {(['mine', 'dept', 'company'] as const).map((v) => (
               <span key={v} className="inline-flex items-center gap-1.5 rounded-md border bg-card px-2 py-1">
-                <i aria-hidden className={cn('size-1.5 rounded-full', SCOPE_DOT[v])} /><b className="font-semibold">{LIBRARY_SCOPE_LABEL[v]}</b>
-                <span className="text-muted-foreground">{RULES[v].short}</span>
+                <i aria-hidden className={cn('size-1.5 rounded-full', SCOPE_DOT[v])} /><b className="font-semibold">{t(LIBRARY_SCOPE_LABEL[v])}</b>
+                <span className="text-muted-foreground">{t(RULES[v].short!)}</span>
               </span>
             ))}
           </div>
@@ -124,9 +127,9 @@ function Library({ query, text, setText, collections, view, setView }: {
       {query.data && (
         <div className="overflow-hidden rounded-xl border bg-card">
           <div className="flex items-center gap-3 border-b bg-surface-2/60 px-4 py-2.5 text-xs text-muted-foreground">
-            <Checkbox checked={allOn} onCheckedChange={(on) => setSelected(on ? new Set(rows.map((r) => r.key)) : new Set())} aria-label="모두 고르기" />
-            <span className="flex-1">이름</span><span className="hidden w-20 sm:block">범위</span><span className="w-24">수정일</span>
-            <span className="hidden w-32 lg:block">담긴 묶음집</span><span className="w-16" />
+            <Checkbox checked={allOn} onCheckedChange={(on) => setSelected(on ? new Set(rows.map((r) => r.key)) : new Set())} aria-label={t('모두 고르기')} />
+            <span className="flex-1">{t('이름')}</span><span className="hidden w-20 sm:block">{t('범위')}</span><span className="w-24">{t('수정일')}</span>
+            <span className="hidden w-32 lg:block">{t('담긴 묶음집')}</span><span className="w-16" />
           </div>
           <ul>
             {rows.map((d, i) => {
@@ -134,21 +137,21 @@ function Library({ query, text, setText, collections, view, setView }: {
               const head = group !== undefined && (i === 0 || rule.group!(rows[i - 1]) !== group)
               return (
                 <li key={d.key}>
-                  {head && <div className="border-b bg-surface-2/40 px-4 py-1.5 text-xs font-semibold text-strong">{group}</div>}
+                  {head && <div className="border-b bg-surface-2/40 px-4 py-1.5 text-xs font-semibold text-strong">{t(group)}</div>}
                   <Row item={d} checked={selected.has(d.key)} onCheck={(on) => toggle(d.key, on)} inside={collections?.ready ? collections.data.filter((c) => c.item_keys.includes(d.key)).map((c) => c.name) : undefined} />
                 </li>
               )
             })}
-            {!rows.length && <li className="py-10 text-center text-sm text-muted-foreground">{text ? '찾는 문서가 없어요.' : '이 범위에는 문서가 없어요.'}</li>}
+            {!rows.length && <li className="py-10 text-center text-sm text-muted-foreground">{text ? t('찾는 문서가 없어요.') : t('이 범위에는 문서가 없어요.')}</li>}
           </ul>
         </div>
       )}
 
       {selected.size > 0 && (
         <div className="sticky bottom-4 z-10 mx-auto flex w-fit items-center gap-3 rounded-xl border bg-popover py-2 pr-2 pl-4 shadow-lg">
-          <span className="text-sm font-semibold">{selected.size}개 선택됨</span>
-          <button type="button" className="text-[13px] text-muted-foreground hover:text-foreground" onClick={() => setSelected(new Set())}>선택 해제</button>
-          <Button size="sm" disabled={collections ? !collections.ready : true} onClick={() => setAdding(true)}><ListPlus />묶음집에 담기</Button>
+          <span className="text-sm font-semibold">{t('{n}개 선택됨', { n: selected.size })}</span>
+          <button type="button" className="text-[13px] text-muted-foreground hover:text-foreground" onClick={() => setSelected(new Set())}>{t('선택 해제')}</button>
+          <Button size="sm" disabled={collections ? !collections.ready : true} onClick={() => setAdding(true)}><ListPlus />{t('묶음집에 담기')}</Button>
         </div>
       )}
       <AddToCollection open={adding} onOpenChange={setAdding} keys={[...selected]} collections={collections?.data ?? []} onDone={() => setSelected(new Set())} />
@@ -159,19 +162,20 @@ function Library({ query, text, setText, collections, view, setView }: {
 function UploadDocumentDialog({ open, onOpenChange, onUploaded }: {
   open: boolean; onOpenChange: (open: boolean) => void; onUploaded: () => void
 }) {
+  const t = useT()
   const [file, setFile] = useState<File | null>(null)
   const qc = useQueryClient()
   const upload = useMutation({
     mutationFn: userApi.documentUploads.upload,
     onSuccess: () => {
       setFile(null)
-      toast.success('문서를 올렸어요. 파싱 상태는 내 문서에서 확인할 수 있어요.')
+      toast.success(t('문서를 올렸어요. 파싱 상태는 내 문서에서 확인할 수 있어요.'))
       void qc.invalidateQueries({ queryKey: ['library'] })
       void qc.invalidateQueries({ queryKey: ['attachments'] })
       onUploaded()
     },
   })
-  const fileError = file && (file.size === 0 || file.size > ATTACHMENT_LIMIT.maxBytes) ? '비어 있지 않은 20MB 이하의 파일을 골라 주세요.' : null
+  const fileError = file && (file.size === 0 || file.size > ATTACHMENT_LIMIT.maxBytes) ? t('비어 있지 않은 20MB 이하의 파일을 골라 주세요.') : null
   return <Dialog open={open} onOpenChange={(next) => {
     if (upload.isPending) return
     if (!next) { setFile(null); upload.reset() }
@@ -179,22 +183,22 @@ function UploadDocumentDialog({ open, onOpenChange, onUploaded }: {
   }}>
     <DialogContent>
       <DialogHeader>
-        <DialogTitle>문서 올리기</DialogTitle>
-        <DialogDescription>내 문서함에 개인 문서로 저장해요. 파일당 최대 20MB까지 올릴 수 있어요.</DialogDescription>
+        <DialogTitle>{t('문서 올리기')}</DialogTitle>
+        <DialogDescription>{t('내 문서함에 개인 문서로 저장해요. 파일당 최대 20MB까지 올릴 수 있어요.')}</DialogDescription>
       </DialogHeader>
       <form className="grid gap-4" onSubmit={(event) => {
         event.preventDefault()
         if (file && !fileError && !upload.isPending) upload.mutate(file)
       }}>
         <div className="grid gap-2">
-          <Label htmlFor="my-document-file">파일</Label>
+          <Label htmlFor="my-document-file">{t('파일')}</Label>
           <Input id="my-document-file" type="file" accept={ATTACHMENT_LIMIT.extensions.join(',')} disabled={upload.isPending}
             onChange={(event) => { setFile(event.target.files?.[0] ?? null); upload.reset() }} />
           {(fileError || upload.error) && <p role="alert" className="text-sm text-destructive">{fileError ?? errorMessage(upload.error)}</p>}
         </div>
         <DialogFooter>
-          <Button type="button" variant="outline" disabled={upload.isPending} onClick={() => { setFile(null); upload.reset(); onOpenChange(false) }}>취소</Button>
-          <Button type="submit" disabled={!file || !!fileError || upload.isPending}>{upload.isPending ? '올리는 중…' : '올리기'}</Button>
+          <Button type="button" variant="outline" disabled={upload.isPending} onClick={() => { setFile(null); upload.reset(); onOpenChange(false) }}>{t('취소')}</Button>
+          <Button type="submit" disabled={!file || !!fileError || upload.isPending}>{upload.isPending ? t('올리는 중…') : t('올리기')}</Button>
         </DialogFooter>
       </form>
     </DialogContent>
@@ -204,11 +208,12 @@ function UploadDocumentDialog({ open, onOpenChange, onUploaded }: {
 const UPLOAD_STATUS = { processing: '처리 중', ready: '처리 완료', partial: '일부만 읽힘', failed: '처리 실패' }
 
 function Row({ item: d, checked, onCheck, onRemove, inside }: { item: LibraryItem; checked?: boolean; onCheck?: (on: boolean) => void; onRemove?: () => void; inside?: string[] }) {
+  const t = useT()
   const qc = useQueryClient()
   const refreshUploads = () => { void qc.invalidateQueries({ queryKey: ['library'] }); void qc.invalidateQueries({ queryKey: ['attachments'] }) }
   const remove = useMutation({
     mutationFn: () => d.upload ? userApi.documentUploads.remove(d.upload.id) : hmApi.library.remove(String(d.id)),
-    onSuccess: () => { toast.success('문서를 지웠어요.'); refreshUploads(); void qc.invalidateQueries({ queryKey: ['collections'] }) },
+    onSuccess: () => { toast.success(t('문서를 지웠어요.')); refreshUploads(); void qc.invalidateQueries({ queryKey: ['collections'] }) },
     onError: (e) => toast.error(errorMessage(e)),
   })
   const accept = useMutation({
@@ -218,52 +223,53 @@ function Row({ item: d, checked, onCheck, onRemove, inside }: { item: LibraryIte
   })
   return (
     <div className={cn('flex items-center gap-3 border-b px-4 py-3 last:border-b-0 hover:bg-surface-2/50', checked && 'bg-accent/60 hover:bg-accent/60')}>
-      {onCheck && <Checkbox checked={checked} onCheckedChange={(on) => onCheck(on === true)} aria-label={`${d.title} 고르기`} />}
+      {onCheck && <Checkbox checked={checked} onCheckedChange={(on) => onCheck(on === true)} aria-label={t('{title} 고르기', { title: d.title })} />}
       <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-surface-2"><FileText className="size-4 text-muted-foreground" /></span>
       <div className="min-w-0 flex-1">
         <div className="truncate text-sm font-semibold">{d.title}</div>
         <div className="truncate text-xs text-muted-foreground">
-          {d.kind}{d.owner ? ` · ${d.owner}` : ''}{d.has_customer_info ? ' · 고객 정보 포함' : ''}
+          {t(d.kind)}{d.owner ? ` · ${d.owner}` : ''}{d.has_customer_info ? ` · ${t('고객 정보 포함')}` : ''}
         </div>
         {d.upload && <div className="text-xs text-muted-foreground">
-          {UPLOAD_STATUS[d.upload.status]}
-          {d.upload.missing_pages.length > 0 && ` · 누락 ${d.upload.missing_pages.join(', ')}쪽`}
+          {t(UPLOAD_STATUS[d.upload.status])}
+          {d.upload.missing_pages.length > 0 && ` · ${t('누락 {pages}쪽', { pages: d.upload.missing_pages.join(', ') })}`}
           {d.upload.error && ` · ${d.upload.error}`}
           {d.upload.status === 'partial' && <Button size="sm" variant="link" disabled={accept.isPending}
-            onClick={() => accept.mutate(d.upload!.id)}>읽힌 부분 사용</Button>}
+            onClick={() => accept.mutate(d.upload!.id)}>{t('읽힌 부분 사용')}</Button>}
         </div>}
       </div>
       <span className="hidden w-20 sm:block"><ScopePill scope={d.scope} /></span>
       <span className="w-24 text-[13px] text-strong tabular-nums">{formatDate(d.updated_at)}</span>
       {inside !== undefined && (
         <span className="hidden w-32 truncate text-[13px] text-strong lg:block" title={inside.join(', ')}>
-          {inside.length ? (inside.length > 1 ? `${inside[0]} 외 ${inside.length - 1}곳` : inside[0]) : <span className="text-muted-foreground">—</span>}
+          {inside.length ? (inside.length > 1 ? t('{name} 외 {n}곳', { name: inside[0], n: inside.length - 1 }) : inside[0]) : <span className="text-muted-foreground">—</span>}
         </span>
       )}
       {inside === undefined && onCheck && <span className="hidden w-32 lg:block" />}
       <span className="flex w-16 justify-end gap-0.5">
         {(d.source === 'generated' || d.upload) && (
           <>
-            <Button size="icon-sm" variant="ghost" asChild title={d.upload ? '원본 내려받기' : 'PDF로 내려받기'}>
+            <Button size="icon-sm" variant="ghost" asChild title={d.upload ? t('원본 내려받기') : t('PDF로 내려받기')}>
               <a href={d.upload ? userApi.documentUploads.downloadUrl(d.upload.id) : hmApi.library.downloadUrl(String(d.id), 'pdf')} download><Download /></a>
             </Button>
             {!onRemove && (
-              <Button size="icon-sm" variant="ghost" title="지우기" disabled={remove.isPending}
-                onClick={() => { if (window.confirm(`'${d.title}'을(를) 지울까요? 묶음집에서도 빠져요.`)) remove.mutate() }}><Trash2 /></Button>
+              <Button size="icon-sm" variant="ghost" title={t('지우기')} disabled={remove.isPending}
+                onClick={() => { if (window.confirm(t("'{title}'을(를) 지울까요? 묶음집에서도 빠져요.", { title: d.title }))) remove.mutate() }}><Trash2 /></Button>
             )}
           </>
         )}
-        {onRemove && <Button size="icon-sm" variant="ghost" title="묶음집에서 빼기" onClick={onRemove}><X /></Button>}
+        {onRemove && <Button size="icon-sm" variant="ghost" title={t('묶음집에서 빼기')} onClick={onRemove}><X /></Button>}
       </span>
     </div>
   )
 }
 
 function ScopePill({ scope }: { scope: LibraryScope | null }) {
+  const t = useT()
   return (
     <span className="inline-flex items-center gap-1.5 rounded-full border bg-card px-2.5 py-0.5 text-xs text-strong">
       <i className={cn('size-1.5 rounded-full', scope ? SCOPE_DOT[scope] : 'bg-muted-foreground/50')} />
-      {scope ? LIBRARY_SCOPE_LABEL[scope] : '사내'}
+      {scope ? t(LIBRARY_SCOPE_LABEL[scope]) : t('사내')}
     </span>
   )
 }
@@ -279,19 +285,20 @@ function useSaveCollection() {
 }
 
 function CollectionsPanel({ query, openId, onOpen }: { query: ReturnType<typeof useQuery<CollectionsData>>; openId: string | null; onOpen: (id: string | null) => void }) {
+  const t = useT()
   const [creating, setCreating] = useState(false)
   const data = query.data
   return (
     <Panel className="grid gap-3 p-4 xl:sticky xl:top-4">
       <div className="flex items-center gap-2">
-        <h2 className="text-base font-bold">내 묶음집</h2>
+        <h2 className="text-base font-bold">{t('내 묶음집')}</h2>
         {data?.ready && <span className="text-xs text-muted-foreground tabular-nums">{data.data.length}</span>}
-        <Button size="icon-sm" variant="outline" className="ml-auto" disabled={!data?.ready} onClick={() => setCreating(true)} title="새 묶음집" aria-label="새 묶음집"><Plus /></Button>
+        <Button size="icon-sm" variant="outline" className="ml-auto" disabled={!data?.ready} onClick={() => setCreating(true)} title={t('새 묶음집')} aria-label={t('새 묶음집')}><Plus /></Button>
       </div>
-      <p className="text-xs text-muted-foreground">필요한 문서만 골라 재생목록처럼 모아 둬요.</p>
+      <p className="text-xs text-muted-foreground">{t('필요한 문서만 골라 재생목록처럼 모아 둬요.')}</p>
       <QueryStatus query={query} />
-      {data && !data.ready && <p className="text-xs text-muted-foreground">{data.reason}</p>}
-      {data?.ready && !data.data.length && <p className="text-xs text-muted-foreground">문서를 고른 뒤 '묶음집에 담기'를 누르면 여기에 모여요.</p>}
+      {data && !data.ready && <p className="text-xs text-muted-foreground">{t(data.reason)}</p>}
+      {data?.ready && !data.data.length && <p className="text-xs text-muted-foreground">{t("문서를 고른 뒤 '묶음집에 담기'를 누르면 여기에 모여요.")}</p>}
       <ul className="grid gap-1">
         {data?.data.map((c, i) => (
           <li key={c.id}>
@@ -300,14 +307,14 @@ function CollectionsPanel({ query, openId, onOpen }: { query: ReturnType<typeof 
               <span className={cn('grid size-10 shrink-0 place-items-center rounded-[10px] text-white', TILE[i % TILE.length])}><Layers className="size-[18px]" /></span>
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-sm font-semibold">{c.name}</span>
-                <span className="block text-xs text-muted-foreground">문서 {c.item_keys.length}개 · {formatDate(c.updated_at)}</span>
+                <span className="block text-xs text-muted-foreground">{t('문서 {n}개', { n: c.item_keys.length })} · {formatDate(c.updated_at)}</span>
               </span>
             </button>
           </li>
         ))}
       </ul>
       <p className="flex gap-2 rounded-lg bg-surface-2/60 px-3 py-2.5 text-xs text-strong">
-        <Info className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />묶음집은 문서를 복사하지 않고 연결만 해요. 문서를 지우거나 볼 권한이 없어지면 묶음집에서도 안 보여요.
+        <Info className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />{t('묶음집은 문서를 복사하지 않고 연결만 해요. 문서를 지우거나 볼 권한이 없어지면 묶음집에서도 안 보여요.')}
       </p>
       <NameDialog open={creating} onOpenChange={setCreating} title="새 묶음집" onSave={(name, description) => ({ name, description, item_keys: [] })}
         onSaved={(c) => onOpen(c.id)} />
@@ -316,12 +323,13 @@ function CollectionsPanel({ query, openId, onOpen }: { query: ReturnType<typeof 
 }
 
 function CollectionView({ collection: c, items, loading, onBack }: { collection: DocCollection; items: LibraryItem[]; loading: boolean; onBack: () => void }) {
+  const t = useT()
   const qc = useQueryClient()
   const save = useSaveCollection()
   const [renaming, setRenaming] = useState(false)
   const remove = useMutation({
     mutationFn: () => hmApi.collections.remove(c.id),
-    onSuccess: () => { toast.success('묶음집을 지웠어요. 문서는 그대로 있어요.'); qc.invalidateQueries({ queryKey: ['collections'] }); onBack() },
+    onSuccess: () => { toast.success(t('묶음집을 지웠어요. 문서는 그대로 있어요.')); qc.invalidateQueries({ queryKey: ['collections'] }); onBack() },
     onError: (e) => toast.error(errorMessage(e)),
   })
   const byKey = new Map(items.map((d) => [d.key, d]))
@@ -331,27 +339,27 @@ function CollectionView({ collection: c, items, loading, onBack }: { collection:
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" variant="ghost" onClick={onBack}><ArrowLeft />전체 문서</Button>
+        <Button size="sm" variant="ghost" onClick={onBack}><ArrowLeft />{t('전체 문서')}</Button>
         <div className="ml-auto flex gap-2">
-          <Button size="sm" variant="outline" onClick={() => setRenaming(true)}>이름 바꾸기</Button>
+          <Button size="sm" variant="outline" onClick={() => setRenaming(true)}>{t('이름 바꾸기')}</Button>
           <Button size="sm" variant="outline" disabled={remove.isPending}
-            onClick={() => { if (window.confirm(`'${c.name}' 묶음집을 지울까요? 안에 든 문서는 지워지지 않아요.`)) remove.mutate() }}><Trash2 />묶음집 지우기</Button>
+            onClick={() => { if (window.confirm(t("'{name}' 묶음집을 지울까요? 안에 든 문서는 지워지지 않아요.", { name: c.name }))) remove.mutate() }}><Trash2 />{t('묶음집 지우기')}</Button>
         </div>
       </div>
       <Panel className="flex items-center gap-4 p-4">
         <span className="grid size-12 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary"><Layers className="size-6" /></span>
         <div className="min-w-0">
           <h2 className="truncate text-lg font-extrabold">{c.name}</h2>
-          <div className="text-[13px] text-muted-foreground">{c.description ? `${c.description} · ` : ''}문서 {c.item_keys.length}개 · {formatDate(c.updated_at)} 바뀜</div>
+          <div className="text-[13px] text-muted-foreground">{c.description ? `${c.description} · ` : ''}{t('문서 {n}개', { n: c.item_keys.length })} · {t('{date} 바뀜', { date: formatDate(c.updated_at) })}</div>
         </div>
       </Panel>
       {missing > 0 && !loading && (
-        <p className="text-xs text-muted-foreground">이제 볼 수 없는 문서 {missing}개는 목록에서 빠졌어요 (지워졌거나 공개 범위·등급이 바뀐 문서).</p>
+        <p className="text-xs text-muted-foreground">{t('이제 볼 수 없는 문서 {n}개는 목록에서 빠졌어요 (지워졌거나 공개 범위·등급이 바뀐 문서).', { n: missing })}</p>
       )}
       <div className="overflow-hidden rounded-xl border bg-card">
-        {loading && <div className="p-6 text-center text-sm text-muted-foreground">불러오는 중…</div>}
+        {loading && <div className="p-6 text-center text-sm text-muted-foreground">{t('불러오는 중…')}</div>}
         {!loading && c.item_keys.filter((k) => byKey.has(k)).map((k) => <Row key={k} item={byKey.get(k)!} onRemove={() => pull(k)} />)}
-        {!loading && !c.item_keys.length && <div className="py-10 text-center text-sm text-muted-foreground">아직 담긴 문서가 없어요. 전체 문서에서 골라 담아 보세요.</div>}
+        {!loading && !c.item_keys.length && <div className="py-10 text-center text-sm text-muted-foreground">{t('아직 담긴 문서가 없어요. 전체 문서에서 골라 담아 보세요.')}</div>}
       </div>
       <NameDialog open={renaming} onOpenChange={setRenaming} title="묶음집 이름 바꾸기" initial={c}
         onSave={(name, description) => ({ id: c.id, name, description, item_keys: c.item_keys })} />
@@ -375,6 +383,7 @@ function NameDialog({ open, onOpenChange, ...props }: NameProps & { open: boolea
 
 // 열릴 때마다 새로 그려서 처음 값으로 시작한다
 function NameForm({ title, initial, onSave, onSaved, onClose }: NameProps & { onClose: () => void }) {
+  const t = useT()
   const save = useSaveCollection()
   const [name, setName] = useState(initial?.name ?? '')
   const [description, setDescription] = useState(initial?.description ?? '')
@@ -384,12 +393,12 @@ function NameForm({ title, initial, onSave, onSaved, onClose }: NameProps & { on
       if (!name.trim()) return
       save.mutate(onSave(name.trim(), description.trim() || null), { onSuccess: (c) => { onClose(); onSaved?.(c) } })
     }}>
-      <DialogHeader><DialogTitle>{title}</DialogTitle><DialogDescription>나만 보는 묶음이에요. 문서 권한은 바뀌지 않아요.</DialogDescription></DialogHeader>
-      <div className="grid gap-1.5"><Label htmlFor="hm-col-name">이름</Label><Input id="hm-col-name" value={name} maxLength={60} onChange={(e) => setName(e.target.value)} autoFocus /></div>
-      <div className="grid gap-1.5"><Label htmlFor="hm-col-desc">설명 (선택)</Label><Input id="hm-col-desc" value={description} maxLength={120} onChange={(e) => setDescription(e.target.value)} /></div>
+      <DialogHeader><DialogTitle>{t(title)}</DialogTitle><DialogDescription>{t('나만 보는 묶음이에요. 문서 권한은 바뀌지 않아요.')}</DialogDescription></DialogHeader>
+      <div className="grid gap-1.5"><Label htmlFor="hm-col-name">{t('이름')}</Label><Input id="hm-col-name" value={name} maxLength={60} onChange={(e) => setName(e.target.value)} autoFocus /></div>
+      <div className="grid gap-1.5"><Label htmlFor="hm-col-desc">{t('설명 (선택)')}</Label><Input id="hm-col-desc" value={description} maxLength={120} onChange={(e) => setDescription(e.target.value)} /></div>
       <DialogFooter>
-        <Button type="button" variant="outline" onClick={onClose}>취소</Button>
-        <Button type="submit" disabled={!name.trim() || save.isPending}>저장</Button>
+        <Button type="button" variant="outline" onClick={onClose}>{t('취소')}</Button>
+        <Button type="submit" disabled={!name.trim() || save.isPending}>{t('저장')}</Button>
       </DialogFooter>
     </form>
   )
@@ -406,10 +415,11 @@ function AddToCollection({ open, onOpenChange, ...props }: AddProps & { open: bo
 }
 
 function AddForm({ keys, collections, onDone, onClose }: AddProps & { onClose: () => void }) {
+  const t = useT()
   const save = useSaveCollection()
   const [newName, setNewName] = useState('')
   const finish = (c: DocCollection, added: number) => {
-    toast.success(added ? `'${c.name}'에 ${added}개를 담았어요.` : `이미 '${c.name}'에 다 들어 있어요.`)
+    toast.success(added ? t("'{name}'에 {n}개를 담았어요.", { name: c.name, n: added }) : t("이미 '{name}'에 다 들어 있어요.", { name: c.name }))
     onClose()
     onDone()
   }
@@ -420,8 +430,8 @@ function AddForm({ keys, collections, onDone, onClose }: AddProps & { onClose: (
   return (
     <>
       <DialogHeader>
-        <DialogTitle>묶음집에 담기</DialogTitle>
-        <DialogDescription>고른 문서 {keys.length}개를 담을 곳을 골라요. 이미 담긴 문서는 건너뛰어요.</DialogDescription>
+        <DialogTitle>{t('묶음집에 담기')}</DialogTitle>
+        <DialogDescription>{t('고른 문서 {n}개를 담을 곳을 골라요. 이미 담긴 문서는 건너뛰어요.', { n: keys.length })}</DialogDescription>
       </DialogHeader>
       <ul className="grid max-h-64 gap-1 overflow-auto">
         {collections.map((c) => {
@@ -442,10 +452,10 @@ function AddForm({ keys, collections, onDone, onClose }: AddProps & { onClose: (
         e.preventDefault()
         if (newName.trim()) save.mutate({ name: newName.trim(), description: null, item_keys: keys }, { onSuccess: (c) => finish(c, keys.length) })
       }}>
-        <Input placeholder="새 묶음집 이름" value={newName} maxLength={60} onChange={(e) => setNewName(e.target.value)} />
-        <Button type="submit" variant="outline" disabled={!newName.trim() || save.isPending}><Plus />새로 만들어 담기</Button>
+        <Input placeholder={t('새 묶음집 이름')} value={newName} maxLength={60} onChange={(e) => setNewName(e.target.value)} />
+        <Button type="submit" variant="outline" disabled={!newName.trim() || save.isPending}><Plus />{t('새로 만들어 담기')}</Button>
       </form>
-      <DialogFooter><Button variant="ghost" onClick={onClose}>닫기</Button></DialogFooter>
+      <DialogFooter><Button variant="ghost" onClick={onClose}>{t('닫기')}</Button></DialogFooter>
     </>
   )
 }

@@ -11,12 +11,14 @@ import { PageHeader, QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { useT, type T } from '@/lib/i18n'
 import { APPROVAL_STATUS, cn, DECISION, formatTime } from '@/lib/utils'
 
 const PAGE_SIZE = 20
 const ALL = 'all'
 
 export default function AuditPage() {
+  const t = useT()
   const tools = useCatalog().data?.tools ?? []
   const users = useQuery({ queryKey: ['users', ''], queryFn: () => api.users('') }).data ?? []
   const [filter, setFilter] = useState<AuditLogQuery>({})
@@ -32,41 +34,41 @@ export default function AuditPage() {
   const rows = q.data?.pages.flatMap((p) => p.items) ?? []
 
   const same = open?.run_id ? rows.filter((l) => l.run_id === open.run_id).sort((a, b) => a.ts.localeCompare(b.ts)) : []
-  const copy = (l: AuditLog) => navigator.clipboard.writeText(JSON.stringify(l, null, 2)).then(() => toast.success('원본 JSON 을 복사했어요.'), () => toast.error('복사하지 못했어요.'))
+  const copy = (l: AuditLog) => navigator.clipboard.writeText(JSON.stringify(l, null, 2)).then(() => toast.success(t('원본 JSON 을 복사했어요.')), () => toast.error(t('복사하지 못했어요.')))
   const trigger = 'h-9 rounded-[10px] bg-card text-[13px]'
 
   return (
     <div className="pb-10">
-      <PageHeader title="감사 로그" description="도구 호출마다 누가, 어떤 규칙으로, 어떻게 판정됐는지 남아요. 긴 인자와 개인정보는 가려서 저장돼요." />
+      <PageHeader title={t('감사 로그')} description={t('도구 호출마다 누가, 어떤 규칙으로, 어떻게 판정됐는지 남아요. 긴 인자와 개인정보는 가려서 저장돼요.')} />
       <div className="flex flex-wrap items-center gap-2 px-8 pb-4">
         <Select value={filter.user_id ? String(filter.user_id) : ALL} onValueChange={(v) => set('user_id', v)}>
-          <SelectTrigger size="sm" className={cn(trigger, 'w-40')} aria-label="사용자"><SelectValue /></SelectTrigger>
+          <SelectTrigger size="sm" className={cn(trigger, 'w-40')} aria-label={t('사용자')}><SelectValue /></SelectTrigger>
           <SelectContent>
-            <SelectItem value={ALL}>사용자: 전체</SelectItem>
+            <SelectItem value={ALL}>{t('사용자: 전체')}</SelectItem>
             {users.map((u) => <SelectItem key={u.id} value={String(u.id)}>{u.name}</SelectItem>)}
           </SelectContent>
         </Select>
         <Select value={filter.tool_name ?? ALL} onValueChange={(v) => set('tool_name', v)}>
-          <SelectTrigger size="sm" className={cn(trigger, 'w-48')} aria-label="도구"><SelectValue /></SelectTrigger>
+          <SelectTrigger size="sm" className={cn(trigger, 'w-48')} aria-label={t('도구')}><SelectValue /></SelectTrigger>
           <SelectContent>
-            <SelectItem value={ALL}>도구: 전체</SelectItem>
-            {tools.map((t) => <SelectItem key={t.id} value={t.id}>{t.display_name}</SelectItem>)}
+            <SelectItem value={ALL}>{t('도구: 전체')}</SelectItem>
+            {tools.map((tool) => <SelectItem key={tool.id} value={tool.id}>{tool.display_name}</SelectItem>)}
           </SelectContent>
         </Select>
         <Select value={filter.decision ?? ALL} onValueChange={(v) => set('decision', v)}>
-          <SelectTrigger size="sm" className={cn(trigger, 'w-36')} aria-label="판정"><SelectValue /></SelectTrigger>
+          <SelectTrigger size="sm" className={cn(trigger, 'w-36')} aria-label={t('판정')}><SelectValue /></SelectTrigger>
           <SelectContent>
-            <SelectItem value={ALL}>판정: 전체</SelectItem>
-            {(['allow', 'ask', 'deny'] as const).map((d) => <SelectItem key={d} value={d}>{DECISION[d].label}</SelectItem>)}
+            <SelectItem value={ALL}>{t('판정: 전체')}</SelectItem>
+            {(['allow', 'ask', 'deny'] as const).map((d) => <SelectItem key={d} value={d}>{t(DECISION[d].label)}</SelectItem>)}
           </SelectContent>
         </Select>
         <label className={cn('flex items-center gap-1.5 border px-3', trigger)}>
           <CalendarDays aria-hidden className="size-4 text-muted-foreground" />
-          <input type="date" aria-label="시작 날짜" className="bg-transparent outline-none" value={filter.from ?? ''} onChange={(e) => set('from', e.target.value)} />
+          <input type="date" aria-label={t('시작 날짜')} className="bg-transparent outline-none" value={filter.from ?? ''} onChange={(e) => set('from', e.target.value)} />
           <span className="text-muted-foreground">–</span>
-          <input type="date" aria-label="끝 날짜" className="bg-transparent outline-none" value={filter.to ?? ''} onChange={(e) => set('to', e.target.value)} />
+          <input type="date" aria-label={t('끝 날짜')} className="bg-transparent outline-none" value={filter.to ?? ''} onChange={(e) => set('to', e.target.value)} />
         </label>
-        {q.data && <span className="ml-auto text-xs text-muted-foreground">불러온 기록 {rows.length}건{q.hasNextPage && ' · 더 있음'}</span>}
+        {q.data && <span className="ml-auto text-xs text-muted-foreground">{t('불러온 기록 {n}건', { n: rows.length })}{q.hasNextPage && t(' · 더 있음')}</span>}
       </div>
 
       <div className="grid gap-4 px-8 xl:grid-cols-[minmax(0,1fr)_340px]">
@@ -76,14 +78,14 @@ export default function AuditPage() {
             <Table>
               <TableHeader className="bg-surface-2 [&_th]:h-10 [&_th]:text-xs [&_th]:font-normal [&_th]:text-muted-foreground">
                 <TableRow>
-                  <TableHead className="pl-4">시각</TableHead><TableHead>사용자</TableHead><TableHead>에이전트</TableHead>
-                  <TableHead>이벤트</TableHead><TableHead>대상</TableHead><TableHead>결과</TableHead>
+                  <TableHead className="pl-4">{t('시각')}</TableHead><TableHead>{t('사용자')}</TableHead><TableHead>{t('에이전트', undefined, '하나')}</TableHead>
+                  <TableHead>{t('이벤트')}</TableHead><TableHead>{t('대상')}</TableHead><TableHead>{t('결과')}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {rows.map((l) => {
-                  const ev = eventOf(l.event_type)
-                  const res = resultOf(l)
+                  const ev = eventOf(l.event_type, t)
+                  const res = resultOf(l, t)
                   return (
                     <TableRow key={l.id} aria-selected={open?.id === l.id} className={cn('cursor-pointer [&_td]:py-2.5', open?.id === l.id && 'bg-accent/60 hover:bg-accent/60')} onClick={() => setOpen(l)}>
                       <TableCell className="pl-4 text-xs text-muted-foreground tabular-nums">{formatTime(l.ts)}</TableCell>
@@ -95,38 +97,38 @@ export default function AuditPage() {
                     </TableRow>
                   )
                 })}
-                {q.isSuccess && !rows.length && <TableRow><TableCell colSpan={6} className="py-10 text-center text-muted-foreground">조건에 맞는 기록이 없어요.</TableCell></TableRow>}
+                {q.isSuccess && !rows.length && <TableRow><TableCell colSpan={6} className="py-10 text-center text-muted-foreground">{t('조건에 맞는 기록이 없어요.')}</TableCell></TableRow>}
               </TableBody>
             </Table>
           </div>
           {q.hasNextPage && (
             <div className="pt-4 text-center">
-              <Button variant="outline" onClick={() => q.fetchNextPage()} disabled={q.isFetchingNextPage}>더 보기</Button>
+              <Button variant="outline" onClick={() => q.fetchNextPage()} disabled={q.isFetchingNextPage}>{t('더 보기')}</Button>
             </div>
           )}
         </div>
 
         <aside className="self-start rounded-xl border bg-card p-5 xl:sticky xl:top-4">
           {!open ? (
-            <p className="py-8 text-center text-sm text-muted-foreground">기록을 누르면 자세한 내용이 여기 보여요.</p>
+            <p className="py-8 text-center text-sm text-muted-foreground">{t('기록을 누르면 자세한 내용이 여기 보여요.')}</p>
           ) : (
             <div className="grid gap-4">
               <div className="flex items-start gap-3">
-                <EventIcon event={eventOf(open.event_type)} big />
+                <EventIcon event={eventOf(open.event_type, t)} big />
                 <div className="min-w-0 flex-1">
-                  <h2 className="text-base font-bold">{eventOf(open.event_type).label} · {resultOf(open).label}</h2>
+                  <h2 className="text-base font-bold">{eventOf(open.event_type, t).label} · {resultOf(open, t).label}</h2>
                   <p className="truncate text-xs text-muted-foreground">{formatTime(open.ts)}{open.run_id && ` · ${open.run_id}`}</p>
                 </div>
-                <Button size="icon-sm" variant="ghost" aria-label="닫기" onClick={() => setOpen(null)}><X /></Button>
+                <Button size="icon-sm" variant="ghost" aria-label={t('닫기')} onClick={() => setOpen(null)}><X /></Button>
               </div>
               <dl className="divide-y overflow-hidden rounded-[10px] border text-[13px]">
                 {([
-                  ['사용자', [open.user.name, open.user.dept_name].filter(Boolean).join(' · ')],
-                  ['에이전트', open.agent_name ?? '—'],
-                  ['도구', open.tool_name ?? '—'],
-                  ['판정', open.decision ? `${DECISION[open.decision].label}${open.rule_id ? ` (${open.rule_id})` : ' (기본 결정)'}` : '—'],
-                  ['승인', open.approval ? (APPROVAL_STATUS[open.approval] ?? open.approval) : '—'],
-                  ['실행', open.executed ? (open.tool_ok === false ? '실패' : '됨') : '안 됨'],
+                  [t('사용자'), [open.user.name, open.user.dept_name].filter(Boolean).join(' · ')],
+                  [t('에이전트', undefined, '하나'), open.agent_name ?? '—'],
+                  [t('도구', undefined, '하나'), open.tool_name ?? '—'],
+                  [t('판정'), open.decision ? `${t(DECISION[open.decision].label)}${open.rule_id ? ` (${open.rule_id})` : t(' (기본 결정)')}` : '—'],
+                  [t('승인', undefined, '항목'), open.approval ? (APPROVAL_STATUS[open.approval] ? t(APPROVAL_STATUS[open.approval], undefined, '상태') : open.approval) : '—'],
+                  [t('실행'), open.executed ? (open.tool_ok === false ? t('실패') : t('됨')) : t('안 됨')],
                 ] as [string, string][]).map(([k, v]) => (
                   <div key={k} className="grid grid-cols-[72px_1fr] gap-2 px-3 py-2.5">
                     <dt className="text-xs text-muted-foreground">{k}</dt><dd className="min-w-0 [overflow-wrap:anywhere]">{v}</dd>
@@ -136,14 +138,14 @@ export default function AuditPage() {
               {open.reason && <p className="rounded-[10px] bg-surface-2 px-3 py-2.5 text-[13px]">{open.reason}</p>}
               {same.length > 1 && (
                 <div>
-                  <p className="mb-2 text-xs text-muted-foreground">같은 실행의 기록 <span className="text-muted-foreground/80">(불러온 것 중)</span></p>
+                  <p className="mb-2 text-xs text-muted-foreground">{t('같은 실행의 기록')} <span className="text-muted-foreground/80">{t('(불러온 것 중)')}</span></p>
                   <ul className="grid gap-1.5 text-[13px]">
                     {same.map((l) => (
                       <li key={l.id}>
                         <button type="button" onClick={() => setOpen(l)} className={cn('flex w-full items-center gap-2 rounded-md px-1 text-left hover:bg-muted', l.id === open.id && 'font-semibold')}>
-                          <i aria-hidden className={cn('size-2 shrink-0 rounded-full', DOT[resultOf(l).tone])} />
+                          <i aria-hidden className={cn('size-2 shrink-0 rounded-full', DOT[resultOf(l, t).tone])} />
                           <span className="text-xs text-muted-foreground tabular-nums">{formatTime(l.ts)}</span>
-                          <span className="min-w-0 truncate">{l.tool_name ?? eventOf(l.event_type).label} · {resultOf(l).label}</span>
+                          <span className="min-w-0 truncate">{l.tool_name ?? eventOf(l.event_type, t).label} · {resultOf(l, t).label}</span>
                         </button>
                       </li>
                     ))}
@@ -152,11 +154,11 @@ export default function AuditPage() {
               )}
               {(['arguments', 'context'] as const).map((k) => open[k] && (
                 <details key={k} className="text-xs">
-                  <summary className="cursor-pointer text-muted-foreground">{k === 'arguments' ? '인자' : '맥락'} ({k})</summary>
+                  <summary className="cursor-pointer text-muted-foreground">{k === 'arguments' ? t('인자') : t('맥락')} ({k})</summary>
                   <pre className="mt-1.5 max-h-60 overflow-auto rounded-md bg-surface-2 p-2">{JSON.stringify(open[k], null, 2)}</pre>
                 </details>
               ))}
-              <Button variant="secondary" className="w-full" onClick={() => copy(open)}><Copy /> 원본 JSON 복사</Button>
+              <Button variant="secondary" className="w-full" onClick={() => copy(open)}><Copy /> {t('원본 JSON 복사')}</Button>
             </div>
           )}
         </aside>
@@ -180,7 +182,10 @@ const EVENTS: Record<string, Event> = {
   memory_write: { label: '기억 저장', icon: Brain, tile: 'bg-tile-green' },
   password_reset_issued: { label: '비밀번호 재설정', icon: KeyRound, tile: 'bg-tile-orange' },
 }
-const eventOf = (type: string): Event => EVENTS[type] ?? { label: type, icon: CircleDot, tile: 'bg-tile-yellow' }
+const eventOf = (type: string, t: T): Event => {
+  const e = EVENTS[type]
+  return e ? { ...e, label: t(e.label) } : { label: type, icon: CircleDot, tile: 'bg-tile-yellow' }
+}
 
 function EventIcon({ event, big }: { event: Event; big?: boolean }) {
   const Icon = event.icon
@@ -192,12 +197,12 @@ const EventChip = ({ event }: { event: Event }) => <span className="flex items-c
 type Tone = 'success' | 'warning' | 'danger' | 'muted'
 const CHIP: Record<Tone, string> = { success: 'bg-success/10 text-success', warning: 'bg-warning/10 text-warning', danger: 'bg-destructive/10 text-destructive', muted: 'border bg-surface-2 text-muted-foreground' }
 const DOT: Record<Tone, string> = { success: 'bg-success', warning: 'bg-warning', danger: 'bg-destructive', muted: 'bg-muted-foreground' }
-function resultOf(l: AuditLog): { label: string; tone: Tone } {
-  if (l.approval === 'pending') return { label: '승인 대기', tone: 'warning' }
-  if (l.decision === 'deny') return { label: '거부', tone: 'danger' }
-  if (l.approval && l.approval !== 'approved') return { label: APPROVAL_STATUS[l.approval] ?? l.approval, tone: 'muted' }
-  if (l.executed) return l.tool_ok === false ? { label: '실패', tone: 'danger' } : { label: '성공', tone: 'success' }
-  return { label: '실행 안 됨', tone: 'muted' }
+function resultOf(l: AuditLog, t: T): { label: string; tone: Tone } {
+  if (l.approval === 'pending') return { label: t('승인 대기'), tone: 'warning' }
+  if (l.decision === 'deny') return { label: t('거부'), tone: 'danger' }
+  if (l.approval && l.approval !== 'approved') return { label: APPROVAL_STATUS[l.approval] ? t(APPROVAL_STATUS[l.approval], undefined, '상태') : l.approval, tone: 'muted' }
+  if (l.executed) return l.tool_ok === false ? { label: t('실패'), tone: 'danger' } : { label: t('성공'), tone: 'success' }
+  return { label: t('실행 안 됨'), tone: 'muted' }
 }
 const Chip = ({ tone, children }: { tone: Tone; children: ReactNode }) => (
   <span className={cn('inline-flex h-6 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium whitespace-nowrap', CHIP[tone])}>

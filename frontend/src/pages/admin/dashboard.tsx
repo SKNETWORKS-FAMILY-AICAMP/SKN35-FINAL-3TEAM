@@ -11,6 +11,7 @@ import { PageHeader, Panel, QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { useT } from '@/lib/i18n'
 import { cn, formatTime } from '@/lib/utils'
 
 // 성공·실패 두 계열: 성공은 브랜드색, 실패는 상태색(빨강). 실패는 범례·툴팁·표에 글로도 나온다
@@ -19,19 +20,20 @@ const SERIES_2 = 'bg-destructive'
 const RANGES = [7, 14, 30]
 
 export default function DashboardPage() {
+  const t = useT()
   const [days, setDays] = useState(7)
   const q = useQuery({ queryKey: ['admin-dashboard', days], queryFn: () => hmApi.dashboard(days) })
   const d = q.data
 
   return (
     <div>
-      <PageHeader title="대시보드" description={d ? `전체 사용 현황 · ${d.from} – ${d.to} (최근 ${days}일)` : '전체 사용 현황'}>
+      <PageHeader title={t('대시보드')} description={d ? t('전체 사용 현황 · {from} – {to} (최근 {days}일)', { from: d.from, to: d.to, days }) : t('전체 사용 현황')}>
         <Select value={String(days)} onValueChange={(v) => setDays(Number(v))}>
           <SelectTrigger className="w-28"><SelectValue /></SelectTrigger>
-          <SelectContent>{RANGES.map((n) => <SelectItem key={n} value={String(n)}>최근 {n}일</SelectItem>)}</SelectContent>
+          <SelectContent>{RANGES.map((n) => <SelectItem key={n} value={String(n)}>{t('최근 {n}일', { n })}</SelectItem>)}</SelectContent>
         </Select>
         <Button variant="outline" asChild>
-          <a href={hmApi.dashboardCsvUrl(days)} download><Download />CSV 내려받기</a>
+          <a href={hmApi.dashboardCsvUrl(days)} download><Download />{t('CSV 내려받기')}</a>
         </Button>
       </PageHeader>
       <div className="grid gap-4 px-8 pb-8">
@@ -43,21 +45,22 @@ export default function DashboardPage() {
 }
 
 function Body({ d }: { d: AdminDashboard }) {
+  const t = useT()
   const total = d.executions.completed + d.executions.failed
   const change = d.executions.previous_total ? (total - d.executions.previous_total) / d.executions.previous_total : null
   const pending = d.pending_approvals.execution + d.pending_approvals.share
   const ask = d.policy_decisions.ask ?? 0
   const deny = d.policy_decisions.deny ?? 0
-  const rate = d.executions.success_rate === null ? null : `성공률 ${(d.executions.success_rate * 100).toFixed(1)}%`
+  const rate = d.executions.success_rate === null ? null : t('성공률 {rate}%', { rate: (d.executions.success_rate * 100).toFixed(1) })
   return (
     <>
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <Kpi icon={Users} tile="bg-tile-blue" label="활성 사용자" value={`${d.enabled_users.toLocaleString()}명`} sub={`이 기간에 로그인 ${d.users_signed_in_during_period.toLocaleString()}명`} />
-        <Kpi icon={Play} tile="bg-tile-violet" label="에이전트·워크플로 실행" value={`${total.toLocaleString()}회`}
-          sub={[change === null ? '지난 기간 기록 없음' : `지난 기간보다 ${change >= 0 ? '+' : ''}${Math.round(change * 100)}%`, rate].filter(Boolean).join(' · ')} />
-        <Kpi icon={CircleCheck} tile="bg-tile-yellow" label="승인 대기" value={`${pending.toLocaleString()}건`}
-          sub={d.pending_approvals.oldest_at ? `가장 오래된 것 ${formatTime(d.pending_approvals.oldest_at)}` : '기다리는 요청 없음'} dot={pending ? 'bg-warning' : undefined} />
-        <Kpi icon={Shield} tile="bg-tile-pink" label="정책 개입" value={`${(ask + deny).toLocaleString()}건`} sub={`막기 ${deny.toLocaleString()} · 승인 요청 ${ask.toLocaleString()}`} />
+        <Kpi icon={Users} tile="bg-tile-blue" label={t('활성 사용자')} value={t('{n}명', { n: d.enabled_users.toLocaleString() })} sub={t('이 기간에 로그인 {n}명', { n: d.users_signed_in_during_period.toLocaleString() })} />
+        <Kpi icon={Play} tile="bg-tile-violet" label={t('에이전트·워크플로 실행')} value={t('{n}회', { n: total.toLocaleString() })}
+          sub={[change === null ? t('지난 기간 기록 없음') : t('지난 기간보다 {pct}%', { pct: `${change >= 0 ? '+' : ''}${Math.round(change * 100)}` }), rate].filter(Boolean).join(' · ')} />
+        <Kpi icon={CircleCheck} tile="bg-tile-yellow" label={t('승인 대기')} value={t('{n}건', { n: pending.toLocaleString() })}
+          sub={d.pending_approvals.oldest_at ? t('가장 오래된 것 {time}', { time: formatTime(d.pending_approvals.oldest_at) }) : t('기다리는 요청 없음')} dot={pending ? 'bg-warning' : undefined} />
+        <Kpi icon={Shield} tile="bg-tile-pink" label={t('정책 개입')} value={t('{n}건', { n: (ask + deny).toLocaleString() })} sub={t('막기 {deny} · 승인 요청 {ask}', { deny: deny.toLocaleString(), ask: ask.toLocaleString() })} />
       </div>
       <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_400px]">
         <RunsChart d={d} />
@@ -85,6 +88,7 @@ function Kpi({ icon: Icon, tile, label, value, sub, dot }: { icon: LucideIcon; t
 
 // 일별 실행: 에이전트+워크플로를 합친 성공(아래)·실패(위) 쌓은 막대, 막대 위에 합계. 올리면 그날 에이전트·워크플로 나눠 보기. '표로 보기'로 같은 숫자를 표로.
 function RunsChart({ d }: { d: AdminDashboard }) {
+  const t = useT()
   const [hover, setHover] = useState<number | null>(null)
   const [asTable, setAsTable] = useState(false)
   const rows = d.daily_agent_runs.map((a, i) => {
@@ -103,19 +107,19 @@ function RunsChart({ d }: { d: AdminDashboard }) {
   return (
     <Panel>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <h2 className="text-base font-bold">일별 실행</h2>
+        <h2 className="text-base font-bold">{t('일별 실행')}</h2>
         <span className="text-xs text-muted-foreground">{label(d.from)} – {label(d.to)}</span>
         <div className="ml-auto flex items-center gap-3 text-xs text-strong">
-          <span className="flex items-center gap-1.5"><i className={cn('size-2.5 rounded-sm', SERIES)} />성공</span>
-          <span className="flex items-center gap-1.5"><i className={cn('size-2.5 rounded-sm', SERIES_2)} />실패</span>
+          <span className="flex items-center gap-1.5"><i className={cn('size-2.5 rounded-sm', SERIES)} />{t('성공')}</span>
+          <span className="flex items-center gap-1.5"><i className={cn('size-2.5 rounded-sm', SERIES_2)} />{t('실패')}</span>
         </div>
-        <Button size="sm" variant="ghost" onClick={() => setAsTable((v) => !v)}>{asTable ? '그래프로 보기' : '표로 보기'}</Button>
+        <Button size="sm" variant="ghost" onClick={() => setAsTable((v) => !v)}>{asTable ? t('그래프로 보기') : t('표로 보기')}</Button>
       </div>
       {asTable ? (
         <div className="mt-3 max-h-[320px] overflow-auto rounded-lg border">
           <Table>
-            <TableHeader><TableRow><TableHead>날짜</TableHead><TableHead className="text-right">에이전트 완료</TableHead><TableHead className="text-right">에이전트 실패</TableHead>
-              <TableHead className="text-right">워크플로 완료</TableHead><TableHead className="text-right">워크플로 실패</TableHead></TableRow></TableHeader>
+            <TableHeader><TableRow><TableHead>{t('날짜')}</TableHead><TableHead className="text-right">{t('에이전트 완료')}</TableHead><TableHead className="text-right">{t('에이전트 실패')}</TableHead>
+              <TableHead className="text-right">{t('워크플로 완료')}</TableHead><TableHead className="text-right">{t('워크플로 실패')}</TableHead></TableRow></TableHeader>
             <TableBody>
               {rows.map((r) => (
                 <TableRow key={r.date}><TableCell>{r.date}</TableCell><TableCell className="text-right tabular-nums">{r.agent}</TableCell>
@@ -147,8 +151,8 @@ function RunsChart({ d }: { d: AdminDashboard }) {
                     <div className={cn('pointer-events-none absolute bottom-full z-10 mb-1 w-40 rounded-lg border bg-popover p-2.5 text-xs shadow-md',
                       i > rows.length / 2 ? 'right-1/2' : 'left-1/2')}>
                       <div className="mb-1 font-semibold">{r.date}</div>
-                      <Tip name="에이전트" value={r.agent} failed={r.agentFailed} />
-                      <Tip name="워크플로" value={r.wf} failed={r.wfFailed} />
+                      <Tip name={t('에이전트', undefined, '하나')} value={r.agent} failed={r.agentFailed} />
+                      <Tip name={t('워크플로', undefined, '하나')} value={r.wf} failed={r.wfFailed} />
                     </div>
                   )}
                 </div>
@@ -161,17 +165,20 @@ function RunsChart({ d }: { d: AdminDashboard }) {
           </div>
         </div>
       )}
-      <p className="mt-3 text-xs text-muted-foreground">합계 {sum.toLocaleString()}회 · 실패 {sumFailed.toLocaleString()}회</p>
+      <p className="mt-3 text-xs text-muted-foreground">{t('합계 {sum}회 · 실패 {failed}회', { sum: sum.toLocaleString(), failed: sumFailed.toLocaleString() })}</p>
     </Panel>
   )
 }
 
-const Tip = ({ name, value, failed }: { name: string; value: number; failed: number }) => (
+const Tip = ({ name, value, failed }: { name: string; value: number; failed: number }) => {
+  const t = useT()
+  return (
   <div className="flex items-center gap-1.5 py-0.5">
     <span className="flex-1">{name}</span>
-    <span className="font-semibold tabular-nums">{value}</span>{failed > 0 && <span className="text-destructive">실패 {failed}</span>}
+    <span className="font-semibold tabular-nums">{value}</span>{failed > 0 && <span className="text-destructive">{t('실패 {n}', { n: failed })}</span>}
   </div>
-)
+  )
+}
 
 function niceCeil(n: number) {
   const step = 10 ** Math.floor(Math.log10(n))
@@ -182,24 +189,25 @@ function niceCeil(n: number) {
 const DECISION_LABEL: Record<string, [string, string]> = { allow: ['허용', 'bg-success'], ask: ['승인 필요', 'bg-warning'], deny: ['막기', 'bg-destructive'] }
 
 function DecisionCard({ decisions }: { decisions: Record<string, number> }) {
+  const t = useT()
   const entries = Object.entries(decisions).sort((a, b) => b[1] - a[1])
   const total = entries.reduce((n, [, v]) => n + v, 0)
   const max = Math.max(1, ...entries.map(([, v]) => v))
   return (
     <Panel className="grid gap-3 p-5">
       <div className="flex items-baseline gap-2">
-        <h2 className="text-base font-bold">정책 판정</h2>
-        <span className="text-xs text-muted-foreground">도구 호출 {total.toLocaleString()}건</span>
-        <Link to="/admin/audit" className="ml-auto text-xs text-accent-foreground hover:underline">감사 로그</Link>
+        <h2 className="text-base font-bold">{t('정책 판정')}</h2>
+        <span className="text-xs text-muted-foreground">{t('도구 호출 {n}건', { n: total.toLocaleString() })}</span>
+        <Link to="/admin/audit" className="ml-auto text-xs text-accent-foreground hover:underline">{t('감사 로그')}</Link>
       </div>
-      {!entries.length && <p className="text-[13px] text-muted-foreground">이 기간에 정책 판정 기록이 없어요.</p>}
+      {!entries.length && <p className="text-[13px] text-muted-foreground">{t('이 기간에 정책 판정 기록이 없어요.')}</p>}
       {entries.map(([k, v]) => {
         const [name, dot] = DECISION_LABEL[k] ?? [k, 'bg-muted-foreground']
         return (
           <div key={k} className="grid gap-1.5">
             <div className="flex items-center justify-between text-[13px]">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-2 px-2.5 py-0.5 text-xs font-medium"><i aria-hidden className={cn('size-1.5 rounded-full', dot)} />{name}</span>
-              <span className="tabular-nums">{v.toLocaleString()}건</span>
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-2 px-2.5 py-0.5 text-xs font-medium"><i aria-hidden className={cn('size-1.5 rounded-full', dot)} />{DECISION_LABEL[k] ? t(name) : name}</span>
+              <span className="tabular-nums">{t('{n}건', { n: v.toLocaleString() })}</span>
             </div>
             <div className="h-2 overflow-hidden rounded-full bg-surface-2"><div className="h-full rounded-full bg-primary" style={{ width: `${(v / max) * 100}%` }} /></div>
           </div>
@@ -211,25 +219,26 @@ function DecisionCard({ decisions }: { decisions: Record<string, number> }) {
 
 // 확인이 필요한 일: 숫자가 있는 것만 줄로 (공유 요청 · 실행 승인 · 실패한 실행 · 전사 문서 처리 문제)
 function TodoCard({ d }: { d: AdminDashboard }) {
+  const t = useT()
   const docs = useQuery({ queryKey: ['company-docs', 'summary'], queryFn: () => hmApi.companyDocs.list({ limit: 100 }) })
   const items = docs.data?.items ?? []
   const docTrouble = items.filter((x) => x.status === 'failed' || x.status === 'partial').length
   const docBusy = items.filter((x) => x.status === 'processing').length
   const rows = [
-    { icon: Share2, tile: 'text-tile-blue', n: d.pending_approvals.share, title: `공유 요청 ${d.pending_approvals.share}건`, sub: '부서·전사 공개를 결정해요', to: '/admin/shares', link: '공유 요청 승인' },
-    { icon: CircleCheck, tile: 'text-tile-yellow', n: d.pending_approvals.execution, title: `실행 승인 대기 ${d.pending_approvals.execution}건`,
-      sub: d.pending_approvals.oldest_at ? `가장 오래된 것 ${formatTime(d.pending_approvals.oldest_at)}` : '도구 실행 전 승인을 기다려요', to: null, link: '' },
-    { icon: TriangleAlert, tile: 'text-destructive', n: d.executions.failed, title: `실패한 실행 ${d.executions.failed}건`, sub: '이 기간 에이전트·워크플로 실행', to: '/admin/audit', link: '감사 로그' },
-    { icon: FileText, tile: 'text-tile-orange', n: docTrouble, title: `전사 문서 확인 필요 ${docTrouble}건`, sub: '처리 실패·일부만 읽힌 문서', to: '/admin/documents', link: '전사 문서' },
-    { icon: FileText, tile: 'text-tile-cyan', n: docBusy, title: `전사 문서 처리 중 ${docBusy}건`, sub: '검색에 반영되기 전이에요', to: '/admin/documents', link: '전사 문서' },
+    { icon: Share2, tile: 'text-tile-blue', n: d.pending_approvals.share, title: t('공유 요청 {n}건', { n: d.pending_approvals.share }), sub: t('부서·전사 공개를 결정해요'), to: '/admin/shares', link: t('공유 요청 승인') },
+    { icon: CircleCheck, tile: 'text-tile-yellow', n: d.pending_approvals.execution, title: t('실행 승인 대기 {n}건', { n: d.pending_approvals.execution }),
+      sub: d.pending_approvals.oldest_at ? t('가장 오래된 것 {time}', { time: formatTime(d.pending_approvals.oldest_at) }) : t('도구 실행 전 승인을 기다려요'), to: null, link: '' },
+    { icon: TriangleAlert, tile: 'text-destructive', n: d.executions.failed, title: t('실패한 실행 {n}건', { n: d.executions.failed }), sub: t('이 기간 에이전트·워크플로 실행'), to: '/admin/audit', link: t('감사 로그') },
+    { icon: FileText, tile: 'text-tile-orange', n: docTrouble, title: t('전사 문서 확인 필요 {n}건', { n: docTrouble }), sub: t('처리 실패·일부만 읽힌 문서'), to: '/admin/documents', link: t('전사 문서') },
+    { icon: FileText, tile: 'text-tile-cyan', n: docBusy, title: t('전사 문서 처리 중 {n}건', { n: docBusy }), sub: t('검색에 반영되기 전이에요'), to: '/admin/documents', link: t('전사 문서') },
   ].filter((r) => r.n > 0)
   return (
     <Panel className="grid gap-1 p-5">
       <div className="mb-1 flex items-center gap-2">
-        <h2 className="text-base font-bold">확인이 필요한 일</h2>
-        {rows.length > 0 && <span className="ml-auto inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs"><i aria-hidden className="size-1.5 rounded-full bg-warning" />{rows.length}가지</span>}
+        <h2 className="text-base font-bold">{t('확인이 필요한 일')}</h2>
+        {rows.length > 0 && <span className="ml-auto inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs"><i aria-hidden className="size-1.5 rounded-full bg-warning" />{t('{n}가지', { n: rows.length })}</span>}
       </div>
-      {!rows.length && <p className="text-[13px] text-muted-foreground">지금 확인할 일이 없어요.</p>}
+      {!rows.length && <p className="text-[13px] text-muted-foreground">{t('지금 확인할 일이 없어요.')}</p>}
       {rows.map(({ icon: Icon, tile, title, sub, to, link }) => {
         const inner = (
           <>
