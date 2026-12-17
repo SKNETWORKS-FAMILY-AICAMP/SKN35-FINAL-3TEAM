@@ -1,6 +1,6 @@
 // 채팅 (피그마 시안 U03): 왼쪽 대화 목록(검색·날짜 묶음), 오른쪽 배포된 에이전트와의 대화
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Plus, Search } from 'lucide-react'
+import { Plus, Search, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { toast } from 'sonner'
@@ -70,6 +70,18 @@ export default function ChatPage() {
     },
     onError: (e) => toast.error(errorMessage(e)),
   })
+  const remove = useMutation({
+    mutationFn: api.chat.remove,
+    onSuccess: (_, id) => {
+      if (sessionId === id) navigate('/chat', { replace: true })
+      qc.setQueryData<ChatSession[]>(['chat-sessions'], (items) => items?.filter((item) => item.id !== id))
+      qc.removeQueries({ queryKey: ['chat-messages', id] })
+      void qc.invalidateQueries({ queryKey: ['chat-sessions'] })
+      void qc.invalidateQueries({ queryKey: ['approvals'] })
+      toast.success('대화를 삭제했어요.')
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+  })
 
   const q = search.trim()
   const shown = q ? sessions.filter((s) => (s.title ?? '').includes(q) || (s.agent_name ?? '').includes(q)) : sessions
@@ -129,6 +141,10 @@ export default function ChatPage() {
                 {session.agent_removed && ' · 에이전트가 삭제되어 더 보낼 수 없어요'}
               </div>
             </div>
+            {can('chat.delete') && <Button type="button" variant="ghost" size="icon" aria-label="대화 삭제"
+              title="대화 삭제" disabled={remove.isPending} onClick={() => {
+                if (window.confirm(`‘${session.title ?? '새 대화'}’의 대화 기록을 삭제할까요?`)) remove.mutate(session.id)
+              }}><Trash2 /></Button>}
           </div>
           <div className="min-h-0 flex-1">
             {messages.data && <ChatPanel
@@ -142,6 +158,7 @@ export default function ChatPage() {
                 ? (session.agent_name ? `${session.agent_name}에게 이어서 요청하기…` : undefined)
                 : '메시지를 보낼 권한이 없어요.'}
               attachments={can('chat.send')}
+              stop={can('chat.send') ? () => api.chat.stop(session.id) : undefined}
               send={(text, _thread, attachmentIds) => {
                 const r = api.chat.send(session.id, { text, ...(attachmentIds.length ? { attachment_ids: attachmentIds } : {}) })
                 r.then(() => qc.invalidateQueries({ queryKey: ['chat-sessions'] }))

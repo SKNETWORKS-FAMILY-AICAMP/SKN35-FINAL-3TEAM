@@ -196,8 +196,21 @@ export interface TemplateSaveRequest {
 // ── 화면 권한 (역할별) ──
 // 화면마다 read(보기만)·write(보기·쓰기)·none(못 봄). 사람이 가진 역할의 권한 중 가장 좁은 것이 적용된다.
 // 서버가 API 마다 다시 확인하고(쓰기 요청은 write 필요), 화면은 메뉴·버튼을 숨기거나 막기만 한다.
-export type Screen = 'chat' | 'agents' | 'workflows' | 'templates' | 'documents' | 'approvals' | 'sharing' | 'dashboard'
+export type Screen = 'chat' | 'agents' | 'workflows' | 'templates' | 'documents' | 'inbox' | 'approvals' | 'sharing' | 'dashboard'
   | 'admin_templates' | 'admin_knowledge' | 'mcp' | 'policy' | 'audit'
+
+export interface InboxItem {
+  alert_id: string
+  kind: string
+  title: string
+  created_at: string
+  read_at: string | null
+}
+
+export interface InboxDetail extends InboxItem {
+  summary: string
+  summary_dropped: boolean
+}
 export type ScreenAccess = 'read' | 'write' | 'none'
 export type ScreenPermissions = Partial<Record<Screen, ScreenAccess>>
 

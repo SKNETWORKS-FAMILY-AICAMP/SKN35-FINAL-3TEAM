@@ -4,7 +4,7 @@
 // 메뉴 묶음은 app.tsx 가 정해서 넘긴다.
 import { useQuery } from '@tanstack/react-query'
 import type { LucideIcon } from 'lucide-react'
-import { ArrowLeftRight, Bell, Bot, ChevronRight, LogOut, MessageSquare, Moon, PanelLeft, Plus, Search, ShieldCheck, Sun } from 'lucide-react'
+import { ArrowLeftRight, Bell, Bot, ChevronRight, CircleCheck, LogOut, MessageSquare, Moon, PanelLeft, Plus, Search, ShieldCheck, Sun } from 'lucide-react'
 import { createContext, Fragment, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Link, NavLink, useNavigate } from 'react-router'
 import { api } from '@/api/client'
@@ -83,6 +83,7 @@ export function Shell({ admin, home, groups, counts, switchTo, crumbs, me, onLog
   const collapsed = folded || narrow
   const dark = useTheme() === 'dark'
   const approvals = counts['/approvals'] ?? 0
+  const unread = counts['/inbox'] ?? 0
 
   function toggle() {
     setCollapsed((previous) => {
@@ -207,8 +208,16 @@ export function Shell({ admin, home, groups, counts, switchTo, crumbs, me, onLog
               {'/approvals' in counts && (
                 <Button asChild variant="ghost" size="icon" className="relative" title="승인함">
                   <Link to="/approvals" aria-label={approvals ? `승인함, 기다리는 승인 ${approvals}개` : '승인함'}>
-                    <Bell className="size-[18px]" />
+                    <CircleCheck className="size-[18px]" />
                     {approvals > 0 && <span aria-hidden className="absolute top-2 right-2 size-[7px] rounded-full bg-destructive ring-2 ring-background" />}
+                  </Link>
+                </Button>
+              )}
+              {'/inbox' in counts && (
+                <Button asChild variant="ghost" size="icon" className="relative" title="알림함">
+                  <Link to="/inbox" aria-label={unread ? `알림함, 읽지 않은 알림 ${unread}개` : '알림함'}>
+                    <Bell className="size-[18px]" />
+                    {unread > 0 && <span aria-hidden className="absolute top-2 right-2 size-[7px] rounded-full bg-destructive ring-2 ring-background" />}
                   </Link>
                 </Button>
               )}

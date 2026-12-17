@@ -1,7 +1,8 @@
 // 화면 목록과 앱 틀. 메뉴 묶음·이름·아이콘·주소를 여기 한 곳에서 정하고, 왼쪽 메뉴·위쪽 경로 줄·라우트가 모두 이 목록을 읽는다.
 // 관리자 콘솔(/admin/*)은 메뉴 묶음 전체를 관리자용으로 바꿔 끼운다.
 import type { LucideIcon } from 'lucide-react'
-import { Bot, KeyRound, LayoutTemplate, ListChecks, MessageSquare, Plug, Share2, ShieldCheck, Workflow } from 'lucide-react'
+import { Bell, Bot, KeyRound, LayoutTemplate, ListChecks, MessageSquare, Plug, Share2, ShieldCheck, Workflow } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
 import { CircleCheck, FileText, House, LayoutDashboard } from 'lucide-react' // [hm]
 import type { ReactNode } from 'react'
 import { matchPath, Navigate, Route, Routes, useLocation } from 'react-router'
@@ -25,6 +26,7 @@ import AgentsPage from '@/pages/user/agents'
 import ApprovalsPage from '@/pages/user/approvals'
 import ChatPage from '@/pages/user/chat'
 import HomePage from '@/pages/user/home' // [hm]
+import InboxPage from '@/pages/user/inbox'
 import LoginPage from '@/pages/login'
 import MemoriesPage from '@/pages/user/memories'
 import MyDocumentsPage from '@/pages/user/my-documents' // [hm]
@@ -47,6 +49,7 @@ const USER_GROUPS: Group[] = [
     { path: '/chat', route: '/chat/:sessionId?', name: '작업 채팅', icon: MessageSquare, perm: 'chat', element: <ChatPage /> },
     { path: '/documents', name: '내 문서함', icon: FileText, perm: 'documents', element: <MyDocumentsPage /> }, // [hm]
     { path: '/approvals', name: '승인함', icon: CircleCheck, perm: 'approvals', element: <ApprovalsPage /> },
+    { path: '/inbox', name: '알림함', icon: Bell, perm: 'inbox', element: <InboxPage /> },
     { path: '/shares', name: '공유 요청', icon: Share2, perm: 'approvals', element: <SharesPage /> }, // 팀장이 부서·전사 공유 요청을 결정하는 곳
     { path: '/agents', name: '에이전트', icon: Bot, perm: 'agents', element: <AgentsPage /> },
     { path: '/agents/:agentId', name: '에이전트', perm: 'agents', element: <AgentBuilderPage /> },
@@ -96,6 +99,8 @@ function Workspace({ me }: { me?: Me }) {
   const pending = usePendingApprovals().data?.length ?? 0
   const { pathname } = useLocation()
   const admin = !!me?.is_admin && pathname.startsWith('/admin')
+  const unread = useQuery({ queryKey: ['inbox', 'unread'], queryFn: api.inbox.unread,
+    enabled: ready && !admin && can('inbox'), refetchInterval: 30000 }).data?.unread ?? 0
   const allowed = (s: Screen) => !s.perm || can(s.perm)
   const userGroups = USER_GROUPS.map((g) => ({ ...g, screens: g.screens.filter(allowed) })).filter((g) => g.screens.length)
   const adminGroups = ADMIN_GROUPS.map((g) => ({ ...g, screens: g.screens.filter(allowed) })).filter((g) => g.screens.length)
@@ -108,7 +113,7 @@ function Workspace({ me }: { me?: Me }) {
       admin={admin} // [hm] 시안: 관리자 콘솔은 위쪽 줄 없이 왼쪽 메뉴만
       home={admin ? ADMIN_HOME : userHome}
       groups={menu(admin ? adminGroups : userGroups)}
-      counts={can('approvals') ? { '/approvals': pending } : {}}
+      counts={{ ...(can('approvals') && { '/approvals': pending }), ...(can('inbox') && { '/inbox': unread }) }}
       switchTo={me?.is_admin ? (admin ? { to: userHome, label: '업무 화면으로' } : { to: ADMIN_HOME, label: '관리자 콘솔' }) : undefined}
       crumbs={current ? [current.group, current.name] : [BRAND]}
       me={me}

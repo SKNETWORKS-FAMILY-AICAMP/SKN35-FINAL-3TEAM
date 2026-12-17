@@ -99,6 +99,8 @@ export const api = {
     create: (b: T.CreateChatSessionRequest) => post<T.ChatSession>('/chat/sessions', b), // POST /api/chat/sessions
     messages: (id: string) => get<T.ChatMessage[]>(`/chat/sessions/${id}/messages`), // GET /api/chat/sessions/:id/messages
     send: (id: string, b: T.SendMessageRequest) => post<T.RunStarted>(`/chat/sessions/${id}/messages`, b), // POST /api/chat/sessions/:id/messages
+    stop: (id: string) => post<void>(`/chat/sessions/${id}/stop`),
+    remove: (id: string) => del(`/chat/sessions/${id}`),
   },
 
   templates: {
@@ -121,6 +123,15 @@ export const api = {
     publish: (id: string, b: T.PublishRequest) => post<T.WorkflowReleaseSummary>(`/workflows/${id}/releases`, b), // POST /api/workflows/:id/releases
     draftFromText: (b: T.WorkflowDraftRequest) => post<T.WorkflowDraftResponse>('/workflows/draft-from-text', b), // POST /api/workflows/draft-from-text
     run: (id: string, b: T.StartWorkflowRunRequest) => post<T.RunStarted>(`/workflows/${id}/runs`, b), // POST /api/workflows/:id/runs
+    stop: (id: string, runId: string) => post<void>(`/workflows/${id}/runs/${runId}/stop`),
+    remove: (id: string) => del(`/workflows/${id}`),
+  },
+
+  inbox: {
+    list: () => get<T.InboxItem[]>('/inbox'),
+    unread: () => get<{ unread: number }>('/inbox/unread-count'),
+    open: (id: string) => get<T.InboxDetail>(`/inbox/${encodeURIComponent(id)}`),
+    remove: (id: string) => del(`/inbox/${encodeURIComponent(id)}`),
   },
 
   admin: {

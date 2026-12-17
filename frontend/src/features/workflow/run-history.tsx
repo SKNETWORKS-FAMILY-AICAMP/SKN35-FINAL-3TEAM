@@ -2,12 +2,18 @@
 import { useQuery } from '@tanstack/react-query'
 import { formatSeconds, RUN_STATUS_DOT, RUN_STATUS_LABEL, runSeconds, TRIGGER_LABEL, workflowApi } from '@/api/workflow-extra'
 import { QueryStatus } from '@/components/layout'
+import { Button } from '@/components/ui/button'
 import { cn, formatTime } from '@/lib/utils'
 
 const LIMIT = 20
 
-export function RunHistory({ workflowId, activeId }: { workflowId: string; activeId?: string }) {
-  const q = useQuery({ queryKey: ['workflow', workflowId, 'runs'], queryFn: () => workflowApi.runs(workflowId, LIMIT) })
+const canStop = (status: string) => ['queued', 'running', 'waiting'].includes(status)
+
+export function RunHistory({ workflowId, activeId, onStop, stopping }: {
+  workflowId: string; activeId?: string; onStop?: (id: string) => void; stopping?: boolean
+}) {
+  const q = useQuery({ queryKey: ['workflow', workflowId, 'runs'], queryFn: () => workflowApi.runs(workflowId, LIMIT),
+    refetchInterval: (query) => query.state.data?.some((run) => canStop(run.status)) ? 4000 : false })
   return (
     <div className="space-y-2">
       <QueryStatus query={q} />
@@ -23,7 +29,11 @@ export function RunHistory({ workflowId, activeId }: { workflowId: string; activ
                 {r.trigger !== 'test' && <span className="text-muted-foreground">v{r.release_no}</span>}
                 <span className="ml-auto text-muted-foreground tabular-nums">{formatSeconds(runSeconds(r))}</span>
               </div>
-              <div className="text-muted-foreground">{formatTime(r.started_at)}</div>
+              <div className="flex items-center justify-between gap-2 text-muted-foreground">
+                {formatTime(r.started_at)}
+                {onStop && canStop(r.status) && <Button size="sm" variant="ghost" disabled={stopping}
+                  onClick={() => onStop(r.id)}>멈추기</Button>}
+              </div>
             </li>
           ))}
         </ol>

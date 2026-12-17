@@ -8,9 +8,9 @@ import {
   type Connection, type Edge,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
-import { Bot, CalendarClock, FlaskConical, LayoutGrid, ListOrdered, Network, Play, Redo2, Sparkles, Undo2, X } from 'lucide-react'
+import { Bot, CalendarClock, FlaskConical, LayoutGrid, ListOrdered, Network, Play, Redo2, Sparkles, Square, Trash2, Undo2, X } from 'lucide-react'
 import { useEffect, useRef, useState, type DragEvent } from 'react'
-import { useParams, useSearchParams } from 'react-router'
+import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { api } from '@/api/client'
 import { workflowApi } from '@/api/workflow-extra'
@@ -99,6 +99,7 @@ function MenuItem({ onClick, disabled, shortcut, children }: { onClick: () => vo
 
 function Editor({ workflow }: { workflow: WorkflowDetail }) {
   const qc = useQueryClient()
+  const navigate = useNavigate()
   const { can } = useCan()
   const editable = can('workflows.edit')
   const flow = useReactFlow()
@@ -365,6 +366,33 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
     onSuccess: (r) => watchRun(r.thread_id, true),
     onError: (e) => toast.error(errorMessage(e)),
   })
+  const stop = useMutation({
+    mutationFn: (runId: string) => api.workflows.stop(workflow.id, runId),
+    onSuccess: (_, runId) => {
+      setRun((current) => current?.threadId === runId ? { ...current, status: 'cancelled', approvals: [] } : current)
+      void qc.invalidateQueries({ queryKey: ['workflow', workflow.id, 'runs'] })
+      void qc.invalidateQueries({ queryKey: ['workflows'] })
+      void qc.invalidateQueries({ queryKey: ['approvals'] })
+      toast.success('실행을 멈췄어요.')
+    },
+    onError: (error) => {
+      void qc.invalidateQueries({ queryKey: ['workflow', workflow.id, 'runs'] })
+      toast.error(errorMessage(error))
+    },
+  })
+  const remove = useMutation({
+    mutationFn: () => api.workflows.remove(workflow.id),
+    onSuccess: () => {
+      navigate('/workflows', { replace: true })
+      qc.removeQueries({ queryKey: ['workflow', workflow.id] })
+      void qc.invalidateQueries({ queryKey: ['workflows'] })
+      void qc.invalidateQueries({ queryKey: ['approvals'] })
+      toast.success('워크플로를 삭제했어요.')
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+  })
+  const activeRun = run?.status === 'running' || run?.status === 'waiting'
+  const runBusy = start.isPending || testRun.isPending || stop.isPending
 
   useThreadEvents(run?.threadId, (e: StreamEvent) => setRun((r) => {
     if (!r) return r
@@ -374,7 +402,8 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
       case 'run_finished':
         qc.invalidateQueries({ queryKey: ['workflow', workflow.id, 'runs'] })
         qc.invalidateQueries({ queryKey: ['workflows'] })
-        return { ...r, status: e.status, log: [...r.log, `${r.test ? '시험 실행' : '실행'} ${RUN_LABEL[e.status]}${e.error ? ` · ${e.error}` : ''}`] }
+        return { ...r, status: e.status, approvals: e.status === 'cancelled' ? [] : r.approvals,
+          log: [...r.log, `${r.test ? '시험 실행' : '실행'} ${RUN_LABEL[e.status]}${e.error ? ` · ${e.error}` : ''}`] }
       case 'node': return { ...r, nodes: { ...r.nodes, [e.node_id]: e.status },
         log: e.status === 'running' ? r.log : [...r.log, `${label(e.node_id)}: ${e.status}${e.output ? ` ${JSON.stringify(e.output)}` : ''}`] }
       case 'approval_required': return { ...r, approvals: [e.approval, ...r.approvals] }
@@ -406,9 +435,15 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
             <Button variant="outline" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>저장</Button>
           </>}
           <Button variant="outline" onClick={() => setDialog('triggers')}><CalendarClock /> 트리거</Button>
-          {can('workflows.run') && <Button variant="outline" onClick={() => setDialog('test')}><FlaskConical /> 시험 실행</Button>}
-          {can('workflows.run') && <Button variant="outline" disabled={!workflow.latest_release_no} onClick={() => setDialog('run')}><Play /> 실행</Button>}
+          {can('workflows.run') && <Button variant="outline" disabled={activeRun || runBusy} onClick={() => setDialog('test')}><FlaskConical /> 시험 실행</Button>}
+          {can('workflows.run') && (activeRun && run
+            ? <Button variant="outline" disabled={stop.isPending} onClick={() => stop.mutate(run.threadId)}><Square /> 멈추기</Button>
+            : <Button variant="outline" disabled={!workflow.latest_release_no || runBusy} onClick={() => setDialog('run')}><Play /> 실행</Button>)}
           {can('workflows.publish') && <Button onClick={() => setDialog('publish')}>배포하기</Button>}
+          {can('workflows.delete') && <Button variant="ghost" size="icon" title="워크플로 삭제" aria-label="워크플로 삭제"
+            disabled={remove.isPending || activeRun || runBusy} onClick={() => {
+              if (window.confirm(`‘${workflow.name}’ 워크플로와 실행 기록을 삭제할까요?`)) remove.mutate()
+            }}><Trash2 /></Button>}
         </div>
       </div>
 
@@ -582,7 +617,8 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
             )}
           </TabsContent>
           <TabsContent value="history" className="min-h-0 flex-1 overflow-auto p-4">
-            <RunHistory workflowId={workflow.id} activeId={run?.threadId} />
+            <RunHistory workflowId={workflow.id} activeId={run?.threadId}
+              onStop={can('workflows.run') ? (id) => stop.mutate(id) : undefined} stopping={stop.isPending} />
           </TabsContent>
         </Tabs>
       </div>

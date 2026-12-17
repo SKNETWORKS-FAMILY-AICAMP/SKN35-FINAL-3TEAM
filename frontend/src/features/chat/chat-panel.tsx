@@ -1,7 +1,7 @@
 // 대화 패널: 채팅 화면과 빌더의 테스트 채팅이 같이 쓴다.
 // 메시지를 보내면 실행이 시작되고, 진행은 스레드 이벤트(SSE)로 받아 그린다.
 import { useQueryClient } from '@tanstack/react-query'
-import { ArrowUp, Brain, CheckCircle2, ChevronDown, CircleDashed, Hourglass, Loader2, XCircle } from 'lucide-react'
+import { ArrowUp, Brain, CheckCircle2, ChevronDown, CircleDashed, Hourglass, Loader2, Square, XCircle } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
@@ -78,10 +78,11 @@ function Elapsed({ since }: { since: number }) {
   return <span className="tabular-nums">{s < 60 ? `${s}초` : formatSeconds(s)} 지남</span>
 }
 
-export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESSAGES, send, placeholder, disabled, agentId, agentName, attachments = false }: {
+export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESSAGES, send, stop, placeholder, disabled, agentId, agentName, attachments = false }: {
   threadId?: string | null // 없으면 첫 send 가 돌려준 thread_id 를 쓴다 (테스트 채팅)
   initialMessages?: ChatMessage[] // 처음 한 번만 읽는다. 대화가 바뀌면 key 로 새로 그린다
   send: (text: string, threadId: string | null, attachmentIds: number[]) => Promise<RunStarted> // attachmentIds: 다 읽은 첨부 (attachments 를 켤 때만 찬다)
+  stop?: () => Promise<void>
   placeholder?: string
   disabled?: boolean
   agentId?: number | null // 답 옆 아이콘 색 (채팅 목록과 같은 색)
@@ -94,6 +95,8 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
   const tray = useAttachmentTray()
   const [approvals, setApprovals] = useState<Record<number, Approval>>({})
   const [running, setRunning] = useState(false)
+  const [stopping, setStopping] = useState(false)
+  const [sending, setSending] = useState(false)
   const [failure, setFailure] = useState<string | null>(null) // 마지막 실행이 실패했으면 그 이유
   const [text, setText] = useState('')
   const [sentAt, setSentAt] = useState<number | null>(null) // 이 화면에서 질문을 보낸 시각 (답 시간 재기)
@@ -145,12 +148,13 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
 
   const submit = async () => {
     const t = text.trim()
-    if (!t || running || tray.blocked) return
+    if (!t || disabled || running || sending || stopping || tray.blocked) return
     const files = tray.ready
     setText('')
     setMessages((ms) => [...ms, { id: `local-${Date.now()}`, role: 'user', content: t, created_at: new Date().toISOString(),
       attachments: files.map((f) => ({ file_id: String(f.id), filename: f.filename })) }])
     setRunning(true)
+    setSending(true)
     setFailure(null)
     const now = Date.now()
     sentAtRef.current = now
@@ -161,7 +165,27 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
       setThreadId(r.thread_id)
     } catch (e) {
       setRunning(false)
+      setSentAt(null)
+      sentAtRef.current = null
       toast.error(errorMessage(e))
+    } finally {
+      setSending(false)
+    }
+  }
+
+  const stopRun = async () => {
+    if (!stop || stopping) return
+    setStopping(true)
+    try {
+      await stop()
+      setRunning(false)
+      sentAtRef.current = null
+      setSentAt(null)
+      toast.success('실행을 멈췄어요.')
+    } catch (error) {
+      toast.error(errorMessage(error))
+    } finally {
+      setStopping(false)
     }
   }
 
@@ -245,9 +269,11 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
           <div className="flex items-center justify-end gap-2">
             {attachments && <div className="mr-auto flex items-center gap-0.5"><AttachButtons tray={tray} disabled={disabled} /></div>}
             <span className="text-xs text-muted-foreground">{attachments && tray.blocked ? tray.blocked : 'Enter 보내기 · Shift+Enter 줄바꿈'}</span>
-            <Button type="submit" size="icon-sm" className="rounded-full" disabled={disabled || running || !text.trim() || (attachments && !!tray.blocked)} aria-label="보내기" title="보내기">
+            {running && stop ? <Button type="button" size="sm" variant="outline" disabled={sending || stopping}
+              onClick={() => void stopRun()}><Square />{stopping ? '멈추는 중…' : '멈추기'}</Button> :
+            <Button type="submit" size="icon-sm" className="rounded-full" disabled={disabled || running || sending || stopping || !text.trim() || (attachments && !!tray.blocked)} aria-label="보내기" title="보내기">
               <ArrowUp />
-            </Button>
+            </Button>}
           </div>
         </div>
       </form>
