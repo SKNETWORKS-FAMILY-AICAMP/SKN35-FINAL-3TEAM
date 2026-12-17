@@ -10,14 +10,14 @@ import { cn } from '@/lib/utils'
 
 type Spot = 'start' | RunStage
 // 칸 크기는 모두 고정한다 (글 줄 수에 따라 키가 달라지면 선이 꺾인다).
-// 세 줄(가운데 열 x=190)을 기준으로 열 중심 75·265·455, 줄 사이는 선 꺾임 여유(EDGE_OFFSET×2)보다 넓게 둔다.
+// 세 줄(가운데 열 x=175)을 기준으로 열 중심 75·250·425, 줄 사이(36)는 선 꺾임 여유(EDGE_OFFSET×2)보다 넓게 둔다. 채팅 답 아래에 440×300 (그래프 비율) 으로 맞춘다.
 const NODE_WIDTH = 150
 const NODE_HEIGHT = 56
 const TERMINAL_WIDTH = 80
 const TERMINAL_HEIGHT = 28
 const EDGE_OFFSET = 16
-const COLUMN = [0, 190, 380]
-const ROW = [72, 176, 280]
+const COLUMN = [0, 175, 350]
+const ROW = [64, 156, 248]
 const SPOTS: Record<Spot, { label: string; sub?: string; x: number; y: number; terminal?: boolean }> = {
   start: { label: '시작', x: COLUMN[1] + (NODE_WIDTH - TERMINAL_WIDTH) / 2, y: 0, terminal: true },
   plan: { label: '계획', sub: '다음에 할 일 정하기', x: COLUMN[1], y: ROW[0] },
@@ -26,7 +26,7 @@ const SPOTS: Record<Spot, { label: string; sub?: string; x: number; y: number; t
   tool: { label: '작업 실행', sub: '쓰기·발송', x: COLUMN[2], y: ROW[1] },
   approval: { label: '사람 승인', sub: '승인해야 실행', x: COLUMN[2], y: ROW[2] },
   answer: { label: '답 작성', sub: '최종 답 쓰기', x: COLUMN[1], y: ROW[2] },
-  done: { label: '완료', x: COLUMN[1] + (NODE_WIDTH - TERMINAL_WIDTH) / 2, y: ROW[2] + NODE_HEIGHT + 44, terminal: true },
+  done: { label: '완료', x: COLUMN[1] + (NODE_WIDTH - TERMINAL_WIDTH) / 2, y: ROW[2] + NODE_HEIGHT + 36, terminal: true },
 }
 // 늘 그리는 길 (점선: 상황에 따라 지나는 길). 실제로 지나간 길은 여기 없어도 더한다 (예: 검색 → 다시 계획)
 const BASE_EDGES: [Spot, Spot, boolean?][] = [
@@ -102,7 +102,7 @@ function sides(source: Spot, target: Spot): [string, string] {
   return ['b', 't']
 }
 
-const FIT = { padding: 0.12 }
+const FIT = { padding: 0.06 }
 
 // 그래프 칸 크기가 바뀌면(말풍선 폭·창 크기) 다시 맞춘다
 function FitOnResize({ box }: { box: RefObject<HTMLDivElement | null> }) {
@@ -165,7 +165,7 @@ export function AgentFlow({ steps, finished = false }: { steps: RunStep[]; finis
   const box = useRef<HTMLDivElement>(null)
   return (
     <div ref={box} role="img" aria-label={`진행 과정: ${summarizeFlow(steps) || '시작'}`}
-      className="h-[300px] w-[560px] max-w-full overflow-hidden rounded-xl border bg-card">
+      className="h-[300px] w-[440px] max-w-full overflow-hidden rounded-xl border bg-card">
       <ReactFlow nodes={nodes} edges={computed.edges} nodeTypes={nodeTypes} onNodesChange={onNodesChange}
         fitView fitViewOptions={FIT} nodesConnectable={false} nodesDraggable={false} elementsSelectable={false}
         panOnDrag={false} zoomOnScroll={false} zoomOnPinch={false} zoomOnDoubleClick={false} panOnScroll={false}

@@ -179,8 +179,18 @@ async def chat_history(graph: CompiledStateGraph, session_id: str, labels: StepL
     AI 답에는 그 답까지의 흐름(계획·도구·서브에이전트·답 작성·완료)을 진행 단계(steps)로 붙인다 (run_steps.steps_from_messages).
     """
     snapshot = await graph.aget_state(Runner.config(session_id))
-    messages = (snapshot.values or {}).get("messages") or []
-    at = snapshot.created_at  # 메시지마다 시각이 없어 마지막 저장 시각을 쓴다
+    return history_out((snapshot.values or {}).get("messages") or [], snapshot.created_at, session_id, labels)
+
+
+def removed_agent_graph(execution: AgentExecution) -> CompiledStateGraph:
+    """에이전트가 지워진 대화를 읽을 때 쓰는 빈 설정의 에이전트 그래프 (보기 전용, 실행하지 않는다).
+    메시지 칸은 체크포인트에 변경분만 저장되는 DeltaChannel 이라 같은 모양의 그래프가 있어야 다시 조립된다.
+    딥에이전트 그래프는 설정과 상관없이 messages 칸이 같으므로 빈 설정으로 충분하다."""
+    return execution.build({"name": "removed", "system_prompt": ""})
+
+
+def history_out(messages: list, at: Any, session_id: str, labels: StepLabels | None = None) -> list[dict]:
+    """저장된 메시지 → 프론트 ChatMessage. at: 마지막 저장 시각 (메시지마다 시각이 없어 이것을 쓴다)."""
     labels = labels or StepLabels()
     out, turn = [], []
     for index, message in enumerate(messages):

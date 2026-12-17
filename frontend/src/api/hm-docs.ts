@@ -177,6 +177,9 @@ export const hmApi = {
 }
 
 export const LIBRARY_SCOPE_LABEL: Record<LibraryScope, string> = { mine: '내 문서', dept: '부서', job: '직무', company: '전사' }
+// 내 문서함·묶음집·에이전트 지식 창이 같이 쓰는 범위 칸: 내 문서·부서·전사는 늘, 직무는 그 문서가 있을 때만
+export const libraryScopes = (has: (scope: LibraryScope) => boolean): LibraryScope[] =>
+  ['mine', 'dept', ...(has('job') ? ['job' as const] : []), 'company']
 export const formatDate = (iso: string | null | undefined) => {
   const en = getChosenLang() === 'en'
   return iso ? new Date(iso).toLocaleDateString(en ? 'en-US' : 'ko-KR', { year: 'numeric', month: en ? 'short' : 'numeric', day: 'numeric' }) : '-'

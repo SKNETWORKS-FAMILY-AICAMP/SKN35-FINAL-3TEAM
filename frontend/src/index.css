@@ -4,6 +4,12 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* React Flow(워크플로 캔버스·채팅 흐름 그래프)는 .react-flow 에 color-scheme: light dark 를 걸어 OS 다크 설정을 따른다.
+   앱이 라이트인데 OS 가 다크면 캔버스·미니맵만 검게 나오므로, 앱 테마(<html class="dark">)를 따르게 라이트일 때 고정한다 */
+html:not(.dark) .react-flow {
+    color-scheme: light;
+}
+
 @font-face {
     font-family: 'Pretendard Variable';
     font-weight: 45 920;

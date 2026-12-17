@@ -3,7 +3,8 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select, update
+from sqlalchemy import cast, func, or_, select, update
+from sqlalchemy.dialects.postgresql import JSONPATH
 
 from agents.deep.subagents import load_subagents
 from app.routers.admin import require_admin
@@ -22,11 +23,13 @@ from app.services.agent_sharing import (
 )
 from app.services.auth import principal_for
 from app.services.live_runs import TestThread, new_test_thread, test_agent_id
+from app.services.template_icons import without_icon
 from app.settings import settings
 from core.middleware.stack import load_middleware_config
 from core.models import load_catalog, model_ready
 from core.run_context import RunContext, knowledge_of
-from db.models import Agent, AgentShareRequest, AgentTemplate, AgentVersion, AuditLog, ChatSession, Dept, User
+from db.models import (Agent, AgentShareRequest, AgentTemplate, AgentVersion, AuditLog, ChatSession, Dept, User,
+                       Workflow, WorkflowRelease)
 from permission.contracts import ADMIN, DEPT_HEAD, Decision
 
 router = APIRouter(prefix="/api", tags=["agent sharing"])
@@ -206,7 +209,8 @@ async def get_catalog(user: CurrentUser, session: Database, request: Request):
                   for name, tool in tools.items()],
         "subagents": [{"id": key, "label": entry.label, "description": entry.spec.description, "tools": entry.spec.tools}
                       for key, entry in load_subagents().items() if all(name in tools for name in entry.spec.tools)],
-        "middleware": [{"key": key, "label": value["label"], "params": value.get("params", [])}
+        "middleware": [{"key": key, "label": value["label"], "description": value.get("description"),
+                        "params": value.get("params", [])}
                        for key, value in load_middleware_config().selectable.items()],
         "mcp_servers": servers,
         # 서브에이전트로 쓸 수 있는 게시 에이전트. 초안 subagents 에 {agent_id, version_no, name?, description?} 로 넣는다.
@@ -231,7 +235,7 @@ async def _starting_spec(body: AgentIn, user: User, session: Database, request: 
             raise HTTPException(409, "아직 준비 중인 템플릿입니다.")
         await session.execute(update(AgentTemplate).where(AgentTemplate.id == template.id)
                               .values(usage_count=AgentTemplate.usage_count + 1))
-        return template.spec
+        return without_icon(template.spec)  # 카드 아이콘은 템플릿에만
     if body.from_agent_id is not None:
         if not await can_use_agent(session, body.from_agent_id, user.login_id):
             raise HTTPException(404, "복사할 수 있는 에이전트가 없습니다.")
@@ -312,6 +316,41 @@ async def edit_agent(agent_id: int, body: AgentPatch, user: CurrentUser, session
     result = await agent_out(session, agent)
     await session.commit()
     return result
+
+
+def _refers_to(column, agent_id: int):
+    """JSON 어디에든 {"agent_id": agent_id} 가 있는지 (워크플로 칸·서브에이전트 참조)."""
+    return func.jsonb_path_exists(column, cast("$.** ? (@.agent_id == $id || @.agent_id == $text)", JSONPATH),
+                                  func.jsonb_build_object("id", agent_id, "text", str(agent_id)))
+
+
+async def agent_users(session: Database, agent_id: int) -> list[str]:
+    """이 에이전트를 쓰고 있는 워크플로·다른 에이전트 이름. 지우면 그쪽이 깨지므로 먼저 알려 준다."""
+    workflows = select(Workflow.name).where(or_(
+        _refers_to(Workflow.draft_graph, agent_id),
+        Workflow.id.in_(select(WorkflowRelease.workflow_id).where(_refers_to(WorkflowRelease.graph, agent_id)))))
+    agents = select(Agent.name).where(Agent.id != agent_id, or_(
+        _refers_to(Agent.draft_spec, agent_id),
+        Agent.id.in_(select(AgentVersion.agent_id).where(_refers_to(AgentVersion.spec, agent_id)))))
+    return ([f"워크플로 '{name}'" for name in (await session.scalars(workflows)).all()]
+            + [f"에이전트 '{name}'" for name in (await session.scalars(agents)).all()])
+
+
+@router.delete("/agents/{agent_id}", status_code=204)
+async def delete_agent(agent_id: int, user: CurrentUser, session: Database):
+    """에이전트와 게시 버전·공유 기록·지식 고정·전용 기억을 지운다 (DB 외래키 CASCADE).
+    대화는 목록에 남기고 '에이전트 삭제됨'으로 표시한다 (agent_removed, 외래키는 SET NULL). 이어서 보낼 수는 없다.
+    관리할 수 있는 사람만, 공유 결재 중이 아닐 때만. 워크플로나 다른 에이전트가 쓰고 있으면 409."""
+    agent = await require_agent_edit(session, agent_id, user.login_id)
+    users = await agent_users(session, agent_id)
+    if users:
+        raise HTTPException(409, f"{', '.join(users[:3])}{' 외' if len(users) > 3 else ''}에서 쓰고 있어 지울 수 없어요. "
+                                 "그쪽에서 먼저 빼 주세요.")
+    session.add(AuditLog(event_type="agent_deleted", user_id=user.id, agent_id=agent_id, target_type="agent",
+                         target_id=agent_id, context={"name": agent.name, "scope": agent.scope}))
+    await session.execute(update(ChatSession).where(ChatSession.agent_id == agent_id).values(agent_removed=True))
+    await session.delete(agent)
+    await session.commit()
 
 
 @router.post("/agents/{agent_id}/publish", status_code=201)

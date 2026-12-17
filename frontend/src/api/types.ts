@@ -84,6 +84,7 @@ export interface SubagentOption {
 export interface MiddlewareOption {
   key: string // middleware.yaml selectable 의 키
   label: string
+  description?: string | null // 무엇을 하는지 한 줄
   params: string[] // 사용자가 채울 값 이름
 }
 
@@ -115,6 +116,7 @@ export interface AgentSpec {
   model_params?: ModelParams // temperature·최대 출력 토큰·추론 강도
   knowledge?: number[] // 지식(RAG): 고정한 doc.id. 문서 검색 도구가 이 안에서만 찾는다 (agent_knowledge). 비면 권한 안의 전체 문서
   interrupt_on?: string[] // 실행 전 승인을 받을 읽기 도구 id. 쓰기·발송 도구는 늘 승인이라 여기 넣지 않는다
+  icon?: string // 템플릿 spec 에만: 저장할 때 모델이 고른 카드 아이콘 키 (config/template_icons.yaml)
 }
 
 export type AgentScope = 'personal' | 'dept' | 'company'
@@ -624,6 +626,7 @@ export interface KnowledgeDoc {
   id: number
   title: string
   category: string // 내규 | 매뉴얼 | 상품 | 법령 | 공문
+  scope: 'company' | 'dept' | 'job' | 'personal'
   security_grade: number
   owner_dept: string
   updated_at: ISODate

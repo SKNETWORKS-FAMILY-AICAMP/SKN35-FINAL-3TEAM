@@ -137,8 +137,9 @@ export default function ChatPage() {
             <div className="min-w-0 flex-1">
               <div className="truncate text-[15px] font-semibold">{session.title ?? '새 대화'}</div>
               <div className="truncate text-xs text-muted-foreground">
-                {session.agent_name}{session.agent_version_no ? ` v${session.agent_version_no}` : ''}
-                {session.agent_removed && ' · 에이전트가 삭제되어 더 보낼 수 없어요'}
+                {session.agent_removed
+                  ? '삭제된 에이전트 · 기록만 볼 수 있어요'
+                  : <>{session.agent_name}{session.agent_version_no ? ` v${session.agent_version_no}` : ''}</>}
               </div>
             </div>
             {can('chat.delete') && <Button type="button" variant="ghost" size="icon" aria-label="대화 삭제"
@@ -154,10 +155,12 @@ export default function ChatPage() {
               agentId={session.agent_id}
               agentName={session.agent_name}
               disabled={session.agent_removed || !can('chat.send')}
-              placeholder={can('chat.send')
-                ? (session.agent_name ? `${session.agent_name}에게 이어서 요청하기…` : undefined)
-                : '메시지를 보낼 권한이 없어요.'}
-              attachments={can('chat.send')}
+              placeholder={session.agent_removed
+                ? '에이전트가 삭제되어 더 이상 대화할 수 없어요. 지난 기록만 볼 수 있어요.'
+                : can('chat.send')
+                  ? (session.agent_name ? `${session.agent_name}에게 이어서 요청하기…` : undefined)
+                  : '메시지를 보낼 권한이 없어요.'}
+              attachments={can('chat.send') && !session.agent_removed}
               stop={can('chat.send') ? () => api.chat.stop(session.id) : undefined}
               send={(text, _thread, attachmentIds) => {
                 const r = api.chat.send(session.id, { text, ...(attachmentIds.length ? { attachment_ids: attachmentIds } : {}) })

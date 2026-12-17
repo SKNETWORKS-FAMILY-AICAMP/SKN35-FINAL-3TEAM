@@ -3,6 +3,7 @@
 템플릿을 고르면 POST /api/agents 의 from_template_id 로 spec 을 복사해 개인 초안을 만든다.
 """
 
+import logging
 from datetime import datetime, timezone
 from typing import Annotated
 from uuid import uuid4
@@ -14,13 +15,17 @@ from sqlalchemy import or_, select
 from app.routers.admin import require_admin
 from app.routers.auth import CurrentUser, Database
 from app.routers.runs import Live
-from app.services.agent_drafts import draft_from_published, new_spec, resolve_agent_refs, spec_ready
+from app.services.agent_drafts import (
+    admit_draft_model, draft_from_published, draft_model, draft_model_id, new_spec, resolve_agent_refs, spec_ready,
+)
 from app.services.auth import principal_for
 from app.services.live_runs import TestThread
+from app.services.template_icons import ICON_KEY, icon_config, icon_inputs, pick_icon, without_icon
 from core.models import load_catalog
 from core.run_context import RunContext
 from db.models import Agent, AgentTemplate, AgentVersion, Dept, User
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["templates"])
 Admin = Annotated[None, Depends(require_admin)]
 
@@ -57,6 +62,32 @@ async def templates_out(session: Database, request: Request, templates: list[Age
              "recommended": t.recommended, "banner": t.banner, "usage_count": t.usage_count,
              "enabled": t.enabled, "ready": spec_ready(t.spec, tools, models),
              "updated_at": t.updated_at, "updated_by": users.get(t.updated_by)} for t in templates]
+
+
+async def _icon(template: AgentTemplate, user: User, session: Database, request: Request) -> str | None:
+    """템플릿 카드 아이콘을 모델에게 고르게 한다. 모델을 못 쓰면 None (화면이 도구 분류로 정한다)."""
+    execution = getattr(request.app.state, "agent_execution", None)
+    if execution is None:
+        return None
+    config, models = icon_config(), load_catalog()
+    try:
+        model_id = draft_model(models, config.get("model_id"), draft_model_id())
+        await admit_draft_model(execution.egress, await principal_for(session, user), models, model_id)
+        model = execution.resolve_model(model_id)
+    except (ValueError, PermissionError, RuntimeError) as error:  # 모델 설정 없음·외부 모델 권한 없음
+        log.warning("템플릿 아이콘 모델을 쓸 수 없습니다: %s", error)
+        return None
+    labels = [(execution.tools[name].metadata or {}).get("display_name", name)
+              for name in template.spec.get("tools") or [] if name in execution.tools]
+    return await pick_icon(model, template.name, template.description, template.example, labels, config)
+
+
+async def _set_icon(template: AgentTemplate, before: tuple | None, icon: str | None, user: User,
+                    session: Database, request: Request) -> None:
+    """이름·설명·예시·도구가 그대로면 이전 아이콘을 쓰고, 바뀌었거나 없으면 새로 고른다."""
+    if icon is None or before != icon_inputs(template.name, template.description, template.example, template.spec):
+        icon = await _icon(template, user, session, request)
+    template.spec = {**without_icon(template.spec), **({ICON_KEY: icon} if icon else {})}
 
 
 @router.get("/templates")
@@ -111,6 +142,7 @@ async def submit_agent_template(agent_id: int, user: CurrentUser, session: Datab
         raise HTTPException(409, "배포한 에이전트만 템플릿으로 등록할 수 있습니다.")
     template = AgentTemplate(name=agent.name, description=agent.description, spec=draft_from_published(published),
                              enabled=False, department_id=user.dept_id, updated_by=user.id)
+    await _set_icon(template, None, None, user, session, request)
     session.add(template)
     await session.flush()
     await session.refresh(template)
@@ -125,21 +157,24 @@ async def admin_templates(_admin: Admin, session: Database, request: Request):
     return await templates_out(session, request, rows)
 
 
-async def _apply(template: AgentTemplate, body: TemplateIn, user: User, session: Database) -> None:
+async def _apply(template: AgentTemplate, body: TemplateIn, user: User, session: Database, request: Request) -> None:
+    old = template.spec or {}
+    before = icon_inputs(template.name, template.description, template.example, old) if template.name else None
     template.name, template.description, template.example = body.name, body.description, body.example
-    template.spec, template.enabled = new_spec(body.name, body.spec), body.enabled
+    template.spec, template.enabled = new_spec(body.name, without_icon(body.spec)), body.enabled
     template.updated_by, template.updated_at = user.id, datetime.now(timezone.utc)
     if body.department_id is not None and await session.get(Dept, body.department_id) is None:
         raise HTTPException(422, "공개할 부서를 찾을 수 없습니다.")
     for key in ("category", "department_id", "display_order", "recommended", "banner"):
         if key in body.model_fields_set:
             setattr(template, key, getattr(body, key))
+    await _set_icon(template, before, old.get(ICON_KEY), user, session, request)
 
 
 @router.post("/admin/templates", status_code=201)
 async def create_template(body: TemplateIn, _admin: Admin, user: CurrentUser, session: Database, request: Request):
     template = AgentTemplate()
-    await _apply(template, body, user, session)
+    await _apply(template, body, user, session, request)
     session.add(template)
     await session.flush()
     await session.refresh(template)
@@ -159,7 +194,7 @@ async def _template(session: Database, template_id: int) -> AgentTemplate:
 async def update_template(template_id: int, body: TemplateIn, _admin: Admin, user: CurrentUser, session: Database,
                           request: Request):
     template = await _template(session, template_id)
-    await _apply(template, body, user, session)
+    await _apply(template, body, user, session, request)
     (out,) = await templates_out(session, request, [template])
     await session.commit()
     return out

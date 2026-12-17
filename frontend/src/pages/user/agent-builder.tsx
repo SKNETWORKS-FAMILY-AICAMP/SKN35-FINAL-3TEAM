@@ -4,10 +4,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { LucideIcon } from 'lucide-react'
 import {
-  BookOpen, ChevronRight, Cpu, History, LayoutTemplate, Layers, Play, Plug, Plus, RotateCcw, Search, Share2, ShieldCheck, SlidersHorizontal, Sparkles, UsersRound, Wrench, X,
+  BookOpen, ChevronRight, Cpu, History, LayoutTemplate, Layers, Play, Plug, Plus, RotateCcw, Search, Share2, ShieldCheck, SlidersHorizontal, Sparkles, Trash2, UsersRound, Wrench, X,
 } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
-import { Link, NavLink, useParams } from 'react-router'
+import { Link, NavLink, useNavigate, useParams } from 'react-router'
 import { toast } from 'sonner'
 import { api } from '@/api/client'
 import { useCan, useCatalog, useMe, useStartChat } from '@/api/hooks'
@@ -170,7 +170,8 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
   const [picker, setPicker] = useState<Picker>(null)
   const [draft, setDraft] = useState<Draft>(() => toDraft(agent)) // 화면에서 고치는 초안 (저장 전까지 서버 값과 따로)
   const [dirty, setDirty] = useState(false)
-  const [dialog, setDialog] = useState<'publish' | 'share' | 'versions' | 'template' | null>(null)
+  const [dialog, setDialog] = useState<'publish' | 'share' | 'versions' | 'template' | 'delete' | null>(null)
+  const navigate = useNavigate()
   const [note, setNote] = useState('')
   const [shareScope, setShareScope] = useState<'dept' | 'company'>('dept')
   const [testRound, setTestRound] = useState(0) // 올리면 시험 대화를 새로 시작
@@ -228,6 +229,19 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
     onError: (e) => toast.error(errorMessage(e)),
   })
 
+  // 에이전트 삭제: 게시 버전·공유 기록까지 지운다. 워크플로나 다른 에이전트가 쓰고 있으면 서버가 409 로 막는다
+  const remove = useMutation({
+    mutationFn: () => api.agents.remove(agentId),
+    onSuccess: () => {
+      setDialog(null)
+      qc.removeQueries({ queryKey: ['agent', agentId] })
+      qc.invalidateQueries({ queryKey: ['agents'] })
+      toast.success(t('에이전트를 삭제했어요.'))
+      navigate('/agents', { replace: true })
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  })
+
   const canEdit = can('agents.edit')
   const modelId = spec.model_id ?? catalog.default_model
   const model = catalog.models.find((m) => m.id === modelId)
@@ -251,6 +265,8 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
             <Button variant="ghost" size="icon-sm" title={t('공유 요청', undefined, '단추')} aria-label={t('공유 요청', undefined, '단추')} disabled={!agent.latest_version_no} onClick={() => setDialog('share')}><Share2 /></Button>}
           {canTemplate &&
             <Button variant="ghost" size="icon-sm" title={t('템플릿으로 등록')} aria-label={t('템플릿으로 등록')} onClick={() => setDialog('template')}><LayoutTemplate /></Button>}
+          {canEdit &&
+            <Button variant="ghost" size="icon-sm" title={t('에이전트 삭제')} aria-label={t('에이전트 삭제')} onClick={() => setDialog('delete')}><Trash2 /></Button>}
           {canEdit && <Button variant="outline" size="sm" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>{t('저장')}</Button>}
           {can('agents.publish') && <Button size="sm" onClick={() => setDialog('publish')}>{t('배포하기')}</Button>}
         </div>
@@ -331,7 +347,7 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
             </Card>
           </div>
 
-          <div className="grid items-start gap-4 @[560px]/center:grid-cols-2">
+          <div className="grid gap-4 @[560px]/center:grid-cols-2">
             {/* 도구 */}
             <Card>
               <CardHead icon={Wrench} title={t('도구')} sub={t('외부 시스템·사내 데이터 연결')}
@@ -360,7 +376,7 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
                     onRemove={canEdit ? () => setSpec({ ...spec, middleware: spec.middleware.filter((x) => x.key !== m.key) }) : undefined} />
                 ))}
                 {!middleware.length && <Empty>{t('더한 미들웨어가 없어요')}</Empty>}
-                <p className="pt-1 text-xs text-muted-foreground">{t('권한 검사·문서 등급·개인정보 가리기·쓰기 전 승인은 늘 켜져 있어요.')}</p>
+                <p className="truncate pt-1 text-xs text-muted-foreground" title={t('권한 검사·문서 등급·개인정보 가리기·쓰기 전 승인은 늘 켜져 있어요.')}>{t('권한·문서 등급·개인정보·쓰기 승인은 늘 켜져 있어요.')}</p>
               </div>
             </Card>
           </div>
@@ -473,6 +489,21 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
             </DialogDescription>
           </DialogHeader>
           <DialogFooter><Button onClick={() => toTemplate.mutate()} disabled={toTemplate.isPending}>{t('등록')}</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={dialog === 'delete'} onOpenChange={(o) => setDialog(o ? 'delete' : null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t('‘{name}’ 에이전트를 삭제할까요?', { name: agent.name })}</DialogTitle>
+            <DialogDescription>
+              {t('배포한 버전과 공유 기록까지 모두 지워지고 되돌릴 수 없어요. 이 에이전트와 나눈 대화는 목록에 ‘삭제됨’으로 남고 더 이어서 쓸 수 없어요. 워크플로나 다른 에이전트에서 쓰고 있으면 지울 수 없어요.')}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDialog(null)}>{t('취소')}</Button>
+            <Button variant="destructive" onClick={() => remove.mutate()} disabled={remove.isPending}>{remove.isPending ? t('삭제하는 중…') : t('삭제')}</Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

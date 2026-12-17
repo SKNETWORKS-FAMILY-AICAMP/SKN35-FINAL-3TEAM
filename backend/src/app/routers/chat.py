@@ -12,7 +12,7 @@ from app.routers.auth import CurrentUser, Database
 from app.routers.runs import Live
 from app.services.agent_sharing import can_use_agent
 from app.services.attachments import for_message
-from app.services.live_runs import chat_history, reopen_chat
+from app.services.live_runs import chat_history, removed_agent_graph, reopen_chat
 from app.services.uploads import MAX_ATTACHMENTS, attachment_context
 from db.models import Agent, AgentVersion, ApprovalRequest, ChatSession
 
@@ -106,6 +106,8 @@ async def chat_graph(chat: ChatSession, live: Live):
 
 @router.get("/sessions/{session_id}/messages")
 async def messages(chat: Owned, live: Live):
+    if chat.agent_removed or chat.agent_id is None:  # 에이전트가 지워진 대화는 저장된 기록만 보여 준다 (보내기는 send 가 막는다)
+        return await chat_history(removed_agent_graph(live.execution), str(chat.id), live.step_labels())
     graph, _ = await chat_graph(chat, live)
     return await chat_history(graph, str(chat.id), live.step_labels())
 

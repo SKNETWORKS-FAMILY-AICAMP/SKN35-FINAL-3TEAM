@@ -5,7 +5,7 @@ import { ArrowLeft, Download, FileText, Info, Layers, ListPlus, Plus, Search, Sl
 import { useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { toast } from 'sonner'
-import { formatDate, hmApi, LIBRARY_SCOPE_LABEL, type DocCollection, type LibraryItem, type LibraryScope } from '@/api/hm-docs'
+import { formatDate, hmApi, LIBRARY_SCOPE_LABEL, libraryScopes, type DocCollection, type LibraryItem, type LibraryScope } from '@/api/hm-docs'
 import { ATTACHMENT_LIMIT, userApi } from '@/api/user-extra'
 import { PageHeader, Panel, QueryStatus } from '@/components/layout'
 import { useCrumb } from '@/components/shell'
@@ -86,7 +86,7 @@ function Library({ query, text, setText, collections, view, setView }: {
   const [adding, setAdding] = useState(false)
   const items = query.data?.items ?? []
   const counts = (v: View) => (v === 'all' ? items.length : items.filter((d) => d.scope === v).length)
-  const views: View[] = ['all', 'mine', 'dept', ...(counts('job') ? ['job' as const] : []), 'company']
+  const views: View[] = ['all', ...libraryScopes((v) => counts(v) > 0)]
   const rule = RULES[view]
   const rows = items.filter((d) => view === 'all' || d.scope === view).sort(rule.sort)
   const toggle = (key: string, on: boolean) => setSelected((s) => { const n = new Set(s); if (on) n.add(key); else n.delete(key); return n })
@@ -316,7 +316,7 @@ function CollectionsPanel({ query, openId, onOpen }: { query: ReturnType<typeof 
       <p className="flex gap-2 rounded-lg bg-surface-2/60 px-3 py-2.5 text-xs text-strong">
         <Info className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />{t('묶음집은 문서를 복사하지 않고 연결만 해요. 문서를 지우거나 볼 권한이 없어지면 묶음집에서도 안 보여요.')}
       </p>
-      <NameDialog open={creating} onOpenChange={setCreating} title="새 묶음집" onSave={(name, description) => ({ name, description, item_keys: [] })}
+      <NameDialog open={creating} onOpenChange={setCreating} title="새 묶음집" withDocs onSave={(name, description, keys) => ({ name, description, item_keys: keys })}
         onSaved={(c) => onOpen(c.id)} />
     </Panel>
   )
@@ -369,39 +369,102 @@ function CollectionView({ collection: c, items, loading, onBack }: { collection:
 
 type NameProps = {
   title: string; initial?: DocCollection
-  onSave: (name: string, description: string | null) => { id?: string; name: string; description: string | null; item_keys: string[] }
+  withDocs?: boolean // 만들 때 담을 문서도 같이 고른다
+  onSave: (name: string, description: string | null, keys: string[]) => { id?: string; name: string; description: string | null; item_keys: string[] }
   onSaved?: (c: DocCollection) => void
 }
 
 function NameDialog({ open, onOpenChange, ...props }: NameProps & { open: boolean; onOpenChange: (o: boolean) => void }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>{open && <NameForm {...props} onClose={() => onOpenChange(false)} />}</DialogContent>
+      <DialogContent className={props.withDocs ? 'sm:max-w-2xl' : undefined}>{open && <NameForm {...props} onClose={() => onOpenChange(false)} />}</DialogContent>
     </Dialog>
   )
 }
 
 // 열릴 때마다 새로 그려서 처음 값으로 시작한다
-function NameForm({ title, initial, onSave, onSaved, onClose }: NameProps & { onClose: () => void }) {
+function NameForm({ title, initial, withDocs, onSave, onSaved, onClose }: NameProps & { onClose: () => void }) {
   const t = useT()
   const save = useSaveCollection()
   const [name, setName] = useState(initial?.name ?? '')
   const [description, setDescription] = useState(initial?.description ?? '')
+  const [keys, setKeys] = useState<string[]>([])
   return (
     <form className="grid gap-4" onSubmit={(e) => {
       e.preventDefault()
       if (!name.trim()) return
-      save.mutate(onSave(name.trim(), description.trim() || null), { onSuccess: (c) => { onClose(); onSaved?.(c) } })
+      save.mutate(onSave(name.trim(), description.trim() || null, keys), { onSuccess: (c) => { onClose(); onSaved?.(c) } })
     }}>
       <DialogHeader><DialogTitle>{t(title)}</DialogTitle><DialogDescription>{t('나만 보는 묶음이에요. 문서 권한은 바뀌지 않아요.')}</DialogDescription></DialogHeader>
       <div className="grid gap-1.5"><Label htmlFor="hm-col-name">{t('이름')}</Label><Input id="hm-col-name" value={name} maxLength={60} onChange={(e) => setName(e.target.value)} autoFocus /></div>
       <div className="grid gap-1.5"><Label htmlFor="hm-col-desc">{t('설명 (선택)')}</Label><Input id="hm-col-desc" value={description} maxLength={120} onChange={(e) => setDescription(e.target.value)} /></div>
+      {withDocs && <DocPicker keys={keys} setKeys={setKeys} />}
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onClose}>{t('취소')}</Button>
         <Button type="submit" disabled={!name.trim() || save.isPending}>{t('저장')}</Button>
       </DialogFooter>
     </form>
   )
+}
+
+// 새 묶음집에 담을 문서 고르기: 범위(내 문서·부서·직무·전사)로 거르고, 검색어는 고른 범위 안에서 제목·분류·부서를 찾는다
+function DocPicker({ keys, setKeys }: { keys: string[]; setKeys: (k: string[]) => void }) {
+  const t = useT()
+  const [scope, setScope] = useState<View>('all')
+  const [text, setText] = useState('')
+  const library = useQuery({ queryKey: ['library', ''], queryFn: () => hmApi.library.list('') })
+  const items = library.data?.items ?? []
+  const q = text.trim().toLowerCase()
+  const scopes = libraryScopes((v) => items.some((d) => d.scope === v)) // 위 내 문서함 필터와 같은 칸
+  const shown = items.filter((d) => (scope === 'all' || d.scope === scope)
+    && (!q || [d.title, d.kind, d.owner].some((x) => x?.toLowerCase().includes(q))))
+    .sort(RULES[scope].sort)
+  const toggle = (key: string, on: boolean) => setKeys(on ? [...keys, key] : keys.filter((k) => k !== key))
+  return (
+    <div className="grid gap-2">
+      <div className="flex items-center justify-between">
+        <Label>{t('담을 문서 (선택)')}</Label>
+        <span className="text-xs text-muted-foreground">{keys.length ? t('{n}개 골랐어요', { n: keys.length }) : t('나중에 담아도 돼요')}</span>
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {(['all', ...scopes] as View[]).map((x) => (
+          <button key={x} type="button" onClick={() => setScope(x)}
+            className={cn('rounded-full border px-3 py-1 text-xs font-medium text-muted-foreground transition',
+              scope === x && 'border-primary bg-accent/60 text-foreground')}>
+            {x === 'all' ? t('전체') : t(LIBRARY_SCOPE_LABEL[x])}
+            <span className="ml-1 tabular-nums opacity-70">{x === 'all' ? items.length : items.filter((d) => d.scope === x).length}</span>
+          </button>
+        ))}
+        <div className="relative ml-auto w-52">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+          <Input className="h-8 pl-8 text-xs" placeholder={t('제목·분류·부서로 검색')} value={text} onChange={(e) => setText(e.target.value)} />
+        </div>
+      </div>
+      <QueryStatus query={library} />
+      {library.data && (
+        <ul className="h-64 divide-y overflow-y-auto rounded-xl border">
+          {shown.map((d) => (
+            <li key={d.key}>
+              <label className="flex cursor-pointer items-center gap-3 px-3 py-2 hover:bg-muted/40">
+                <Checkbox checked={keys.includes(d.key)} onCheckedChange={(v) => toggle(d.key, v === true)} />
+                <span className={cn('size-2 shrink-0 rounded-full', d.scope ? SCOPE_DOT[d.scope] : 'bg-muted')} />
+                <span className="min-w-0 flex-1 truncate text-sm">{d.title}</span>
+                <span className="shrink-0 text-xs text-muted-foreground">{[d.kind, d.owner].filter(Boolean).join(' · ')}</span>
+              </label>
+            </li>
+          ))}
+          {!shown.length && <li className="px-3 py-24 text-center text-sm text-muted-foreground">
+            {q || scope === 'all' ? t('맞는 문서가 없어요.') : t(EMPTY_SCOPE[scope])}
+          </li>}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+const EMPTY_SCOPE: Record<LibraryScope, string> = {
+  mine: '직접 올린 문서나 에이전트가 만든 문서가 아직 없어요.', company: '볼 수 있는 전사 문서가 없어요.',
+  dept: '우리 부서에 올라온 문서가 아직 없어요.', job: '내 직무에 공개된 문서가 없어요.',
 }
 
 type AddProps = { keys: string[]; collections: DocCollection[]; onDone: () => void }

@@ -4,7 +4,8 @@ import { useQuery } from '@tanstack/react-query'
 import { Check, Plug, RotateCcw, Search, Wrench } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { api } from '@/api/client'
-import type { AgentSpec, Catalog, McpStatus, MiddlewareChoice, ModelOption, ToolEffect } from '@/api/types'
+import { hmApi, libraryScopes, type LibraryScope } from '@/api/hm-docs'
+import type { AgentSpec, Catalog, KnowledgeDoc, McpStatus, MiddlewareChoice, ModelOption, ToolEffect } from '@/api/types'
 import { QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -279,22 +280,65 @@ export function ApprovalPanel({ spec, catalog, onChange }: StepProps) {
 }
 
 // 지식 (RAG): 에이전트가 참고할 사내 문서를 고정한다. 문서 검색 도구가 이 안에서만 찾는다
+type DocTab = 'collections' | 'mine' | KnowledgeDoc['scope']
+const TAB_LABEL: Record<DocTab, string> = { collections: '묶음집', mine: '내 문서', company: '전사 문서', dept: '부서 문서', job: '직무 문서', personal: '개인 문서' }
+
+// 지식 문서: 묶음집 · 내 문서 · 전사 · 부서 · 직무로 나눠 고른다. 검색어와 분류는 지금 고른 칸 안에서만 거른다.
+// 에이전트 지식은 사내 문서(전사·부서·직무)만 된다 — 묶음집을 고르면 그 안의 사내 문서가 들어간다.
 export function KnowledgeStep({ spec, catalog, onChange }: StepProps) {
   const t = useT()
+  const [chosen, setTab] = useState<DocTab | null>(null) // 고르기 전에는 문서가 있는 첫 칸
   const [query, setQuery] = useState('')
-  const docs = useQuery({ queryKey: ['documents', query.trim()], queryFn: () => api.documents(query.trim()) })
+  const [category, setCategory] = useState('all')
+  const docs = useQuery({ queryKey: ['documents', ''], queryFn: () => api.documents('') })
+  const collections = useQuery({ queryKey: ['collections'], queryFn: hmApi.collections.list })
   const picked = spec.knowledge ?? []
   const model = catalog.models.find((m) => m.id === (spec.model_id ?? catalog.default_model))
   const limit = model?.external ? (model.max_doc_grade ?? 0) : null // 외부 모델에 보낼 수 있는 최고 등급
-  const set = (ids: number[]) => onChange({ ...spec, knowledge: ids.length ? ids : undefined })
+  const set = (ids: number[]) => onChange({ ...spec, knowledge: ids.length ? [...new Set(ids)] : undefined })
+  const all = docs.data ?? []
+  const known = new Set(all.map((d) => d.id))
+  const q = query.trim().toLowerCase()
+  const hit = (...texts: (string | null | undefined)[]) => !q || texts.some((x) => x?.toLowerCase().includes(q))
+  const count = (key: DocTab) => key === 'collections' || key === 'mine' ? null : all.filter((d) => d.scope === key && picked.includes(d.id)).length
+  // 내 문서함 필터와 같은 칸 (내 문서는 묶음집 다음 자리에 따로 둔다)
+  const scopes = libraryScopes((v) => all.some((d) => d.scope === v)).filter((x): x is Exclude<LibraryScope, 'mine'> => x !== 'mine')
+  const tabs = (['collections', 'mine', ...scopes] as DocTab[]).map((key) => ({ key, label: TAB_LABEL[key] }))
+  const tab: DocTab = chosen ?? scopes.find((x) => all.some((d) => d.scope === x)) ?? 'collections'
+  const inTab = all.filter((d) => d.scope === tab)
+  const categories = [...new Set(inTab.map((d) => d.category))].sort()
+  const shown = inTab.filter((d) => (category === 'all' || d.category === category) && hit(d.title, d.category, d.owner_dept))
+  const choose = (key: DocTab) => { setTab(key); setCategory('all') }
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="relative w-72">
+      <div className="flex flex-wrap gap-1 rounded-[10px] bg-muted p-1">
+        {tabs.map((x) => {
+          const n = count(x.key)
+          return (
+            <button key={x.key} type="button" onClick={() => choose(x.key)}
+              className={cn('flex-1 rounded-lg px-3 py-1.5 text-[13px] font-medium whitespace-nowrap text-muted-foreground transition',
+                tab === x.key && 'bg-card text-foreground shadow-xs')}>
+              {t(x.label)}{n ? <span className="ml-1 text-primary">{n}</span> : null}
+            </button>
+          )
+        })}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative w-64">
           <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input className="pl-9" placeholder={t('문서 제목·분류·부서로 검색')} value={query} onChange={(e) => setQuery(e.target.value)} />
+          <Input className="pl-9" value={query} onChange={(e) => setQuery(e.target.value)}
+            placeholder={tab === 'collections' ? t('묶음집 이름으로 검색') : t('이 칸에서 제목·분류·부서로 검색')} />
         </div>
-        <span className="text-[13px] text-muted-foreground">
+        {tab !== 'collections' && tab !== 'mine' && (
+          <Select value={category} onValueChange={setCategory}>
+            <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">{t('분류 전체')}</SelectItem>
+              {categories.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        )}
+        <span className="ml-auto text-[13px] text-muted-foreground">
           {picked.length ? t('고른 문서 {n}개', { n: picked.length }) : t('고른 문서 없음 · 권한 안의 전체 문서에서 찾아요')}
         </span>
         {picked.length > 0 && <Button size="sm" variant="ghost" onClick={() => set([])}>{t('모두 빼기')}</Button>}
@@ -302,31 +346,82 @@ export function KnowledgeStep({ spec, catalog, onChange }: StepProps) {
       {!catalog.tools.some((tool) => tool.uses_knowledge && spec.tools.includes(tool.id)) && (
         <p className="rounded-lg bg-warning/10 px-3 py-2 text-xs text-warning">{t('문서 검색 도구를 연결하지 않았어요. 도구 단계에서 사내 문서 도구를 골라야 지식을 찾아 써요.')}</p>
       )}
-      <QueryStatus query={docs} />
-      {docs.data && (
-        <div className="overflow-hidden rounded-xl border bg-card">
-          <ul className="divide-y">
-            {docs.data.map((d) => {
-              const on = picked.includes(d.id)
-              const blocked = limit != null && d.security_grade > limit
-              return (
-                <li key={d.id}>
-                  <label className="flex cursor-pointer items-center gap-3 px-4 py-3 hover:bg-muted/40">
-                    <Checkbox checked={on} onCheckedChange={(v) => set(v === true ? [...picked, d.id] : picked.filter((x) => x !== d.id))} />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-semibold">{d.title}</span>
-                      <span className="text-xs text-muted-foreground">{d.category} · {d.owner_dept} · {formatTime(d.updated_at)}</span>
-                    </span>
-                    {blocked && on && <span className="text-xs text-warning">{t('외부 모델에 안 보내요')}</span>}
-                    <span className="rounded-md bg-muted px-2 py-0.5 text-xs text-muted-foreground">{t('{n}등급', { n: d.security_grade })}</span>
-                  </label>
-                </li>
-              )
-            })}
-            {!docs.data.length && <li className="px-4 py-8 text-center text-sm text-muted-foreground">{t('맞는 문서가 없어요.')}</li>}
-          </ul>
-        </div>
+
+      <div className="h-[420px] overflow-y-auto">
+      {tab === 'mine' && (
+        <p className="rounded-xl border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">
+          {t('내 문서(직접 올린 문서·에이전트가 만든 문서)는 아직 에이전트 지식으로 쓸 수 없어요. 에이전트를 부서·전사에 공유하면 다른 사람에게 내 문서가 보일 수 있어서 막아 두었어요.')}
+        </p>
       )}
+
+      {tab === 'collections' && (
+        <>
+          <QueryStatus query={collections} />
+          {collections.data && !collections.data.ready && <p className="text-sm text-muted-foreground">{collections.data.reason}</p>}
+          {collections.data?.ready && (
+            <div className="overflow-hidden rounded-xl border bg-card">
+              <ul className="divide-y">
+                {collections.data.data.filter((c) => hit(c.name, c.description)).map((c) => {
+                  const ids = c.item_keys.filter((k) => k.startsWith('knowledge:')).map((k) => Number(k.slice(10))).filter((id) => known.has(id))
+                  const others = c.item_keys.length - ids.length
+                  const on = ids.length > 0 && ids.every((id) => picked.includes(id))
+                  const some = !on && ids.some((id) => picked.includes(id))
+                  return (
+                    <li key={c.id}>
+                      <label className={cn('flex items-center gap-3 px-4 py-3', ids.length ? 'cursor-pointer hover:bg-muted/40' : 'opacity-60')}>
+                        <Checkbox checked={on} disabled={!ids.length}
+                          onCheckedChange={(v) => set(v === true ? [...picked, ...ids] : picked.filter((x) => !ids.includes(x)))} />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-sm font-semibold">{c.name}</span>
+                          <span className="text-xs text-muted-foreground">
+                            {t('사내 문서 {n}개', { n: ids.length })}
+                            {others > 0 && ` · ${t('내 문서 {n}개는 지식으로 못 써요', { n: others })}`}
+                            {some && ` · ${t('일부 골랐어요')}`}
+                          </span>
+                        </span>
+                      </label>
+                    </li>
+                  )
+                })}
+                {!collections.data.data.length && <li className="px-4 py-8 text-center text-sm text-muted-foreground">{t('아직 묶음집이 없어요. 내 문서함에서 만들 수 있어요.')}</li>}
+              </ul>
+            </div>
+          )}
+        </>
+      )}
+
+      {tab !== 'collections' && tab !== 'mine' && (
+        <>
+          <QueryStatus query={docs} />
+          {docs.data && (
+            <div className="overflow-hidden rounded-xl border bg-card">
+              <ul className="divide-y">
+                {shown.map((d) => {
+                  const on = picked.includes(d.id)
+                  const blocked = limit != null && d.security_grade > limit
+                  return (
+                    <li key={d.id}>
+                      <label className="flex cursor-pointer items-center gap-3 px-4 py-3 hover:bg-muted/40">
+                        <Checkbox checked={on} onCheckedChange={(v) => set(v === true ? [...picked, d.id] : picked.filter((x) => x !== d.id))} />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-sm font-semibold">{d.title}</span>
+                          <span className="text-xs text-muted-foreground">{d.category} · {d.owner_dept} · {formatTime(d.updated_at)}</span>
+                        </span>
+                        {blocked && on && <span className="text-xs text-warning">{t('외부 모델에 안 보내요')}</span>}
+                        <span className="rounded-md bg-muted px-2 py-0.5 text-xs text-muted-foreground">{t('{n}등급', { n: d.security_grade })}</span>
+                      </label>
+                    </li>
+                  )
+                })}
+                {!shown.length && <li className="px-4 py-8 text-center text-sm text-muted-foreground">
+                  {q || category !== 'all' ? t('맞는 문서가 없어요.') : tab === 'dept' ? t('우리 부서에 올라온 문서가 아직 없어요.') : t('이 칸에 볼 수 있는 문서가 없어요.')}
+                </li>}
+              </ul>
+            </div>
+          )}
+        </>
+      )}
+      </div>
     </div>
   )
 }
@@ -349,7 +444,16 @@ export function TeamStep({ spec, catalog, onChange }: StepProps) {
   )
 }
 
+const PARAM_LABEL: Record<string, string> = { tool_name: '어떤 도구', run_limit: '한 번 답할 때 최대 몇 번' }
+
 export function SafetyStep({ spec, catalog, onChange }: StepProps) {
+  const t = useT()
+  const setParam = (choice: MiddlewareChoice, p: string, value: string) => {
+    const params = { ...choice.params }
+    if (value === '') delete params[p]
+    else params[p] = /^\d+$/.test(value) ? Number(value) : value
+    setMw(choice.key, { ...choice, params })
+  }
   const setMw = (key: string, choice: MiddlewareChoice | null) => onChange({
     ...spec, middleware: choice ? [...spec.middleware.filter((m) => m.key !== key), choice] : spec.middleware.filter((m) => m.key !== key),
   })
@@ -361,14 +465,26 @@ export function SafetyStep({ spec, catalog, onChange }: StepProps) {
           <div key={m.key}>
             <Choice on={!!choice} className="w-full" onClick={() => setMw(m.key, choice ? null : { key: m.key, params: {} })}>
               <div className="font-semibold">{m.label}</div>
+              {m.description && <p className="mt-0.5 truncate text-xs text-muted-foreground" title={m.description}>{m.description}</p>}
             </Choice>
             {choice && m.params.length > 0 && (
               <div className="mt-2 grid grid-cols-2 gap-2 px-4">
                 {m.params.map((p) => (
                   <div key={p} className="space-y-1">
-                    <Label className="text-xs">{p}</Label>
-                    <Input value={String(choice.params[p] ?? '')} onChange={(e) =>
-                      setMw(m.key, { ...choice, params: { ...choice.params, [p]: /^\d+$/.test(e.target.value) ? Number(e.target.value) : e.target.value } })} />
+                    <Label className="text-xs">{t(PARAM_LABEL[p] ?? p)}</Label>
+                    {p === 'tool_name' ? (
+                      <Select value={String(choice.params[p] ?? '*')} onValueChange={(v) => setParam(choice, p, v === '*' ? '' : v)}>
+                        <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="*">{t('모든 도구 합쳐서')}</SelectItem>
+                          {catalog.tools.filter((tool) => spec.tools.includes(tool.id)).map((tool) =>
+                            <SelectItem key={tool.id} value={tool.id}>{tool.display_name}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                    ) : (
+                      <Input inputMode={p.endsWith('limit') ? 'numeric' : undefined} placeholder={p.endsWith('limit') ? t('예: 5') : undefined}
+                        value={String(choice.params[p] ?? '')} onChange={(e) => setParam(choice, p, e.target.value)} />
+                    )}
                   </div>
                 ))}
               </div>

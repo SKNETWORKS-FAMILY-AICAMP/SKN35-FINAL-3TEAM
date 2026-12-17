@@ -74,14 +74,17 @@ memory:
 
 selectable:
   user_memory:
-    label: 사용자 기억 (직원별 메모를 읽고 씀)
+    label: 직원별로 기억하기
+    description: 대화에서 알게 된 선호·사실을 직원마다 메모해 두고 다음 대화에서 다시 써요. 메모는 '내 기억'에서 보고 지울 수 있어요.
     kind: memory              # 클래스 대신 서버가 만든다 (core/middleware/memory.py)
     params: []
   todo_list:
-    label: 할 일 목록 (write_todos)
+    label: 할 일을 나눠서 처리하기
+    description: 긴 요청을 할 일 목록으로 쪼개 두고, 하나씩 끝낼 때마다 체크하며 진행해요.
     class: TodoListMiddleware
     params: []
   tool_call_limit:
-    label: 툴 호출 횟수 제한
+    label: 도구 사용 횟수 제한
+    description: 한 번 답할 때 도구를 정해 둔 횟수까지만 쓰게 해요. 같은 도구를 계속 부르며 헤매는 것을 막아요.
     class: ToolCallLimitMiddleware
     params: [tool_name, run_limit]
