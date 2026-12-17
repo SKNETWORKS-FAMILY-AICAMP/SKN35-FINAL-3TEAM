@@ -1,4 +1,4 @@
-# 워크플로 실행 설정. agents/workflow/compiler.py 가 읽는다 (WORKFLOW_CONFIG 로 위치 변경).
+# 워크플로 실행 설정. agents/workflow/compiler.py 가 읽는다.
 
 # 한 실행에서 칸을 거치는 최대 횟수. 되돌아가는 연결(반려 → 다시 작성)이 끝없이 돌지 않게 막는다
 recursion_limit: 200

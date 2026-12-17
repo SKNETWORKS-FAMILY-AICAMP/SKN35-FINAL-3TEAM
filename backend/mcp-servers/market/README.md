@@ -74,7 +74,7 @@ ECOS 의 제공·갱신 시각은 확인하지 않았다(미확인). 해당 날�
 - 플랫폼 `.env`: `MARKET_MCP_URL`(기본 `http://127.0.0.1:8002/mcp`, 비우면 시장 도구 끔), `MARKET_MCP_TOKEN`, `SCHEDULER_ENABLED`.
 - MCP `.env`: `DATABASE_URL`(필수), `ECOS_API_KEY`, `MARKET_COLLECT_MODE`(`live` 기본 / `replay`), `MARKET_REPLAY_FILE`,
   `MARKET_MCP_HOST`·`MARKET_MCP_PORT`, `MARKET_MCP_TOKEN`(플랫폼과 같은 값).
-- 양식: `REPORT_TEMPLATES_DIR`(기본 `config/report_templates`), `REPORT_DEFAULT_TEMPLATE`(기본 `market-daily`).
+- 양식: `REPORT_TEMPLATES_DIR`(기본 `config/report_templates`, 은행 프로필 양식은 `config/profiles/bank/report_templates`), `REPORT_DEFAULT_TEMPLATE`(기본 `market-daily`).
 - 리포트 저장 위치: 플랫폼 문서 저장소 (`DOC_STORE`). MCP 는 리포트를 저장하지 않는다.
 
 ## 보호·검증
@@ -94,8 +94,8 @@ ECOS 의 제공·갱신 시각은 확인하지 않았다(미확인). 해당 날�
 
 ## 회사 양식으로 교체하기
 
-양식은 `config/report_templates` 의 JSON 이다 (`sections` 로 제목·문단·필드·표 배치). 고치면 다음 검색부터 반영되고,
-기존 리포트는 당시 양식 버전과 본문을 보관하므로 바뀌지 않는다. 자세한 내용은 `config/report_templates/README.md`.
+양식은 `config/profiles/bank/report_templates` 의 JSON 이다 (`sections` 로 제목·문단·필드·표 배치). 고치면 다음 검색부터 반영되고,
+기존 리포트는 당시 양식 버전과 본문을 보관하므로 바뀌지 않는다. 자세한 내용은 `config/profiles/bank/report_templates/README.md`.
 
 ## 테스트
 

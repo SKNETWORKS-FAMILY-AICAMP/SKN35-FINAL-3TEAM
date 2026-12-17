@@ -5,18 +5,16 @@
      · 문서 등급 라벨(외부 전송 검사) · 주입 거르기 · 권한 · 읽기 툴 재시도 · 툴 시간 제한
   B. 사용자가 빌더에서 고른 미들웨어 (config/middleware.yaml 의 selectable 안에서만).
      kind: memory 는 사용자 기억(core/middleware/memory.py) — GuardDeps.memory 가 있어야 붙는다.
-B 는 A 안쪽에 붙으므로 A 를 건너뛸 수 없다. 설정 값은 config/middleware.yaml 에서 읽는다 (MIDDLEWARE_CONFIG 로 위치 변경).
+B 는 A 안쪽에 붙으므로 A 를 건너뛸 수 없다. 설정 값은 config/middleware.yaml 에서 읽는다 (core/config.py 가 찾는다).
 """
 
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
-import yaml
 from langchain.agents import middleware as lc_middleware
 from langchain.agents.middleware import (
     AgentMiddleware,
@@ -33,11 +31,9 @@ from core.middleware.label import DocGrades, DocLabelMiddleware
 from core.middleware.memory import UserMemoryBackend, UserMemoryMiddleware
 from core.middleware.permission import PermissionMiddleware
 from core.middleware.tool_timeout import ToolTimeoutMiddleware
+from core.config import load_yaml
 from core.models import ModelCatalog, ModelSpec
 from permission.contracts import AuditLogger, PermissionChecker
-
-DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[3] / "config" / "middleware.yaml"
-
 
 @dataclass(frozen=True)
 class MiddlewareChoice:
@@ -55,8 +51,7 @@ class MiddlewareConfig:
 
 
 def load_middleware_config(path: str | Path | None = None) -> MiddlewareConfig:
-    path = Path(path or os.environ.get("MIDDLEWARE_CONFIG") or DEFAULT_CONFIG_PATH)
-    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    raw = load_yaml("middleware.yaml", path)
     return MiddlewareConfig(always=raw["always"], selectable=raw.get("selectable") or {}, memory=raw.get("memory") or {})
 
 

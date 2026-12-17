@@ -1,4 +1,4 @@
-"""플랫폼 기본 서브에이전트 목록 (config/subagents.yaml) → SubAgentSpec.
+"""플랫폼 기본 서브에이전트 목록 (config/subagents.yaml + 업종 프로필) → SubAgentSpec.
 
 불러올 때 확인하는 것:
 - 적은 툴 ID 가 config/tools.yaml 에 있고 켜져 있는지
@@ -8,18 +8,13 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-import yaml
-
 from agents.deep.builder import SubAgentSpec
+from core.config import load_yaml
 
-CONFIG_DIR = Path(__file__).resolve().parents[3] / "config"
-DEFAULT_SUBAGENTS_PATH = CONFIG_DIR / "subagents.yaml"
-DEFAULT_TOOLS_PATH = CONFIG_DIR / "tools.yaml"
 BLOCKED_EFFECTS = frozenset({"send"})
 
 
@@ -29,9 +24,9 @@ class SubAgentEntry:
     spec: SubAgentSpec
 
 
-def _tool_effects(path: Path) -> dict[str, str]:
+def _tool_effects(path: str | Path | None) -> dict[str, str]:
     """켜진 툴 ID → effect."""
-    tools = yaml.safe_load(path.read_text(encoding="utf-8"))["tools"]
+    tools = load_yaml("tools.yaml", path)["tools"]
     return {tool_id: entry["effect"] for tool_id, entry in tools.items() if entry.get("enabled")}
 
 
@@ -40,9 +35,8 @@ def load_subagents(
     *,
     tools_path: str | Path | None = None,
 ) -> dict[str, SubAgentEntry]:
-    path = Path(path or os.environ.get("SUBAGENTS_CONFIG") or DEFAULT_SUBAGENTS_PATH)
-    effects = _tool_effects(Path(tools_path or os.environ.get("TOOLS_CONFIG") or DEFAULT_TOOLS_PATH))
-    raw: Mapping[str, Mapping] = yaml.safe_load(path.read_text(encoding="utf-8"))["subagents"]
+    effects = _tool_effects(tools_path)
+    raw: Mapping[str, Mapping] = load_yaml("subagents.yaml", path)["subagents"]
 
     entries: dict[str, SubAgentEntry] = {}
     for name, item in raw.items():

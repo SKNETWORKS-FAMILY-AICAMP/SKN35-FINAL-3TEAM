@@ -27,11 +27,11 @@ from time import perf_counter
 from pathlib import Path
 from typing import Any, Literal
 
-import yaml
 from langchain_core.tools import BaseTool
 from sqlalchemy import select
 
 from app.services.runs import SessionFactory, _default_sessions
+from core.config import load_yaml
 from core.middleware.egress import Destination
 from core.tools.extra_mcp import ExtraMCPTool
 from core.tools.mcp_client import McpServer
@@ -40,7 +40,6 @@ from db.models import McpProbe, McpServerRow, User
 
 log = logging.getLogger(__name__)
 
-TOOLS_CONFIG = Path(__file__).resolve().parents[3] / "config" / "tools.yaml"
 ID_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 EXTRA_DOMAIN = "외부 MCP"
 HIDDEN_TOOLS = {"account_connection_status"}  # 서버가 내놓아도 에이전트에 주지 않는 도구
@@ -78,8 +77,7 @@ class McpHub:
                  timeout: float = 30) -> None:
         self.live = tools  # 서버 전체가 같이 쓰는 툴 목록 (그 자리에서 고친다)
         self.wrap = wrap  # 조회 툴은 근거 묶음을 남기도록 감싼다 (build_tools 와 같은 감싸기)
-        config = yaml.safe_load(Path(tools_config or os.environ.get("TOOLS_CONFIG") or TOOLS_CONFIG)
-                                .read_text(encoding="utf-8"))
+        config = load_yaml("tools.yaml", tools_config)
         self.builtin = {sid: cfg for sid, cfg in config["mcp_servers"].items() if sid != "extra"}
         # 기본 서버의 툴: 서버가 뜰 때 만들어진 것 (tools.yaml 에서 꺼져 있으면 없다)
         self.builtin_tools = {sid: {name: tools[name] for name, entry in config["tools"].items()

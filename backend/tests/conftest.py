@@ -16,6 +16,8 @@ from dotenv import load_dotenv
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+# 시험은 은행 업무 도구·서식을 쓰므로 .env 에 없으면 은행 프로필로 돈다 (core/config.py)
+os.environ.setdefault("CONFIG_PROFILE", "bank")
 needs_db = pytest.mark.skipif(not os.environ.get("DATABASE_URL"), reason="DATABASE_URL 없음 (실제 DB 시험 건너뜀)")
 
 

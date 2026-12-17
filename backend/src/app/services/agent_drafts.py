@@ -5,29 +5,27 @@
 """
 
 import json
-import os
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-import yaml
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.tools import BaseTool
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agents.deep.subagents import CONFIG_DIR, load_subagents
+from agents.deep.subagents import load_subagents
 from app.services.agent_sharing import ShareDenied, ShareError, ShareNotFound, can_use_agent
+from core.config import load_yaml
 from core.middleware.egress import EgressPolicy
 from core.middleware.stack import load_middleware_config
 from core.models import ModelCatalog, model_ready
 from db.models import Agent, AgentVersion
 from permission.contracts import Decision, Principal
 
-DEFAULT_DRAFT_CONFIG = CONFIG_DIR / "agent_draft.yaml"
 EMPTY_SPEC = {"system_prompt": "", "model_id": None, "tools": [], "subagents": [], "middleware": []}
 
 
@@ -130,8 +128,7 @@ async def resolve_agent_refs(session: AsyncSession, spec: Mapping[str, Any], log
 
 
 def _load_config(path: str | Path | None = None) -> dict:
-    path = Path(path or os.environ.get("AGENT_DRAFT_CONFIG") or DEFAULT_DRAFT_CONFIG)
-    return yaml.safe_load(path.read_text(encoding="utf-8"))
+    return load_yaml("agent_draft.yaml", path)
 
 
 def draft_model_id() -> str | None:

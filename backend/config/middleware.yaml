@@ -1,5 +1,5 @@
 # 에이전트에 붙는 미들웨어 설정. core/middleware/stack.py 가 읽는다.
-# 위치는 MIDDLEWARE_CONFIG 환경변수로 바꿀 수 있다.
+# 업종 프로필(profiles/<이름>/)에 같은 이름 파일이 있으면 그 값으로 덮어쓴다 (core/config.py).
 #
 # always    : 서버가 모든 에이전트·서브에이전트에 항상 거는 가드. 사용자가 뺄 수 없다.
 #             권한(permission)과 주입 거르기(injection_guard)도 항상 붙는다 (주입 거르기 연결은 .env 의 INJECTION_GUARD_*).

@@ -18,12 +18,13 @@ from app.services.mcp_servers import McpError, McpHub
 from app.services.runs import DbApprovalStore, Runner
 from app.services.workflow_triggers import scheduler
 from core.checkpoint import open_checkpointer
+from core.config import config_path
 from core.middleware.egress import EgressPolicy, EgressTexts
 from core.middleware.injection_guard import InjectionGuard
 from core.middleware.memory import UserMemoryBackend, memory_config
 from core.middleware.stack import GuardDeps, load_middleware_config, middleware_factory, tool_middleware
 from core.models import build_chat_model, load_catalog
-from core.tools.catalog import CONFIG, build_tools
+from core.tools.catalog import build_tools
 from core.tools.db_docs import doc_tools_from_env
 from db.engine import dispose_engine, session_scope
 from permission.store import build_permission_stores, load_permission_config
@@ -36,7 +37,7 @@ async def lifespan(_app: FastAPI):
     _app.state.agent_execution = None
     _app.state.live_runs = None
     _app.state.mcp_hub = None
-    _app.state.documents = DocumentStore(root / "data" / "documents.sqlite3", load_forms(CONFIG / "document_forms"))
+    _app.state.documents = DocumentStore(root / "data" / "documents.sqlite3", load_forms(config_path("document_forms")))
     try:
         if not os.environ.get("DATABASE_URL"):
             yield

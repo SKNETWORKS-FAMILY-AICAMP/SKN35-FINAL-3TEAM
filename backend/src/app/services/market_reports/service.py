@@ -10,6 +10,8 @@ from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
 
+from core.config import config_path
+
 from .errors import MarketError
 from .report_templates import ReportTemplateCatalog
 from .report_documents import fill_document, report_values, document_text
@@ -55,7 +57,7 @@ def check_summary(summary: str, snapshot: dict) -> dict:
 class MarketService:
     def __init__(self, store, templates_dir: Path | None = None) -> None:
         self.store = store
-        self.templates = ReportTemplateCatalog(templates_dir or Path(os.environ.get("REPORT_TEMPLATES_DIR", "config/report_templates")))
+        self.templates = ReportTemplateCatalog(templates_dir or config_path("report_templates"))
         self.default_template = os.environ.get("REPORT_DEFAULT_TEMPLATE", "market-daily")
 
     async def search_report_templates(self, requester_id: str, query: str = "") -> dict:
