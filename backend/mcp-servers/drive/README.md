@@ -40,6 +40,8 @@ FastAPI 를 다시 시작한다. 가상 사번: E1001(공통·영업·개발), E
 uv run --env-file .env --package drive-mcp drive-mcp-auth --user E1001
 ```
 
+Gmail 도 함께 연결하려면 위 명령 대신 `uv run --env-file .env --package gmail-mcp google-auth --user E1001` 로 한 번에 로그인한다 (gmail/README.md 참고).
+
 `--user` 값은 플랫폼 로그인 사용자의 user_id 와 같아야 한다. 다르면 `.env` 에 `GDRIVE_MCP_USER_MAP={"<플랫폼 user_id>":"E1001"}` 을 넣는다.
 도구 목록을 따로 지정한 에이전트에서는 Drive 도구 3개를 추가해야 쓸 수 있다.
 
