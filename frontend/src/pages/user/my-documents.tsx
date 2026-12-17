@@ -1,11 +1,11 @@
-// [hm] 내 문서함: 에이전트가 만든 내 문서 + 내가 볼 수 있는 부서·직무·전사 문서를 한곳에. 묶음집(재생목록처럼 문서를 골라 모아 두기)도 여기서.
+// [hm] 내 문서함: 에이전트가 만든 내 문서 + 내가 볼 수 있는 부서·전사 문서를 한곳에. 묶음집(재생목록처럼 문서를 골라 모아 두기)도 여기서.
 // 전체는 섞어서 최근 순, 범위를 고르면 그 범위의 규칙대로 정렬한다 (아래 RULES).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Download, FileText, Info, Layers, ListPlus, Plus, Search, SlidersHorizontal, Trash2, Upload, X } from 'lucide-react'
 import { useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { toast } from 'sonner'
-import { formatDate, hmApi, LIBRARY_SCOPE_LABEL, libraryScopes, type DocCollection, type LibraryItem, type LibraryScope } from '@/api/hm-docs'
+import { formatDate, hmApi, LIBRARY_SCOPE_LABEL, LIBRARY_SCOPES, type DocCollection, type LibraryItem, type LibraryScope } from '@/api/hm-docs'
 import { ATTACHMENT_LIMIT, userApi } from '@/api/user-extra'
 import { PageHeader, Panel, QueryStatus } from '@/components/layout'
 import { useCrumb } from '@/components/shell'
@@ -18,7 +18,7 @@ import { useT } from '@/lib/i18n'
 import { cn, errorMessage } from '@/lib/utils'
 
 type View = 'all' | LibraryScope
-const SCOPE_DOT: Record<LibraryScope, string> = { mine: 'bg-tile-violet', dept: 'bg-tile-orange', job: 'bg-tile-cyan', company: 'bg-tile-blue' }
+const SCOPE_DOT: Record<LibraryScope, string> = { mine: 'bg-tile-violet', dept: 'bg-tile-orange', company: 'bg-tile-blue' }
 const TILE = ['bg-tile-violet', 'bg-tile-green', 'bg-tile-blue', 'bg-tile-orange', 'bg-tile-pink', 'bg-tile-cyan', 'bg-tile-yellow'] // 묶음집 아이콘 색 (목록 순서대로)
 
 // 범위별 정렬 규칙. 묶어 보이는 경우 group 이 제목 줄이 된다
@@ -27,7 +27,6 @@ const RULES: Record<View, { hint: string; short?: string; group?: (d: LibraryIte
   mine: { hint: '직접 올리거나 에이전트가 만든 문서를 최근 순서로 보여 줘요.', short: '최근 순', sort: (a, b) => b.updated_at.localeCompare(a.updated_at) },
   dept: { hint: '부서 문서를 담당 부서별로 묶고, 부서 안에서는 최근 순서로 보여 줘요.', short: '부서별 → 최근 순', group: (d) => d.owner ?? '부서 미상',
     sort: (a, b) => (a.owner ?? '').localeCompare(b.owner ?? '') || b.updated_at.localeCompare(a.updated_at) },
-  job: { hint: '내 직무에 공개된 문서를 분류별로 묶어 보여 줘요.', group: (d) => d.kind, sort: (a, b) => a.kind.localeCompare(b.kind) || a.title.localeCompare(b.title) },
   company: { hint: '전사 문서를 분류별로 묶고, 분류 안에서는 이름 순서로 보여 줘요.', short: '분류별 → 이름 순', group: (d) => d.kind,
     sort: (a, b) => a.kind.localeCompare(b.kind) || a.title.localeCompare(b.title) },
 }
@@ -86,7 +85,7 @@ function Library({ query, text, setText, collections, view, setView }: {
   const [adding, setAdding] = useState(false)
   const items = query.data?.items ?? []
   const counts = (v: View) => (v === 'all' ? items.length : items.filter((d) => d.scope === v).length)
-  const views: View[] = ['all', ...libraryScopes((v) => counts(v) > 0)]
+  const views: View[] = ['all', ...LIBRARY_SCOPES]
   const rule = RULES[view]
   const rows = items.filter((d) => view === 'all' || d.scope === view).sort(rule.sort)
   const toggle = (key: string, on: boolean) => setSelected((s) => { const n = new Set(s); if (on) n.add(key); else n.delete(key); return n })
@@ -407,7 +406,7 @@ function NameForm({ title, initial, withDocs, onSave, onSaved, onClose }: NamePr
   )
 }
 
-// 새 묶음집에 담을 문서 고르기: 범위(내 문서·부서·직무·전사)로 거르고, 검색어는 고른 범위 안에서 제목·분류·부서를 찾는다
+// 새 묶음집에 담을 문서 고르기: 범위(내 문서·부서·전사)로 거르고, 검색어는 고른 범위 안에서 제목·분류·부서를 찾는다
 function DocPicker({ keys, setKeys }: { keys: string[]; setKeys: (k: string[]) => void }) {
   const t = useT()
   const [scope, setScope] = useState<View>('all')
@@ -415,7 +414,6 @@ function DocPicker({ keys, setKeys }: { keys: string[]; setKeys: (k: string[]) =
   const library = useQuery({ queryKey: ['library', ''], queryFn: () => hmApi.library.list('') })
   const items = library.data?.items ?? []
   const q = text.trim().toLowerCase()
-  const scopes = libraryScopes((v) => items.some((d) => d.scope === v)) // 위 내 문서함 필터와 같은 칸
   const shown = items.filter((d) => (scope === 'all' || d.scope === scope)
     && (!q || [d.title, d.kind, d.owner].some((x) => x?.toLowerCase().includes(q))))
     .sort(RULES[scope].sort)
@@ -427,7 +425,7 @@ function DocPicker({ keys, setKeys }: { keys: string[]; setKeys: (k: string[]) =
         <span className="text-xs text-muted-foreground">{keys.length ? t('{n}개 골랐어요', { n: keys.length }) : t('나중에 담아도 돼요')}</span>
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
-        {(['all', ...scopes] as View[]).map((x) => (
+        {(['all', ...LIBRARY_SCOPES] as View[]).map((x) => (
           <button key={x} type="button" onClick={() => setScope(x)}
             className={cn('rounded-full border px-3 py-1 text-xs font-medium text-muted-foreground transition',
               scope === x && 'border-primary bg-accent/60 text-foreground')}>
@@ -464,7 +462,7 @@ function DocPicker({ keys, setKeys }: { keys: string[]; setKeys: (k: string[]) =
 
 const EMPTY_SCOPE: Record<LibraryScope, string> = {
   mine: '직접 올린 문서나 에이전트가 만든 문서가 아직 없어요.', company: '볼 수 있는 전사 문서가 없어요.',
-  dept: '우리 부서에 올라온 문서가 아직 없어요.', job: '내 직무에 공개된 문서가 없어요.',
+  dept: '우리 부서에 올라온 문서가 아직 없어요.',
 }
 
 type AddProps = { keys: string[]; collections: DocCollection[]; onDone: () => void }

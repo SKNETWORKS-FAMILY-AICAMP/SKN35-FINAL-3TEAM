@@ -7,7 +7,7 @@
 //   GET    /api/documents?q=&kind=&limit=&offset=          → 에이전트가 만든 내 문서
 //   GET    /api/documents/:id/download?format=pdf|docx, DELETE /api/documents/:id
 //   GET    /api/admin/knowledge/documents?scope=&q=&category=&status=&enabled=&before_id=&limit=  (화면 권한 admin_knowledge)
-//   POST   /api/admin/knowledge/documents  (multipart: file, scope, security_grade, category, title?, domain?) → 202
+//   POST   /api/admin/knowledge/documents  (multipart: file, scope, security_grade, category, title?) → 202
 //   GET    /api/admin/knowledge/documents/:id,  PATCH { enabled },  POST :id/retry,  POST :id/accept-partial
 //   GET    /api/admin/knowledge/documents/:id/files/original|parsed
 //   GET·POST /api/me/collections, PUT·DELETE /api/me/collections/:id → 묶음집 (서버에 아직 없음)
@@ -19,7 +19,7 @@ import { userApi, type Attachment } from './user-extra'
 
 // ── 타입 (서버 응답 그대로) ──
 
-export type DocScope = 'company' | 'dept' | 'job' | 'personal'
+export type DocScope = 'company' | 'dept' | 'personal'
 export type ParseStatus = 'processing' | 'ready' | 'partial' | 'failed' // doc_version.status
 
 export interface AdminDashboard {
@@ -40,7 +40,6 @@ export interface ManagedDoc {
   title: string
   category: string
   scope: DocScope
-  domain: string | null
   security_grade: number
   owner_dept: string
   enabled: boolean
@@ -60,10 +59,10 @@ export interface ManagedDoc {
 export interface ManagedDocPage { items: ManagedDoc[]; next_before_id: number | null }
 export interface ManagedDocQuery { q?: string; category?: string; status?: string; enabled?: boolean; before_id?: number; limit?: number }
 
-export interface DocUpload { file: File; title?: string; category: string; security_grade: number; domain?: string }
+export interface DocUpload { file: File; title?: string; category: string; security_grade: number }
 
 // 내 문서함 한 줄. generated = 에이전트가 만든 내 문서, knowledge = 사내 문서
-export type LibraryScope = 'mine' | 'dept' | 'job' | 'company'
+export type LibraryScope = 'mine' | 'dept' | 'company'
 export interface LibraryItem {
   key: string // `${source}:${id}` — 묶음집이 이 값으로 문서를 가리킨다 (백엔드 services/bundles.py 의 '데이터 묶음'과는 다른 것)
   source: 'generated' | 'knowledge' | 'upload'
@@ -117,7 +116,7 @@ async function maybe<R>(call: () => Promise<R>, empty: R, reason: string): Promi
 
 type KnowledgeRow = { id: number; title: string; category: string; security_grade: number; owner_dept: string; updated_at: string; scope: DocScope }
 type GeneratedRow = { document_id: string; kind: string; title: string; created_at: string; has_customer_info: boolean }
-const LIBRARY_SCOPE: Record<DocScope, LibraryScope | null> = { company: 'company', dept: 'dept', job: 'job', personal: null }
+const LIBRARY_SCOPE: Record<DocScope, LibraryScope | null> = { company: 'company', dept: 'dept', personal: null }
 const ADMIN_DOCS = '/admin/knowledge/documents'
 
 export const hmApi = {
@@ -135,7 +134,6 @@ export const hmApi = {
       form.append('security_grade', String(b.security_grade))
       form.append('category', b.category)
       if (b.title?.trim()) form.append('title', b.title.trim())
-      if (b.domain) form.append('domain', b.domain)
       return req<{ id: number; title: string; status: string }>('POST', ADMIN_DOCS, form)
     },
     setEnabled: (id: number, enabled: boolean) => req<ManagedDoc>('PATCH', `${ADMIN_DOCS}/${id}`, { enabled }),
@@ -176,10 +174,9 @@ export const hmApi = {
   },
 }
 
-export const LIBRARY_SCOPE_LABEL: Record<LibraryScope, string> = { mine: '내 문서', dept: '부서', job: '직무', company: '전사' }
-// 내 문서함·묶음집·에이전트 지식 창이 같이 쓰는 범위 칸: 내 문서·부서·전사는 늘, 직무는 그 문서가 있을 때만
-export const libraryScopes = (has: (scope: LibraryScope) => boolean): LibraryScope[] =>
-  ['mine', 'dept', ...(has('job') ? ['job' as const] : []), 'company']
+export const LIBRARY_SCOPE_LABEL: Record<LibraryScope, string> = { mine: '내 문서', dept: '부서', company: '전사' }
+// 내 문서함·묶음집·에이전트 지식 창이 같이 쓰는 범위 칸 (문서가 없어도 늘 보인다)
+export const LIBRARY_SCOPES: LibraryScope[] = ['mine', 'dept', 'company']
 export const formatDate = (iso: string | null | undefined) => {
   const en = getChosenLang() === 'en'
   return iso ? new Date(iso).toLocaleDateString(en ? 'en-US' : 'ko-KR', { year: 'numeric', month: en ? 'short' : 'numeric', day: 'numeric' }) : '-'

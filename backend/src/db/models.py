@@ -18,8 +18,6 @@ from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 EMBEDDING_DIM = 2048  # chunk.embedding 차원 — KURE-v3, halfvec(2048)
-JOBS = ("여신", "수신", "외환", "준법", "감사", "경영지원")  # 직무 (2026-12-03 팀 결정)
-_JOB_LIST = ", ".join(f"'{job}'" for job in JOBS)
 GRADE_CHECK = "security_grade BETWEEN 1 AND 5"
 
 
@@ -51,7 +49,6 @@ class User(Base):
     __tablename__ = "users"
     __table_args__ = (
         CheckConstraint(GRADE_CHECK, name="ck_users_security_grade"),
-        CheckConstraint(f"job IN ({_JOB_LIST})", name="ck_users_job"),
         CheckConstraint("failed_login_count >= 0", name="ck_users_failed_login_count"),
         Index("uq_users_external", "auth_provider", "external_id", unique=True,
               postgresql_where=text("external_id IS NOT NULL")),
@@ -62,7 +59,6 @@ class User(Base):
     dept_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("dept.id"), nullable=False)
     position: Mapped[str | None] = mapped_column(String(50))
     security_grade: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))  # 1~5
-    job: Mapped[str | None] = mapped_column(String(20))  # [0024] 직무 (여신·수신·외환·준법·감사·경영지원)
     # [DB 추가] 사내 통합 로그인(SSO) 연결용. 로그인 방식이 정해지기 전까지 비어 있다.
     auth_provider: Mapped[str | None] = mapped_column(String(30))   # 예: ldap, saml, oidc
     external_id: Mapped[str | None] = mapped_column(String(255))    # SSO 쪽 계정 ID
@@ -421,18 +417,15 @@ class Doc(Base):
     __tablename__ = "doc"
     __table_args__ = (
         CheckConstraint(GRADE_CHECK, name="ck_doc_security_grade"),
-        CheckConstraint(f"domain IN ({_JOB_LIST})", name="ck_doc_domain"),
-        CheckConstraint("scope IN ('dept', 'company', 'job', 'personal')", name="ck_doc_scope"),
-        CheckConstraint("scope <> 'job' OR domain IS NOT NULL", name="ck_doc_job_scope_domain"),
+        CheckConstraint("scope IN ('dept', 'company', 'personal')", name="ck_doc_scope"),
     )
     id: Mapped[int] = _id()
     owner_user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), nullable=False)
     owner_dept_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("dept.id"), nullable=False)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     category: Mapped[str] = mapped_column(String(30), nullable=False)  # 내규 | 매뉴얼 | 상품 | 법령 | 공문
-    scope: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'company'"))  # dept | company | job | personal(채팅 첨부)
+    scope: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'company'"))  # dept | company | personal(내 문서·채팅 첨부) [0012] job 뺌
     security_grade: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
-    domain: Mapped[str | None] = mapped_column(String(20))  # [0024] 업무 분류 (직무). 비어 있으면 공통
     status: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'active'"))
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_used_at: Mapped[datetime] = _now()  # [0008] 채팅 첨부는 여기서 30일이 지나면 지운다 (누가 쓰든 갱신)
@@ -478,7 +471,7 @@ class Chunk(Base):
     __tablename__ = "chunk"
     __table_args__ = (
         CheckConstraint(GRADE_CHECK, name="ck_chunk_security_grade"),
-        CheckConstraint("scope IN ('dept', 'company', 'job', 'personal')", name="ck_chunk_scope"),
+        CheckConstraint("scope IN ('dept', 'company', 'personal')", name="ck_chunk_scope"),
     )
     id: Mapped[int] = _id()
     doc_version_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("doc_version.id", ondelete="CASCADE"),

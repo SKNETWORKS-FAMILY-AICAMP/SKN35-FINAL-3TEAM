@@ -40,7 +40,7 @@ async def ingest_file(session: AsyncSession, path: str | Path, *, owner_user_id:
 
 
 async def retrieve(session: AsyncSession, question: str, *, dept_id: int | None, security_grade: int, embedder, reranker,
-                   job: str | None = None, doc_ids: Iterable[int] | None = None, keep: int = settings.KEEP_K) -> list[dict]:
+                   doc_ids: Iterable[int] | None = None, keep: int = settings.KEEP_K) -> list[dict]:
     qvec = await asyncio.to_thread(embedder.embed_query, question)
-    rows = await vector_search(session, qvec, dept_id=dept_id, security_grade=security_grade, job=job, doc_ids=doc_ids)  # 6) 10개
+    rows = await vector_search(session, qvec, dept_id=dept_id, security_grade=security_grade, doc_ids=doc_ids)  # 6) 10개
     return await asyncio.to_thread(reranker.rerank, question, rows, keep)                # 7) 다시 줄 세워 8개

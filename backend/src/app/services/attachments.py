@@ -34,12 +34,28 @@ LIBRARY_CATEGORY = "개인 문서"
 
 def visible_to(user: User):
     """이 사용자가 볼 수 있는 살아 있는 첨부."""
+    return _visible(user.id, user.dept_id, user.security_grade)
+
+
+def _visible(user_id, dept_id: int | None, security_grade: int):
+    """user_id 는 값이나 SQL 식 (knowledge_docs 는 로그인 id 로 찾은 하위 질의를 넘긴다)."""
+    targets = [DocShare.target_user_id == user_id]
+    if dept_id is not None:  # 부서가 없으면 부서 공유는 보지 않는다 (target_dept_id IS NULL 과 맞지 않게)
+        targets.append(DocShare.target_dept_id == dept_id)
     shared = exists().where(
-        DocShare.doc_id == Doc.id, DocShare.status == "active", DocShare.ai_grade <= user.security_grade,
-        or_(DocShare.target_user_id == user.id, DocShare.target_dept_id == user.dept_id))
+        DocShare.doc_id == Doc.id, DocShare.status == "active", DocShare.ai_grade <= security_grade, or_(*targets))
     return and_(Doc.scope == PERSONAL, Doc.deleted_at.is_(None),
                 or_(Doc.category == LIBRARY_CATEGORY, Doc.last_used_at >= now() - timedelta(days=UNUSED_DAYS)),
-                or_(Doc.owner_user_id == user.id, shared))
+                or_(Doc.owner_user_id == user_id, shared))
+
+
+def knowledge_docs(login_id: str, dept_id: int | None, security_grade: int):
+    """에이전트 지식으로 쓸 수 있는 개인 문서: 내가 '내 문서'에 올린 것 + 나에게 공유가 열린 것 (내 채팅 첨부는 뺀다).
+    고르는 목록과 실행 때 검색(knowledge/retrieval.py 의 personal)이 같은 조건을 쓴다.
+    실행 때는 실행자 기준이라, 개인 문서를 고정한 에이전트를 공유받은 사람은 자기에게 공유된 것만 찾는다."""
+    user_id = select(User.id).where(User.login_id == login_id).scalar_subquery()
+    return and_(_visible(user_id, dept_id, security_grade),
+                or_(Doc.owner_user_id != user_id, Doc.category == LIBRARY_CATEGORY))
 
 
 def _rows():

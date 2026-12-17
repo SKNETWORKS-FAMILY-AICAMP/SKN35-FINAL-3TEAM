@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Check, Plug, RotateCcw, Search, Wrench } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { api } from '@/api/client'
-import { hmApi, libraryScopes, type LibraryScope } from '@/api/hm-docs'
+import { hmApi, LIBRARY_SCOPES, type LibraryScope } from '@/api/hm-docs'
 import type { AgentSpec, Catalog, KnowledgeDoc, McpStatus, MiddlewareChoice, ModelOption, ToolEffect } from '@/api/types'
 import { QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
@@ -279,12 +279,17 @@ export function ApprovalPanel({ spec, catalog, onChange }: StepProps) {
   )
 }
 
-// 지식 (RAG): 에이전트가 참고할 사내 문서를 고정한다. 문서 검색 도구가 이 안에서만 찾는다
-type DocTab = 'collections' | 'mine' | KnowledgeDoc['scope']
-const TAB_LABEL: Record<DocTab, string> = { collections: '묶음집', mine: '내 문서', company: '전사 문서', dept: '부서 문서', job: '직무 문서', personal: '개인 문서' }
+// 지식 (RAG): 에이전트가 참고할 문서를 고정한다. 문서 검색 도구가 이 안에서만 찾는다
+type DocTab = 'collections' | LibraryScope
+const TAB_LABEL: Record<DocTab, string> = { collections: '묶음집', mine: '내 문서', dept: '부서 문서', company: '전사 문서' }
+const DOC_SCOPE: Record<LibraryScope, KnowledgeDoc['scope']> = { mine: 'personal', dept: 'dept', company: 'company' } // 칸 → 서버 문서 범위
+const EMPTY_TAB: Record<LibraryScope, string> = {
+  mine: "'내 문서'에 올린 문서나 나에게 공유된 문서가 아직 없어요.", dept: '우리 부서에 올라온 문서가 아직 없어요.', company: '맞는 문서가 없어요.',
+}
 
-// 지식 문서: 묶음집 · 내 문서 · 전사 · 부서 · 직무로 나눠 고른다. 검색어와 분류는 지금 고른 칸 안에서만 거른다.
-// 에이전트 지식은 사내 문서(전사·부서·직무)만 된다 — 묶음집을 고르면 그 안의 사내 문서가 들어간다.
+// 지식 문서: 묶음집 · 내 문서 · 부서 · 전사로 나눠 고른다 (내 문서함과 같은 칸). 검색어와 분류는 지금 고른 칸 안에서만 거른다.
+// 내 문서 = 내가 '내 문서'에 올린 것 + 나에게 공유된 것. 실행 때는 실행자가 볼 수 있는 것만 찾는다 (서버 knowledge_docs).
+// 묶음집을 고르면 그 안에서 지식으로 쓸 수 있는 문서(사내 문서·올린 문서)가 들어간다. 에이전트가 만든 문서는 지식이 안 된다.
 export function KnowledgeStep({ spec, catalog, onChange }: StepProps) {
   const t = useT()
   const [chosen, setTab] = useState<DocTab | null>(null) // 고르기 전에는 문서가 있는 첫 칸
@@ -300,12 +305,10 @@ export function KnowledgeStep({ spec, catalog, onChange }: StepProps) {
   const known = new Set(all.map((d) => d.id))
   const q = query.trim().toLowerCase()
   const hit = (...texts: (string | null | undefined)[]) => !q || texts.some((x) => x?.toLowerCase().includes(q))
-  const count = (key: DocTab) => key === 'collections' || key === 'mine' ? null : all.filter((d) => d.scope === key && picked.includes(d.id)).length
-  // 내 문서함 필터와 같은 칸 (내 문서는 묶음집 다음 자리에 따로 둔다)
-  const scopes = libraryScopes((v) => all.some((d) => d.scope === v)).filter((x): x is Exclude<LibraryScope, 'mine'> => x !== 'mine')
-  const tabs = (['collections', 'mine', ...scopes] as DocTab[]).map((key) => ({ key, label: TAB_LABEL[key] }))
-  const tab: DocTab = chosen ?? scopes.find((x) => all.some((d) => d.scope === x)) ?? 'collections'
-  const inTab = all.filter((d) => d.scope === tab)
+  const count = (key: DocTab) => key === 'collections' ? null : all.filter((d) => d.scope === DOC_SCOPE[key] && picked.includes(d.id)).length
+  const tabs = (['collections', ...LIBRARY_SCOPES] as DocTab[]).map((key) => ({ key, label: TAB_LABEL[key] }))
+  const tab: DocTab = chosen ?? LIBRARY_SCOPES.find((x) => all.some((d) => d.scope === DOC_SCOPE[x])) ?? 'collections'
+  const inTab = tab === 'collections' ? [] : all.filter((d) => d.scope === DOC_SCOPE[tab])
   const categories = [...new Set(inTab.map((d) => d.category))].sort()
   const shown = inTab.filter((d) => (category === 'all' || d.category === category) && hit(d.title, d.category, d.owner_dept))
   const choose = (key: DocTab) => { setTab(key); setCategory('all') }
@@ -329,7 +332,7 @@ export function KnowledgeStep({ spec, catalog, onChange }: StepProps) {
           <Input className="pl-9" value={query} onChange={(e) => setQuery(e.target.value)}
             placeholder={tab === 'collections' ? t('묶음집 이름으로 검색') : t('이 칸에서 제목·분류·부서로 검색')} />
         </div>
-        {tab !== 'collections' && tab !== 'mine' && (
+        {tab !== 'collections' && categories.length > 1 && (
           <Select value={category} onValueChange={setCategory}>
             <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
             <SelectContent>
@@ -348,11 +351,6 @@ export function KnowledgeStep({ spec, catalog, onChange }: StepProps) {
       )}
 
       <div className="h-[420px] overflow-y-auto">
-      {tab === 'mine' && (
-        <p className="rounded-xl border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">
-          {t('내 문서(직접 올린 문서·에이전트가 만든 문서)는 아직 에이전트 지식으로 쓸 수 없어요. 에이전트를 부서·전사에 공유하면 다른 사람에게 내 문서가 보일 수 있어서 막아 두었어요.')}
-        </p>
-      )}
 
       {tab === 'collections' && (
         <>
@@ -362,7 +360,8 @@ export function KnowledgeStep({ spec, catalog, onChange }: StepProps) {
             <div className="overflow-hidden rounded-xl border bg-card">
               <ul className="divide-y">
                 {collections.data.data.filter((c) => hit(c.name, c.description)).map((c) => {
-                  const ids = c.item_keys.filter((k) => k.startsWith('knowledge:')).map((k) => Number(k.slice(10))).filter((id) => known.has(id))
+                  // 사내 문서(knowledge:)·올린 문서(upload:)는 doc id 라 지식으로 고를 수 있다. 목록에 없는 것(에이전트가 만든 문서 등)은 못 쓴다
+                  const ids = c.item_keys.map((k) => /^(knowledge|upload):(\d+)$/.exec(k)).filter((m) => m && known.has(Number(m[2]))).map((m) => Number(m![2]))
                   const others = c.item_keys.length - ids.length
                   const on = ids.length > 0 && ids.every((id) => picked.includes(id))
                   const some = !on && ids.some((id) => picked.includes(id))
@@ -374,8 +373,8 @@ export function KnowledgeStep({ spec, catalog, onChange }: StepProps) {
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-sm font-semibold">{c.name}</span>
                           <span className="text-xs text-muted-foreground">
-                            {t('사내 문서 {n}개', { n: ids.length })}
-                            {others > 0 && ` · ${t('내 문서 {n}개는 지식으로 못 써요', { n: others })}`}
+                            {t('지식으로 쓸 문서 {n}개', { n: ids.length })}
+                            {others > 0 && ` · ${t('{n}개는 지식으로 못 써요 (에이전트가 만든 문서 등)', { n: others })}`}
                             {some && ` · ${t('일부 골랐어요')}`}
                           </span>
                         </span>
@@ -390,7 +389,7 @@ export function KnowledgeStep({ spec, catalog, onChange }: StepProps) {
         </>
       )}
 
-      {tab !== 'collections' && tab !== 'mine' && (
+      {tab !== 'collections' && (
         <>
           <QueryStatus query={docs} />
           {docs.data && (
@@ -414,7 +413,7 @@ export function KnowledgeStep({ spec, catalog, onChange }: StepProps) {
                   )
                 })}
                 {!shown.length && <li className="px-4 py-8 text-center text-sm text-muted-foreground">
-                  {q || category !== 'all' ? t('맞는 문서가 없어요.') : tab === 'dept' ? t('우리 부서에 올라온 문서가 아직 없어요.') : t('이 칸에 볼 수 있는 문서가 없어요.')}
+                  {q || category !== 'all' ? t('맞는 문서가 없어요.') : t(EMPTY_TAB[tab])}
                 </li>}
               </ul>
             </div>

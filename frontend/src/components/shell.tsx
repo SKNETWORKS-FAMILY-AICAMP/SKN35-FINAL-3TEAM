@@ -182,7 +182,7 @@ export function Shell({ admin, home, groups, counts, switchTo, crumbs, me, onLog
                   <span className="grid min-w-0 leading-tight">
                     <strong className="truncate text-sm font-medium">{me.name}</strong>
                     <small className="truncate text-xs text-muted-foreground">
-                      {admin ? [me.dept_name, t('시스템 관리자')].filter(Boolean).join(' · ') : [me.dept_name, me.job].filter(Boolean).join(' · ')}
+                      {admin ? [me.dept_name, t('시스템 관리자')].filter(Boolean).join(' · ') : me.dept_name}
                     </small>
                   </span>
                 )}

@@ -11,10 +11,11 @@ from sqlalchemy import and_, or_, select
 
 from app.routers.admin import require_admin
 from app.routers.auth import CurrentUser, Database
+from app.services.attachments import knowledge_docs
 from app.services.auth import principal_for
 from app.services.doc_intake import read_upload, register
 from app.settings import settings
-from db.models import JOBS, AuditLog, Dept, Doc, DocFile, DocVersion, IngestJob
+from db.models import AuditLog, Dept, Doc, DocFile, DocVersion, IngestJob
 from knowledge.retrieval import doc_conditions, principal_access
 from permission.contracts import ADMIN, DEPT_HEAD
 
@@ -27,13 +28,21 @@ DOCUMENT_LIMIT = 500  # 한 번에 보여 줄 문서 수 (검색어로 좁힌다
 
 async def readable_documents(session, user, q: str = "", category: str | None = None,
                              limit: int = DOCUMENT_LIMIT) -> list[dict]:
-    """직원이 읽을 수 있는 사용 중인 사내 문서 (검색 툴과 같은 권한 조건). 에이전트 초안의 지식 후보로도 쓴다."""
-    access = principal_access(await principal_for(session, user))
+    """직원이 읽을 수 있는 사용 중인 사내 문서 + 지식으로 쓸 수 있는 개인 문서(scope 'personal', 내가 올린 것·나에게 공유된 것).
+    검색 툴과 같은 권한 조건이다. 에이전트 초안의 지식 후보로도 쓴다."""
+    principal = await principal_for(session, user)
+    access = principal_access(principal)
     if access is None:
         return []
+    company = and_(*doc_conditions(**access._asdict()))
+    personal = and_(DocVersion.is_current.is_(True), DocVersion.status == "ready",
+                    knowledge_docs(principal.user_id, access.dept_id, access.security_grade))
     query = (select(Doc, Dept.name, DocVersion.registered_at).join(DocVersion, DocVersion.doc_id == Doc.id)
              .join(Dept, Dept.id == Doc.owner_dept_id)
-             .where(*doc_conditions(**access._asdict()), Doc.title.contains(q.strip(), autoescape=True)))
+             .where(or_(company, personal)))
+    if q.strip():  # 화면의 '문서 제목·분류·부서로 검색' 과 같게 세 칸에서 찾는다
+        words = [column.contains(q.strip(), autoescape=True) for column in (Doc.title, Doc.category, Dept.name)]
+        query = query.where(or_(*words))
     if category:
         query = query.where(Doc.category == category)
     return [{"id": doc.id, "title": doc.title, "category": doc.category, "scope": doc.scope,
@@ -50,10 +59,9 @@ async def list_documents(user: CurrentUser, session: Database, q: str = "", cate
 @admin_router.post("", status_code=202)
 async def create_document(
     file: UploadFile, user: CurrentUser, session: Database,
-    scope: Annotated[Literal["company", "dept", "job"], Form()],
+    scope: Annotated[Literal["company", "dept"], Form()],
     security_grade: Annotated[int, Form(ge=1, le=5)],
     category: Annotated[str, Form(max_length=50)],
-    domain: Annotated[str | None, Form()] = None,
     title: Annotated[str | None, Form(max_length=255)] = None,
 ):
     """관리자는 모든 범위, 부서장은 자기 부서 범위만 등록한다."""
@@ -62,13 +70,9 @@ async def create_document(
     roles = (await principal_for(session, user)).roles
     if ADMIN not in roles and not (DEPT_HEAD in roles and scope == "dept"):
         raise HTTPException(403, "이 공개 범위로 문서를 등록할 권한이 없습니다.")
-    if domain is not None and domain not in JOBS:
-        raise HTTPException(422, "업무 분류를 확인해 주세요.")
-    if scope == "job" and domain is None:
-        raise HTTPException(422, "직무 공개 문서는 업무 분류를 골라 주세요.")
     filename, data = await read_upload(file)
     doc = await register(session, user, filename, data, scope=scope, category=category, security_grade=security_grade,
-                         domain=domain, title=title)
+                         title=title)
     _audit(session, user.id, doc.id, "knowledge_registered")
     await session.commit()
     return {"id": doc.id, "title": doc.title, "status": "processing"}
@@ -89,7 +93,7 @@ def _managed_documents():
 
 def _document_out(doc: Doc, version: DocVersion, job: IngestJob | None, department: str) -> dict:
     return {"id": doc.id, "title": doc.title, "category": doc.category, "scope": doc.scope,
-            "domain": doc.domain, "security_grade": doc.security_grade, "owner_dept": department,
+            "security_grade": doc.security_grade, "owner_dept": department,
             "enabled": doc.status == "active", "version": version.version, "file_name": version.file_name,
             "registered_at": version.registered_at, "status": version.status,
             "parsing": {"status": job.status, "attempts": job.attempts, "pages": job.pages,
@@ -112,7 +116,7 @@ async def admin_documents(
     session: Database,
     q: Annotated[str, Query(max_length=200)] = "",
     category: Annotated[str | None, Query(max_length=30)] = None,
-    scope: Literal["company", "dept", "job"] | None = None,
+    scope: Literal["company", "dept"] | None = None,
     status: Literal["processing", "ready", "partial", "failed"] | None = None,
     enabled: bool | None = None,
     before_id: Annotated[int | None, Query(gt=0)] = None,

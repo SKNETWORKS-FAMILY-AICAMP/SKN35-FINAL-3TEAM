@@ -449,3 +449,25 @@ async def test_internal_mcp_server_is_not_blocked_and_reaches_permission_context
     assert "send_mail" in executed
     sent = next(c for c in checker.calls if c.tool_name == "send_mail")
     assert sent.context["destination"] == {"server": "market", "external": False, "max_doc_grade": None}
+
+
+async def test_reply_language_goes_last_in_system_prompt():
+    """답 언어 지시는 설정 문장을 시스템 지시 맨 끝에 붙인다 (비우면 붙이지 않는다)."""
+    from langchain.agents.middleware import ModelRequest
+    from langchain_core.messages import SystemMessage
+
+    from core.middleware.reply_language import ReplyLanguageMiddleware
+    from core.middleware.stack import MiddlewareConfig, load_middleware_config, reply_language
+
+    assert [m.name for m in reply_language(load_middleware_config())] == ["reply_language"]
+    assert reply_language(MiddlewareConfig(always={"reply_language": {"instruction": " "}}, selectable={})) == []
+
+    seen = []
+
+    async def handler(request):
+        seen.append(request.system_prompt)
+        return "ok"
+
+    request = ModelRequest(model=None, messages=[], system_message=SystemMessage("기본 지시"))
+    await ReplyLanguageMiddleware("한국어로 답한다.").awrap_model_call(request, handler)
+    assert seen == ["기본 지시\n\n한국어로 답한다."]

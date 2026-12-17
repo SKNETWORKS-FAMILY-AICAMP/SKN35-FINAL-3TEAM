@@ -9,6 +9,7 @@
   (보안등급 사용자 ≥ 청크, scope 'company' 는 누구나, 'dept' 는 같은 dept_id 만, 'job' 은 같은 직무만)
 - 에이전트 고정 문서: 에이전트에 문서를 고정했으면 그 문서 안에서만 찾고 읽는다 (고정 ∩ 볼 수 있는 문서).
   고정 목록은 서버에서 연결한 pinned_docs(agent_id)로 받는다.
+  고정한 개인 문서(내가 올린 것·나에게 공유된 것)는 실행자가 볼 수 있을 때만 찾는다 (attachments.knowledge_docs).
 - build_tools(doc_tools=[DbSearchDocsTool(...), DbReadDocTool(...)])로 파일 도구를 교체한다.
 """
 from __future__ import annotations
@@ -95,6 +96,14 @@ class _PinnedScope:
             return list(call.context["knowledge"])
         return await self.pinned_docs(call.agent_id)
 
+    @staticmethod
+    def _personal(call: ToolCall, doc_ids: list[int] | None, access):
+        """고정한 문서 중 실행자가 볼 수 있는 개인 문서 조건. 고정하지 않았으면 None (전체 검색에는 개인 문서를 넣지 않는다)."""
+        if doc_ids is None:
+            return None
+        from app.services.attachments import knowledge_docs
+        return knowledge_docs(call.principal.user_id, access.dept_id, access.security_grade)
+
 
 class DbSearchDocsTool(_PinnedScope):
     spec = SEARCH_DOC_SPEC
@@ -128,13 +137,15 @@ class DbSearchDocsTool(_PinnedScope):
         if access is not None:
             try:
                 doc_ids = await self._scope(call)
+                personal = self._personal(call, doc_ids, access)
                 qvec = await asyncio.to_thread(self.embedder.embed_query, query)
                 k = self.candidates if self.reranker is not None else self.top_k
                 async with self.session_factory() as session:
+                    scope = dict(**access._asdict(), k=k, doc_ids=doc_ids, personal=personal)
                     if self.mode == "hybrid":
-                        rows = await hybrid_search(session, query, qvec, **access._asdict(), k=k, doc_ids=doc_ids)
+                        rows = await hybrid_search(session, query, qvec, **scope)
                     else:
-                        rows = await search_chunks(session, qvec, **access._asdict(), k=k, doc_ids=doc_ids)
+                        rows = await search_chunks(session, qvec, **scope)
                 if self.reranker is not None and rows:
                     rows = [{**r, "score": r["rerank_score"]} for r in
                             await asyncio.to_thread(self.reranker.rerank, query, rows, self.top_k)]
@@ -179,7 +190,8 @@ class DbReadDocTool(_PinnedScope):
             try:
                 doc_ids = await self._scope(call)
                 async with self.session_factory() as session:
-                    row = await get_chunk(session, int(chunk_id), **access._asdict(), doc_ids=doc_ids)
+                    row = await get_chunk(session, int(chunk_id), **access._asdict(), doc_ids=doc_ids,
+                                          personal=self._personal(call, doc_ids, access))
             except Exception:
                 return ToolResult(call.call_id, False, "문서를 열 수 없습니다. 잠시 뒤 다시 시도해 주세요.")
         if row is None:  # 없는 문단과 권한 없는 문단을 같은 문구로 (존재 여부를 숨김)

@@ -25,7 +25,6 @@ class DocMeta:
     category: str = "내규"
     scope: str = "company"
     security_grade: int = 1
-    domain: str | None = None
     effective_date: object | None = None   # datetime.date
 
 
@@ -38,7 +37,7 @@ async def store_document(session: AsyncSession, *, owner_user_id: int, owner_dep
                                                    Doc.owner_dept_id == owner_dept_id, Doc.deleted_at.is_(None)))).scalars().first()
     if doc is None:
         doc = Doc(owner_user_id=owner_user_id, owner_dept_id=owner_dept_id, title=meta.title, category=meta.category,
-                  scope=meta.scope, security_grade=meta.security_grade, domain=meta.domain, status="active")
+                  scope=meta.scope, security_grade=meta.security_grade, status="active")
         session.add(doc)
         await session.flush()
     same = (await session.execute(select(DocVersion).where(DocVersion.doc_id == doc.id, DocVersion.sha256 == sha))).scalars().first()

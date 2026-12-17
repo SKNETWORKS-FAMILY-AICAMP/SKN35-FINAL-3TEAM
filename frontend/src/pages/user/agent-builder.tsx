@@ -249,6 +249,9 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
   const mates = spec.subagents.map((id) => catalog.subagents.find((s) => s.id === id) ?? { id, label: id, description: '', tools: [] })
   const middleware = spec.middleware.map((m) => ({ ...m, label: catalog.middleware.find((x) => x.key === m.key)?.label ?? m.key }))
   const knowledgeTool = catalog.tools.some((tl) => tl.uses_knowledge && spec.tools.includes(tl.id))
+  // 공유 안내: 고정한 개인 문서는 공유받은 사람이 실행하면 그 사람에게 보이는 것만 검색된다 (서버가 실행자 기준으로 거른다)
+  const knowledgeDocs = useQuery({ queryKey: ['documents', ''], queryFn: () => api.documents(''), enabled: dialog === 'share' && !!spec.knowledge?.length })
+  const personalDocs = knowledgeDocs.data?.filter((d) => d.scope === 'personal' && spec.knowledge?.includes(d.id)).length ?? 0
   const status = dirty ? t('저장 안 한 변경') : agent.has_unpublished_changes ? t('배포 안 한 변경') : t('저장됨')
   const setTools = (ids: string[]) => setSpec({ ...spec, tools: ids, interrupt_on: spec.interrupt_on?.filter((id) => ids.includes(id)) })
 
@@ -475,6 +478,11 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
               <SelectItem value="company">{t('전사에 공유')}</SelectItem>
             </SelectContent>
           </Select>
+          {personalDocs > 0 && (
+            <p className="rounded-lg bg-warning/10 px-3 py-2 text-xs text-warning">
+              {t('지식에 고른 개인 문서 {n}개는 공유받은 사람이 쓸 때 검색되지 않아요. 그 사람에게도 공유된 문서만 찾아요.', { n: personalDocs })}
+            </p>
+          )}
           <Textarea placeholder={t('요청 사유 (선택)')} value={note} onChange={(e) => setNote(e.target.value)} />
           <DialogFooter><Button onClick={() => share.mutate()} disabled={share.isPending}>{t('요청')}</Button></DialogFooter>
         </DialogContent>

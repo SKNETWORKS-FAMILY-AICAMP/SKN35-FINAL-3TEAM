@@ -213,7 +213,7 @@ function Detail({ doc: row }: { doc: ManagedDoc }) {
       </div>
 
       <dl className="grid grid-cols-[72px_1fr] gap-x-3 gap-y-1.5 text-[13px]">
-        <dt className="text-muted-foreground">{t('분류')}</dt><dd>{doc.category}{doc.domain ? ` · ${doc.domain}` : ''}</dd>
+        <dt className="text-muted-foreground">{t('분류')}</dt><dd>{doc.category}</dd>
         <dt className="text-muted-foreground">{t('담당 부서')}</dt><dd>{doc.owner_dept}</dd>
         <dt className="text-muted-foreground">{t('공개 범위')}</dt><dd>{t('전 직원')}</dd>
         <dt className="text-muted-foreground">{t('보안 등급')}</dt><dd>{t('{n}등급 이상 직원만 검색돼요', { n: doc.security_grade })}</dd>
