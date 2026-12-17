@@ -221,6 +221,23 @@ async def set_policy_enabled(rule_id: str, body: PolicyEnabledIn, actor: Current
     return {"policy_rule_id": rule_id, "enabled": body.enabled}
 
 
+def _actor(context: dict | None) -> dict | None:
+    """감사 기록의 실행 주체 (메인·서브에이전트·참조 에이전트). core/middleware/permission.py 가 context.actor 에 남긴다."""
+    return (context or {}).get("actor")
+
+
+def _actor_text(context: dict | None) -> str | None:
+    actor = _actor(context)
+    if not actor:
+        return None
+    text = f"{actor.get('kind')}:{actor.get('name')}"
+    if actor.get("agent_id") is not None:
+        text += f" (#{actor['agent_id']} v{actor.get('version_no')})"
+    if inner := actor.get("in"):
+        text += f" < {inner.get('name')}"
+    return text
+
+
 def _csv_cell(value):
     if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
         return "'" + value
@@ -270,11 +287,11 @@ async def audit_logs(
         output = StringIO(newline="")
         writer = csv.writer(output)
         writer.writerow(("id", "ts", "user_id", "user_name", "department", "agent", "event_type",
-                         "tool_name", "decision", "rule_id", "tool_ok"))
+                         "actor", "tool_name", "decision", "rule_id", "tool_ok"))
         for log, name, dept, agent in rows:
             writer.writerow(_csv_cell(value) for value in (
                 log.id, log.ts.isoformat(), log.user_id, name, dept, agent, log.event_type,
-                log.tool_name, log.decision, log.rule_id, log.tool_ok,
+                _actor_text(log.context), log.tool_name, log.decision, log.rule_id, log.tool_ok,
             ))
         return Response("\ufeff" + output.getvalue(), media_type="text/csv",
                         headers={"Content-Disposition": 'attachment; filename="audit-logs.csv"'})
@@ -282,7 +299,7 @@ async def audit_logs(
     items = [{
         "id": log.id, "event_type": log.event_type, "ts": log.ts,
         "user": {"id": log.user_id, "name": name or (log.principal_snapshot or {}).get("user_id", str(log.user_id)),
-                 "dept_name": dept}, "agent_id": log.agent_id, "agent_name": agent,
+                 "dept_name": dept}, "agent_id": log.agent_id, "agent_name": agent, "actor": _actor(log.context),
         "session_id": log.session_id, "run_id": log.run_id, "tool_name": log.tool_name,
         "arguments": log.arguments, "context": log.context, "decision": log.decision, "reason": log.reason,
         "rule_id": log.rule_id, "approval": log.approval, "executed": log.executed, "tool_ok": log.tool_ok,

@@ -84,7 +84,7 @@ class EgressPolicy:
 
     async def admit_model(self, principal: Principal, spec: ModelSpec, ctx: RunContext | None = None, *,
                           label: int | None = None, sources: list[str] | None = None,
-                          pii_masked: bool = False) -> PermissionResult:
+                          pii_masked: bool = False, extra: Mapping[str, Any] | None = None) -> PermissionResult:
         """외부 모델을 부르기 직전에 판정하고 기록한다. ASK 는 실행 중 승인할 수 없으므로 거절로 본다."""
         if not spec.external:
             return PermissionResult(Decision.ALLOW)
@@ -92,6 +92,7 @@ class EgressPolicy:
             "model": _model_context(spec),
             "envelope": {"label": label, "sources": sources or []},
             "pii": {"masked": pii_masked},
+            **(extra or {}),
         })
         result = await self.checker.check(call)
         if result.decision is Decision.ASK:
@@ -130,11 +131,13 @@ class EgressMiddleware(AgentMiddleware):
 
     name = "egress"
 
-    def __init__(self, policy: EgressPolicy, model: ModelSpec | None, *, pii_masked: bool) -> None:
+    def __init__(self, policy: EgressPolicy, model: ModelSpec | None, *, pii_masked: bool,
+                 actor: Mapping[str, Any] | None = None) -> None:
         super().__init__()
         self.policy = policy
         self.model = model
         self.pii_masked = pii_masked
+        self.actor = {"actor": dict(actor)} if actor else {}  # 기록에 붙일 실행 주체
 
     async def awrap_model_call(
         self,
@@ -149,7 +152,7 @@ class EgressMiddleware(AgentMiddleware):
             raise RuntimeError("RunContext 없이 외부 모델을 부를 수 없습니다 (사용 권한을 판정할 주체를 알 수 없음)")
         result = await self.policy.admit_model(ctx.principal, spec, ctx, label=request.state.get("doc_label"),
                                                sources=request.state.get("doc_sources") or [],
-                                               pii_masked=self.pii_masked)
+                                               pii_masked=self.pii_masked, extra=self.actor)
         if result.decision is not Decision.ALLOW:
             return AIMessage(content=self.policy.model_denied_text(spec, result))
         return await handler(request)
@@ -169,7 +172,7 @@ class EgressMiddleware(AgentMiddleware):
         text = self.policy.texts.tool_blocked.format(server=dest.server, grade=grade)
         if ctx is not None:
             await self.policy.record_block(ctx.principal, ctx, name, text, {
-                "destination": asdict(dest), "envelope": {"label": label, "sources": sources}},
+                "destination": asdict(dest), "envelope": {"label": label, "sources": sources}, **self.actor},
                 request.tool_call.get("args"))
         return ToolMessage(content=text, tool_call_id=request.tool_call["id"], name=name, status="error")
 
@@ -180,4 +183,4 @@ class EgressMiddleware(AgentMiddleware):
             return
         await self.policy.record_block(ctx.principal, ctx, model_rule_name(self.model.id), reason, {
             "model": _model_context(self.model), "envelope": {"label": grade},
-            "tool": {"name": request.tool_call["name"]}})
+            "tool": {"name": request.tool_call["name"]}, **self.actor})

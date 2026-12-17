@@ -11,10 +11,10 @@ B 는 A 안쪽에 붙으므로 A 를 건너뛸 수 없다. 설정 값은 config/
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import yaml
 from langchain.agents import middleware as lc_middleware
@@ -90,26 +90,28 @@ def _tools_with_effect(tools: Mapping[str, BaseTool], effects: Sequence[str]) ->
     return [name for name, tool in tools.items() if (tool.metadata or {}).get("effect") in effects]
 
 
-def always_middleware(config: MiddlewareConfig, deps: GuardDeps, model: ModelSpec) -> list[AgentMiddleware]:
+def always_middleware(config: MiddlewareConfig, deps: GuardDeps, model: ModelSpec,
+                      actor: Mapping[str, Any] | None = None) -> list[AgentMiddleware]:
     a = config.always
     pii = _pii(a["pii"], model)
     return [
         ModelRetryMiddleware(**a["model_retry"]),
         ModelCallLimitMiddleware(**a["model_call_limit"]),
         *pii,
-        *tool_middleware(config, deps, model, pii_masked=bool(pii)),
+        *tool_middleware(config, deps, model, pii_masked=bool(pii), actor=actor),
     ]
 
 
 def tool_middleware(config: MiddlewareConfig, deps: GuardDeps, model: ModelSpec | None, *,
-                    pii_masked: bool = False) -> list[AgentMiddleware]:
+                    pii_masked: bool = False, actor: Mapping[str, Any] | None = None) -> list[AgentMiddleware]:
     """툴 호출에 거는 가드 (반출 검사 · 라벨 · 주입 거르기 · 권한 · 재시도 · 시간 제한). 반출 검사는 모델 호출에도 건다.
-    model=None 은 모델 없이 툴을 바로 부르는 워크플로 툴·알림 칸이 쓴다."""
+    model=None 은 모델 없이 툴을 바로 부르는 워크플로 툴·알림 칸이 쓴다.
+    actor: 이 가드를 단 실행 주체 (메인·서브에이전트·참조 에이전트). 감사 기록·승인 카드에 남는다."""
     a = config.always
     stack: list[AgentMiddleware] = []
     egress = None
     if deps.egress is not None:  # 모델 재시도 안쪽: 다시 보낼 때마다 판정·기록한다
-        egress = EgressMiddleware(deps.egress, model, pii_masked=pii_masked)
+        egress = EgressMiddleware(deps.egress, model, pii_masked=pii_masked, actor=actor)
         stack.append(egress)
     # 라벨은 주입 거르기보다 바깥: 안쪽 미들웨어가 ToolMessage 를 그대로 받아 거를 수 있게
     stack.append(DocLabelMiddleware(deps.doc_grades, model, deps.tools, **a["doc_label"],
@@ -117,7 +119,7 @@ def tool_middleware(config: MiddlewareConfig, deps: GuardDeps, model: ModelSpec 
     if deps.injection_guard is not None:
         stack.append(InjectionGuardMiddleware(deps.injection_guard, guarded_tools=deps.tools))
     stack.append(PermissionMiddleware(deps.checker, deps.audit, guarded_tools=deps.tools,
-                                      destinations=deps.egress.destinations if deps.egress else None))
+                                      destinations=deps.egress.destinations if deps.egress else None, actor=actor))
     retry = a["tool_retry"]
     if retry_tools := _tools_with_effect(deps.tools, retry["effects"]):
         stack.append(ToolRetryMiddleware(max_retries=retry["max_retries"], tools=retry_tools))
@@ -147,13 +149,19 @@ def selected_middleware(config: MiddlewareConfig, choices: Sequence[MiddlewareCh
     return stack
 
 
-MiddlewareFactory = Callable[[str | None, Sequence[MiddlewareChoice]], list[AgentMiddleware]]
+class MiddlewareFactory(Protocol):
+    """(모델 id, 사용자 선택, 실행 주체) → 미들웨어 묶음."""
+
+    def __call__(self, model_id: str | None, choices: Sequence[MiddlewareChoice], *,
+                 actor: Mapping[str, Any] | None = None) -> list[AgentMiddleware]: ...
 
 
 def middleware_factory(config: MiddlewareConfig, deps: GuardDeps, catalog: ModelCatalog) -> MiddlewareFactory:
     """(모델 id, 사용자 선택) → 미들웨어 묶음. 조립 함수가 메인·서브에이전트마다 부른다 (인스턴스는 매번 새로)."""
 
-    def build(model_id: str | None, choices: Sequence[MiddlewareChoice]) -> list[AgentMiddleware]:
-        return always_middleware(config, deps, catalog.get(model_id)) + selected_middleware(config, choices, deps.memory)
+    def build(model_id: str | None, choices: Sequence[MiddlewareChoice], *,
+              actor: Mapping[str, Any] | None = None) -> list[AgentMiddleware]:
+        return (always_middleware(config, deps, catalog.get(model_id), actor)
+                + selected_middleware(config, choices, deps.memory))
 
     return build

@@ -16,11 +16,15 @@ import yaml
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.tools import BaseTool
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from agents.deep.subagents import CONFIG_DIR, load_subagents
+from app.services.agent_sharing import ShareDenied, ShareError, ShareNotFound, can_use_agent
 from core.middleware.egress import EgressPolicy
 from core.middleware.stack import load_middleware_config
 from core.models import ModelCatalog, model_ready
+from db.models import Agent, AgentVersion
 from permission.contracts import Decision, Principal
 
 DEFAULT_DRAFT_CONFIG = CONFIG_DIR / "agent_draft.yaml"
@@ -50,18 +54,79 @@ def spec_ready(spec: Mapping[str, Any], tools: Mapping[str, BaseTool], models: M
                     and all(t in tools for t in presets[item].spec.tools) for item in spec.get("subagents") or []))
 
 
+def is_agent_ref(item: Any) -> bool:
+    """서브에이전트 항목이 게시된 에이전트 참조인지 ({agent_id, version_no, …})."""
+    return isinstance(item, Mapping) and "agent_id" in item
+
+
 def draft_from_published(spec: Mapping[str, Any]) -> dict:
-    """게시 버전 spec → 초안 모양. 풀어 둔 서브에이전트 설정을 기본 서브에이전트 id 로 되돌린다."""
+    """게시 버전 spec → 초안 모양. 풀어 둔 서브에이전트 설정을 기본 서브에이전트 id 로 되돌린다.
+    게시 에이전트 참조는 그대로 둔다."""
     presets = load_subagents()
-    subagents = [item if isinstance(item, str) else item.get("name") for item in spec.get("subagents") or []]
-    return {**spec, "subagents": [name for name in subagents if name in presets]}
+    kept = []
+    for item in spec.get("subagents") or []:
+        name = item if isinstance(item, str) else item.get("name")
+        if is_agent_ref(item):
+            kept.append({k: v for k, v in item.items() if k != "spec"})
+        elif name in presets:
+            kept.append(name)
+    return {**spec, "subagents": kept}
 
 
 def expand_subagents(spec: Mapping[str, Any]) -> dict:
-    """초안 → 실행·게시용 spec. 기본 서브에이전트 id 를 설정으로 푼다. 없는 id 면 KeyError."""
+    """초안 → 실행·게시용 spec. 기본 서브에이전트 id 를 설정으로 푼다. 없는 id 면 KeyError.
+    게시 에이전트 참조는 그대로 둔다 (resolve_agent_refs 가 버전 spec 을 채운다)."""
     presets = load_subagents()
     return {**spec, "subagents": [asdict(presets[item].spec) if isinstance(item, str) else item
                                   for item in spec.get("subagents") or []]}
+
+
+async def resolve_agent_refs(session: AsyncSession, spec: Mapping[str, Any], login_id: str, *,
+                             attach: bool = True) -> dict:
+    """초안·게시 spec → 실행용 spec. 서브에이전트 중 게시 에이전트 참조({agent_id, version_no})를 확인하고 채운다.
+
+    - 실행하는 사람(login_id)이 그 에이전트를 쓸 수 있어야 한다 (실행할 때마다 다시 확인). 아니면 ShareDenied.
+    - 그 버전이 있어야 한다. 아니면 ShareNotFound.
+    - 한 단계만: 참조한 버전이 또 참조를 가지면 ShareError.
+    - 이름이 비면 'agent_<id>', 설명이 비면 그 에이전트의 설명·이름으로 채운다.
+    - attach=True(실행)면 버전 spec 을 'spec' 에 넣고, 지식 문서를 합친다: 둘 다 고정해 두었으면 합집합,
+      상위가 고정하지 않았으면(전체) 그대로 전체. 참조가 고정하지 않았으면 상위 범위를 따른다.
+      attach=False(게시 검사·저장)면 확인만 하고 참조 모양만 맞춘다.
+    """
+    out = expand_subagents(spec)
+    knowledge = list(spec.get("knowledge") or [])
+    subagents = []
+    for item in out["subagents"]:
+        if not is_agent_ref(item):
+            subagents.append(item)
+            continue
+        try:
+            agent_id, version_no = int(item["agent_id"]), int(item["version_no"])
+        except (KeyError, TypeError, ValueError) as error:
+            raise ShareError("서브에이전트로 쓸 게시 에이전트의 id·버전을 확인해 주세요.") from error
+        row = (await session.execute(
+            select(Agent.name, Agent.description, AgentVersion.spec)
+            .join(AgentVersion, AgentVersion.agent_id == Agent.id)
+            .where(Agent.id == agent_id, AgentVersion.version_no == version_no))).first()
+        if row is None:
+            raise ShareNotFound(f"서브에이전트로 쓸 에이전트 #{agent_id} 의 게시 버전 {version_no} 이 없습니다.")
+        if not await can_use_agent(session, agent_id, login_id):
+            raise ShareDenied(f"서브에이전트 '{row.name}' 을(를) 쓸 권한이 없습니다.")
+        child = expand_subagents(row.spec)
+        if any(is_agent_ref(sub) for sub in child["subagents"]):
+            raise ShareError(f"'{row.name}' 은(는) 다른 게시 에이전트를 쓰고 있어 서브에이전트로 쓸 수 없습니다 (한 단계만).")
+        ref = {"agent_id": agent_id, "version_no": version_no,
+               "name": item.get("name") or f"agent_{agent_id}",
+               "description": item.get("description") or row.description or row.name}
+        if attach:
+            ref["spec"] = child
+            if knowledge and child.get("knowledge"):
+                knowledge = sorted(set(knowledge) | set(child["knowledge"]))
+        subagents.append(ref)
+    out["subagents"] = subagents
+    if attach and knowledge:
+        out["knowledge"] = knowledge
+    return out
 
 
 def _load_config(path: str | Path | None = None) -> dict:

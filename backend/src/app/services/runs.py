@@ -65,6 +65,13 @@ class ApprovalStore(Protocol):
     async def expire_due(self) -> list[Decided]: ...
 
 
+def _title(value: Mapping[str, Any]) -> str:
+    """툴 승인 제목. 서브에이전트가 요청했으면 누가 요청했는지 붙인다 (actor: core/middleware/permission.py)."""
+    title = f"{value.get('display_name') or value.get('tool')} 실행 승인"
+    actor = value.get("actor") or {}
+    return f"{title} ({actor['name']})" if actor.get("kind") not in (None, "main") and actor.get("name") else title
+
+
 def ticket_from_interrupt(item: Interrupt, thread_id: str, ctx: RunContext) -> ApprovalTicket:
     """interrupt 값 → 승인 대기 한 건. 값의 모양은 core/middleware/permission.py 의 _approval_request 를 따른다."""
     value = item.value if isinstance(item.value, Mapping) else {}
@@ -72,7 +79,7 @@ def ticket_from_interrupt(item: Interrupt, thread_id: str, ctx: RunContext) -> A
     if kind == "approval":  # 툴 승인 (권한 미들웨어)
         return ApprovalTicket(
             kind="tool", thread_id=thread_id, interrupt_id=item.id, requester=ctx.principal.user_id,
-            title=f"{value.get('display_name') or value.get('tool')} 실행 승인", payload=dict(value),
+            title=_title(value), payload=dict(value),
             call_id=value.get("call_id"), tool_name=value.get("tool"), reason=value.get("reason"),
             approver=value.get("approver"),
         )
