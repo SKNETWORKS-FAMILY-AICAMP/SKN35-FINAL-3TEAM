@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../../.."
 data="$PWD/data/extra_mcp"
 npx_bin=npx
 if command -v cygpath >/dev/null 2>&1; then
