@@ -594,6 +594,30 @@ class MailDispatch(Base):
     created_at: Mapped[datetime] = _now()
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
+
+class ScheduledMail(Base):
+    """예약 발송 대기열. 외부 발송은 중복 방지를 위해 최대 한 번만 시도한다."""
+    __tablename__ = "scheduled_mail"
+    __table_args__ = (
+        CheckConstraint("status IN ('scheduled', 'sending', 'sent', 'failed', 'cancelled', 'unknown')",
+                        name="ck_scheduled_mail_status"),
+        Index("idx_scheduled_mail_due", "send_at", postgresql_where=text("status = 'scheduled'")),
+        Index("idx_scheduled_mail_owner", "user_id", "created_at"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    mailbox_user_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    to_addrs: Mapped[list] = mapped_column(JSONB, nullable=False)
+    cc_addrs: Mapped[list] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    subject: Mapped[str] = mapped_column(String(200), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    send_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'scheduled'"))
+    result: Mapped[dict | None] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = _now()
+    updated_at: Mapped[datetime] = _now()
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
 class OutputSource(Base):
     __tablename__ = "output_source"
     id: Mapped[int] = _id()

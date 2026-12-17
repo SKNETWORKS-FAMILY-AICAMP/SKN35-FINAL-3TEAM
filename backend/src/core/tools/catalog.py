@@ -19,6 +19,7 @@ from core.tools.fill_document import FillDocumentTool
 from core.tools.gmail import build_gmail_tools
 from core.tools.market import build_market_tools, report_service
 from core.tools.parse_doc import ParseDocTool
+from core.tools.scheduled_mail import build_scheduled_mail_tools
 from core.tools.registry import tool_registry
 from core.tools.today import TodayTool
 from knowledge.ingestion.parser_process import ParserProcess
@@ -57,6 +58,7 @@ async def build_tools(
         *arithmetic_tools(), CalculateTool(), TodayTool(),
         *(doc_tools or ()), attachments, fill,
         *(build_gmail_tools(account_resolver=gmail_accounts) if mcp_settings["gmail"]["enabled"] else []),
+        *(build_scheduled_mail_tools(account_resolver=gmail_accounts) if mcp_settings["gmail"]["enabled"] else []),
         *(build_drive_tools(parse=ParserProcess().parse) if mcp_settings["drive"]["enabled"] else []),
         *build_market_tools(report_service(documents, config_path("report_templates"))),
         *(await build_extra_mcp_tools() if mcp_settings["extra"]["enabled"] else []),

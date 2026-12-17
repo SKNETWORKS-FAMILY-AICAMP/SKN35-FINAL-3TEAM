@@ -55,17 +55,7 @@ class GmailTool:
 
     async def requester_id_for(self, principal: Principal) -> str | None:
         """로그인 사용자의 연결만 조회한다. resolver가 있으면 개발용 매핑으로 대체하지 않는다."""
-        if self._account_resolver is not None:
-            link = await self._account_resolver(principal.user_id)
-            if link is None:
-                return None
-        else:
-            link = GmailAccountLink(principal.user_id, self.user_map.get(principal.user_id, principal.user_id))
-        if (not isinstance(link, GmailAccountLink) or link.platform_user_id != principal.user_id
-                or not isinstance(link.mailbox_user_id, str)
-                or re.fullmatch(r"[A-Za-z0-9_-]{1,64}", link.mailbox_user_id) is None):
-            raise ValueError("로그인 사용자와 Gmail 계정 연결 정보가 맞지 않습니다.")
-        return link.mailbox_user_id
+        return await resolve_gmail_requester_id(principal, self.user_map, self._account_resolver)
 
     async def run(self, call: ToolCall) -> ToolResult:
         try:
@@ -104,3 +94,19 @@ def build_gmail_tools(*, account_resolver: GmailAccountResolver | None = None) -
         return []
     user_map = user_map_from_env("GMAIL_MCP_USER_MAP")
     return [GmailTool(name, server, user_map=user_map, account_resolver=account_resolver) for name in MAIL_TOOLS]
+
+
+async def resolve_gmail_requester_id(principal: Principal, user_map: dict[str, str],
+                                     account_resolver: GmailAccountResolver | None = None) -> str | None:
+    """인증된 플랫폼 로그인에 연결된 Gmail MCP 사용자 키를 확인한다."""
+    if account_resolver is not None:
+        link = await account_resolver(principal.user_id)
+        if link is None:
+            return None
+    else:
+        link = GmailAccountLink(principal.user_id, user_map.get(principal.user_id, principal.user_id))
+    if (not isinstance(link, GmailAccountLink) or link.platform_user_id != principal.user_id
+            or not isinstance(link.mailbox_user_id, str)
+            or re.fullmatch(r"[A-Za-z0-9_-]{1,64}", link.mailbox_user_id) is None):
+        raise ValueError("로그인 사용자와 Gmail 계정 연결 정보가 맞지 않습니다.")
+    return link.mailbox_user_id
