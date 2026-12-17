@@ -134,6 +134,7 @@ class AgentVersion(Base):
     note: Mapped[str | None] = mapped_column(String(200))
     published_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
     published_at: Mapped[datetime] = _now()
+    safeguard: Mapped[dict | None] = mapped_column(JSONB)  # [0011] 게시 때 지시문 판정 (core/safeguard.py). 없으면 판정 안 함
 
 
 class DocumentCollection(Base):
@@ -240,6 +241,7 @@ class AgentShareRequest(Base):
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     decided_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
     decision_comment: Mapped[str | None] = mapped_column(Text)
+    safeguard: Mapped[dict | None] = mapped_column(JSONB)  # [0011] 제출한 버전의 지시문 판정 (승인자가 본다)
 
 
 class AgentAssignment(Base):
@@ -454,6 +456,7 @@ class DocVersion(Base):
     effective_date: Mapped[date | None] = mapped_column(Date)
     parse_profile: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'accurate'"))
     parsed_path: Mapped[str | None] = mapped_column(String(500))
+    safeguard: Mapped[dict | None] = mapped_column(JSONB)  # [0011] 적재 때 지시문 판정 요약 (판정·걸림·못 한 조각 수)
     registered_at: Mapped[datetime] = _now()
 
 
@@ -488,6 +491,7 @@ class Chunk(Base):
     security_grade: Mapped[int] = mapped_column(Integer, nullable=False)
     heading_path: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
     embedding: Mapped[list[float] | None] = mapped_column(HALFVEC(EMBEDDING_DIM))  # [0004] vector(1024) → halfvec(2048)
+    flagged: Mapped[str | None] = mapped_column(String(10))  # [0011] 적재 때 지시문 판정에 걸린 분류 (A1·A2). 검색에서 뺀다
 
 
 class IngestJob(Base):

@@ -17,7 +17,7 @@ from app.services.agent_drafts import (
 )
 from app.services.agent_execution import AgentExecution
 from app.services.agent_sharing import (
-    Scope, can_manage_agent, can_use_agent, decide_share, request_share, require_agent_edit, visible_agents,
+    Scope, can_manage_agent, can_use_agent, decide_share, request_share, require_agent_edit, screen_spec, visible_agents,
     visible_share_requests,
 )
 from app.services.auth import principal_for
@@ -131,6 +131,7 @@ async def shares_out(session: Database, shares: list[AgentShareRequest], actor: 
         "dept_approved_by": users.get(share.dept_approved_by), "decided_by": users.get(share.decided_by),
         "comment": share.comment, "dept_approved_comment": share.dept_approved_comment,
         "decision_comment": share.decision_comment,
+        "safeguard": share.safeguard,  # 제출한 버전의 지시문 판정 (걸린 문장·위치)
         "agent": {"id": share.agent_id, "name": names[share.agent_id], "latest_version_no": share.version_no},
         "requester": refs.get(share.requester_id), "requested_scope": share.requested_scope,
         "requested_at": share.requested_at, "decided_at": share.decided_at,
@@ -314,7 +315,8 @@ async def edit_agent(agent_id: int, body: AgentPatch, user: CurrentUser, session
 
 
 @router.post("/agents/{agent_id}/publish", status_code=201)
-async def publish_agent(agent_id: int, user: CurrentUser, session: Database, body: PublishIn | None = None):
+async def publish_agent(agent_id: int, user: CurrentUser, session: Database, request: Request,
+                        body: PublishIn | None = None):
     agent = await require_agent_edit(session, agent_id, user.login_id)
     latest = await session.scalar(select(func.max(AgentVersion.version_no)).where(AgentVersion.agent_id == agent_id))
     version = (latest or 0) + 1
@@ -322,10 +324,14 @@ async def publish_agent(agent_id: int, user: CurrentUser, session: Database, bod
         spec = await resolve_agent_refs(session, agent.draft_spec, user.login_id, attach=False)
     except KeyError as error:
         raise HTTPException(422, "등록되지 않은 서브에이전트입니다.") from error
+    screened = await screen_spec(getattr(request.app.state, "publish_judge", None), spec)
     session.add(AgentVersion(agent_id=agent_id, version_no=version, spec=spec, published_by=user.id,
-                             note=body.note if body else None))
+                             note=body.note if body else None, safeguard=screened))
+    if screened and screened["flagged"]:  # 게시는 막지 않는다 (본인만 쓰는 버전). 공유 요청은 막는다 (agent_sharing)
+        session.add(AuditLog(event_type="prompt_risk", user_id=user.id, agent_id=agent_id,
+                             target_type="agent_version", target_id=version, context=screened))
     await session.commit()
-    return {"agent_id": agent_id, "version_no": version}
+    return {"agent_id": agent_id, "version_no": version, "safeguard": screened}
 
 
 class TestRunIn(BaseModel):

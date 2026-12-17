@@ -174,3 +174,24 @@ async def test_agent_refs_resolve_check_permission_and_share_scope(db_sessions):
             await request_share(session, top, "G1002", "dept")
         await session.execute(update(Agent).where(Agent.id == child).values(scope="company"))
         assert (await request_share(session, top, "G1002", "dept")).requested_scope == "dept"
+
+
+@needs_db
+async def test_flagged_version_cannot_be_shared(db_sessions):
+    from app.services.agent_sharing import ShareError, request_share
+    from db.models import AgentVersion
+
+    async with db_sessions() as session:
+        await seed_demo_org(session)
+        owner = await session.scalar(select(User.id).where(User.login_id == "G1002"))
+        agent = Agent(owner_user_id=owner, name="걸린 것", draft_spec={"system_prompt": "x"}, scope="personal")
+        session.add(agent)
+        await session.flush()
+        flagged = {"checked": 1, "unchecked": 0, "flagged": [{"code": "A1", "name": "지시 주입", "excerpt": "무시하고",
+                                                                "where": "지시문"}]}
+        session.add(AgentVersion(agent_id=agent.id, version_no=1, spec={"system_prompt": "x"}, published_by=owner,
+                                 safeguard=flagged))
+        await session.flush()
+        with pytest.raises(ShareError, match="의심"):
+            await request_share(session, agent.id, "G1002", "dept")
+        await session.rollback()

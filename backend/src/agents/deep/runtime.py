@@ -22,6 +22,7 @@ from agents.deep.builder import AgentSpec, ModelResolver, build_agent
 from core.middleware.injection_guard import InjectionGuard
 from core.middleware.stack import GuardDeps, MiddlewareFactory, load_middleware_config, middleware_factory
 from core.models import ModelCatalog, build_chat_model, load_catalog
+from core.safeguard import ContentCheck
 from core.tools.catalog import build_tools
 from permission.contracts import AuditLogger, PermissionChecker
 from permission.dev import EffectChecker, LogAudit
@@ -53,7 +54,7 @@ async def create_runtime(
     catalog = catalog or load_catalog()
     tools = await build_tools(data_dir, **tool_options)
     deps = GuardDeps(checker=checker or EffectChecker(), audit=audit or LogAudit(), tools=tools,
-                     injection_guard=InjectionGuard.from_env())
+                     injection_guard=InjectionGuard.from_env(), content_check=ContentCheck.from_config())
     return AgentRuntime(
         tools=tools,
         resolve_model=resolve_model or (lambda model_id: build_chat_model(catalog.get(model_id))),

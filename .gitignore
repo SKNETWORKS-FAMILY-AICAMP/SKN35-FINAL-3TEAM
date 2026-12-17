@@ -79,5 +79,5 @@ data/eval_results/
 # 외부 MCP 데이터(엑셀 파일, 메모리)
 data/extra_mcp/
 
-# 로컬 모델 폴더 (용량이 커서 git 에 넣지 않는다)
-/models/
+# 파서·임베딩 등 모델 파일 (각자 받아서 쓴다, PARSER_MODELS_DIR)
+models/

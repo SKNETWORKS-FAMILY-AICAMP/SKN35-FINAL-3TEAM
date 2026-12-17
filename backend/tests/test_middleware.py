@@ -55,10 +55,10 @@ def guard(**kw) -> InjectionGuard:
     return InjectionGuard(classify=kw.pop("classify", fake_classify), **kw)
 
 
-def deps(tools=None, injection_guard=None, doc_grades=None, checker=None, egress=None) -> GuardDeps:
+def deps(tools=None, injection_guard=None, doc_grades=None, checker=None, egress=None, content_check=None) -> GuardDeps:
     return GuardDeps(checker=checker or TableChecker({}, default=Decision.ALLOW), audit=ListAudit(),
                      tools=tools if tools is not None else make_tools([]), injection_guard=injection_guard,
-                     doc_grades=doc_grades, egress=egress)
+                     doc_grades=doc_grades, egress=egress, content_check=content_check)
 
 
 # ── 주입 거르기 (옛 테스트에서 옮김) ─────────────────────────
@@ -207,13 +207,13 @@ def make_reader(text: str):
 
 
 async def run_once(tools, model_id, config=CONFIG, injection_guard=None, model=None, doc_grades=None, checker=None,
-                   spec=None, egress=None):
+                   spec=None, egress=None, content_check=None):
     model = model or scripted(call_tool("read_mail", {}, "c1"), AIMessage(content="끝"))
     agent = build_agent(
         spec or AgentSpec(name="m", system_prompt="", model_id=model_id, tools=tuple(tools)),
         tools=tools,
         resolve_model=lambda _: model,
-        middleware=middleware_factory(config, deps(tools, injection_guard, doc_grades, checker, egress), test_catalog()),
+        middleware=middleware_factory(config, deps(tools, injection_guard, doc_grades, checker, egress, content_check), test_catalog()),
         checkpointer=InMemorySaver(),
     )
     return await agent.ainvoke({"messages": [{"role": "user", "content": "메일 읽어줘"}]},

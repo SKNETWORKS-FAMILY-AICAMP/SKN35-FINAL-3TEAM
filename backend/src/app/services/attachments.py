@@ -18,6 +18,7 @@ from sqlalchemy.orm import aliased
 from app.services.agent_sharing import ShareDenied, ShareError, ShareNotFound
 from app.services.doc_intake import PERSONAL
 from app.services.uploads import UNUSED_DAYS
+from core.safeguard import hide_flagged
 from db.models import Chunk, Dept, Doc, DocShare, DocVersion, IngestJob, User, UserRole
 from permission.contracts import DEPT_HEAD
 
@@ -156,7 +157,7 @@ async def read_chunks(session: AsyncSession, doc_id: int, user: User, *, qvec: l
     if version is None:
         return None
     query = select(Chunk.id, Chunk.chunk_index, Chunk.page, Chunk.heading_path, Chunk.content).where(
-        Chunk.doc_version_id == version.id)
+        Chunk.doc_version_id == version.id, *([Chunk.flagged.is_(None)] if hide_flagged() else []))  # 지시문 판정에 걸린 청크
     order = Chunk.chunk_index
     if qvec is not None:
         # 문서 하나 안의 청크만 정확히 비교한다. (+0 을 더해 벡터 색인을 쓰지 않게 한다: 색인은 다른 문서의 청크를 먼저 찾는다)
