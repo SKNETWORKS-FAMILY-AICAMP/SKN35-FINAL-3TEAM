@@ -28,13 +28,17 @@ def now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+LIBRARY_CATEGORY = "개인 문서"
+
+
 def visible_to(user: User):
     """이 사용자가 볼 수 있는 살아 있는 첨부."""
     shared = exists().where(
         DocShare.doc_id == Doc.id, DocShare.status == "active", DocShare.ai_grade <= user.security_grade,
         or_(DocShare.target_user_id == user.id, DocShare.target_dept_id == user.dept_id))
     return and_(Doc.scope == PERSONAL, Doc.deleted_at.is_(None),
-                Doc.last_used_at >= now() - timedelta(days=UNUSED_DAYS), or_(Doc.owner_user_id == user.id, shared))
+                or_(Doc.category == LIBRARY_CATEGORY, Doc.last_used_at >= now() - timedelta(days=UNUSED_DAYS)),
+                or_(Doc.owner_user_id == user.id, shared))
 
 
 def _rows():
@@ -51,13 +55,27 @@ def attachment_out(doc: Doc, version: DocVersion, job: IngestJob, owner_name: st
         # processing(읽는 중) | ready | partial(못 읽은 쪽이 있어 올린 사람의 확인을 기다림) | failed
         "status": version.status, "pages": job.pages, "missing_pages": job.missing_pages or [],
         "error": job.error if version.status == "failed" else None,
-        "uploaded_at": version.registered_at, "expires_at": doc.last_used_at + timedelta(days=UNUSED_DAYS),
+        "uploaded_at": version.registered_at,
+        "expires_at": None if doc.category == LIBRARY_CATEGORY else doc.last_used_at + timedelta(days=UNUSED_DAYS),
     }
 
 
 async def list_attachments(session: AsyncSession, user: User) -> list[dict]:
     rows = await session.execute(_rows().where(visible_to(user), or_(
         Doc.owner_user_id == user.id, DocVersion.status == "ready")).order_by(Doc.id.desc()).limit(200))
+    return [attachment_out(*row, user) for row in rows]
+
+
+def library_conditions(user: User):
+    return (Doc.scope == PERSONAL, Doc.category == LIBRARY_CATEGORY, Doc.deleted_at.is_(None),
+            Doc.owner_user_id == user.id)
+
+
+async def list_library_uploads(session: AsyncSession, user: User, q: str) -> list[dict]:
+    query = _rows().where(*library_conditions(user))
+    if q:
+        query = query.where(DocVersion.file_name.icontains(q, autoescape=True))
+    rows = await session.execute(query.order_by(Doc.id.desc()))
     return [attachment_out(*row, user) for row in rows]
 
 
@@ -123,7 +141,8 @@ async def remove(session: AsyncSession, doc_id: int, user: User) -> None:
 
 
 async def expire(session: AsyncSession) -> int:
-    return await _erase(session, Doc.last_used_at < now() - timedelta(days=UNUSED_DAYS))
+    return await _erase(session, and_(Doc.category != LIBRARY_CATEGORY,
+                                     Doc.last_used_at < now() - timedelta(days=UNUSED_DAYS)))
 
 
 # ── 첨부 읽기 (core/tools/attachment.py) ─────────────────

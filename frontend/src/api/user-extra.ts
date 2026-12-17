@@ -21,7 +21,7 @@ export interface Attachment {
   missing_pages: number[]
   error: string | null
   uploaded_at: string
-  expires_at: string // 마지막으로 쓴 날부터 30일
+  expires_at: string | null
 }
 
 // 서버 제한 (services/uploads.py). 서버가 다시 검사하므로 여기 값은 미리 알려 주는 용도다.
@@ -35,10 +35,10 @@ export const ATTACHMENT_LIMIT = {
 // 대화 기록(GET /chat/sessions/:id/messages)의 사용자 메시지에 붙어 오는 첨부 (services/live_runs.py)
 export type MessageAttachment = { file_id: string; filename: string }
 
-async function upload(file: File): Promise<Attachment> {
+async function upload(file: File, endpoint: '/attachments' | '/document-uploads' = '/attachments'): Promise<Attachment> {
   const form = new FormData()
   form.append('file', file)
-  const res = await fetch(apiUrl('/attachments'), { method: 'POST', body: form, credentials: 'include' })
+  const res = await fetch(apiUrl(endpoint), { method: 'POST', body: form, credentials: 'include' })
   if (!res.ok) {
     const err = (await res.json().catch(() => null)) as ApiError | null
     throw new ApiRequestError(res.status, err?.detail ?? res.statusText)
@@ -55,10 +55,17 @@ export type ConnectionStatus = 'connected' | 'disconnected' | 'simulated' | 'unc
 export interface Connection { provider: ConnectionProvider; status: ConnectionStatus }
 
 export const userApi = {
+  documentUploads: {
+    list: (q: string) => http.get<Attachment[]>(`/document-uploads?${new URLSearchParams({ q })}`),
+    upload: (file: File) => upload(file, '/document-uploads'),
+    downloadUrl: (id: number) => apiUrl(`/document-uploads/${id}/download`),
+    remove: (id: number) => http.del(`/document-uploads/${id}`),
+    acceptPartial: (id: number) => http.post<Attachment>(`/document-uploads/${id}/accept-partial`),
+  },
   attachments: {
     list: () => http.get<Attachment[]>('/attachments'), // GET /api/attachments (내 것 + 공유받은 ready 것, 최근 200개)
     get: (id: number) => http.get<Attachment>(`/attachments/${id}`),
-    upload, // POST /api/attachments
+    upload: (file: File) => upload(file),
     acceptPartial: (id: number) => http.post<Attachment>(`/attachments/${id}/accept-partial`), // 못 읽은 쪽은 빼고 쓰기
     remove: (id: number) => http.del(`/attachments/${id}`),
   },

@@ -10,13 +10,14 @@ from sqlalchemy import select
 
 from app.routers.auth import CurrentUser, Database
 from app.routers.documents import Store
+from app.services.attachments import library_conditions
 from app.services.auth import principal_for
 from db.models import Doc, DocVersion, DocumentCollection
 from knowledge.retrieval import doc_conditions, principal_access
 
 router = APIRouter(prefix="/api/me/collections", tags=["collections"])
 
-ItemKey = Annotated[str, StringConstraints(pattern=r"^(generated:[0-9a-f]{32}|knowledge:[1-9][0-9]{0,18})$")]
+ItemKey = Annotated[str, StringConstraints(pattern=r"^(generated:[0-9a-f]{32}|(?:knowledge|upload):[1-9][0-9]{0,18})$")]
 
 
 class CollectionIn(BaseModel):
@@ -43,6 +44,11 @@ async def _readable_keys(session: Database, user: CurrentUser, store: Store, key
                 *doc_conditions(**access._asdict(), doc_ids=knowledge_ids), Doc.deleted_at.is_(None),
             ))
             visible.update(f"knowledge:{doc_id}" for doc_id in ids)
+    upload_ids = {int(key.removeprefix("upload:")) for key in keys if key.startswith("upload:")}
+    upload_ids = {doc_id for doc_id in upload_ids if doc_id <= 2**63 - 1}
+    if upload_ids:
+        ids = await session.scalars(select(Doc.id).where(*library_conditions(user), Doc.id.in_(upload_ids)))
+        visible.update(f"upload:{doc_id}" for doc_id in ids)
     return keys & visible
 
 

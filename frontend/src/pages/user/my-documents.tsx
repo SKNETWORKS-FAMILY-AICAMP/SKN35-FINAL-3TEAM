@@ -1,12 +1,12 @@
 // [hm] 내 문서함: 에이전트가 만든 내 문서 + 내가 볼 수 있는 부서·직무·전사 문서를 한곳에. 묶음집(재생목록처럼 문서를 골라 모아 두기)도 여기서.
 // 전체는 섞어서 최근 순, 범위를 고르면 그 범위의 규칙대로 정렬한다 (아래 RULES).
-// 서버: /api/documents(내 문서) + /api/knowledge/documents(사내 문서)를 합친다. 묶음집은 /api/me/collections (서버에 아직 없음, api/hm-docs.ts).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Download, FileText, Info, Layers, ListPlus, Plus, Search, SlidersHorizontal, Trash2, X } from 'lucide-react'
+import { ArrowLeft, Download, FileText, Info, Layers, ListPlus, Plus, Search, SlidersHorizontal, Trash2, Upload, X } from 'lucide-react'
 import { useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { formatDate, hmApi, LIBRARY_SCOPE_LABEL, type DocCollection, type LibraryItem, type LibraryScope } from '@/api/hm-docs'
+import { ATTACHMENT_LIMIT, userApi } from '@/api/user-extra'
 import { PageHeader, Panel, QueryStatus } from '@/components/layout'
 import { useCrumb } from '@/components/shell'
 import { Button } from '@/components/ui/button'
@@ -23,7 +23,7 @@ const TILE = ['bg-tile-violet', 'bg-tile-green', 'bg-tile-blue', 'bg-tile-orange
 // 범위별 정렬 규칙. 묶어 보이는 경우 group 이 제목 줄이 된다
 const RULES: Record<View, { hint: string; short?: string; group?: (d: LibraryItem) => string; sort: (a: LibraryItem, b: LibraryItem) => number }> = {
   all: { hint: '모든 문서를 섞어서 최근에 바뀐 순서로 보여 줘요.', sort: (a, b) => b.updated_at.localeCompare(a.updated_at) },
-  mine: { hint: '에이전트가 만들어 준 내 문서를 최근에 만든 순서로 보여 줘요.', short: '최근 순', sort: (a, b) => b.updated_at.localeCompare(a.updated_at) },
+  mine: { hint: '직접 올리거나 에이전트가 만든 문서를 최근 순서로 보여 줘요.', short: '최근 순', sort: (a, b) => b.updated_at.localeCompare(a.updated_at) },
   dept: { hint: '부서 문서를 담당 부서별로 묶고, 부서 안에서는 최근 순서로 보여 줘요.', short: '부서별 → 최근 순', group: (d) => d.owner ?? '부서 미상',
     sort: (a, b) => (a.owner ?? '').localeCompare(b.owner ?? '') || b.updated_at.localeCompare(a.updated_at) },
   job: { hint: '내 직무에 공개된 문서를 분류별로 묶어 보여 줘요.', group: (d) => d.kind, sort: (a, b) => a.kind.localeCompare(b.kind) || a.title.localeCompare(b.title) },
@@ -35,7 +35,10 @@ export default function MyDocumentsPage() {
   const [params, setParams] = useSearchParams()
   const openId = params.get('c')
   const [text, setText] = useState('')
-  const library = useQuery({ queryKey: ['library', text.trim()], queryFn: () => hmApi.library.list(text.trim()) })
+  const [view, setView] = useState<View>('all')
+  const [uploadOpen, setUploadOpen] = useState(false)
+  const library = useQuery({ queryKey: ['library', text.trim()], queryFn: () => hmApi.library.list(text.trim()),
+    refetchInterval: (query) => query.state.data?.items.some((item) => item.upload?.status === 'processing') ? 3000 : false })
   const everything = useQuery({ queryKey: ['library', ''], queryFn: () => hmApi.library.list(''), enabled: !!openId }) // 묶음집 안 문서는 검색어와 상관없이
   const collections = useQuery({ queryKey: ['collections'], queryFn: hmApi.collections.list })
   const opened = collections.data?.data.find((c) => c.id === openId) ?? null
@@ -45,13 +48,21 @@ export default function MyDocumentsPage() {
   return (
     <div>
       <PageHeader title="내 문서함"
-        description="에이전트가 만들어 준 내 문서와, 내가 볼 수 있는 부서·전사 문서를 한곳에서 봐요. 자주 같이 보는 문서는 묶음집으로 모아 두세요." />
+        description="직접 올린 문서, 에이전트가 만든 문서, 읽을 수 있는 사내 문서를 한곳에서 봐요.">
+        <Button onClick={() => setUploadOpen(true)}><Upload />문서 올리기</Button>
+      </PageHeader>
+      <UploadDocumentDialog open={uploadOpen} onOpenChange={setUploadOpen} onUploaded={() => {
+        setUploadOpen(false)
+        setText('')
+        setView('mine')
+        open(null)
+      }} />
       <div className="grid items-start gap-4 px-8 pb-8 xl:grid-cols-[minmax(0,1fr)_300px]">
         <div className="grid min-w-0 gap-3">
           {opened ? (
             <CollectionView collection={opened} items={everything.data?.items ?? []} loading={everything.isPending} onBack={() => open(null)} />
           ) : (
-            <Library query={library} text={text} setText={setText} collections={collections.data} />
+            <Library query={library} text={text} setText={setText} collections={collections.data} view={view} setView={setView} />
           )}
         </div>
         <CollectionsPanel query={collections} openId={openId} onOpen={open} />
@@ -64,8 +75,10 @@ export default function MyDocumentsPage() {
 type LibraryQuery = ReturnType<typeof useQuery<Awaited<ReturnType<typeof hmApi.library.list>>>>
 type CollectionsData = Awaited<ReturnType<typeof hmApi.collections.list>>
 
-function Library({ query, text, setText, collections }: { query: LibraryQuery; text: string; setText: (t: string) => void; collections?: CollectionsData }) {
-  const [view, setView] = useState<View>('all')
+function Library({ query, text, setText, collections, view, setView }: {
+  query: LibraryQuery; text: string; setText: (t: string) => void; collections?: CollectionsData
+  view: View; setView: (view: View) => void
+}) {
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [adding, setAdding] = useState(false)
   const items = query.data?.items ?? []
@@ -90,7 +103,7 @@ function Library({ query, text, setText, collections }: { query: LibraryQuery; t
         </div>
         <div className="relative ml-auto">
           <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input className="h-9 w-64 bg-card pl-9" placeholder="문서 이름·부서·분류로 검색" value={text} onChange={(e) => setText(e.target.value)} />
+          <Input className="h-9 w-64 bg-card pl-9" placeholder="문서 이름·부서·분류로 검색" maxLength={200} value={text} onChange={(e) => setText(e.target.value)} />
         </div>
       </div>
       <div className="grid gap-2 rounded-[10px] bg-surface-2/60 px-3.5 py-2.5 text-xs text-strong">
@@ -143,11 +156,64 @@ function Library({ query, text, setText, collections }: { query: LibraryQuery; t
   )
 }
 
+function UploadDocumentDialog({ open, onOpenChange, onUploaded }: {
+  open: boolean; onOpenChange: (open: boolean) => void; onUploaded: () => void
+}) {
+  const [file, setFile] = useState<File | null>(null)
+  const qc = useQueryClient()
+  const upload = useMutation({
+    mutationFn: userApi.documentUploads.upload,
+    onSuccess: () => {
+      setFile(null)
+      toast.success('문서를 올렸어요. 파싱 상태는 내 문서에서 확인할 수 있어요.')
+      void qc.invalidateQueries({ queryKey: ['library'] })
+      void qc.invalidateQueries({ queryKey: ['attachments'] })
+      onUploaded()
+    },
+  })
+  const fileError = file && (file.size === 0 || file.size > ATTACHMENT_LIMIT.maxBytes) ? '비어 있지 않은 20MB 이하의 파일을 골라 주세요.' : null
+  return <Dialog open={open} onOpenChange={(next) => {
+    if (upload.isPending) return
+    if (!next) { setFile(null); upload.reset() }
+    onOpenChange(next)
+  }}>
+    <DialogContent>
+      <DialogHeader>
+        <DialogTitle>문서 올리기</DialogTitle>
+        <DialogDescription>내 문서함에 개인 문서로 저장해요. 파일당 최대 20MB까지 올릴 수 있어요.</DialogDescription>
+      </DialogHeader>
+      <form className="grid gap-4" onSubmit={(event) => {
+        event.preventDefault()
+        if (file && !fileError && !upload.isPending) upload.mutate(file)
+      }}>
+        <div className="grid gap-2">
+          <Label htmlFor="my-document-file">파일</Label>
+          <Input id="my-document-file" type="file" accept={ATTACHMENT_LIMIT.extensions.join(',')} disabled={upload.isPending}
+            onChange={(event) => { setFile(event.target.files?.[0] ?? null); upload.reset() }} />
+          {(fileError || upload.error) && <p role="alert" className="text-sm text-destructive">{fileError ?? errorMessage(upload.error)}</p>}
+        </div>
+        <DialogFooter>
+          <Button type="button" variant="outline" disabled={upload.isPending} onClick={() => { setFile(null); upload.reset(); onOpenChange(false) }}>취소</Button>
+          <Button type="submit" disabled={!file || !!fileError || upload.isPending}>{upload.isPending ? '올리는 중…' : '올리기'}</Button>
+        </DialogFooter>
+      </form>
+    </DialogContent>
+  </Dialog>
+}
+
+const UPLOAD_STATUS = { processing: '처리 중', ready: '처리 완료', partial: '일부만 읽힘', failed: '처리 실패' }
+
 function Row({ item: d, checked, onCheck, onRemove, inside }: { item: LibraryItem; checked?: boolean; onCheck?: (on: boolean) => void; onRemove?: () => void; inside?: string[] }) {
   const qc = useQueryClient()
+  const refreshUploads = () => { void qc.invalidateQueries({ queryKey: ['library'] }); void qc.invalidateQueries({ queryKey: ['attachments'] }) }
   const remove = useMutation({
-    mutationFn: () => hmApi.library.remove(String(d.id)),
-    onSuccess: () => { toast.success('문서를 지웠어요.'); qc.invalidateQueries({ queryKey: ['library'] }); qc.invalidateQueries({ queryKey: ['collections'] }) },
+    mutationFn: () => d.upload ? userApi.documentUploads.remove(d.upload.id) : hmApi.library.remove(String(d.id)),
+    onSuccess: () => { toast.success('문서를 지웠어요.'); refreshUploads(); void qc.invalidateQueries({ queryKey: ['collections'] }) },
+    onError: (e) => toast.error(errorMessage(e)),
+  })
+  const accept = useMutation({
+    mutationFn: userApi.documentUploads.acceptPartial,
+    onSuccess: refreshUploads,
     onError: (e) => toast.error(errorMessage(e)),
   })
   return (
@@ -159,6 +225,13 @@ function Row({ item: d, checked, onCheck, onRemove, inside }: { item: LibraryIte
         <div className="truncate text-xs text-muted-foreground">
           {d.kind}{d.owner ? ` · ${d.owner}` : ''}{d.has_customer_info ? ' · 고객 정보 포함' : ''}
         </div>
+        {d.upload && <div className="text-xs text-muted-foreground">
+          {UPLOAD_STATUS[d.upload.status]}
+          {d.upload.missing_pages.length > 0 && ` · 누락 ${d.upload.missing_pages.join(', ')}쪽`}
+          {d.upload.error && ` · ${d.upload.error}`}
+          {d.upload.status === 'partial' && <Button size="sm" variant="link" disabled={accept.isPending}
+            onClick={() => accept.mutate(d.upload!.id)}>읽힌 부분 사용</Button>}
+        </div>}
       </div>
       <span className="hidden w-20 sm:block"><ScopePill scope={d.scope} /></span>
       <span className="w-24 text-[13px] text-strong tabular-nums">{formatDate(d.updated_at)}</span>
@@ -169,10 +242,10 @@ function Row({ item: d, checked, onCheck, onRemove, inside }: { item: LibraryIte
       )}
       {inside === undefined && onCheck && <span className="hidden w-32 lg:block" />}
       <span className="flex w-16 justify-end gap-0.5">
-        {d.source === 'generated' && (
+        {(d.source === 'generated' || d.upload) && (
           <>
-            <Button size="icon-sm" variant="ghost" asChild title="PDF로 내려받기">
-              <a href={hmApi.library.downloadUrl(String(d.id), 'pdf')} download><Download /></a>
+            <Button size="icon-sm" variant="ghost" asChild title={d.upload ? '원본 내려받기' : 'PDF로 내려받기'}>
+              <a href={d.upload ? userApi.documentUploads.downloadUrl(d.upload.id) : hmApi.library.downloadUrl(String(d.id), 'pdf')} download><Download /></a>
             </Button>
             {!onRemove && (
               <Button size="icon-sm" variant="ghost" title="지우기" disabled={remove.isPending}
