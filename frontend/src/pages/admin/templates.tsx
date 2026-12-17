@@ -136,16 +136,16 @@ export default function TemplatesAdminPage() {
               <TableBody>
                 {data.map((t) => (
                   <TableRow key={t.id} className={cn('[&_td]:py-3', !t.enabled && 'opacity-60')}>
-                    <TableCell className="pl-4">
+                    <TableCell className="min-w-60 pl-4 whitespace-normal">
                       <div className="flex items-center gap-3">
                         <TemplateIcon id={t.id} />
                         <div className="min-w-0">
-                          <div className="truncate text-sm font-semibold">{t.name}</div>
-                          {t.description && <div className="max-w-80 truncate text-xs text-muted-foreground">{t.description}</div>}
+                          <div className="line-clamp-1 text-sm font-semibold break-all" title={t.name}>{t.name}</div>
+                          {t.description && <div className="line-clamp-2 text-xs text-muted-foreground" title={t.description}>{t.description}</div>}
                         </div>
                       </div>
                     </TableCell>
-                    <TableCell className="max-w-64">
+                    <TableCell className="max-w-64 min-w-40 whitespace-normal">
                       <div className="flex flex-wrap gap-1">
                         {t.spec.tools.length ? t.spec.tools.slice(0, 3).map((id) => <span key={id} className="rounded-full border bg-surface-2 px-2 py-0.5 text-xs">{toolName(id)}</span>) : <span className="text-xs text-muted-foreground">없음</span>}
                         {t.spec.tools.length > 3 && <span className="px-1 text-xs text-muted-foreground">+{t.spec.tools.length - 3}</span>}
