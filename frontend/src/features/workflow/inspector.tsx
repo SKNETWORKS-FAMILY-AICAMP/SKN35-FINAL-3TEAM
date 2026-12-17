@@ -9,6 +9,7 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { useT } from '@/lib/i18n'
+import { cn } from '@/lib/utils'
 import { kindOf, OPS, TRIGGER, type FlowNode } from './nodes'
 
 const FIELD_TYPES: Record<FieldDef['type'], string> = { string: '글', number: '숫자', boolean: '참/거짓', file: '공유 파일' }
@@ -17,24 +18,27 @@ const ON_ERROR = { stop: '실행 멈춤', continue: '다음 노드로 계속' } 
 const CHANNELS = { inbox: '알림함', mail: '메일' } as const
 export type Var = { path: string; label: string; type: FieldDef['type'] }
 
-function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+const NO_TASK = '프롬프트를 적어 주세요. 비어 있으면 워크플로를 실행할 수 없어요.'
+
+// error 가 있으면 이름과 안내를 빨갛게 바꿔 무엇을 채워야 하는지 보인다 (서버가 비면 실행을 막는 칸)
+function Field({ label, hint, error, children }: { label: string; hint?: string; error?: string; children: React.ReactNode }) {
   const t = useT()
   return (
     <div className="space-y-1">
-      <Label className="text-xs">{t(label)}</Label>
+      <Label className={cn('text-xs', error && 'text-destructive')}>{t(label)}{error && <span aria-hidden> *</span>}</Label>
       {children}
-      {hint && <p className="text-xs text-muted-foreground">{t(hint)}</p>}
+      {error ? <p role="alert" className="text-xs text-destructive">{t(error)}</p> : hint && <p className="text-xs text-muted-foreground">{t(hint)}</p>}
     </div>
   )
 }
 
 // {{변수}} 를 넣을 수 있는 글 칸. 오른쪽 위 고르개로 앞 노드 값을 끼워 넣는다
-function Template({ value, onChange, vars, rows, placeholder }: { value: string; onChange: (v: string) => void; vars: Var[]; rows?: number; placeholder?: string }) {
+function Template({ value, onChange, vars, rows, placeholder, invalid }: { value: string; onChange: (v: string) => void; vars: Var[]; rows?: number; placeholder?: string; invalid?: boolean }) {
   const t = useT()
   return (
     <div className="space-y-1">
-      {rows ? <Textarea rows={rows} value={value} placeholder={placeholder && t(placeholder)} onChange={(e) => onChange(e.target.value)} />
-        : <Input className="h-8" value={value} placeholder={placeholder && t(placeholder)} onChange={(e) => onChange(e.target.value)} />}
+      {rows ? <Textarea rows={rows} value={value} aria-invalid={invalid || undefined} placeholder={placeholder && t(placeholder)} onChange={(e) => onChange(e.target.value)} />
+        : <Input className="h-8" value={value} aria-invalid={invalid || undefined} placeholder={placeholder && t(placeholder)} onChange={(e) => onChange(e.target.value)} />}
       {vars.length > 0 && (
         <Select value="" onValueChange={(p) => onChange(`${value}{{${p}}}`)}>
           <SelectTrigger size="sm" className="h-6 w-auto gap-1 border-dashed px-2 text-xs text-muted-foreground"><SelectValue placeholder={t('+ 변수 넣기')} /></SelectTrigger>
@@ -227,8 +231,9 @@ export function Inspector({ node, inputs, agents, users, tools, workflows, vars,
       {node.type === 'agent' && (
         <>
           {agentFields(node.data)}
-          <Field label="프롬프트" hint="공유 파일은 경로가 들어가요.">
-            <Template rows={4} value={node.data.task} vars={vars} onChange={(task) => set({ task })} />
+          <Field label="프롬프트" hint="공유 파일은 경로가 들어가요." error={node.data.task.trim() ? undefined : NO_TASK}>
+            <Template rows={4} value={node.data.task} vars={vars} onChange={(task) => set({ task })} invalid={!node.data.task.trim()}
+              placeholder="이 단계에서 에이전트에게 시킬 일을 적어요. 예: {{input.question}} 에 답해 줘" />
           </Field>
           <Field label="출력 변수 (구조화 출력)" hint="짧은 값은 글·숫자로, 긴 산출물은 공유 파일로 넘겨요.">
             <FieldsEditor fields={node.data.outputs} onChange={(outputs) => set({ outputs })} />
@@ -336,8 +341,8 @@ export function Inspector({ node, inputs, agents, users, tools, workflows, vars,
             <ValuePicker value={node.data.items} vars={vars} onChange={(items) => set({ items })} placeholder="목록 값 고르기" />
           </Field>
           {agentFields(node.data)}
-          <Field label="항목마다 할 일 (프롬프트)" hint="{{item}} 이 지금 항목이에요.">
-            <Template rows={3} value={node.data.task} vars={[{ path: 'item', label: t('지금 항목 (item)'), type: 'string' }, ...vars]} onChange={(task) => set({ task })} />
+          <Field label="항목마다 할 일 (프롬프트)" hint="{{item}} 이 지금 항목이에요." error={node.data.task.trim() ? undefined : NO_TASK}>
+            <Template rows={3} value={node.data.task} vars={[{ path: 'item', label: t('지금 항목 (item)'), type: 'string' }, ...vars]} onChange={(task) => set({ task })} invalid={!node.data.task.trim()} />
           </Field>
           <Field label="동시에 실행할 개수">
             <Input type="number" min={1} className="h-8" value={node.data.concurrency} onChange={(e) => set({ concurrency: Math.max(1, Number(e.target.value)) })} />

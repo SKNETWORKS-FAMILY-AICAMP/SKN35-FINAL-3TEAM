@@ -76,32 +76,28 @@ async def test_company_share_removes_creators_edit_permission(db_sessions, alrea
                 assert (await platform.post(f"{url}/share-requests", json={"scope": "company"})).status_code == 403
                 rejected = await owner.post(f"{url}/share-requests", json={"scope": "company"})
                 rejected_url = f"/api/share-requests/{rejected.json()['id']}/decision"
-                assert (await manager.post(rejected_url, json={"approved": False})).json()["status"] == "rejected"
+                assert (await platform.post(rejected_url, json={"approved": False})).json()["status"] == "rejected"
                 assert (await owner.get(url)).json()["scope"] == "dept"
                 assert (await manager.patch(url, json={"name": "반려 후 부서장 수정"})).status_code == 200
 
             started = await owner.post(f"{url}/share-requests", json={"scope": "company"})
             assert started.status_code == 201
-            assert started.json()["approver"] == head
-            assert (await manager.get("/api/share-requests")).json()[0]["id"] == started.json()["id"]
+            # 전사 공유는 부서장을 거치지 않고 관리자에게 바로 간다
+            assert started.json()["approver"] == admin and started.json()["stage"] == "admin"
+            assert (await platform.get("/api/share-requests")).json()[0]["can_decide"] is True
+            assert all(not s["can_decide"] for s in (await manager.get("/api/share-requests")).json())
             approval = f"/api/share-requests/{started.json()['id']}/decision"
             assert (await owner.patch(url, json={"name": "승인 대기 중 수정"})).status_code == owner_status_while_pending
             if already_shared:
                 assert (await manager.patch(url, json={"name": "승격 대기 중 부서장 수정"})).status_code == 409
                 assert (await owner.post(f"{url}/share-requests", json={"scope": "company"})).status_code == 409
-            assert (await platform.post(approval, json={"approved": True})).status_code == 403
+            assert (await manager.post(approval, json={"approved": True})).status_code == 403
             assert (await owner.post(approval, json={"approved": True})).status_code == 403
-            first = await manager.post(approval, json={"approved": True})
-            assert first.status_code == 200
-            assert first.json()["stage"] == "admin" and first.json()["approver"] == admin
             assert (await owner.get(url)).json()["scope"] == scope_before
-            assert (await owner.patch(url, json={"name": "최종 승인 대기 중 수정"})).status_code == owner_status_while_pending
-            if already_shared:
-                assert (await manager.patch(url, json={"name": "최종 승인 대기 중 부서장 수정"})).status_code == 409
             final = await platform.post(approval, json={"approved": True})
             assert final.status_code == 200
             assert final.json()["status"] == "approved"
-            assert final.json()["dept_approved_by"] == head and final.json()["decided_by"] == admin
+            assert final.json()["dept_approved_by"] is None and final.json()["decided_by"] == admin
             assert (await owner.patch(url, json={"name": "승인 후 제작자 수정"})).status_code == 403
             assert (await owner.post(f"{url}/publish")).status_code == 403
             assert (await manager.patch(url, json={"name": "승인 후 팀장 수정"})).status_code == 403
@@ -117,7 +113,7 @@ async def test_company_share_removes_creators_edit_permission(db_sessions, alrea
             agent = await session.get(Agent, saved.agent_id)
             owner_login = await session.scalar(select(User.login_id).where(User.id == agent.owner_user_id))
             assert agent.scope == "company" and owner_login == creator
-            assert saved.dept_approved_at is not None and saved.decided_at >= saved.dept_approved_at
+            assert saved.dept_approved_at is None and saved.decided_at is not None
     finally:
         app.dependency_overrides.pop(get_session)
 

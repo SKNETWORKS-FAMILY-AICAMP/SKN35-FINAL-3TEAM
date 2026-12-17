@@ -8,7 +8,7 @@ import type { ReactNode } from 'react'
 import { matchPath, Navigate, Route, Routes, useLocation } from 'react-router'
 import { toast } from 'sonner'
 import { api, ApiRequestError } from '@/api/client'
-import { useCan, useMe, usePendingApprovals } from '@/api/hooks'
+import { useCan, useMe, usePendingApprovals, useSharesToDecide } from '@/api/hooks'
 import type { Me } from '@/api/types'
 import { QueryStatus } from '@/components/layout'
 import { Shell } from '@/components/shell'
@@ -100,6 +100,7 @@ function Workspace({ me }: { me?: Me }) {
   const { ready, can } = useCan()
   const t = useT()
   const pending = usePendingApprovals().data?.length ?? 0
+  const shares = useSharesToDecide(ready).data ?? 0 // 내가 결정할 공유 요청 (부서장·관리자)
   const { pathname } = useLocation()
   const admin = !!me?.is_admin && pathname.startsWith('/admin')
   const unread = useQuery({ queryKey: ['inbox', 'unread'], queryFn: api.inbox.unread,
@@ -116,7 +117,8 @@ function Workspace({ me }: { me?: Me }) {
       admin={admin} // 시안: 관리자 콘솔은 위쪽 줄 없이 왼쪽 메뉴만
       home={admin ? ADMIN_HOME : userHome}
       groups={menu(admin ? adminGroups : userGroups, t)}
-      counts={{ ...(can('approvals') && { '/approvals': pending }), ...(can('inbox') && { '/inbox': unread }) }}
+      counts={{ ...(can('approvals') && { '/approvals': pending, '/shares': shares }), ...(can('inbox') && { '/inbox': unread }),
+        ...(me?.is_admin && { '/admin/shares': shares }) }}
       switchTo={me?.is_admin ? (admin ? { to: userHome, label: t('업무 화면으로') } : { to: ADMIN_HOME, label: t('관리자 콘솔') }) : undefined}
       crumbs={current ? [t(current.group), t(current.name)] : [BRAND]}
       me={me}

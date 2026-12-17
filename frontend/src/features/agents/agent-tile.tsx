@@ -39,7 +39,7 @@ export function StatusPill({ tone, children, className }: { tone: 'success' | 'w
 export function VersionPill({ version, disabled }: { version: number | null; disabled?: boolean }) {
   const t = useT()
   if (disabled) return <StatusPill tone="muted">{t('꺼짐')}</StatusPill>
-  return version ? <StatusPill tone="success">{t('배포됨 v{n}', { n: version })}</StatusPill> : <StatusPill tone="warning">{t('초안')}</StatusPill>
+  return version ? <StatusPill tone="success">{t('저장됨 v{n}', { n: version })}</StatusPill> : <StatusPill tone="warning">{t('초안')}</StatusPill>
 }
 
 // 밑줄 탭 + 개수 (에이전트 목록 탭, 편집 화면 왼쪽 목록 탭 등)

@@ -184,10 +184,13 @@ function FlowNodeView({ type, data, selected }: NodeProps<FlowNode>) {
   }
   const branches = k.branches(data, t)
   const many = branches.length > 1
+  // 프롬프트(task)를 받는 칸인데 비어 있으면 카드에도 빨갛게 표시 (서버가 비면 실행을 막는다)
+  const noTask = 'task' in data && typeof data.task === 'string' && !data.task.trim()
   return (
     <>
       {k.target && <Handle type="target" position={Position.Left} className={HANDLE} />}
-      <div className={cn('w-[200px] overflow-hidden rounded-xl border bg-card text-xs shadow-xs', selected && 'border-2 border-primary ring-3 ring-ring/20', data.status && STATUS_RING[data.status])}>
+      <div className={cn('w-[200px] overflow-hidden rounded-xl border bg-card text-xs shadow-xs', noTask && 'border-destructive/60',
+        selected && 'border-2 border-primary ring-3 ring-ring/20', selected && noTask && 'border-destructive ring-destructive/20', data.status && STATUS_RING[data.status])}>
         <div className="flex items-center gap-2.5 px-3 py-2.5">
           <span className={cn('grid size-7 shrink-0 place-items-center rounded-lg text-white [&_svg]:size-4', TILE[type])}><Icon /></span>
           <span className="grid min-w-0 flex-1 leading-tight">
@@ -198,6 +201,7 @@ function FlowNodeView({ type, data, selected }: NodeProps<FlowNode>) {
           </span>
         </div>
         <div className="line-clamp-2 border-t bg-surface-2 px-3 py-2 text-muted-foreground">{k.summary(data, t)}</div>
+        {noTask && <div className="border-t border-destructive/30 bg-destructive/10 px-3 py-1.5 text-[11px] text-destructive">{t('프롬프트를 적어 주세요')}</div>}
         {many && (
           <div className="border-t py-1">
             {branches.map((b) => (

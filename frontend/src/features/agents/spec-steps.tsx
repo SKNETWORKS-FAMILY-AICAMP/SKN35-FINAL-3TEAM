@@ -405,6 +405,7 @@ export function KnowledgeStep({ spec, catalog, onChange }: StepProps) {
                           <span className="block truncate text-sm font-semibold">{d.title}</span>
                           <span className="text-xs text-muted-foreground">{d.category} · {d.owner_dept} · {formatTime(d.updated_at)}</span>
                         </span>
+                        {d.scope === 'personal' && <span className="rounded-md bg-primary/10 px-2 py-0.5 text-xs text-primary">{t('내 문서')}</span>}
                         {blocked && on && <span className="text-xs text-warning">{t('외부 모델에 안 보내요')}</span>}
                         <span className="rounded-md bg-muted px-2 py-0.5 text-xs text-muted-foreground">{t('{n}등급', { n: d.security_grade })}</span>
                       </label>

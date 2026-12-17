@@ -1,7 +1,7 @@
 // 내 문서함: 에이전트가 만든 내 문서 + 내가 볼 수 있는 부서·전사 문서를 한곳에. 묶음집(재생목록처럼 문서를 골라 모아 두기)도 여기서.
 // 전체는 섞어서 최근 순, 범위를 고르면 그 범위의 규칙대로 정렬한다 (아래 RULES).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Download, FileText, Info, Layers, ListPlus, Plus, Search, SlidersHorizontal, Trash2, Upload, X } from 'lucide-react'
+import { ArrowLeft, Download, FileText, Info, Layers, ListPlus, Plus, Search, Share2, SlidersHorizontal, Trash2, Upload, Users, X } from 'lucide-react'
 import { useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { toast } from 'sonner'
@@ -14,6 +14,9 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { useMe } from '@/api/hooks'
+import { ShareDocDialog, SharesOverviewDialog } from '@/features/documents/doc-shares'
+import { UploadKnowledgeDialog } from '@/features/documents/upload-knowledge-dialog'
 import { useT } from '@/lib/i18n'
 import { cn, errorMessage } from '@/lib/utils'
 
@@ -38,6 +41,9 @@ export default function MyDocumentsPage() {
   const [text, setText] = useState('')
   const [view, setView] = useState<View>('all')
   const [uploadOpen, setUploadOpen] = useState(false)
+  const [deptUpload, setDeptUpload] = useState(false)
+  const [sharesOpen, setSharesOpen] = useState(false)
+  const head = !!useMe().data?.roles.includes('dept_head') // 부서장은 우리 부서 문서를 올릴 수 있다 (서버 DEPT_HEAD 역할)
   const library = useQuery({ queryKey: ['library', text.trim()], queryFn: () => documentsApi.library.list(text.trim()),
     refetchInterval: (query) => query.state.data?.items.some((item) => item.upload?.status === 'processing') ? 3000 : false })
   const everything = useQuery({ queryKey: ['library', ''], queryFn: () => documentsApi.library.list(''), enabled: !!openId }) // 묶음집 안 문서는 검색어와 상관없이
@@ -50,8 +56,12 @@ export default function MyDocumentsPage() {
     <div>
       <PageHeader title={t('내 문서함')}
         description={t('직접 올린 문서, 에이전트가 만든 문서, 읽을 수 있는 사내 문서를 한곳에서 봐요.')}>
+        <Button variant="outline" onClick={() => setSharesOpen(true)}><Users />{t('공유 현황')}</Button>
+        {head && <Button variant="outline" onClick={() => setDeptUpload(true)}><Upload />{t('부서 문서 올리기')}</Button>}
         <Button onClick={() => setUploadOpen(true)}><Upload />{t('문서 올리기')}</Button>
       </PageHeader>
+      <SharesOverviewDialog open={sharesOpen} onOpenChange={setSharesOpen} />
+      {head && <UploadKnowledgeDialog scope="dept" open={deptUpload} onOpenChange={setDeptUpload} />}
       <UploadDocumentDialog open={uploadOpen} onOpenChange={setUploadOpen} onUploaded={() => {
         setUploadOpen(false)
         setText('')
@@ -128,7 +138,7 @@ function Library({ query, text, setText, collections, view, setView }: {
           <div className="flex items-center gap-3 border-b bg-surface-2/60 px-4 py-2.5 text-xs text-muted-foreground">
             <Checkbox checked={allOn} onCheckedChange={(on) => setSelected(on ? new Set(rows.map((r) => r.key)) : new Set())} aria-label={t('모두 고르기')} />
             <span className="flex-1">{t('이름')}</span><span className="hidden w-20 sm:block">{t('범위')}</span><span className="w-24">{t('수정일')}</span>
-            <span className="hidden w-32 lg:block">{t('담긴 묶음집')}</span><span className="w-16" />
+            <span className="hidden w-32 lg:block">{t('담긴 묶음집')}</span><span className="w-24" />
           </div>
           <ul>
             {rows.map((d, i) => {
@@ -220,6 +230,8 @@ function Row({ item: d, checked, onCheck, onRemove, inside }: { item: LibraryIte
     onSuccess: refreshUploads,
     onError: (e) => toast.error(errorMessage(e)),
   })
+  const [sharing, setSharing] = useState(false)
+  const canShare = !!d.upload?.mine && d.upload.status === 'ready' // 서버: 내가 올린, 다 읽은 문서만 공유할 수 있다
   return (
     <div className={cn('flex items-center gap-3 border-b px-4 py-3 last:border-b-0 hover:bg-surface-2/50', checked && 'bg-accent/60 hover:bg-accent/60')}>
       {onCheck && <Checkbox checked={checked} onCheckedChange={(on) => onCheck(on === true)} aria-label={t('{title} 고르기', { title: d.title })} />}
@@ -245,7 +257,10 @@ function Row({ item: d, checked, onCheck, onRemove, inside }: { item: LibraryIte
         </span>
       )}
       {inside === undefined && onCheck && <span className="hidden w-32 lg:block" />}
-      <span className="flex w-16 justify-end gap-0.5">
+      <span className="flex w-24 justify-end gap-0.5">
+        {canShare && !onRemove && (
+          <Button size="icon-sm" variant="ghost" title={t('공유')} onClick={() => setSharing(true)}><Share2 /></Button>
+        )}
         {(d.source === 'generated' || d.upload) && (
           <>
             <Button size="icon-sm" variant="ghost" asChild title={d.upload ? t('원본 내려받기') : t('PDF로 내려받기')}>
@@ -259,6 +274,7 @@ function Row({ item: d, checked, onCheck, onRemove, inside }: { item: LibraryIte
         )}
         {onRemove && <Button size="icon-sm" variant="ghost" title={t('묶음집에서 빼기')} onClick={onRemove}><X /></Button>}
       </span>
+      {canShare && <ShareDocDialog doc={sharing ? { id: d.upload!.id, title: d.title } : null} onOpenChange={setSharing} />}
     </div>
   )
 }

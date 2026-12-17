@@ -55,6 +55,12 @@ async def list_documents(user: CurrentUser, session: Database, q: str = "", cate
     return await readable_documents(session, user, q, category)
 
 
+@router.get("/categories")
+async def document_categories(_user: CurrentUser):
+    """문서를 올릴 때 고를 수 있는 분류 (app.yaml 의 doc_categories). 올리기 화면이 이 목록에서 고르게 한다."""
+    return {"categories": list(settings().doc_categories)}
+
+
 @router.post("", status_code=202)
 @admin_router.post("", status_code=202)
 async def create_document(

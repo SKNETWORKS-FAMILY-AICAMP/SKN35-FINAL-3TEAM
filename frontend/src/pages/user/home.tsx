@@ -3,7 +3,7 @@
 // 맨 위 '사내 메일·드라이브 연결' 안내는 연결 안 된 계정이 있을 때만 보인다 (features/connections). 시안의 모델 고르기는 아직 안 그렸다.
 import { useQuery } from '@tanstack/react-query'
 import { ArrowRight, ArrowUp, Bot, ChevronRight, FileText, LayoutTemplate, MessageSquare, Workflow } from 'lucide-react'
-import { useState } from 'react'
+import { useState, type CSSProperties } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { api } from '@/api/client'
 import { useCan, useMe } from '@/api/hooks'
@@ -90,7 +90,8 @@ export default function HomePage() {
             </p>
           )}
           {!!picks.length && (
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-4">
+            // 고른 카드 수만큼 칸을 나눠 줄을 꽉 채운다 (2개면 반반, 3개면 3등분) — 빈자리 없이 균형 있게
+            <div className="grid gap-4 sm:grid-cols-[repeat(var(--n),minmax(0,1fr))]" style={{ '--n': picks.length } as CSSProperties}>
               {picks.map((item) => <TemplateCard key={item.id} t={item} canStart={canNew} />)}
             </div>
           )}

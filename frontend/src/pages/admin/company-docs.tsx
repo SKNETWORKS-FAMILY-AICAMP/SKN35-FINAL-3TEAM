@@ -3,17 +3,16 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { LucideIcon } from 'lucide-react'
 import { CircleOff, Download, FileCheck, Loader, Lock, RefreshCw, Search, TriangleAlert, Upload } from 'lucide-react'
-import { useState, type FormEvent } from 'react'
+import { useState } from 'react'
 import { toast } from 'sonner'
 import { formatDate, documentsApi, type ManagedDoc } from '@/api/documents'
 import { PageHeader, Panel, QueryStatus } from '@/components/layout'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { UploadKnowledgeDialog } from '@/features/documents/upload-knowledge-dialog'
 import { useT } from '@/lib/i18n'
 import { cn, errorMessage } from '@/lib/utils'
 
@@ -138,7 +137,7 @@ export default function CompanyDocsPage() {
           </div>
         )}
       </div>
-      <UploadDialog open={uploading} onOpenChange={setUploading} categories={categories} />
+      <UploadKnowledgeDialog scope="company" open={uploading} onOpenChange={setUploading} />
     </div>
   )
 }
@@ -254,57 +253,3 @@ function Detail({ doc: row }: { doc: ManagedDoc }) {
   )
 }
 
-function UploadDialog({ open, onOpenChange, categories }: { open: boolean; onOpenChange: (o: boolean) => void; categories: string[] }) {
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>{open && <UploadForm onClose={() => onOpenChange(false)} categories={categories} />}</DialogContent>
-    </Dialog>
-  )
-}
-
-// 열릴 때마다 새로 그려서 입력값이 비어 있게 한다
-function UploadForm({ onClose, categories }: { onClose: () => void; categories: string[] }) {
-  const t = useT()
-  const [file, setFile] = useState<File | null>(null)
-  const [title, setTitle] = useState('')
-  const [category, setCategory] = useState('')
-  const [grade, setGrade] = useState('')
-  const upload = useDocAction(() => documentsApi.companyDocs.upload({ file: file!, title, category: category.trim(), security_grade: Number(grade) }),
-    '올렸어요. 처리가 끝나면 검색에 반영돼요.')
-  const ready = !!file && !!category.trim() && Number(grade) >= 1
-  const submit = (e: FormEvent) => {
-    e.preventDefault()
-    if (ready) upload.mutate(undefined, { onSuccess: onClose })
-  }
-  return (
-        <form onSubmit={submit} className="grid gap-4">
-          <DialogHeader>
-            <DialogTitle>{t('전사 문서 올리기')}</DialogTitle>
-            <DialogDescription>{t('공개 범위는 전 직원으로 정해져요. 분류·등급이 맞지 않으면 서버가 이유를 알려 줘요.')}</DialogDescription>
-          </DialogHeader>
-          <div className="grid gap-1.5">
-            <Label htmlFor="doc-file">{t('파일')}</Label>
-            <Input id="doc-file" type="file" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
-          </div>
-          <div className="grid gap-1.5">
-            <Label htmlFor="doc-title">{t('문서 이름 (비우면 파일 이름)')}</Label>
-            <Input id="doc-title" value={title} maxLength={255} onChange={(e) => setTitle(e.target.value)} />
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div className="grid gap-1.5">
-              <Label htmlFor="doc-category">{t('분류')}</Label>
-              <Input id="doc-category" list="doc-categories" value={category} onChange={(e) => setCategory(e.target.value)} />
-              <datalist id="doc-categories">{categories.map((c) => <option key={c} value={c} />)}</datalist>
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="doc-grade">{t('보안 등급')}</Label>
-              <Input id="doc-grade" type="number" min={1} step={1} value={grade} onChange={(e) => setGrade(e.target.value)} />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={onClose}>{t('취소')}</Button>
-            <Button type="submit" disabled={!ready || upload.isPending}>{t('올리기')}</Button>
-          </DialogFooter>
-        </form>
-  )
-}

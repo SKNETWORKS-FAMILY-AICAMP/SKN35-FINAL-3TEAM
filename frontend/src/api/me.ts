@@ -49,7 +49,39 @@ export type ConnectionProvider = 'gmail' | 'drive'
 export type ConnectionStatus = 'connected' | 'disconnected' | 'unconfigured' | 'unknown' | 'unreachable'
 export interface Connection { provider: ConnectionProvider; status: ConnectionStatus }
 
+// ── 개인 문서 공유 (routers/attachments.py) ──
+// 공유하면 바로 열리지 않고 적재 워커가 문서 등급을 판단한 뒤 받는 쪽 보안등급이 되면 열린다 (pending → active | denied).
+// GET  /api/attachments/shares?attachment_id=  → 내가 연 공유 + (부서장이면) 우리 부서 사람이 연 공유
+// GET  /api/attachments/share-targets?q=       → 공유할 사람·부서 찾기
+// POST /api/attachments/:id/shares {user_id | dept_id},  POST /api/attachments/shares/:id/revoke {reason?}
+export type DocShareStatus = 'pending' | 'active' | 'denied' | 'revoked' | 'expired'
+export interface DocShare {
+  id: number
+  attachment_id: number
+  title: string
+  requested_by: string
+  target: { type: 'user' | 'dept'; id: number; name: string | null }
+  status: DocShareStatus
+  ai_grade: number | null
+  has_customer_info: boolean | null
+  reason: string | null
+  created_at: string
+  denied_because: string | null
+  decided_at: string | null
+  revoked_by: string | null
+  revoked_at: string | null
+  revoke_reason: string | null
+}
+export interface ShareTargets { users: { id: number; name: string; dept_name: string }[]; depts: { id: number; name: string }[] }
+export type ShareTarget = { user_id: number } | { dept_id: number }
+
 export const meApi = {
+  docShares: {
+    list: (attachmentId?: number) => http.get<DocShare[]>(`/attachments/shares${http.qs({ attachment_id: attachmentId })}`),
+    targets: (q: string) => http.get<ShareTargets>(`/attachments/share-targets${http.qs({ q })}`),
+    share: (attachmentId: number, target: ShareTarget) => http.post<{ id: number; status: DocShareStatus }>(`/attachments/${attachmentId}/shares`, target),
+    revoke: (shareId: number, reason?: string) => http.post<void>(`/attachments/shares/${shareId}/revoke`, { reason: reason || undefined }),
+  },
   documentUploads: {
     list: (q: string) => http.get<Attachment[]>(`/document-uploads?${new URLSearchParams({ q })}`),
     upload: (file: File) => upload(file, '/document-uploads'),

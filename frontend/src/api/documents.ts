@@ -81,7 +81,20 @@ type GeneratedRow = { document_id: string; kind: string; title: string; created_
 const LIBRARY_SCOPE: Record<DocScope, LibraryScope | null> = { company: 'company', dept: 'dept', personal: null }
 const ADMIN_DOCS = '/admin/knowledge/documents'
 
+// 사내 문서 올리기: 관리자는 전사(관리자 주소), 부서장은 자기 부서(직원 주소). 서버가 역할과 범위를 다시 검사한다 (routers/knowledge.py)
+function uploadDoc(path: string, scope: 'company' | 'dept', b: DocUpload) {
+  const form = new FormData()
+  form.append('file', b.file)
+  form.append('scope', scope)
+  form.append('security_grade', String(b.security_grade))
+  form.append('category', b.category)
+  if (b.title?.trim()) form.append('title', b.title.trim())
+  return http.post<{ id: number; title: string; status: string }>(path, form)
+}
+
 export const documentsApi = {
+  categories: () => http.get<{ categories: string[] }>('/knowledge/documents/categories'), // 올릴 때 고를 분류 (app.yaml doc_categories)
+  deptDocs: { upload: (b: DocUpload) => uploadDoc('/knowledge/documents', 'dept', b) }, // 부서장: 우리 부서 문서 올리기
   dashboard: (days: number) => http.get<AdminDashboard>(`/admin/dashboard${http.qs({ days })}`),
   dashboardCsvUrl: (days: number) => apiUrl(`/admin/dashboard${http.qs({ days, export_csv: true })}`),
 
@@ -89,15 +102,7 @@ export const documentsApi = {
   companyDocs: {
     list: (q: ManagedDocQuery) => http.get<ManagedDocPage>(`${ADMIN_DOCS}${http.qs({ scope: 'company', ...q })}`),
     get: (id: number) => http.get<ManagedDoc>(`${ADMIN_DOCS}/${id}`),
-    upload: (b: DocUpload) => {
-      const form = new FormData()
-      form.append('file', b.file)
-      form.append('scope', 'company')
-      form.append('security_grade', String(b.security_grade))
-      form.append('category', b.category)
-      if (b.title?.trim()) form.append('title', b.title.trim())
-      return http.post<{ id: number; title: string; status: string }>(ADMIN_DOCS, form)
-    },
+    upload: (b: DocUpload) => uploadDoc(ADMIN_DOCS, 'company', b),
     setEnabled: (id: number, enabled: boolean) => http.patch<ManagedDoc>(`${ADMIN_DOCS}/${id}`, { enabled }),
     retry: (id: number) => http.post<ManagedDoc>(`${ADMIN_DOCS}/${id}/retry`, {}),
     acceptPartial: (id: number) => http.post<ManagedDoc>(`${ADMIN_DOCS}/${id}/accept-partial`, {}),

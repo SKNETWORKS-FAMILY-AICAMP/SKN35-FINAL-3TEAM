@@ -18,8 +18,8 @@ from app.services.agent_drafts import (
 )
 from app.services.agent_execution import AgentExecution
 from app.services.agent_sharing import (
-    Scope, can_manage_agent, can_use_agent, decide_share, request_share, require_agent_edit, screen_spec, visible_agents,
-    visible_share_requests,
+    Scope, can_decide_share, can_manage_agent, can_use_agent, decide_share, request_share, require_agent_edit, screen_spec,
+    visible_agents, visible_share_requests,
 )
 from app.services.auth import principal_for
 from app.services.live_runs import TestThread, new_test_thread, test_agent_id
@@ -125,10 +125,11 @@ async def shares_out(session: Database, shares: list[AgentShareRequest], actor: 
     refs = {user.id: {"id": user.id, "name": user.name, "dept_name": dept} for user, dept in rows}
     names = dict((await session.execute(select(Agent.id, Agent.name)
                   .where(Agent.id.in_([share.agent_id for share in shares])))).all())
+    decidable = {share.id: await can_decide_share(session, share, actor) for share in shares}
     return [{
         "id": share.id, "agent_id": share.agent_id, "version_no": share.version_no,
         "scope": share.requested_scope, "status": share.status,
-        "stage": (ADMIN if share.dept_approved_by else DEPT_HEAD) if share.status == "pending" else None,
+        "stage": (ADMIN if share.requested_scope == "company" else DEPT_HEAD) if share.status == "pending" else None,
         "requested_by": users.get(share.requester_id),
         "approver": users.get(share.approver_id) if share.status == "pending" else None,
         "dept_approved_by": users.get(share.dept_approved_by), "decided_by": users.get(share.decided_by),
@@ -139,7 +140,7 @@ async def shares_out(session: Database, shares: list[AgentShareRequest], actor: 
         "requester": refs.get(share.requester_id), "requested_scope": share.requested_scope,
         "requested_at": share.requested_at, "decided_at": share.decided_at,
         "decider": refs.get(share.decided_by),
-        "can_decide": share.status == "pending" and share.approver_id == actor.id,
+        "can_decide": decidable[share.id],
     } for share in shares]
 
 

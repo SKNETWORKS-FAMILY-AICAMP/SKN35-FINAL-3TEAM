@@ -97,6 +97,24 @@ async def _require_refs_shared(session: AsyncSession, agent_id: int, version_no:
                          "그 에이전트를 먼저 공유해 주세요.")
 
 
+async def _platform_admin(session: AsyncSession, requester: User) -> int:
+    """전사 공유 요청을 받을 관리자 (요청자 말고 활성 관리자 중 첫 사람). 결정은 관리자 누구나 할 수 있다."""
+    admin = await session.scalar(select(User.id).join(UserRole, UserRole.user_id == User.id).where(
+        User.is_active, UserRole.role == ADMIN, User.id != requester.id).order_by(User.id).limit(1))
+    if admin is None:
+        raise ShareError("전사 공유를 승인할 별도의 활성 관리자가 없습니다.")
+    return admin
+
+
+async def can_decide_share(session: AsyncSession, request: AgentShareRequest, actor: User) -> bool:
+    """부서 공유는 지정된 부서장이, 전사 공유는 요청자가 아닌 관리자 누구나 결정한다."""
+    if request.status != "pending" or actor.id == request.requester_id:
+        return False
+    if request.requested_scope == "company":
+        return await _has_role(session, actor.id, ADMIN)
+    return actor.id == request.approver_id
+
+
 def _visible_to(actor: User):
     assigned_dept = select(AgentAssignment.agent_id).where(
         AgentAssignment.agent_id == Agent.id, AgentAssignment.dept_id == actor.dept_id,
@@ -176,7 +194,8 @@ async def request_share(
     await _require_share_requester(session, agent, requester)
     if await _pending(session, agent_id):
         raise ShareError("이미 승인 대기 중인 공유 요청이 있습니다.")
-    head = await _department_head(session, requester)
+    # 부서 공유는 소속 부서장, 전사 공유는 관리자가 바로 결정한다
+    approver = (await _department_head(session, requester)).id if scope == "dept" else await _platform_admin(session, requester)
     version_no = await _latest_version(session, agent_id)
     if version_no is None:
         raise ShareError("게시된 버전이 필요합니다.")
@@ -186,7 +205,7 @@ async def request_share(
     if (screened or {}).get("flagged") and load_config()["points"]["publish_check"]["block_share"]:
         raise ShareError("게시한 지시문에 모델에 대한 지시로 의심되는 문장이 있어 공유할 수 없습니다. 고쳐서 다시 게시해 주세요.")
     request = AgentShareRequest(
-        agent_id=agent.id, requester_id=requester.id, approver_id=head.id,
+        agent_id=agent.id, requester_id=requester.id, approver_id=approver,
         requested_scope=scope, version_no=version_no, comment=comment, safeguard=screened,
     )
     session.add(request)
@@ -205,44 +224,30 @@ async def decide_share(
     request = await session.get(AgentShareRequest, request_id, populate_existing=True)
     if request is None:
         raise ShareNotFound("공유 요청을 찾을 수 없습니다.")
-    if actor.id != request.approver_id or actor.id in (request.requester_id, request.dept_approved_by):
-        raise ShareDenied("지정된 승인자만 요청을 결정할 수 있습니다.")
     if request.status != "pending" or request.requested_scope not in SHARE_TARGETS.get(agent.scope, ()):
         raise ShareError("이 요청을 결정할 수 없습니다.")
+    if not await can_decide_share(session, request, actor):
+        raise ShareDenied("관리자만 전사 공유를 결정할 수 있습니다." if request.requested_scope == "company"
+                          else "소속 부서장만 부서 공유를 결정할 수 있습니다.")
     requester = await session.get(User, request.requester_id)
     if requester is None or not requester.is_active:
         raise ShareError("요청자가 활성 상태여야 합니다.")
     await _require_share_requester(session, agent, requester)
-    if request.dept_approved_by is None:
-        head = await _department_head(session, requester)
-        if actor.id != head.id:
-            raise ShareDenied("소속 부서장만 1차 결재를 처리할 수 있습니다.")
-    elif not await _has_role(session, actor.id, ADMIN):
-        raise ShareDenied("관리자만 전사 공개를 최종 결정할 수 있습니다.")
+    if request.requested_scope == "dept" and actor.id != (await _department_head(session, requester)).id:
+        raise ShareDenied("소속 부서장만 부서 공유를 결정할 수 있습니다.")
 
     now = datetime.now(timezone.utc)
     if approved and (request.version_no is None or request.version_no != await _latest_version(session, agent_id)):
         raise ShareError("제출한 게시 버전이 바뀌었습니다.")
-    if approved and request.requested_scope == "company" and request.dept_approved_by is None:
-        admin = await session.scalar(select(User.id).join(UserRole, UserRole.user_id == User.id).where(
-            User.is_active, UserRole.role == ADMIN, User.id.not_in((actor.id, request.requester_id))
-        ).order_by(User.id).limit(1))
-        if admin is None:
-            raise ShareError("전사 공유를 승인할 별도의 활성 관리자가 없습니다.")
-        request.dept_approved_by = actor.id
-        request.dept_approved_at = now
-        request.dept_approved_comment = comment
-        request.approver_id = admin
-    else:
-        request.status = "approved" if approved else "rejected"
-        request.decided_by = actor.id
-        request.decided_at = now
-        request.decision_comment = comment
-        if approved:  # 요청한 뒤 참조 에이전트의 공유 범위가 줄었을 수 있어 다시 본다
-            await _require_refs_shared(session, agent_id, request.version_no, request.requested_scope, requester.dept_id)
-            agent.scope = request.requested_scope
-            if request.requested_scope == "dept":
-                session.add(AgentAssignment(agent_id=agent.id, dept_id=requester.dept_id, assigned_by=actor.id))
+    request.status = "approved" if approved else "rejected"
+    request.decided_by = actor.id
+    request.decided_at = now
+    request.decision_comment = comment
+    if approved:  # 요청한 뒤 참조 에이전트의 공유 범위가 줄었을 수 있어 다시 본다
+        await _require_refs_shared(session, agent_id, request.version_no, request.requested_scope, requester.dept_id)
+        agent.scope = request.requested_scope
+        if request.requested_scope == "dept":
+            session.add(AgentAssignment(agent_id=agent.id, dept_id=requester.dept_id, assigned_by=actor.id))
     await session.flush()
     return request
 

@@ -52,7 +52,7 @@ export default function AgentsPage() {
             <SelectTrigger className="h-9 w-auto bg-card" aria-label={t('상태')}><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="all">{t('상태: 전체')}</SelectItem>
-              <SelectItem value="published">{t('상태: 배포됨')}</SelectItem>
+              <SelectItem value="published">{t('상태: 저장됨')}</SelectItem>
               <SelectItem value="draft">{t('상태: 초안')}</SelectItem>
             </SelectContent>
           </Select>
@@ -108,7 +108,7 @@ function AgentCard({ agent: a, view }: { agent: Item; view: View }) {
           </Button>
         )}
         {can('agents.run') && (
-          <Button className="h-9 flex-1" disabled={!a.version || startChat.isPending} title={a.version ? undefined : t('배포한 뒤에 대화할 수 있어요')}
+          <Button className="h-9 flex-1" disabled={!a.version || startChat.isPending} title={a.version ? undefined : t("'저장하기'를 누른 뒤에 대화할 수 있어요")}
             onClick={() => startChat.mutate(a.id)}>{t('대화하기')}</Button>
         )}
       </div>

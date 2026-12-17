@@ -106,7 +106,7 @@ function AgentRail({ currentId }: { currentId: number }) {
             <Tile id={a.id} size="sm" />
             <span className="grid min-w-0 leading-tight">
               <span className="truncate text-sm font-medium">{a.name}</span>
-              <span className="truncate text-xs text-muted-foreground">{a.version ? t('v{n} 배포됨', { n: a.version }) : t('초안')} · {formatTime(a.updated_at)}</span>
+              <span className="truncate text-xs text-muted-foreground">{a.version ? t('v{n} 저장됨', { n: a.version }) : t('초안')} · {formatTime(a.updated_at)}</span>
             </span>
           </NavLink>
         ))}
@@ -205,7 +205,7 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
       qc.invalidateQueries({ queryKey: ['agents'] })
       setDialog(null)
       setNote('')
-      toast.success(t('v{n} 로 배포했어요.', { n: v.version_no }))
+      toast.success(t('v{n} 로 저장했어요. 이제 대화에서 쓸 수 있어요.', { n: v.version_no }))
     },
     onError: (e) => toast.error(errorMessage(e)),
   })
@@ -252,7 +252,7 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
   // 공유 안내: 고정한 개인 문서는 공유받은 사람이 실행하면 그 사람에게 보이는 것만 검색된다 (서버가 실행자 기준으로 거른다)
   const knowledgeDocs = useQuery({ queryKey: ['documents', ''], queryFn: () => api.documents(''), enabled: dialog === 'share' && !!spec.knowledge?.length })
   const personalDocs = knowledgeDocs.data?.filter((d) => d.scope === 'personal' && spec.knowledge?.includes(d.id)).length ?? 0
-  const status = dirty ? t('저장 안 한 변경') : agent.has_unpublished_changes ? t('배포 안 한 변경') : t('저장됨')
+  const status = dirty ? t('저장 안 한 변경') : agent.has_unpublished_changes ? t('대화에 반영 안 한 변경') : t('저장됨')
   const setTools = (ids: string[]) => setSpec({ ...spec, tools: ids, interrupt_on: spec.interrupt_on?.filter((id) => ids.includes(id)) })
 
   return (
@@ -270,8 +270,8 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
             <Button variant="ghost" size="icon-sm" title={t('템플릿으로 등록')} aria-label={t('템플릿으로 등록')} onClick={() => setDialog('template')}><LayoutTemplate /></Button>}
           {canEdit &&
             <Button variant="ghost" size="icon-sm" title={t('에이전트 삭제')} aria-label={t('에이전트 삭제')} onClick={() => setDialog('delete')}><Trash2 /></Button>}
-          {canEdit && <Button variant="outline" size="sm" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>{t('저장')}</Button>}
-          {can('agents.publish') && <Button size="sm" onClick={() => setDialog('publish')}>{t('배포하기')}</Button>}
+          {canEdit && <Button variant="outline" size="sm" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>{t('임시 저장')}</Button>}
+          {can('agents.publish') && <Button size="sm" onClick={() => setDialog('publish')}>{t('저장하기')}</Button>}
         </div>
 
         <div className="mx-auto max-w-[760px] space-y-4 px-6 py-6">
@@ -437,7 +437,7 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
           <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
             {model?.params ? <ModelParamsPanel spec={spec} model={model} onChange={setSpec} /> : <p className="text-[13px] text-muted-foreground">{t('이 모델은 조정할 파라미터가 없어요.')}</p>}
             <ApprovalPanel spec={spec} catalog={catalog} onChange={setSpec} />
-            {agent.latest_version_no && <ChatButton agentId={agent.id}>{t('배포한 v{n} 로 대화', { n: agent.latest_version_no })}</ChatButton>}
+            {agent.latest_version_no && <ChatButton agentId={agent.id}>{t('저장한 v{n} 로 대화', { n: agent.latest_version_no })}</ChatButton>}
           </div>
         )}
       </aside>
@@ -457,11 +457,11 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
       <Dialog open={dialog === 'publish'} onOpenChange={(o) => setDialog(o ? 'publish' : null)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{t('v{n} 로 배포할까요?', { n: (agent.latest_version_no ?? 0) + 1 })}</DialogTitle>
-            <DialogDescription>{t('지금 초안을 새 버전으로 굳혀요. 채팅과 워크플로는 배포된 버전만 써요.')}</DialogDescription>
+            <DialogTitle>{t('v{n} 로 저장할까요?', { n: (agent.latest_version_no ?? 0) + 1 })}</DialogTitle>
+            <DialogDescription>{t('지금 설정을 새 버전으로 저장해요. 저장한 버전이 있어야 채팅과 워크플로에서 쓸 수 있어요.')}</DialogDescription>
           </DialogHeader>
           <Input placeholder={t('버전 메모 (선택)')} value={note} onChange={(e) => setNote(e.target.value)} />
-          <DialogFooter><Button onClick={() => publish.mutate()} disabled={publish.isPending}>{t('배포')}</Button></DialogFooter>
+          <DialogFooter><Button onClick={() => publish.mutate()} disabled={publish.isPending}>{t('저장하기')}</Button></DialogFooter>
         </DialogContent>
       </Dialog>
 
@@ -469,7 +469,7 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{t('공유 요청', undefined, '단추')}</DialogTitle>
-            <DialogDescription>{t('관리자가 승인하면 다른 사람도 이 에이전트를 쓸 수 있어요.')}</DialogDescription>
+            <DialogDescription>{t('부서 공유는 우리 부서장이, 전사 공유는 관리자가 승인하면 다른 사람도 이 에이전트를 쓸 수 있어요.')}</DialogDescription>
           </DialogHeader>
           <Select value={shareScope} onValueChange={(v) => setShareScope(v as 'dept' | 'company')}>
             <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
@@ -493,7 +493,7 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
           <DialogHeader>
             <DialogTitle>{t('템플릿으로 등록할까요?')}</DialogTitle>
             <DialogDescription>
-              {t('마지막으로 배포한 v{n} 그대로 우리 부서 템플릿이 만들어져요. 저장만 하고 배포하지 않은 변경은 들어가지 않아요. 처음엔 꺼진 상태라, 관리자가 켜면 템플릿 목록에 나와요.', { n: agent.latest_version_no ?? '' })}
+              {t('마지막으로 저장한 v{n} 그대로 우리 부서 템플릿이 만들어져요. 임시 저장만 한 변경은 들어가지 않아요. 처음엔 꺼진 상태라, 관리자가 켜면 템플릿 목록에 나와요.', { n: agent.latest_version_no ?? '' })}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter><Button onClick={() => toTemplate.mutate()} disabled={toTemplate.isPending}>{t('등록')}</Button></DialogFooter>
@@ -505,7 +505,7 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
           <DialogHeader>
             <DialogTitle>{t('‘{name}’ 에이전트를 삭제할까요?', { name: agent.name })}</DialogTitle>
             <DialogDescription>
-              {t('배포한 버전과 공유 기록까지 모두 지워지고 되돌릴 수 없어요. 이 에이전트와 나눈 대화는 목록에 ‘삭제됨’으로 남고 더 이어서 쓸 수 없어요. 워크플로나 다른 에이전트에서 쓰고 있으면 지울 수 없어요.')}
+              {t('저장한 버전과 공유 기록까지 모두 지워지고 되돌릴 수 없어요. 이 에이전트와 나눈 대화는 목록에 ‘삭제됨’으로 남고 더 이어서 쓸 수 없어요. 워크플로나 다른 에이전트에서 쓰고 있으면 지울 수 없어요.')}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -525,7 +525,7 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
                 <span className="shrink-0 text-muted-foreground">{v.published_by?.name} · {formatTime(v.published_at)}</span>
               </li>
             ))}
-            {!agent.versions.length && <li className="text-muted-foreground">{t('아직 배포하지 않았어요.')}</li>}
+            {!agent.versions.length && <li className="text-muted-foreground">{t('아직 저장한 버전이 없어요.')}</li>}
           </ul>
         </DialogContent>
       </Dialog>

@@ -1,4 +1,5 @@
-// 관리자: 에이전트 공유 요청 (agent_share_request). 승인하면 에이전트 공개 범위가 요청한 범위로 바뀐다.
+// 에이전트 공유 요청 (agent_share_request). 승인하면 에이전트 공개 범위가 요청한 범위로 바뀐다.
+// 부서 공유는 그 부서장이 업무 화면 '공유 요청'(/shares)에서, 전사 공유는 관리자가 관리자 콘솔에서 결정한다 (서버 can_decide).
 // 화면 모양은 피그마 시안 A02 기준: 왼쪽 요청 카드, 오른쪽 검토 안내·최근 처리.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bot, Check, ChevronRight } from 'lucide-react'
@@ -53,8 +54,7 @@ export default function SharesPage() {
       qc.invalidateQueries({ queryKey: ['agents'] })
       setDeciding(null)
       setComment('')
-      toast.success(r.status === 'pending' ? t('1차 승인했습니다. 관리자 최종 승인 대기 중입니다.')
-        : r.status === 'approved' ? t('{name} 을(를) {scope}에 공유했어요.', { name: r.agent.name, scope: t(SCOPE[r.requested_scope]) }) : t('거절했어요.'))
+      toast.success(r.status === 'approved' ? t('{name} 을(를) {scope}에 공유했어요.', { name: r.agent.name, scope: t(SCOPE[r.requested_scope]) }) : t('거절했어요.'))
     },
     onError: (e) => toast.error(errorMessage(e)),
   })

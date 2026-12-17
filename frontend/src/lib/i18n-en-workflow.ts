@@ -256,4 +256,8 @@ export const EN_WORKFLOW: Record<string, string> = {
   '멈추기': 'Stop',
   '워크플로 삭제': 'Delete workflow',
   '‘{name}’ 워크플로와 실행 기록을 삭제할까요?': 'Delete the workflow ‘{name}’ and its run history?',
+  // 워크플로 프롬프트 빈칸 경고 (12/17)
+  '프롬프트를 적어 주세요. 비어 있으면 워크플로를 실행할 수 없어요.': 'Enter a prompt. The workflow cannot run while it is empty.',
+  '이 단계에서 에이전트에게 시킬 일을 적어요. 예: {{input.question}} 에 답해 줘': 'Write what the agent should do in this step. e.g. Answer {{input.question}}',
+  '프롬프트를 적어 주세요': 'Enter a prompt',
 }
