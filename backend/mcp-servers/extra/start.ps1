@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 Get-Command uvx, npx.cmd -ErrorAction Stop | Out-Null
 
-Push-Location (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+Push-Location (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
 try {
     New-Item -ItemType Directory -Force 'data/extra_mcp/excel' | Out-Null
     $env:MEMORY_FILE_PATH = (Join-Path (Get-Location).Path 'data/extra_mcp/memory.jsonl')
