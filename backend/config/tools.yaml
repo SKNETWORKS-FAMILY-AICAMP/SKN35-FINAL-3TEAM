@@ -53,20 +53,23 @@ tools:
     display_name: 메일 예약 발송
     effect: send
     enabled: true
-    implementation: core.tools.scheduled_mail:ScheduleMailTool
+    implementation: core.tools.scheduled_actions:ScheduleMailTool
     mcp_server: gmail
-  list_scheduled_mail:
-    display_name: 예약 메일 확인
-    effect: read
-    enabled: true
-    implementation: core.tools.scheduled_mail:ListScheduledMailTool
-    mcp_server: gmail
-  cancel_scheduled_mail:
-    display_name: 예약 메일 취소
+  schedule_notification:
+    display_name: 알림 예약
     effect: write
     enabled: true
-    implementation: core.tools.scheduled_mail:CancelScheduledMailTool
-    mcp_server: gmail
+    implementation: core.tools.scheduled_actions:ScheduleNotificationTool
+  list_scheduled_actions:
+    display_name: 예약 작업 확인
+    effect: read
+    enabled: true
+    implementation: core.tools.scheduled_actions:ListScheduledActionsTool
+  cancel_scheduled_action:
+    display_name: 예약 작업 취소
+    effect: write
+    enabled: true
+    implementation: core.tools.scheduled_actions:CancelScheduledActionTool
   search_drive:
     display_name: Drive 검색
     effect: read

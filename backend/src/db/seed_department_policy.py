@@ -52,6 +52,9 @@ async def seed_department_policy(session):
         return sorted(ids[code] for code in codes)
 
     rules = [
+        *({"policy_rule_id": f"system-{tool}", "priority": 10, "tool": tool, "roles": [],
+           "conditions": [], "decision": "allow", "reason": None, "enabled": True}
+          for tool in ("schedule_notification", "list_scheduled_actions", "cancel_scheduled_action")),
         {"policy_rule_id": "org-workflow-role", "priority": 1, "tool": "*", "roles": [],
          "conditions": [{"attr": "tool.effect", "op": "not_in", "value_from": "agent.effects"}],
          "decision": "deny", "reason": "워크플로 역할에 허용되지 않은 작업입니다.", "enabled": True},

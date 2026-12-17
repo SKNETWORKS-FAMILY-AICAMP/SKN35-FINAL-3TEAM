@@ -5,7 +5,7 @@
 - DbInboxStore  PostgreSQL notification 표 (STORE=db, 마이그레이션 0013)
 
 알림 모양: {"alert_id", "kind", "title", "summary", "summary_dropped", "payload", "created_at", "read_at"}
-kind: maturity_alert (만기 알림) · notice_result (고객 안내 발송·반려 결과)
+kind: maturity_alert (만기 알림) · notice_result (고객 안내 발송·반려 결과) · agent_reminder (에이전트 예약 알림)
 같은 알림(payload.key 가 같은 것)을 다시 만들면 새로 만들지 않고 있던 것을 돌려준다 (find).
 """
 
@@ -22,7 +22,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-KINDS = ("maturity_alert", "notice_result")
+KINDS = ("maturity_alert", "notice_result", "agent_reminder")
 
 
 def _now() -> str:

@@ -12,7 +12,7 @@ import { useT, type T } from '@/lib/i18n'
 import { errorMessage, formatTime } from '@/lib/utils'
 
 const KIND_LABEL: Record<string, string> = {
-  maturity_alert: '만기 알림', notice_result: '안내 발송 결과', workflow: '워크플로',
+  maturity_alert: '만기 알림', notice_result: '안내 발송 결과', workflow: '워크플로', agent_reminder: '에이전트 알림',
 }
 const kindLabel = (kind: string, t: T) => KIND_LABEL[kind] ? t(KIND_LABEL[kind], undefined, '하나') : kind
 

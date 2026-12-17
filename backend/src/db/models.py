@@ -595,23 +595,25 @@ class MailDispatch(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
-class ScheduledMail(Base):
-    """예약 발송 대기열. 외부 발송은 중복 방지를 위해 최대 한 번만 시도한다."""
-    __tablename__ = "scheduled_mail"
+class ScheduledAction(Base):
+    """예약 알림·메일 작업. 외부 발송은 중복 방지를 위해 최대 한 번만 시도한다."""
+    __tablename__ = "scheduled_action"
     __table_args__ = (
-        CheckConstraint("status IN ('scheduled', 'sending', 'sent', 'failed', 'cancelled', 'unknown')",
-                        name="ck_scheduled_mail_status"),
-        Index("idx_scheduled_mail_due", "send_at", postgresql_where=text("status = 'scheduled'")),
-        Index("idx_scheduled_mail_owner", "user_id", "created_at"),
+        CheckConstraint("kind IN ('notification', 'mail')", name="ck_scheduled_action_kind"),
+        CheckConstraint("trigger IN ('time', 'run_complete')", name="ck_scheduled_action_trigger"),
+        CheckConstraint("status IN ('scheduled', 'awaiting_run', 'sending', 'sent', 'failed', 'cancelled', 'unknown')",
+                        name="ck_scheduled_action_status"),
+        Index("idx_scheduled_action_due", "due_at", postgresql_where=text("status = 'scheduled'")),
+        Index("idx_scheduled_action_owner", "user_id", "created_at"),
+        Index("idx_scheduled_action_run", "thread_id", postgresql_where=text("thread_id IS NOT NULL")),
     )
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    mailbox_user_id: Mapped[str] = mapped_column(String(64), nullable=False)
-    to_addrs: Mapped[list] = mapped_column(JSONB, nullable=False)
-    cc_addrs: Mapped[list] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
-    subject: Mapped[str] = mapped_column(String(200), nullable=False)
-    body: Mapped[str] = mapped_column(Text, nullable=False)
-    send_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    trigger: Mapped[str] = mapped_column(String(20), nullable=False)
+    thread_id: Mapped[str | None] = mapped_column(String(100))
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    payload: Mapped[dict] = mapped_column(JSONB, nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'scheduled'"))
     result: Mapped[dict | None] = mapped_column(JSONB)
     created_at: Mapped[datetime] = _now()
@@ -725,10 +727,11 @@ class MailArchive(Base):
 class Notification(Base):
     """직원 알림함. 받는 사람만 연다. 지우면 deleted_at 만 채운다."""
     __tablename__ = "notification"
-    __table_args__ = (CheckConstraint("kind IN ('maturity_alert', 'notice_result', 'workflow')", name="ck_notification_kind"),)
+    __table_args__ = (CheckConstraint("kind IN ('maturity_alert', 'notice_result', 'workflow', 'agent_reminder')",
+                                      name="ck_notification_kind"),)
     id: Mapped[int] = _id()
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    kind: Mapped[str] = mapped_column(String(30), nullable=False)  # maturity_alert | notice_result | workflow (알림 칸)
+    kind: Mapped[str] = mapped_column(String(30), nullable=False)  # maturity_alert | notice_result | workflow | agent_reminder
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     body: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
     body_dropped: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))

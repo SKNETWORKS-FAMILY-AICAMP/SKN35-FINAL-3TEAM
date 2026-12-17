@@ -1,0 +1,340 @@
+"""사용자 알림과 메일을 함께 다루는 영속 예약 작업 도구."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
+from datetime import datetime, timedelta, timezone
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy import or_, select, update
+
+from app.services.inbox import DbInboxStore
+from app.services.mail_accounts import GmailAccountResolver
+from app.settings import settings
+from core.tools.contracts import ToolResult, ToolSpec
+from core.tools.gmail import resolve_gmail_requester_id
+from core.tools.mcp_client import McpServer, user_map_from_env
+from db.engine import session_scope
+from db.models import ChatSession, ScheduledAction, User, WorkflowRun
+from permission.contracts import ToolCall
+
+log = logging.getLogger(__name__)
+SessionFactory = Callable[[], AbstractAsyncContextManager]
+
+
+class MailArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+    to: list[str] = Field(min_length=1, max_length=10, description="받는 사람 이메일 목록")
+    cc: list[str] = Field(default_factory=list, max_length=10, description="참조 이메일 목록")
+    subject: str = Field(min_length=1, max_length=200, description="메일 제목")
+    body: str = Field(min_length=1, max_length=20000, description="일반 텍스트 본문")
+    send_at: datetime = Field(strict=False, description="발송 시각 ISO 8601. 예: 2027-01-10T09:00:00+09:00. 시간대 없는 값은 서울 시간으로 처리")
+
+
+class NotificationArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+    title: str = Field(min_length=1, max_length=200, description="알림함에 표시할 제목")
+    message: str = Field(min_length=1, max_length=4000, description="알림 내용 또는 완료 뒤 함께 전달할 메모")
+    trigger: Literal["after_minutes", "run_complete"] = Field(
+        description="after_minutes는 지정한 시간 뒤, run_complete는 현재 에이전트 실행이 끝났을 때 알림")
+    delay_minutes: int | None = Field(default=None, ge=1, le=525600,
+                                      description="trigger가 after_minutes일 때 지연 분. 1분부터 1년")
+
+
+class ActionIdArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+    scheduled_action_id: str = Field(min_length=36, max_length=36, description="예약 목록에서 반환된 ID")
+
+
+def _future_time(value: datetime, now: datetime | None = None) -> datetime:
+    zone = settings().timezone
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=zone)
+    value = value.astimezone(timezone.utc)
+    now = now or datetime.now(timezone.utc)
+    if value < now + timedelta(minutes=1):
+        raise ValueError("예약 시각은 현재보다 최소 1분 이후여야 합니다.")
+    if value > now + timedelta(days=365):
+        raise ValueError("예약 시각은 1년 이내로 지정해 주세요.")
+    return value
+
+
+async def _owned_thread(session, call: ToolCall, user_id: int) -> str | None:
+    """현재 에이전트 실행의 thread가 본인 채팅 또는 워크플로인지 확인한다."""
+    if not call.run_id:
+        return None
+    try:
+        thread = UUID(call.run_id)
+    except ValueError:
+        return None
+    chat = await session.scalar(select(ChatSession.id).where(ChatSession.id == thread, ChatSession.user_id == user_id))
+    if chat is not None:
+        return str(chat)
+    workflow = await session.scalar(select(WorkflowRun.id).where(WorkflowRun.id == thread, WorkflowRun.user_id == user_id))
+    return str(workflow) if workflow is not None else None
+
+
+class ScheduleNotificationTool:
+    def __init__(self, *, sessions: SessionFactory = session_scope):
+        self.spec = ToolSpec(
+            name="schedule_notification", display_name="알림 예약", effect="write", domain="예약",
+            description="사용자 알림함에 알림을 예약합니다. trigger=after_minutes면 delay_minutes 뒤에 알립니다. trigger=run_complete면 현재 에이전트 또는 워크플로 실행이 끝난 뒤 결과와 함께 알립니다. 현재 실행이 5분 안에 끝나지 않으면 결과가 준비될 때 알려줍니다.",
+            parameters=NotificationArgs.model_json_schema(),
+        )
+        self.sessions = sessions
+
+    async def run(self, call: ToolCall) -> ToolResult:
+        try:
+            args = NotificationArgs.model_validate(call.arguments)
+        except ValidationError:
+            return ToolResult(call.call_id, False, "알림 예약 입력 형식을 확인해 주세요.")
+        if args.trigger == "after_minutes" and args.delay_minutes is None:
+            return ToolResult(call.call_id, False, "몇 분 뒤 알릴지 delay_minutes를 지정해 주세요.")
+        if args.trigger == "run_complete" and args.delay_minutes is not None:
+            return ToolResult(call.call_id, False, "실행 완료 알림에는 delay_minutes를 넣지 않습니다.")
+
+        async with self.sessions() as session:
+            user = await session.scalar(select(User).where(User.login_id == call.principal.user_id, User.is_active))
+            if user is None:
+                return ToolResult(call.call_id, False, "활성 로그인 사용자를 확인할 수 없습니다.")
+            thread_id = await _owned_thread(session, call, user.id)
+            if thread_id is None:
+                return ToolResult(call.call_id, False, "저장된 대화나 워크플로에서만 알림을 예약할 수 있습니다.")
+            if args.trigger == "run_complete":
+                status, due_at, db_trigger = "awaiting_run", None, "run_complete"
+            else:
+                status, due_at, db_trigger = "scheduled", datetime.now(timezone.utc) + timedelta(minutes=args.delay_minutes), "time"
+            row = ScheduledAction(user_id=user.id, kind="notification", trigger=db_trigger, thread_id=thread_id,
+                                  due_at=due_at, payload={"title": args.title, "message": args.message,
+                                                         "notification_trigger": args.trigger}, status=status)
+            session.add(row)
+            await session.flush()
+            result = {"scheduled_action_id": str(row.id), "kind": row.kind, "trigger": args.trigger,
+                      "due_at": row.due_at.isoformat() if row.due_at else None, "status": row.status}
+            await session.commit()
+        if args.trigger == "run_complete":
+            summary = "현재 실행이 끝나면 결과를 알림함으로 보내겠습니다."
+        else:
+            summary = f"{args.delay_minutes}분 뒤 알림함에 알려드리겠습니다."
+        return ToolResult(call.call_id, True, f"{summary} 예약 ID: {result['scheduled_action_id']}", data=result)
+
+
+class ScheduleMailTool:
+    def __init__(self, *, user_map: dict[str, str], account_resolver: GmailAccountResolver | None = None,
+                 sessions: SessionFactory = session_scope):
+        self.spec = ToolSpec(
+            name="schedule_mail", display_name="메일 예약 발송", effect="send", domain="메일",
+            description="본인 Gmail로 메일을 정해진 시각에 예약 발송합니다. 발송 전에 기존 권한·승인 절차를 거칩니다. 시간대 없는 시각은 서울 시간이며 1분 뒤부터 1년 이내로 지정합니다.",
+            parameters=MailArgs.model_json_schema(),
+        )
+        self.user_map, self.account_resolver, self.sessions = user_map, account_resolver, sessions
+
+    async def run(self, call: ToolCall) -> ToolResult:
+        try:
+            args = MailArgs.model_validate(call.arguments)
+            send_at = _future_time(args.send_at)
+            mailbox_user_id = await resolve_gmail_requester_id(call.principal, self.user_map, self.account_resolver)
+        except ValidationError:
+            return ToolResult(call.call_id, False, "예약 메일 입력 형식을 확인해 주세요.")
+        except ValueError as error:
+            return ToolResult(call.call_id, False, str(error))
+        except Exception as error:
+            log.warning("Gmail account lookup failed for scheduled mail (%s)", type(error).__name__)
+            return ToolResult(call.call_id, False, "로그인 사용자의 Gmail 연결 정보를 확인할 수 없습니다.")
+        if mailbox_user_id is None:
+            return ToolResult(call.call_id, False, "본인 Gmail 계정이 연결되지 않았습니다. 계정을 연결한 뒤 다시 요청해 주세요.")
+        async with self.sessions() as session:
+            user = await session.scalar(select(User).where(User.login_id == call.principal.user_id, User.is_active))
+            if user is None:
+                return ToolResult(call.call_id, False, "활성 로그인 사용자를 확인할 수 없습니다.")
+            row = ScheduledAction(
+                user_id=user.id, kind="mail", trigger="time", thread_id=call.run_id, due_at=send_at,
+                payload={"mailbox_user_id": mailbox_user_id, "to": args.to, "cc": args.cc,
+                         "subject": args.subject, "body": args.body}, status="scheduled",
+            )
+            session.add(row)
+            await session.flush()
+            result = {"scheduled_action_id": str(row.id), "kind": row.kind, "due_at": send_at.isoformat(),
+                      "status": row.status, "subject": row.payload["subject"]}
+            await session.commit()
+        return ToolResult(call.call_id, True,
+                          f"{send_at.astimezone(settings().timezone):%Y-%m-%d %H:%M}에 메일을 예약했습니다. 예약 ID: {result['scheduled_action_id']}",
+                          data=result)
+
+
+class ListScheduledActionsTool:
+    def __init__(self, *, sessions: SessionFactory = session_scope):
+        self.spec = ToolSpec(
+            name="list_scheduled_actions", display_name="예약 작업 확인", effect="read", domain="예약",
+            description="본인의 최근 예약 알림·메일 작업 30건을 조회합니다. ID와 상태를 확인할 때 사용합니다.",
+            parameters={"type": "object", "properties": {}, "additionalProperties": False},
+        )
+        self.sessions = sessions
+
+    async def run(self, call: ToolCall) -> ToolResult:
+        async with self.sessions() as session:
+            user_id = await session.scalar(select(User.id).where(User.login_id == call.principal.user_id))
+            if user_id is None:
+                return ToolResult(call.call_id, False, "로그인 사용자를 확인할 수 없습니다.")
+            rows = list((await session.scalars(select(ScheduledAction).where(ScheduledAction.user_id == user_id)
+                                               .order_by(ScheduledAction.created_at.desc()).limit(30))).all())
+        items = [{"scheduled_action_id": str(row.id), "kind": row.kind,
+                  "trigger": row.payload.get("notification_trigger", row.trigger),
+                  "due_at": row.due_at.isoformat() if row.due_at else None, "status": row.status,
+                  "title": row.payload.get("title") or row.payload.get("subject")} for row in rows]
+        return ToolResult(call.call_id, True, json.dumps(items, ensure_ascii=False), data=items)
+
+
+class CancelScheduledActionTool:
+    def __init__(self, *, sessions: SessionFactory = session_scope):
+        self.spec = ToolSpec(
+            name="cancel_scheduled_action", display_name="예약 작업 취소", effect="write", domain="예약",
+            description="목록에서 확인한 예약 알림 또는 메일을 취소합니다. 아직 발송 대기 중인 본인 예약만 취소할 수 있습니다.",
+            parameters=ActionIdArgs.model_json_schema(),
+        )
+        self.sessions = sessions
+
+    async def run(self, call: ToolCall) -> ToolResult:
+        try:
+            args = ActionIdArgs.model_validate(call.arguments)
+            action_id = UUID(args.scheduled_action_id)
+        except (ValidationError, ValueError):
+            return ToolResult(call.call_id, False, "예약 작업 ID 형식을 확인해 주세요.")
+        async with self.sessions() as session:
+            result = await session.execute(update(ScheduledAction).where(
+                ScheduledAction.id == action_id,
+                ScheduledAction.user_id == select(User.id).where(User.login_id == call.principal.user_id).scalar_subquery(),
+                ScheduledAction.status.in_(("scheduled", "awaiting_run")),
+            ).values(status="cancelled", updated_at=datetime.now(timezone.utc)).returning(ScheduledAction.id))
+            cancelled = result.scalar_one_or_none()
+            await session.commit()
+        if cancelled is None:
+            return ToolResult(call.call_id, False, "취소할 예약이 없거나 처리 중입니다.")
+        return ToolResult(call.call_id, True, "예약 작업을 취소했습니다.",
+                          data={"scheduled_action_id": str(cancelled), "status": "cancelled"})
+
+
+def build_scheduled_action_tools(*, account_resolver: GmailAccountResolver | None = None):
+    tools = [ScheduleNotificationTool(), ListScheduledActionsTool(), CancelScheduledActionTool()]
+    if McpServer.from_env("GMAIL_MCP") is not None:
+        tools.append(ScheduleMailTool(user_map=user_map_from_env("GMAIL_MCP_USER_MAP"),
+                                      account_resolver=account_resolver))
+    return tools
+
+
+async def complete_scheduled_notifications(thread_id: str, result_text: str, run_status: str, *,
+                                           sessions: SessionFactory = session_scope) -> None:
+    """Persist the result for due reminders and release completion-triggered alerts."""
+    now = datetime.now(timezone.utc)
+    async with sessions() as session:
+        rows = list((await session.scalars(select(ScheduledAction).where(
+            ScheduledAction.kind == "notification", ScheduledAction.thread_id == thread_id,
+            ScheduledAction.status.in_(("scheduled", "awaiting_run")),
+        ).with_for_update())).all())
+        for row in rows:
+            row.payload = {**row.payload, "run_result": result_text[:12000], "run_status": run_status}
+            if row.status == "awaiting_run":
+                row.status, row.due_at = "scheduled", now
+            row.updated_at = now
+        if rows:
+            await session.commit()
+
+
+async def dispatch_scheduled_action_once(server: McpServer | None, *, enabled_mail: Callable[[], bool] = lambda: True,
+                                         sessions: SessionFactory = session_scope,
+                                         inbox: DbInboxStore | None = None,
+                                         now: datetime | None = None) -> bool:
+    now = now or datetime.now(timezone.utc)
+    inbox = inbox or DbInboxStore(sessions)
+    async with sessions() as session:
+        conditions = [ScheduledAction.kind == "notification"]
+        if server is not None and enabled_mail():
+            conditions.append(ScheduledAction.kind == "mail")
+        row = await session.scalar(select(ScheduledAction).where(
+            ScheduledAction.status == "scheduled", ScheduledAction.due_at <= now, or_(*conditions),
+        ).order_by(ScheduledAction.due_at, ScheduledAction.id).limit(1).with_for_update(skip_locked=True))
+        if row is None:
+            return False
+        if row.kind == "notification" and row.thread_id and "run_result" not in row.payload:
+            row.status, row.due_at = "awaiting_run", None
+            row.updated_at = now
+            await session.commit()
+            return True
+        user = await session.get(User, row.user_id)
+        if user is None or not user.is_active:
+            row.status, row.result, row.updated_at = "cancelled", {"detail": "사용자 계정이 비활성화되었습니다."}, now
+            await session.commit()
+            return True
+        if row.kind == "mail" and (server is None or not enabled_mail()):
+            return False
+        row.status, row.updated_at = "sending", now
+        user_login_id = user.login_id
+        action_id, thread_id = row.id, row.thread_id
+        kind, payload = row.kind, dict(row.payload)
+        await session.commit()
+
+    if kind == "notification":
+        title = payload["title"]
+        body = payload["message"]
+        if payload.get("run_result"):
+            body += f"\n\n작업 결과\n{payload['run_result']}"
+        if payload.get("run_status") not in (None, "completed"):
+            body += f"\n\n실행 상태: {payload['run_status']}"
+        try:
+            await inbox.add(user_login_id, "agent_reminder", title, body, False,
+                            {"scheduled_action_id": str(action_id), "thread_id": thread_id,
+                             "run_status": payload.get("run_status")}, session_id=thread_id)
+        except Exception as error:
+            log.warning("Scheduled inbox notification outcome is unknown (%s)", type(error).__name__)
+            status, result = "unknown", {"detail": "알림 저장 결과를 확인할 수 없습니다."}
+        else:
+            status, result = "sent", {"detail": "알림함에 전달했습니다."}
+    else:
+        assert server is not None
+        arguments = {"requester_id": payload["mailbox_user_id"], "to": payload["to"], "cc": payload["cc"],
+                     "subject": payload["subject"], "body": payload["body"]}
+        try:
+            reply = await server.call("send_mail", arguments)
+        except Exception as error:
+            log.warning("Scheduled Gmail send outcome is unknown (%s)", type(error).__name__)
+            status, result = "unknown", {"detail": "메일 서버 응답을 받지 못해 발송 여부를 확인할 수 없습니다. 보낸편지함을 확인해 주세요."}
+        else:
+            status = "sent" if reply.ok else "failed"
+            result = {"detail": (reply.text or ("발송 완료" if reply.ok else "메일 서버가 발송을 거부했습니다."))[:2000]}
+
+    async with sessions() as session:
+        current = await session.get(ScheduledAction, action_id, with_for_update=True)
+        if current is not None and current.status == "sending":
+            current.status, current.result, current.updated_at = status, result, datetime.now(timezone.utc)
+            if status == "sent":
+                current.sent_at = datetime.now(timezone.utc)
+            await session.commit()
+    return True
+
+
+async def scheduled_action_worker(server: McpServer | None, *, interval: float = 15, sessions: SessionFactory = session_scope,
+                                  enabled_mail: Callable[[], bool] = lambda: True) -> None:
+    """Run due internal alerts and connected Gmail sends. Never automatically retry uncertain sends."""
+    while True:
+        try:
+            now = datetime.now(timezone.utc)
+            async with sessions() as session:
+                await session.execute(update(ScheduledAction).where(
+                    ScheduledAction.status == "sending",
+                    ScheduledAction.updated_at < now - timedelta(minutes=10),
+                ).values(status="unknown", updated_at=now,
+                         result={"detail": "서버 재시작 전 처리 시도가 끝나지 않아 결과를 확인할 수 없습니다."}))
+                await session.commit()
+            count = 0
+            while count < 30 and await dispatch_scheduled_action_once(
+                server, enabled_mail=enabled_mail, sessions=sessions):
+                count += 1
+        except Exception:
+            log.exception("Scheduled action worker iteration failed")
+        await asyncio.sleep(interval)
