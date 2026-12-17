@@ -1,16 +1,13 @@
-"""사내 문서 검색·원문 열람을 팀 DB(PostgreSQL + pgvector)에서 하는 도구.
-
-파일 예시(data/fixtures/doc_chunks.json)를 읽는 SearchDocsTool·ReadDocTool 과
-이름(search_doc, get_doc_chunk)·설명·입력·결과 모양이 같다. 그래서 하네스·근거 확인 코드는 그대로 쓴다.
+"""사내 문서 검색·원문 열람을 팀 DB(PostgreSQL + pgvector)에서 하는 도구 (search_doc, get_doc_chunk).
 
 - 검색: 질문 → KURE-v3 질문 벡터 → 볼 수 있는 청크만 뜻이 가까운 순 (knowledge.retrieval)
   mode="hybrid" 이면 낱말(BM25) 순위도 합친다 — 서식 이름·조 번호처럼 글자가 맞아야 하는 질문용 (DOC_SEARCH_MODE)
 - 권한: 하네스 can_read_chunk 와 같은 규칙을 SQL 에서 먼저 건다
-  (보안등급 사용자 ≥ 청크, scope 'company' 는 누구나, 'dept' 는 같은 dept_id 만, 'job' 은 같은 직무만)
+  (보안등급 사용자 ≥ 청크, scope 'company' 는 누구나, 'dept' 는 같은 dept_id 만)
 - 에이전트 고정 문서: 에이전트에 문서를 고정했으면 그 문서 안에서만 찾고 읽는다 (고정 ∩ 볼 수 있는 문서).
   고정 목록은 서버에서 연결한 pinned_docs(agent_id)로 받는다.
   고정한 개인 문서(내가 올린 것·나에게 공유된 것)는 실행자가 볼 수 있을 때만 찾는다 (attachments.knowledge_docs).
-- build_tools(doc_tools=[DbSearchDocsTool(...), DbReadDocTool(...)])로 파일 도구를 교체한다.
+- 서버가 뜰 때 doc_tools_from_env() 로 만들어 build_tools(doc_tools=...) 에 넘긴다.
 """
 from __future__ import annotations
 
@@ -18,13 +15,44 @@ import asyncio
 import json
 import threading
 
-from core.tools.contracts import ToolResult
+from core.tools.contracts import ToolResult, ToolSpec
 from permission.contracts import ToolCall
-from core.tools.read_doc import READ_DOC_SPEC
-from core.tools.search_doc import PREVIEW_LENGTH, SEARCH_DOC_SPEC
 
 DEFAULT_TOP_K = 5  # 검색 실험: 정답이 99% 이상 들어오는 가장 작은 k
 SEARCH_MODES = ("vector", "hybrid")
+PREVIEW_LENGTH = 500
+
+SEARCH_DOC_SPEC = ToolSpec(
+    name="search_doc",
+    display_name="내규·지침 검색",
+    effect="read",
+    domain="문서",
+    description=(
+        "검색어와 관련된 내규·지침 조문을 찾아 문단 앞부분(preview, 최대 500자)을 반환합니다. "
+        "환율·금리 같은 시장 수치나 고객·대출 데이터는 없고, 문서와 내규 문장만 찾습니다. "
+        "is_truncated가 false이면 preview는 해당 문단 전체입니다. "
+        "미리보기로 답할 수 있으면 제목과 위치를 근거로 바로 답하세요. "
+        "긴 문단의 나머지 내용이 필요하면 chunk_id로 get_doc_chunk를 호출하세요."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {"query": {"type": "string", "description": "예시 : 서류 반려"}},
+        "required": ["query"],
+    },
+)
+
+READ_DOC_SPEC = ToolSpec(
+    name="get_doc_chunk",
+    display_name="내규 조문 열람",
+    effect="read",
+    domain="문서",
+    description="검색에서 찾은 조문의 원문 전체를 열람합니다. 검색 결과의 chunk_id를 넘기세요.",
+    parameters={
+        "type": "object",
+        "properties": {"chunk_id": {"type": "string", "description": "검색 결과에 포함된 문단 ID"}},
+        "required": ["chunk_id"],
+    },
+)
 
 
 class BackgroundModel:
@@ -209,7 +237,7 @@ class DbReadDocTool(_PinnedScope):
 
 def doc_tools_from_env() -> tuple[list, object] | tuple[None, None]:
     """서버가 뜰 때: EMBEDDING_MODEL_PATH 가 있으면 팀 DB 툴을 만든다 → (문서 검색·열람 툴, 첨부 판독 툴).
-    없으면 (None, None) → 예시 파일 툴과 파일 첨부 판독.
+    없으면 (None, None) → 문서 검색 툴 없이 파일 첨부 판독만.
 
     임베더 하나를 문서 검색과 첨부 판독이 같이 쓴다 (다른 스레드에서 미리 올린다).
     RERANKER_MODEL_PATH 가 있으면 SEARCH_K 개를 찾아 리랭커로 KEEP_K 개만 (knowledge.rag.settings, RAG 재실험 값).

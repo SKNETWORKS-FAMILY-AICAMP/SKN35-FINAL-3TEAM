@@ -2,7 +2,7 @@
 
 requester_id 는 LLM 에게 보이지 않는다. 플랫폼이 로그인 사용자 사번으로 채운다.
 
-실행:  drive-mcp      (GDRIVE_ADAPTER=fake 면 가상 Drive, 기본은 직원 개인 Google 계정)
+실행:  drive-mcp
 """
 
 from __future__ import annotations
@@ -21,7 +21,6 @@ from starlette.responses import JSONResponse
 
 from .client import FileNotAvailable, GoogleDriveClient
 from .config import Settings
-from .fake import FakeDriveClient
 from .google_auth import DriveAuthError, load_credentials
 from .service import DriveFileContent, DriveFileDownload, DriveFileList, DriveService, InvalidRequest
 
@@ -29,10 +28,6 @@ RequesterId = Annotated[str, Field(description="요청자 사번 (플랫폼이 �
 
 
 def build_service(settings: Settings) -> DriveService:
-    if settings.adapter == "fake":
-        return DriveService(FakeDriveClient, settings)
-    if settings.adapter != "google":
-        raise ValueError("GDRIVE_ADAPTER 는 google 또는 fake 여야 합니다.")
     return DriveService(lambda user_id: GoogleDriveClient(lambda: load_credentials(settings, user_id)), settings)
 
 
@@ -44,9 +39,7 @@ async def _run(action):
 
 
 def build_server(service: DriveService) -> MCPServer:
-    simulated = service.settings.adapter == "fake"
-    mode = "가상 Drive(fake) — 실제 Google Drive 가 아님" if simulated else "직원 개인 Google 계정 (읽기 전용)"
-    mcp = MCPServer("drive", version="0.1.0", instructions=f"[{mode}] 내 계정에서 볼 수 있는 Drive 파일 검색·읽기")
+    mcp = MCPServer("drive", version="0.1.0", instructions="[직원 개인 Google 계정 (읽기 전용)] 내 계정에서 볼 수 있는 Drive 파일 검색·읽기")
 
     @mcp.tool()
     async def search_drive(
@@ -87,12 +80,11 @@ def build_server(service: DriveService) -> MCPServer:
         """Platform-only account status for the authenticated requester."""
         from drive_mcp.google_auth import connected_users
 
-        return {"connected": not simulated and requester_id in connected_users(service.settings),
-                "simulated": simulated}
+        return {"connected": requester_id in connected_users(service.settings)}
 
     @mcp.custom_route("/health", methods=["GET"])
     async def health(_: Request) -> JSONResponse:
-        return JSONResponse({"status": "ok", "server": "drive", "adapter": "fake" if simulated else "google"})
+        return JSONResponse({"status": "ok", "server": "drive"})
 
     return mcp
 
@@ -111,8 +103,8 @@ class BearerTokenMiddleware(BaseHTTPMiddleware):
 
 
 def build_http_app(service: DriveService, token: str | None = None):
-    # 실제 계정에 붙을 때 토큰이 없으면, 같은 PC 의 아무 프로세스나 사번만 넣어 파일을 읽을 수 있다.
-    if service.settings.adapter != "fake" and not token:
+    # 토큰이 없으면 같은 PC 의 아무 프로세스나 사번만 넣어 파일을 읽을 수 있다.
+    if not token:
         raise ValueError("실제 계정 모드에는 GDRIVE_MCP_TOKEN 이 필요합니다.")
     app = build_server(service).streamable_http_app(host=service.settings.host)
     if token:
@@ -123,7 +115,7 @@ def build_http_app(service: DriveService, token: str | None = None):
 def main() -> None:
     settings = Settings.from_env()
     app = build_http_app(build_service(settings), token=os.environ.get("GDRIVE_MCP_TOKEN"))
-    print(f"[drive-mcp] 모드: {settings.adapter}  주소: http://{settings.host}:{settings.port}/mcp",
+    print(f"[drive-mcp] 주소: http://{settings.host}:{settings.port}/mcp",
           file=sys.stderr, flush=True)
     import uvicorn
 

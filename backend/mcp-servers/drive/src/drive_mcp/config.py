@@ -13,7 +13,6 @@ DEFAULT_SECRETS_DIR = PACKAGE_ROOT / ".secrets"
 
 @dataclass(frozen=True)
 class Settings:
-    adapter: str = "google"  # google(직원 개인 Google 계정) | fake(가상 Drive, 테스트·로컬 시연)
     credentials_file: Path = DEFAULT_SECRETS_DIR / "credentials.json"  # OAuth 클라이언트 (데스크톱 앱)
     tokens_dir: Path = DEFAULT_SECRETS_DIR / "tokens"  # 직원별 Drive 토큰 <user_id>.json
     host: str = "127.0.0.1"
@@ -27,7 +26,6 @@ class Settings:
     def from_env(cls) -> Settings:
         e = os.environ.get
         return cls(
-            adapter=e("GDRIVE_ADAPTER", cls.adapter),
             credentials_file=Path(e("GDRIVE_CREDENTIALS_FILE", str(cls.credentials_file))),
             tokens_dir=Path(e("GDRIVE_TOKENS_DIR", str(cls.tokens_dir))),
             host=e("GDRIVE_MCP_HOST", cls.host),

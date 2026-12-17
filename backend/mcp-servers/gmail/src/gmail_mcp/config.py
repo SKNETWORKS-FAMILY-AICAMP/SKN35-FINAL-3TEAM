@@ -17,7 +17,6 @@ def _split(value: str | None) -> tuple[str, ...]:
 
 @dataclass(frozen=True)
 class Settings:
-    adapter: str = "google"  # google(직원 개인 Gmail) | fake(가상 메일함, 테스트·로컬 시연)
     credentials_file: Path = DEFAULT_SECRETS_DIR / "credentials.json"  # 플랫폼의 OAuth 클라이언트 (모든 직원 공용)
     tokens_dir: Path = DEFAULT_SECRETS_DIR / "tokens"  # 직원별 토큰 <user_id>.json
     db_path: Path = Path("data/db/mail.sqlite3")  # 메일 저장 관계형 DB (개발용 SQLite)
@@ -38,7 +37,6 @@ class Settings:
     def from_env(cls) -> Settings:
         e = os.environ.get
         return cls(
-            adapter=e("GMAIL_ADAPTER", cls.adapter),
             credentials_file=Path(e("GMAIL_CREDENTIALS_FILE", str(cls.credentials_file))),
             tokens_dir=Path(e("GMAIL_TOKENS_DIR", str(cls.tokens_dir))),
             db_path=Path(e("GMAIL_DB_PATH", str(cls.db_path))),

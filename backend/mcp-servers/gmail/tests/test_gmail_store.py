@@ -3,7 +3,7 @@
 import pytest
 
 from gmail_mcp.convert import message_from_api, to_record
-from gmail_mcp.fake import CHOI, KIM, PARK, make_message, ts
+from fakes import CHOI, KIM, PARK, make_message, ts
 from gmail_mcp.models import ChangeKind
 
 

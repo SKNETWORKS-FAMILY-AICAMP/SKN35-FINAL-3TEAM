@@ -3,7 +3,7 @@
 저장은 store 에 맡긴다 (write(kind, payload) / read(kind, ident, owner)).
 - 시장 MCP 서버: store 없음. 시장 DB 조회만 하고 아무것도 저장하지 않는다.
 - 플랫폼 API: 이 클래스를 라이브러리로 써서 양식 검색·리포트 작성·저장을 하고, store 는 API 문서 저장소다
-  (apps/api/src/tools/market.py). 모든 서류의 저장·내려받기를 API 한 곳에 모은다.
+  (backend/src/core/tools/market.py). 모든 서류의 저장·내려받기를 API 한 곳에 모은다.
 """
 
 from __future__ import annotations

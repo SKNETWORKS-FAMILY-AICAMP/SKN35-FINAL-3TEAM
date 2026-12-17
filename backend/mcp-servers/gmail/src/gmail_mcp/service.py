@@ -149,8 +149,7 @@ class MailService:
         raw = base64.urlsafe_b64encode(msg.as_bytes()).decode()
 
         sent = await client.send_message(raw)
-        status = "simulated" if sent.get("simulated") else "sent"  # 가상 메일함이면 실제로 나가지 않았음을 표시
-        return SendResult(message_id=sent["id"], thread_id=sent.get("threadId", ""), status=status, to=to, cc=cc)
+        return SendResult(message_id=sent["id"], thread_id=sent.get("threadId", ""), to=to, cc=cc)
 
     def _recipients(self, addresses: list[str], label: str) -> list[str]:
         out: list[str] = []

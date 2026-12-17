@@ -2,7 +2,7 @@
 
 import pytest
 
-from gmail_mcp.fake import KIM_ID, PARK, make_message, ts
+from fakes import KIM_ID, PARK, make_message, ts
 from gmail_mcp.models import DeletedCandidate, FailureReason, MailCheckpoint, SyncFailure
 from gmail_mcp.runner import PruneGuardError, run_incremental, run_prune
 from gmail_mcp.sync import GmailSyncConnector, build_time_range_query

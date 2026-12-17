@@ -110,9 +110,7 @@ class TodayTool:
     spec = TODAY_SPEC
 
     def __init__(self, holiday_path: Path | None = None) -> None:
-        self.holiday_path = holiday_path if holiday_path is not None else (
-            Path(__file__).resolve().parents[4] / "data/fixtures/business_holidays_demo.json"
-        )
+        self.holiday_path = holiday_path  # 휴일 목록 파일 ({"dates": [...]}). 없으면 영업일 계산을 하지 않는다
 
     async def run(self, call: ToolCall) -> ToolResult:
         payload = get_today()
@@ -137,6 +135,8 @@ class TodayTool:
                 return ToolResult(call.call_id, False, "기준일은 날짜 문자열로 입력해 주세요.")
 
             holidays = set()
+            if mode == "business" and self.holiday_path is None:
+                return ToolResult(call.call_id, False, "휴일 데이터가 설정되지 않아 영업일을 계산하지 못했습니다.")
             if mode == "business":
                 try:
                     holidays = await asyncio.to_thread(

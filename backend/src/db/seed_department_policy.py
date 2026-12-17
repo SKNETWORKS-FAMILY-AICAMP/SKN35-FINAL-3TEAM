@@ -1,4 +1,4 @@
-"""Install the department ABAC rules. Run from backend after seed_demo_org."""
+"""Install the department ABAC rules. Run from backend after seed_org."""
 
 import asyncio
 from pathlib import Path
@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from .engine import dispose_engine, session_scope
 from .models import Dept, PolicyRule
-from .seed_demo_org import ROSTER
+from .seed_org import ROSTER
 
 LENDING = ("personal-credit", "corporate-banking")
 CREDIT = (*LENDING, "credit-risk")
@@ -61,10 +61,7 @@ async def seed_department_policy(session):
         rule("internal-mail", 100, ["메일"], "send", all_departments, "ask", "내부 발송은 상급자 승인이 필요합니다."),
         rule("credit-submit", 110, ["심사"], "send", selected(LENDING), "ask", "심사 제출은 상급자 승인이 필요합니다."),
         rule("common-read", 200, ["문서", "계산", "날짜", "메일", "드라이브"], "read", all_departments),
-        rule("own-forms", 210, ["문서"], "write", all_departments,
-             extra=[condition("args.form_id", "ne", "maturity-report")]),
-        rule("loan-forms", 215, ["문서"], "write", selected(LENDING),
-             extra=[condition("args.form_id", "eq", "maturity-report")]),
+        rule("own-forms", 210, ["문서"], "write", all_departments),
         rule("loan-read", 220, ["여신"], "read", selected(LENDING)),
         rule("loan-own-inbox", 230, ["여신"], "write", selected(LENDING)),
         rule("credit-read", 240, ["심사"], "read", selected(CREDIT)),

@@ -19,40 +19,6 @@ tools:
     enabled: true
     implementation: core.tools.market:LocalReportTool
 
-  # 여신·심사
-  loans_maturing:
-    display_name: 만기도래 여신 조회
-    effect: read
-    enabled: true
-    implementation: core.tools.loans:LoansMaturingTool
-  send_maturity_alert:
-    display_name: 만기도래 알림 등록
-    effect: write
-    enabled: true
-    implementation: core.tools.maturity_alert:SendMaturityAlertTool
-  prepare_maturity_notices:
-    display_name: 만기 안내문 작성
-    effect: read
-    enabled: true
-    implementation: core.tools.maturity_notice:PrepareMaturityNoticesTool
-  send_maturity_notice:
-    display_name: 만기 안내문 발송
-    effect: send
-    enabled: true
-    implementation: core.tools.maturity_notice:SendMaturityNoticeTool
-    requires_tools:
-    - send_mail
-  get_review_case:
-    display_name: 여신심사 진행 조회
-    effect: read
-    enabled: true
-    implementation: core.tools.get_review_case:GetReviewCaseTool
-  submit_review_request:
-    display_name: 여신심사 의뢰
-    effect: send
-    enabled: true
-    implementation: core.tools.submit_review_request:SubmitReviewRequestTool
-
   # 시장 데이터
   market_snapshot:
     display_name: 고시환율·기준금리 조회

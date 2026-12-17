@@ -114,47 +114,6 @@ async def collect_and_load(provider, store, *, days: int = 10, today: date | Non
     return await load_delivery(await fetch_delivery(provider, end - timedelta(days=days), end), store)
 
 
-class MemoryMarketStore:
-    """테스트용 시장 DB (PgMarketStore 와 같은 메서드)."""
-
-    def __init__(self) -> None:
-        self.fetches: list[dict] = []
-        self.values: list[dict] = []
-
-    async def start_fetch(self, source, start, end) -> int:
-        self.fetches.append({"id": len(self.fetches) + 1, "source": source, "status": "loading",
-                             "requested": (start, end), "detail": {}, "error": None,
-                             "fetched_at": datetime.now(timezone.utc)})
-        return len(self.fetches)
-
-    async def finish_fetch(self, fetch_id, status, detail, error) -> None:
-        self.fetches[fetch_id - 1].update(status=status, detail=detail, error=error)
-
-    async def accepted(self, code, when) -> Decimal | None:
-        return next((v["value"] for v in self.values if v["code"] == code and v["date"] == when
-                     and v["status"] == "accepted"), None)
-
-    async def previous(self, code, when) -> Decimal | None:
-        rows = [v for v in self.values if v["code"] == code and v["date"] < when and v["status"] == "accepted"]
-        return max(rows, key=lambda v: v["date"])["value"] if rows else None
-
-    async def insert(self, code, when, value, status, fetch_id, note) -> None:
-        self.values.append({"id": len(self.values) + 1, "code": code, "date": when, "value": value, "status": status,
-                            "fetch_id": fetch_id, "note": note, "created_at": datetime.now(timezone.utc)})
-
-    async def supersede(self, code, when) -> None:
-        for v in self.values:
-            if v["code"] == code and v["date"] == when and v["status"] == "accepted":
-                v["status"] = "superseded"
-
-    async def rows(self, code, start, end) -> list:
-        return [[v["date"].strftime("%Y%m%d"), str(v["value"])] for v in sorted(self.values, key=lambda v: v["date"])
-                if v["code"] == code and start <= v["date"] <= end and v["status"] == "accepted"]
-
-    async def sources(self, start, end) -> set[str]:
-        ids = {v["fetch_id"] for v in self.values if v["status"] == "accepted" and start <= v["date"] <= end}
-        return {f["source"] for f in self.fetches if f["id"] in ids}
-
 class PgMarketStore:
     """PostgreSQL 시장 DB (마이그레이션 0014). sessions 는 비동기 SQLAlchemy 세션을 여는 함수."""
 
@@ -212,12 +171,6 @@ class PgMarketStore:
             AND obs_date BETWEEN :a AND :b AND status = 'accepted' ORDER BY obs_date""", {"c": code, "a": start, "b": end})
         return [[r["obs_date"].strftime("%Y%m%d"), format(r["value"].normalize(), "f")] for r in result]
 
-    async def sources(self, start, end) -> set[str]:
-        """기간 안 accepted 값이 어디서 왔는지 (live·replay)."""
-        result = await self._all("""SELECT DISTINCT f.source FROM market_value v JOIN market_fetch f ON f.id = v.fetch_id
-            WHERE v.status = 'accepted' AND v.obs_date BETWEEN :a AND :b""", {"a": start, "b": end})
-        return {r["source"] for r in result}
-
 
 class DbProvider:
     """시장 DB 의 accepted 값으로 조회한다. 직원의 조회·리포트는 수집·적재된 값만 쓴다."""
@@ -231,11 +184,7 @@ class DbProvider:
         return await self.store.rows(series.code, start, end)
 
     async def notes(self, start: date, end: date) -> list[str]:
-        """표에 쓰이는 최근 값(기준일 전 2주)이 기록 재생(시연용 수집)에서 왔으면 알린다."""
-        notes = ["사내 시장 DB에 수집된 값입니다 (매일 아침 수집·검사를 통과한 값만)."]
-        if "replay" in await self.store.sources(max(start, end - timedelta(days=14)), end):
-            notes.append("시장 DB 값 중 시연용 기록 파일로 넣은 값이 있습니다. ECOS 실시간 응답이 아닙니다.")
-        return notes
+        return ["사내 시장 DB에 수집된 값입니다 (매일 아침 수집·검사를 통과한 값만)."]
 
 
 def pg_store_from_env() -> PgMarketStore:

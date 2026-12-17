@@ -21,7 +21,7 @@ from core.models import load_catalog
 from core.tools.registry import tool_registry
 from db.engine import get_session
 from db.models import Agent, AgentVersion, User, WorkflowRun
-from db.seed_demo_org import seed_demo_org
+from db.seed_org import seed_org
 from db.seed_department_policy import seed_department_policy
 from permission.store import build_permission_stores, load_permission_config
 from tests.conftest import needs_db
@@ -124,7 +124,7 @@ async def test_workflow_and_chat_run_in_background_and_stream_events(db_sessions
     login_id = "G1002"
     password = token_urlsafe(24)
     async with db_sessions() as session:
-        await seed_demo_org(session)
+        await seed_org(session)
         await seed_department_policy(session)
         await session.execute(update(User).where(User.login_id == login_id).values(
             password_hash=hash_password(password), failed_login_count=0, locked_until=None))
@@ -213,7 +213,7 @@ async def test_chat_waits_for_tool_approval_then_resumes_after_decision(db_sessi
     login_id = "G1002"
     password = token_urlsafe(24)
     async with db_sessions() as session:
-        await seed_demo_org(session)
+        await seed_org(session)
         await session.execute(update(User).where(User.login_id == login_id).values(
             password_hash=hash_password(password), failed_login_count=0, locked_until=None))
         await session.execute(text("""INSERT INTO policy_rule (policy_rule_id, priority, tool, decision, reason)
@@ -270,7 +270,7 @@ async def test_draft_test_run_before_publish_with_approval(db_sessions):
     login_id = "G1002"
     password = token_urlsafe(24)
     async with db_sessions() as session:
-        await seed_demo_org(session)
+        await seed_org(session)
         await session.execute(update(User).where(User.login_id.in_((login_id, "G1003"))).values(
             password_hash=hash_password(password), failed_login_count=0, locked_until=None))
         await session.execute(text("""INSERT INTO policy_rule (policy_rule_id, priority, tool, decision, reason)

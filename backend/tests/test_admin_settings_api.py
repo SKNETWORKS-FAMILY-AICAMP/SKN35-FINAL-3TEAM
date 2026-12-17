@@ -19,7 +19,7 @@ from core.middleware.egress import Destination
 from app.services.workflow_drafts import draft_workflow
 from db.engine import get_session
 from db.models import Doc, DocVersion, User
-from db.seed_demo_org import seed_demo_org
+from db.seed_org import seed_org
 from tests.conftest import needs_db
 from tests.fakes import make_tools, scripted
 
@@ -28,7 +28,7 @@ from tests.fakes import make_tools, scripted
 async def test_policy_rules_and_knowledge_documents(db_sessions):
     password = token_urlsafe(24)
     async with db_sessions() as session:
-        await seed_demo_org(session)
+        await seed_org(session)
         await session.execute(update(User).where(User.login_id.in_(("G1002", "G1003", "admin"))).values(
             password_hash=hash_password(password), failed_login_count=0, locked_until=None))
         g2 = await session.scalar(select(User).where(User.login_id == "G1002"))

@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import os
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from datetime import date
-from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -80,39 +78,6 @@ class EcosProvider:
             raise MarketError("ECOS에 연결하거나 응답을 읽지 못했습니다.") from None
 
 
-class ReplayProvider:
-    mode = "replay"
-
-    def __init__(self, path: Path) -> None:
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8-sig"))
-            series = payload["series"]
-            expected = hashlib.sha256(json.dumps(series, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
-            if expected != payload["meta"]["sha256"]:
-                raise ValueError("hash")
-            allowed = {(s.kind, s.code, s.stat, s.item) for s in SERIES}
-            if any((r["kind"], r["code"], r["stat"], r["item"]) not in allowed for r in series):
-                raise ValueError("series")
-            self.payload = payload
-        except (OSError, ValueError, KeyError, TypeError):
-            raise MarketError("기록 파일의 형식·해시·계열을 확인해 주세요.") from None
-
-    async def fetch(self, series: Series, start: date, end: date) -> list:
-        matches = [s for s in self.payload["series"] if s["kind"] == series.kind and s["code"] == series.code]
-        if len(matches) != 1 or matches[0].get("status") != "ok":
-            return []
-        return matches[0]["rows"]
-
-
-def _source(mode: str):
-    if mode == "live":
-        return EcosProvider(os.environ.get("ECOS_API_KEY", ""))
-    if mode == "replay":
-        sample = Path(__file__).parent / "resources" / "ecos_delivery_sample.json"
-        return ReplayProvider(Path(os.environ.get("MARKET_REPLAY_FILE") or sample))
-    return None
-
-
 def provider_from_env():
     """직원의 조회·리포트(market_snapshot)가 값을 읽는 곳: 항상 시장 DB (아침 수집이 넣은 값)."""
     from .collect import DbProvider, pg_store_from_env
@@ -121,9 +86,5 @@ def provider_from_env():
 
 
 def collect_provider_from_env():
-    """수집기가 받아 올 곳. 기본은 ECOS(live). MARKET_COLLECT_MODE=replay 는 인증키 없는 시연·시험용 기록 파일."""
-    mode = os.environ.get("MARKET_COLLECT_MODE", "live").strip().lower() or "live"
-    provider = _source(mode)
-    if provider is None:
-        raise MarketError("MARKET_COLLECT_MODE는 live 또는 replay여야 합니다.")
-    return provider
+    """수집기가 받아 올 곳: ECOS (ECOS_API_KEY)."""
+    return EcosProvider(os.environ.get("ECOS_API_KEY", ""))

@@ -34,7 +34,7 @@
 - 같은 날짜에 다른 값이 오면 이전 값은 지우지 않고 정정 표시(`superseded`)만 하고 새 값을 쓴다. 같은 값은 다시 넣지 않는다.
 - 직원 조회·리포트는 `accepted` 값만 읽는다.
 
-## 실행 · 저장소 최상위
+## 실행 · backend 폴더에서
 
 `mcp-servers/market/.env.example` 을 `.env` 로 복사하고 `DATABASE_URL`(플랫폼과 같은 DB, **필수**)과 `ECOS_API_KEY` 를 넣는다.
 
@@ -51,8 +51,6 @@ uv run --no-sync --env-file mcp-servers/market/.env --package market-mcp market-
 uv run --no-sync --env-file mcp-servers/market/.env --package market-mcp market-collect --days 10
 ```
 
-인증키 없이 시연·시험하려면 `MARKET_COLLECT_MODE=replay` 로 함께 제공한 기록 파일을 시장 DB 에 넣을 수 있다.
-이 값은 실시간이 아니며, 조회·리포트에 "시연용 기록 파일로 넣은 값" 안내가 붙는다. ECOS 실패 시 자동으로 바꾸지 않는다.
 
 ## ECOS
 
@@ -72,7 +70,7 @@ ECOS 의 제공·갱신 시각은 확인하지 않았다(미확인). 해당 날�
 ## 설정
 
 - 플랫폼 `.env`: `MARKET_MCP_URL`(기본 `http://127.0.0.1:8002/mcp`, 비우면 시장 도구 끔), `MARKET_MCP_TOKEN`, `SCHEDULER_ENABLED`.
-- MCP `.env`: `DATABASE_URL`(필수), `ECOS_API_KEY`, `MARKET_COLLECT_MODE`(`live` 기본 / `replay`), `MARKET_REPLAY_FILE`,
+- MCP `.env`: `DATABASE_URL`(필수), `ECOS_API_KEY`,
   `MARKET_MCP_HOST`·`MARKET_MCP_PORT`, `MARKET_MCP_TOKEN`(플랫폼과 같은 값).
 - 양식: 플랫폼은 업종 프로필(`CONFIG_PROFILE`)의 `report_templates` 폴더를 쓴다 (`backend/src/core/config.py`). 기본 양식 이름은 `REPORT_DEFAULT_TEMPLATE`(기본 `market-daily`).
 - 리포트 저장 위치: 플랫폼 문서 저장소 (`DOC_STORE`). MCP 는 리포트를 저장하지 않는다.

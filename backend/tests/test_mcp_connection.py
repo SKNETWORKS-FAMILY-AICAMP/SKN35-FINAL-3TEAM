@@ -1,4 +1,4 @@
-"""메인 서버 조립 → Gmail 어댑터 → 가상 메일함 Gmail MCP 서버(실제 HTTP) 까지 이어지는지 확인."""
+"""메인 서버 조립(툴·미들웨어) → Gmail 어댑터 → Gmail MCP 서버(실제 HTTP, 빈 메일함) 까지 이어지는지 확인."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ import socket
 from contextlib import asynccontextmanager
 
 import uvicorn
-from gmail_mcp.accounts import factory
 from gmail_mcp.config import Settings
 from gmail_mcp.server import build_http_app
 from gmail_mcp.service import MailService
@@ -16,22 +15,50 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
-from agents.deep.builder import AgentSpec, SubAgentSpec
-from agents.deep.runtime import create_runtime
+from agents.deep.builder import AgentSpec, SubAgentSpec, build_agent
+from core.middleware.stack import GuardDeps, load_middleware_config, middleware_factory
 from core.run_context import RunContext
-from permission.contracts import Principal
-from tests.fakes import ListAudit, call_tool, scripted, test_catalog
+from core.tools.catalog import build_tools
+from permission.contracts import Decision, Principal
+from tests.fakes import ListAudit, TableChecker, call_tool, scripted, test_catalog
 
 PRINCIPAL = Principal(user_id="E1001", roles=("teller",), attributes={"security_grade": 2})
 TOKEN = "test-token"
 
 
+class EmptyMailbox:
+    """실제 Gmail 대신 쓰는 빈 메일함: 검색은 빈 결과, 발송은 기록만 한다."""
+
+    def __init__(self, email: str) -> None:
+        self.email, self.sent = email, []
+
+    async def get_profile_email(self) -> str:
+        return self.email
+
+    async def list_messages(self, query, page_token, max_results=100):
+        return [], None
+
+    async def get_message(self, message_id, *, format="full"):
+        return None
+
+    async def search_threads(self, query, max_results):
+        return []
+
+    async def get_thread(self, thread_id, *, format="full"):
+        return None
+
+    async def send_message(self, raw):
+        self.sent.append(raw)
+        return {"id": f"sent-{len(self.sent)}", "threadId": f"sent-thread-{len(self.sent)}"}
+
+
 @asynccontextmanager
 async def gmail_server(tmp_path):
-    settings = Settings(adapter="fake", db_path=tmp_path / "mail.sqlite3")
+    settings = Settings(db_path=tmp_path / "mail.sqlite3")
     store = open_store(settings)
     await store.set_account("E1001", "e1001@example.com")
-    app = build_http_app(MailService(store, factory(settings), settings), token=TOKEN)
+    box = EmptyMailbox("e1001@example.com")
+    app = build_http_app(MailService(store, lambda user_id: box, settings), token=TOKEN)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -71,9 +98,12 @@ async def test_search_runs_and_send_waits_for_approval(tmp_path, monkeypatch):
         monkeypatch.setenv("GMAIL_MCP_URL", url)
         monkeypatch.setenv("GMAIL_MCP_TOKEN", TOKEN)
         audit = ListAudit()
-        runtime = await create_runtime(tmp_path, checkpointer=InMemorySaver(), audit=audit,
-                                       catalog=test_catalog(), resolve_model=lambda model_id: models[model_id])
-        agent = runtime.build(spec)
+        tools = await build_tools(tmp_path)
+        checker = TableChecker({"search_mail": Decision.ALLOW, "read_mail": Decision.ALLOW}, default=Decision.ASK)
+        middleware = middleware_factory(load_middleware_config(), GuardDeps(checker=checker, audit=audit, tools=tools),
+                                        test_catalog())
+        agent = build_agent(spec, tools=tools, resolve_model=lambda model_id: models[model_id],
+                            middleware=middleware, checkpointer=InMemorySaver())
         config = {"configurable": {"thread_id": "t1"}}
         context = RunContext(principal=PRINCIPAL, session_id="s1")
 

@@ -48,9 +48,9 @@ async def lifespan(_app: FastAPI):
             yield
             return
         wraps: list = []
-        # 사내 문서 검색·첨부 판독: 임베딩 모델 경로가 있으면 팀 DB(pgvector), 없으면 예시 파일·파일 첨부
+        # 사내 문서 검색·첨부 판독: 임베딩 모델 경로가 있으면 팀 DB(pgvector). 없으면 문서 검색 없이 파일 첨부 판독만
         doc_tools, attachment_tool = doc_tools_from_env()
-        tools = await build_tools(root / "data", documents=_app.state.documents, inbox=_app.state.inbox, doc_tools=doc_tools,
+        tools = await build_tools(root / "data", documents=_app.state.documents, doc_tools=doc_tools,
                                   attachment_tool=attachment_tool, expose_wrap=wraps.append)
         _app.state.mcp_hub = McpHub(tools, wrap=wraps[0])  # 관리자가 등록한 MCP 서버의 툴을 같은 목록에 넣고 뺀다
         await _app.state.mcp_hub.start()

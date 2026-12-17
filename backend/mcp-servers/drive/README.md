@@ -14,18 +14,7 @@
 원본·파싱 결과는 저장하지 않는다 (이어 읽기도 매번 다시 받고 다시 파싱). PDF 는 플랫폼 `.env` 의 `PARSER_MODELS_DIR` 이 있어야 한다.
 Google 형식 시트는 Google 이 CSV 로 내보내서 첫 번째 시트만 나온다. 만들기·수정·삭제·공유 변경은 없다.
 
-## 1. 가상 모드 (Google 설정 없이)
-
-`.env` 에 `GDRIVE_MCP_URL=http://127.0.0.1:8003/mcp` 를 넣고 `GDRIVE_ADAPTER=fake` 로 바꾼 뒤:
-
-```powershell
-uv run --env-file .env --package drive-mcp drive-mcp
-```
-
-FastAPI 를 다시 시작한다. 가상 사번: E1001(공통·영업·개발), E1002(공통·인사), E2001(공통).
-가상 모드는 연결 흐름 확인용이며 Google 의 실제 권한 동작을 증명하지 않는다.
-
-## 2. 실제 계정 (개인 Gmail)
+## 1. 실제 계정 (개인 Gmail)
 
 1. Google Cloud Console 에서 프로젝트 선택 (Gmail 에 쓰던 프로젝트를 써도 된다).
 2. **API 및 서비스 → 라이브러리 → Google Drive API → 사용**.
@@ -33,7 +22,7 @@ FastAPI 를 다시 시작한다. 가상 사번: E1001(공통·영업·개발), E
 4. **데이터 액세스** 에 `https://www.googleapis.com/auth/drive.readonly` 범위를 추가.
 5. OAuth 클라이언트(데스크톱 앱) JSON 을 `mcp-servers/drive/.secrets/credentials.json` 에 둔다.
    Gmail 과 같은 클라이언트를 쓰면 `.env` 의 `GDRIVE_CREDENTIALS_FILE` 로 Gmail 파일 경로를 지정한다.
-6. `.env` 설정: `GDRIVE_ADAPTER=google`, `GDRIVE_MCP_URL=http://127.0.0.1:8003/mcp`, `GDRIVE_MCP_TOKEN=<임의의 긴 문자열>`.
+6. `.env` 설정: `GDRIVE_MCP_URL=http://127.0.0.1:8003/mcp`, `GDRIVE_MCP_TOKEN=<임의의 긴 문자열>`.
 7. 직원별 계정 연결 (브라우저에서 본인 계정으로 로그인):
 
 ```powershell
@@ -53,7 +42,7 @@ uv run --env-file .env --package drive-mcp drive-mcp
 
 "테스트" 상태의 외부 앱 토큰은 **7일 뒤 만료**된다. 다시 연결할 때는 `--force` 를 붙인다.
 
-## 3. 팀원 계정 추가
+## 2. 팀원 계정 추가
 
 팀원마다 사번 하나에 본인 Google 계정 하나를 연결한다. 코드·`.env`·권한 규칙은 바꾸지 않고, 서버를 다시 시작할 필요도 없다.
 
@@ -81,12 +70,11 @@ uv run --no-sync --env-file .env --package drive-mcp drive-mcp-auth --user E1001
 
 | 변수 | 기본값 | 뜻 |
 |---|---|---|
-| `GDRIVE_ADAPTER` | `google` | `google` 또는 `fake` |
 | `GDRIVE_CREDENTIALS_FILE` | `.secrets/credentials.json` | OAuth 클라이언트 |
 | `GDRIVE_TOKENS_DIR` | `.secrets/tokens` | 직원별 토큰 |
 | `GDRIVE_MCP_HOST` / `GDRIVE_MCP_PORT` | `127.0.0.1` / `8003` | 서버 주소 |
 | `GDRIVE_MAX_DOWNLOAD_BYTES` | `20971520` (20MB) | `download_drive_file` 원본 크기 상한 |
-| `GDRIVE_MCP_TOKEN` | — | 플랫폼 → 서버 접속 토큰 (실제 모드 필수) |
+| `GDRIVE_MCP_TOKEN` | — | 플랫폼 → 서버 접속 토큰 (필수) |
 | `GDRIVE_MCP_URL` | 빈 값 | 플랫폼 쪽. 비우면 도구 미등록 |
 | `GDRIVE_MCP_USER_MAP` | `{}` | 플랫폼 user_id ↔ 연결 사번 |
 

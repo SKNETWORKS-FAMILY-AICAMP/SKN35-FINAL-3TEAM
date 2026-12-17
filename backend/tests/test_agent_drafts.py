@@ -15,7 +15,7 @@ from app.services.live_runs import LiveRuns
 from app.services.runs import DbApprovalStore, Runner
 from db.engine import get_session
 from db.models import Agent, AgentTemplate, AgentVersion, User
-from db.seed_demo_org import seed_demo_org
+from db.seed_org import seed_org
 from tests.conftest import needs_db
 from core.models import ModelCatalog, ModelSpec
 from tests.fakes import make_tools, scripted, test_catalog
@@ -107,7 +107,7 @@ async def test_create_from_template_copy_and_description(db_sessions):
     password = token_urlsafe(24)
     async with db_sessions() as session:
         await session.run_sync(lambda s: AgentTemplate.__table__.create(s.connection(), checkfirst=True))  # 되돌리는 트랜잭션 안
-        await seed_demo_org(session)
+        await seed_org(session)
         await session.execute(update(User).where(User.login_id.in_(("admin", "G1002", "G1003"))).values(
             password_hash=hash_password(password), failed_login_count=0, locked_until=None))
         owner = await session.scalar(select(User).where(User.login_id == "G1003"))

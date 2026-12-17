@@ -12,7 +12,7 @@
               "previous": 1467.3, "change": 3.2, "change_pct": 0.22}],
    "tables": {}, "notes": ["요청일 값이 없어 12-08 값을 사용했습니다."]}
 
-구현 없이 타입만 둔다. 검사·보관 구현: apps/api/src/services/bundles.py
+구현 없이 타입만 둔다. 검사·보관 구현: app/services/bundles.py
 """
 
 from __future__ import annotations
