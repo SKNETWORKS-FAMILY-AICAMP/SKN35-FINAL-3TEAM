@@ -3,7 +3,8 @@
 순서 (앞이 바깥쪽):
   A. 서버가 항상 거는 가드 — 모델 재시도 · 모델 호출 제한 · 개인정보 가리기 · 문서 등급 라벨(외부 전송 검사)
      · 주입 거르기 · 권한 · 읽기 툴 재시도 · 툴 시간 제한
-  B. 사용자가 빌더에서 고른 미들웨어 (config/middleware.yaml 의 selectable 안에서만)
+  B. 사용자가 빌더에서 고른 미들웨어 (config/middleware.yaml 의 selectable 안에서만).
+     kind: memory 는 사용자 기억(core/middleware/memory.py) — GuardDeps.memory 가 있어야 붙는다.
 B 는 A 안쪽에 붙으므로 A 를 건너뛸 수 없다. 설정 값은 config/middleware.yaml 에서 읽는다 (MIDDLEWARE_CONFIG 로 위치 변경).
 """
 
@@ -28,6 +29,7 @@ from langchain_core.tools import BaseTool
 
 from core.middleware.injection_guard import InjectionGuard, InjectionGuardMiddleware
 from core.middleware.label import DocGrades, DocLabelMiddleware
+from core.middleware.memory import UserMemoryBackend, UserMemoryMiddleware
 from core.middleware.permission import PermissionMiddleware
 from core.middleware.tool_timeout import ToolTimeoutMiddleware
 from core.models import ModelCatalog, ModelSpec
@@ -48,12 +50,13 @@ class MiddlewareChoice:
 class MiddlewareConfig:
     always: Mapping[str, Any]
     selectable: Mapping[str, Any]
+    memory: Mapping[str, Any] = field(default_factory=dict)
 
 
 def load_middleware_config(path: str | Path | None = None) -> MiddlewareConfig:
     path = Path(path or os.environ.get("MIDDLEWARE_CONFIG") or DEFAULT_CONFIG_PATH)
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-    return MiddlewareConfig(always=raw["always"], selectable=raw.get("selectable") or {})
+    return MiddlewareConfig(always=raw["always"], selectable=raw.get("selectable") or {}, memory=raw.get("memory") or {})
 
 
 @dataclass(frozen=True)
@@ -65,6 +68,7 @@ class GuardDeps:
     tools: Mapping[str, BaseTool]  # 우리 툴 전부 (이름 → 툴). 권한·주입 거르기·재시도 대상
     injection_guard: InjectionGuard | None = None  # None 이면 주입 거르기를 붙이지 않는다
     doc_grades: DocGrades | None = None  # doc_id → 등급 조회. None 이면 모든 문서를 unknown_grade 로 본다
+    memory: UserMemoryBackend | None = None  # 사용자 기억 저장소. None 이면 user_memory 를 고를 수 없다
 
 
 def _pii(cfg: Mapping[str, Any], model: ModelSpec) -> list[AgentMiddleware]:
@@ -86,13 +90,20 @@ def _tools_with_effect(tools: Mapping[str, BaseTool], effects: Sequence[str]) ->
 
 def always_middleware(config: MiddlewareConfig, deps: GuardDeps, model: ModelSpec) -> list[AgentMiddleware]:
     a = config.always
-    stack: list[AgentMiddleware] = [
+    return [
         ModelRetryMiddleware(**a["model_retry"]),
         ModelCallLimitMiddleware(**a["model_call_limit"]),
         *_pii(a["pii"], model),
-        # 라벨은 주입 거르기보다 바깥: 안쪽 미들웨어가 ToolMessage 를 그대로 받아 거를 수 있게
-        DocLabelMiddleware(deps.doc_grades, model, deps.tools, **a["doc_label"]),
+        *tool_middleware(config, deps, model),
     ]
+
+
+def tool_middleware(config: MiddlewareConfig, deps: GuardDeps, model: ModelSpec | None) -> list[AgentMiddleware]:
+    """툴 호출에 거는 가드만 (라벨 · 주입 거르기 · 권한 · 재시도 · 시간 제한).
+    model=None 은 모델 없이 툴을 바로 부르는 워크플로 툴·알림 칸이 쓴다."""
+    a = config.always
+    # 라벨은 주입 거르기보다 바깥: 안쪽 미들웨어가 ToolMessage 를 그대로 받아 거를 수 있게
+    stack: list[AgentMiddleware] = [DocLabelMiddleware(deps.doc_grades, model, deps.tools, **a["doc_label"])]
     if deps.injection_guard is not None:
         stack.append(InjectionGuardMiddleware(deps.injection_guard, guarded_tools=deps.tools))
     stack.append(PermissionMiddleware(deps.checker, deps.audit, guarded_tools=deps.tools))
@@ -103,7 +114,8 @@ def always_middleware(config: MiddlewareConfig, deps: GuardDeps, model: ModelSpe
     return stack
 
 
-def selected_middleware(config: MiddlewareConfig, choices: Sequence[MiddlewareChoice]) -> list[AgentMiddleware]:
+def selected_middleware(config: MiddlewareConfig, choices: Sequence[MiddlewareChoice],
+                        memory: UserMemoryBackend | None = None) -> list[AgentMiddleware]:
     stack: list[AgentMiddleware] = []
     for choice in choices:
         entry = config.selectable.get(choice.key)
@@ -112,7 +124,12 @@ def selected_middleware(config: MiddlewareConfig, choices: Sequence[MiddlewareCh
         unknown = set(choice.params) - set(entry.get("params") or [])
         if unknown:
             raise ValueError(f"{choice.key} 에 쓸 수 없는 설정입니다: {', '.join(sorted(unknown))}")
-        stack.append(getattr(lc_middleware, entry["class"])(**dict(choice.params)))
+        if entry.get("kind") == "memory":
+            if memory is None:
+                raise ValueError("사용자 기억 저장소가 없어 고를 수 없습니다")
+            stack.append(UserMemoryMiddleware(memory))
+        else:
+            stack.append(getattr(lc_middleware, entry["class"])(**dict(choice.params)))
     names = [m.name for m in stack]
     if len(names) != len(set(names)):
         raise ValueError("같은 미들웨어를 두 번 고를 수 없습니다")
@@ -126,6 +143,6 @@ def middleware_factory(config: MiddlewareConfig, deps: GuardDeps, catalog: Model
     """(모델 id, 사용자 선택) → 미들웨어 묶음. 조립 함수가 메인·서브에이전트마다 부른다 (인스턴스는 매번 새로)."""
 
     def build(model_id: str | None, choices: Sequence[MiddlewareChoice]) -> list[AgentMiddleware]:
-        return always_middleware(config, deps, catalog.get(model_id)) + selected_middleware(config, choices)
+        return always_middleware(config, deps, catalog.get(model_id)) + selected_middleware(config, choices, deps.memory)
 
     return build

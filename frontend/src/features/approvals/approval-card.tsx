@@ -1,25 +1,30 @@
-// 승인 카드: 채팅 안 도구 승인과 승인 대기함이 같이 쓴다.
+// 승인 카드(피그마 시안 U03·U04): 채팅 안 도구 승인·워크플로 실행 화면은 ApprovalCard,
+// 승인함의 왼쪽 목록은 ApprovalListItem, 오른쪽 자세히 보기는 ApprovalDetail.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { FlaskConical, MessageSquare, ShieldCheck, Workflow } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { api } from '@/api/client'
 import { useCatalog, useMe } from '@/api/hooks'
 import type { Approval, ApprovalOutcome, ApprovalStatus } from '@/api/types'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Textarea } from '@/components/ui/textarea'
-import { errorMessage, formatTime } from '@/lib/utils'
+import { cn, errorMessage, formatTime } from '@/lib/utils'
 
-const STATUS: Record<ApprovalStatus, { label: string; variant: 'secondary' | 'outline' | 'destructive' | 'default' }> = {
-  pending: { label: '대기', variant: 'secondary' },
-  approved: { label: '승인됨', variant: 'default' },
-  rejected: { label: '거절됨', variant: 'destructive' },
-  timeout: { label: '시간 초과', variant: 'outline' },
+const STATUS: Record<ApprovalStatus, { label: string; dot: string }> = {
+  pending: { label: '대기', dot: 'bg-warning' },
+  approved: { label: '승인됨', dot: 'bg-success' },
+  rejected: { label: '거절됨', dot: 'bg-destructive' },
+  timeout: { label: '시간 초과', dot: 'bg-muted-foreground' },
 }
 
-const SOURCE = { chat: '채팅', test: '테스트 채팅', workflow: '워크플로' }
+// 어디서 멈췄는지에 따라 아이콘 칸 색
+const SOURCE: Record<Approval['source']['type'], { label: string; icon: ReactNode; tile: string }> = {
+  chat: { label: '채팅', icon: <MessageSquare />, tile: 'bg-tile-violet' },
+  test: { label: '테스트 채팅', icon: <FlaskConical />, tile: 'bg-tile-cyan' },
+  workflow: { label: '워크플로', icon: <Workflow />, tile: 'bg-tile-green' },
+}
 const ARG_MAX = 300 // 값이 길면 이만큼만 보이고 '전체 보기'로 편다
 
 function showValue(value: unknown) {
@@ -28,81 +33,120 @@ function showValue(value: unknown) {
   return JSON.stringify(value, null, 2)
 }
 
-// 도구 인자: 항목 이름 · 값 (기존 화면의 ArgList). 긴 값은 접어 둔다.
-function ArgList({ args }: { args: Record<string, unknown> }) {
+export function StatusPill({ status }: { status: ApprovalStatus }) {
+  const s = STATUS[status]
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border bg-card px-2.5 py-0.5 text-xs font-medium">
+      <i aria-hidden className={cn('size-1.5 rounded-full', s.dot)} />{s.label}
+    </span>
+  )
+}
+
+export function SourceIcon({ approval, size = 'md' }: { approval: Approval; size?: 'md' | 'lg' }) {
+  const s = SOURCE[approval.source.type]
+  return (
+    <span aria-hidden className={cn('grid shrink-0 place-items-center text-white', s.tile,
+      size === 'lg' ? 'size-10 rounded-[10px] [&_svg]:size-5' : 'size-8 rounded-lg [&_svg]:size-4')}>
+      {s.icon}
+    </span>
+  )
+}
+
+const meta = (a: Approval) => `${SOURCE[a.source.type].label} · ${a.source.name} · ${a.requester.name} · ${formatTime(a.created_at)}`
+
+// 도구 인자: 항목 이름 · 값. 긴 값은 접어 둔다. table 이면 시안 U04 의 '실행할 내용' 표 모양.
+function ArgList({ args, toolRow, table }: { args: Record<string, unknown>; toolRow?: ReactNode; table?: boolean }) {
   const [open, setOpen] = useState<string[]>([])
   const entries = Object.entries(args)
-  if (!entries.length) return null
+  if (!entries.length && !toolRow) return null
+  const rows = entries.map(([key, value]) => {
+    const text = showValue(value)
+    const long = text.length > ARG_MAX && !open.includes(key)
+    return { key, label: <span className="font-mono text-xs">{key}</span>, value: <>
+      {long ? `${text.slice(0, ARG_MAX)}…` : text}
+      {long && <button type="button" className="ml-1 text-xs font-semibold text-accent-foreground hover:underline" onClick={() => setOpen([...open, key])}>전체 보기</button>}
+    </> }
+  })
+  const all = toolRow ? [{ key: '__tool', label: <span>도구</span>, value: toolRow }, ...rows] : rows
   return (
-    <dl className="grid grid-cols-[minmax(72px,auto)_minmax(0,1fr)] gap-x-4 gap-y-1.5 rounded-lg bg-muted/60 px-3 py-2.5 text-[13px]">
-      {entries.map(([key, value]) => {
-        const text = showValue(value)
-        const long = text.length > ARG_MAX && !open.includes(key)
-        return (
-          <div key={key} className="contents">
-            <dt className="font-mono text-xs leading-5 text-muted-foreground">{key}</dt>
-            <dd className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
-              {long ? `${text.slice(0, ARG_MAX)}…` : text}
-              {long && <button type="button" className="ml-1 text-xs font-semibold text-accent-foreground hover:underline" onClick={() => setOpen([...open, key])}>전체 보기</button>}
-            </dd>
-          </div>
-        )
-      })}
+    <dl className={cn('grid grid-cols-[minmax(88px,auto)_minmax(0,1fr)] text-[13px]',
+      table ? 'overflow-hidden rounded-xl border bg-card' : 'gap-x-4 gap-y-1.5 rounded-[10px] bg-surface-2 px-3.5 py-3')}>
+      {all.map((r, i) => (
+        <div key={r.key} className="contents">
+          <dt className={cn('leading-5 text-muted-foreground', table && 'px-4 py-2.5', table && i > 0 && 'border-t')}>{r.label}</dt>
+          <dd className={cn('min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]', table && 'px-4 py-2.5', table && i > 0 && 'border-t')}>{r.value}</dd>
+        </div>
+      ))}
     </dl>
   )
 }
 
-export function ApprovalCard({ approval: initial, compact }: { approval: Approval; compact?: boolean }) {
-  const [approval, setApproval] = useState(initial) // 결정하면 바로 바꿔 보여 준다
+// 결정하기: 결정하면 바로 바꿔 보여 주고 목록·카드를 새로 받는다
+function useDecision(initial: Approval) {
+  const [approval, setApproval] = useState(initial)
   const me = useMe().data
-  const tools = useCatalog().data?.tools
   const qc = useQueryClient()
-  const [rejecting, setRejecting] = useState(false)
-  const [comment, setComment] = useState('')
   const decider = approval.approver ?? approval.requester
   const canDecide = approval.status === 'pending' && me?.id === decider.id
-
   const decide = useMutation({
-    mutationFn: (outcome: ApprovalOutcome) => api.approvals.decide(approval.id, { outcome, comment: comment || undefined }),
+    mutationFn: ({ outcome, comment }: { outcome: ApprovalOutcome; comment?: string }) =>
+      api.approvals.decide(approval.id, { outcome, comment: comment || undefined }),
     onSuccess: ({ approval: a, resumed }) => {
       setApproval(a)
       qc.setQueryData(['approval', a.id], a)
       qc.invalidateQueries({ queryKey: ['approvals'] })
-      setRejecting(false)
       toast.success(`${a.status === 'approved' ? '승인' : '거절'}했어요.${resumed ? ' 실행을 이어 가요.' : ''}`)
     },
     onError: (e) => toast.error(errorMessage(e)),
   })
+  return { approval, decider, canDecide, decide }
+}
 
-  const status = STATUS[approval.status]
+function ToolName({ name }: { name: string }) {
+  const tools = useCatalog().data?.tools
+  const display = tools?.find((t) => t.id === name)?.display_name
+  return <>{display ?? name}{display && <code className="ml-1.5 text-xs text-muted-foreground">{name}</code>}</>
+}
+
+function DecidedLine({ approval }: { approval: Approval }) {
+  if (!approval.decided_by) return null
+  return <p className="text-[13px] text-muted-foreground">{approval.decided_by.name} 님이 {formatTime(approval.decided_at)}에 결정했어요.</p>
+}
+
+// 채팅 안·워크플로 실행 화면의 카드
+export function ApprovalCard({ approval: initial, compact }: { approval: Approval; compact?: boolean }) {
+  const { approval, decider, canDecide, decide } = useDecision(initial)
+  const [rejecting, setRejecting] = useState(false)
+  const [comment, setComment] = useState('')
+  const pending = approval.status === 'pending'
+
   return (
-    <Card size={compact ? 'sm' : undefined} className={compact ? 'border-warning/40 bg-warning/5' : undefined}>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2">
-          {approval.title}
-          <Badge variant={status.variant}>{status.label}</Badge>
-        </CardTitle>
-        <CardDescription>
-          {SOURCE[approval.source.type]} · {approval.source.name} · 요청 {approval.requester.name} · {formatTime(approval.created_at)}
-          {' · '}결정할 사람 {decider.name}{approval.approver ? '' : ' (요청자 본인)'}
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-2 text-sm">
-        {approval.reason && <p className="text-muted-foreground">{approval.reason}</p>}
-        {approval.tool_name && <p className="text-[13px]">도구: <b>{tools?.find((t) => t.id === approval.tool_name)?.display_name ?? approval.tool_name}</b> <code className="text-xs text-muted-foreground">{approval.tool_name}</code></p>}
-        <ArgList args={approval.payload} />
-        {approval.decided_by && (
-          <p className="text-muted-foreground">{approval.decided_by.name} 님이 {formatTime(approval.decided_at)}에 결정</p>
-        )}
-      </CardContent>
-      {canDecide && (
-        <CardFooter className="gap-2">
-          <Button onClick={() => decide.mutate('approved')} disabled={decide.isPending}>승인</Button>
-          <Button variant="outline" onClick={() => setRejecting(true)} disabled={decide.isPending}>거절</Button>
-        </CardFooter>
-      )}
-      {approval.status === 'pending' && !canDecide && (
-        <CardFooter className="text-sm text-muted-foreground">{decider.name} 님의 결정을 기다리고 있어요.</CardFooter>
+    <section className={cn('grid gap-3 rounded-2xl border bg-card', compact ? 'p-4' : 'p-5', pending && 'border-2 border-warning')}>
+      <div className="flex items-start gap-3">
+        <span aria-hidden className={cn('grid size-8 shrink-0 place-items-center rounded-lg text-white', pending ? 'bg-warning' : 'bg-surface-3 text-strong')}>
+          <ShieldCheck className="size-4" />
+        </span>
+        <div className="grid min-w-0 flex-1 gap-0.5">
+          <strong className="text-sm font-semibold">{approval.title}</strong>
+          <span className="text-xs text-muted-foreground">
+            {approval.tool_name && <>{approval.tool_name} · </>}{meta(approval)}
+          </span>
+        </div>
+        <StatusPill status={approval.status} />
+      </div>
+      {approval.reason && <p className="text-[13px] text-strong">{approval.reason}</p>}
+      <ArgList args={approval.payload} />
+      <DecidedLine approval={approval} />
+      {(canDecide || pending) && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="min-w-0 flex-1 text-xs text-muted-foreground">
+            {canDecide ? `결정할 사람: ${decider.name}${approval.approver ? '' : ' (요청자 본인)'}` : `${decider.name} 님의 결정을 기다리고 있어요.`}
+          </span>
+          {canDecide && <>
+            <Button variant="ghost" onClick={() => setRejecting(true)} disabled={decide.isPending}>거절</Button>
+            <Button onClick={() => decide.mutate({ outcome: 'approved' })} disabled={decide.isPending}>승인</Button>
+          </>}
+        </div>
       )}
 
       <Dialog open={rejecting} onOpenChange={setRejecting}>
@@ -114,11 +158,12 @@ export function ApprovalCard({ approval: initial, compact }: { approval: Approva
           <Textarea placeholder="거절 사유 (선택)" value={comment} onChange={(e) => setComment(e.target.value)} />
           <DialogFooter>
             <Button variant="outline" onClick={() => setRejecting(false)}>취소</Button>
-            <Button variant="destructive" onClick={() => decide.mutate('rejected')} disabled={decide.isPending}>거절하기</Button>
+            <Button variant="destructive" disabled={decide.isPending}
+              onClick={() => decide.mutate({ outcome: 'rejected', comment }, { onSuccess: () => setRejecting(false) })}>거절하기</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </Card>
+    </section>
   )
 }
 
@@ -126,4 +171,77 @@ export function ApprovalCard({ approval: initial, compact }: { approval: Approva
 export function ApprovalCardById({ id, compact }: { id: number; compact?: boolean }) {
   const { data } = useQuery({ queryKey: ['approval', id], queryFn: () => api.approvals.get(id) })
   return data ? <ApprovalCard approval={data} compact={compact} /> : null
+}
+
+// 승인함 왼쪽 목록 한 줄
+export function ApprovalListItem({ approval, selected, onSelect }: { approval: Approval; selected: boolean; onSelect: () => void }) {
+  return (
+    <button type="button" onClick={onSelect} aria-pressed={selected}
+      className={cn('grid w-full gap-2.5 rounded-2xl border bg-card p-4 text-left hover:border-input',
+        selected && 'border-2 border-primary p-[15px] hover:border-primary')}>
+      <span className="flex items-start gap-3">
+        <SourceIcon approval={approval} />
+        <span className="grid min-w-0 flex-1 gap-0.5">
+          <strong className="truncate text-sm font-semibold">{approval.title}</strong>
+          <span className="truncate text-xs text-muted-foreground">{approval.source.name} · {approval.requester.name} · {formatTime(approval.created_at)}</span>
+        </span>
+        <StatusPill status={approval.status} />
+      </span>
+      {(approval.tool_name || approval.reason) && (
+        <span className="truncate text-[13px] text-strong">{[approval.tool_name, approval.reason].filter(Boolean).join(' · ')}</span>
+      )}
+    </button>
+  )
+}
+
+// 승인함 오른쪽 자세히 보기 (고른 건이 바뀌면 key 로 새로 그린다)
+export function ApprovalDetail({ approval: initial }: { approval: Approval }) {
+  const { approval, decider, canDecide, decide } = useDecision(initial)
+  const [comment, setComment] = useState('')
+
+  return (
+    <section className="flex min-h-0 flex-col overflow-hidden rounded-2xl border bg-card">
+      <header className="flex items-start gap-3.5 border-b px-6 py-5">
+        <SourceIcon approval={approval} size="lg" />
+        <div className="grid min-w-0 flex-1 gap-1">
+          <h2 className="text-lg font-bold tracking-tight">{approval.title}</h2>
+          <p className="text-xs text-muted-foreground">
+            {SOURCE[approval.source.type].label} · {approval.source.name} · 요청자 {approval.requester.name} · {formatTime(approval.created_at)}
+          </p>
+        </div>
+        <StatusPill status={approval.status} />
+      </header>
+
+      <div className="grid min-h-0 flex-1 content-start gap-5 overflow-auto px-6 py-5">
+        {approval.reason && (
+          <div className="flex gap-3 rounded-xl border border-warning bg-warning/5 px-4 py-3.5">
+            <ShieldCheck className="mt-0.5 size-[18px] shrink-0 text-warning" aria-hidden />
+            <div className="grid gap-1">
+              <strong className="text-sm font-semibold">왜 승인이 필요한가요?</strong>
+              <p className="text-[13px] text-strong">{approval.reason}</p>
+            </div>
+          </div>
+        )}
+        <div className="grid gap-2.5">
+          <h3 className="text-xs text-muted-foreground">실행할 내용</h3>
+          <ArgList table args={approval.payload} toolRow={approval.tool_name ? <ToolName name={approval.tool_name} /> : undefined} />
+          {!approval.tool_name && !Object.keys(approval.payload).length && <p className="text-[13px] text-muted-foreground">따로 넘길 값이 없어요.</p>}
+        </div>
+        <p className="text-xs text-muted-foreground">결정할 사람: {decider.name}{approval.approver ? '' : ' (요청자 본인)'}</p>
+        <DecidedLine approval={approval} />
+      </div>
+
+      {canDecide && (
+        <footer className="flex items-center gap-2.5 border-t bg-surface-2/60 px-5 py-3.5">
+          <input value={comment} onChange={(e) => setComment(e.target.value)} placeholder="거절 사유 (선택)" aria-label="거절 사유"
+            className="h-9 min-w-0 flex-1 rounded-lg border bg-card px-3 text-[13px] outline-none placeholder:text-muted-foreground focus:border-ring" />
+          <Button variant="ghost" disabled={decide.isPending} onClick={() => decide.mutate({ outcome: 'rejected', comment })}>거절</Button>
+          <Button disabled={decide.isPending} onClick={() => decide.mutate({ outcome: 'approved' })}>승인</Button>
+        </footer>
+      )}
+      {approval.status === 'pending' && !canDecide && (
+        <footer className="border-t px-6 py-3.5 text-[13px] text-muted-foreground">{decider.name} 님의 결정을 기다리고 있어요.</footer>
+      )}
+    </section>
+  )
 }

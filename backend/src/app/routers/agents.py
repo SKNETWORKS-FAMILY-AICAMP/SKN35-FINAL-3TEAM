@@ -1,26 +1,33 @@
 from datetime import datetime, timezone
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from agents.deep.subagents import load_subagents
+from app.routers.admin import require_admin
 from app.routers.auth import CurrentUser, Database
+from app.routers.knowledge import readable_documents
 from app.routers.runs import Live
+from app.routers.templates import template_visible
 from app.services.agent_drafts import (
-    DraftError, draft_edit, draft_from_published, draft_model_id, expand_subagents, new_spec, spec_ready,
+    DraftError, draft_edit, draft_from_published, draft_model, draft_model_id, expand_subagents, new_spec,
+    spec_ready,
 )
-from app.services.live_runs import TestThread, new_test_thread, test_agent_id
 from app.services.agent_execution import AgentExecution
-from app.services.auth import principal_for
 from app.services.agent_sharing import (
-    Scope, can_manage_agent, can_use_agent, decide_share, request_share, require_agent_edit, visible_agents, visible_share_requests,
+    Scope, can_manage_agent, can_use_agent, decide_share, request_share, require_agent_edit, visible_agents,
+    visible_share_requests,
 )
+from app.services.auth import principal_for
+from app.services.live_runs import TestThread, new_test_thread, test_agent_id
+from app.settings import settings
 from core.middleware.stack import load_middleware_config
-from core.models import load_catalog
-from core.run_context import RunContext
-from db.models import Agent, AgentShareRequest, AgentTemplate, AgentVersion, ChatSession, Dept, User
+from core.models import load_catalog, model_ready
+from core.run_context import RunContext, knowledge_of
+from db.models import Agent, AgentShareRequest, AgentTemplate, AgentVersion, AuditLog, ChatSession, Dept, User
+from permission.contracts import ADMIN, DEPT_HEAD
 
 router = APIRouter(prefix="/api", tags=["agent sharing"])
 
@@ -37,6 +44,7 @@ class AgentIn(BaseModel):
 class DraftEditIn(BaseModel):
     spec: dict
     instruction: str = Field(min_length=1, max_length=4000)
+    model_id: str | None = None  # 초안을 짜는 모델. 없으면 agent_draft.yaml, 그것도 없으면 기본 모델
 
 
 class AgentPatch(BaseModel):
@@ -59,6 +67,12 @@ class AgentSummary(BaseModel):
     description: str | None = None
     latest_version_no: int | None = None
     updated_at: datetime
+    status: Literal["draft", "published"]
+    tools: list[str]
+    subagent_count: int
+    can_chat: bool
+    weekly_runs: int
+    weekly_tests: int
 
 
 class AgentLists(BaseModel):
@@ -111,7 +125,7 @@ async def shares_out(session: Database, shares: list[AgentShareRequest], actor: 
     return [{
         "id": share.id, "agent_id": share.agent_id, "version_no": share.version_no,
         "scope": share.requested_scope, "status": share.status,
-        "stage": ("admin" if share.dept_approved_by else "dept_head") if share.status == "pending" else None,
+        "stage": (ADMIN if share.dept_approved_by else DEPT_HEAD) if share.status == "pending" else None,
         "requested_by": users.get(share.requester_id),
         "approver": users.get(share.approver_id) if share.status == "pending" else None,
         "dept_approved_by": users.get(share.dept_approved_by), "decided_by": users.get(share.decided_by),
@@ -126,10 +140,39 @@ async def shares_out(session: Database, shares: list[AgentShareRequest], actor: 
 
 
 @router.get("/agents", response_model=AgentLists)
-async def list_agents(user: CurrentUser, session: Database):
+async def list_agents(
+    user: CurrentUser, session: Database,
+    q: Annotated[str, Query(max_length=200)] = "",
+    status: Literal["draft", "published"] | None = None,
+    tool: Annotated[str | None, Query(max_length=100)] = None,
+):
     groups = {"personal": [], "dept": [], "company": []}
+    search = q.strip().casefold()
+    activity = {(agent_id, event_type): count for agent_id, event_type, count in await session.execute(
+        select(AuditLog.agent_id, AuditLog.event_type, func.count()).where(
+            AuditLog.user_id == user.id, AuditLog.agent_id.is_not(None),
+            AuditLog.ts >= datetime.now(timezone.utc) - settings().stats,
+            AuditLog.event_type.in_(("agent_run_finished", "agent_test_finished")),
+        ).group_by(AuditLog.agent_id, AuditLog.event_type)
+    )}
     for row in await visible_agents(session, user):
-        groups[row["scope"]].append(row)
+        published = row["latest_version_no"] is not None
+        state = "published" if published else "draft"
+        spec = row["published_spec"] if published else row["draft_spec"]
+        spec = spec if isinstance(spec, dict) else {}
+        raw_tools = spec.get("tools")
+        tools = [name for name in raw_tools if isinstance(name, str)] if isinstance(raw_tools, list) else []
+        subagents = spec.get("subagents")
+        if (status and status != state) or (tool and tool not in tools):
+            continue
+        if search and not any(search in words.casefold() for words in (row["name"], row["description"] or "", *tools)):
+            continue
+        groups[row["scope"]].append({
+            **row, "status": state, "tools": tools, "can_chat": published,
+            "subagent_count": len(subagents) if isinstance(subagents, list) else 0,
+            "weekly_runs": activity.get((row["id"], "agent_run_finished"), 0),
+            "weekly_tests": activity.get((row["id"], "agent_test_finished"), 0),
+        })
     return groups
 
 
@@ -138,19 +181,25 @@ async def get_catalog(_user: CurrentUser, request: Request):
     models = load_catalog()
     execution = getattr(request.app.state, "agent_execution", None)
     tools = execution.tools if execution else {}
+    hub = getattr(request.app.state, "mcp_hub", None)
+    servers = await hub.options() if hub else []
+    owner = hub.owners() if hub else {}
     return {
         "default_model": models.default,
         "models": [{"id": m.id, "label": m.label, "external": m.external,
-                    "max_doc_grade": m.max_doc_grade, "small": m.small} for m in models.models.values()],
+                    "max_doc_grade": m.max_doc_grade, "small": m.small,
+                    "available": model_ready(m)} for m in models.models.values()],
         "tools": [{"id": name, "display_name": (tool.metadata or {}).get("display_name", name),
                    "effect": (tool.metadata or {}).get("effect", "write"),
                    "needs_approval": (tool.metadata or {}).get("effect") == "send",
-                   "category": (tool.metadata or {}).get("domain"), "description": tool.description}
+                   "category": (tool.metadata or {}).get("domain"), "description": tool.description,
+                   "mcp_server": owner.get(name)}
                   for name, tool in tools.items()],
         "subagents": [{"id": key, "label": entry.label, "description": entry.spec.description, "tools": entry.spec.tools}
                       for key, entry in load_subagents().items() if all(name in tools for name in entry.spec.tools)],
         "middleware": [{"key": key, "label": value["label"], "params": value.get("params", [])}
                        for key, value in load_middleware_config().selectable.items()],
+        "mcp_servers": servers,
     }
 
 
@@ -158,12 +207,14 @@ async def _starting_spec(body: AgentIn, user: User, session: Database, request: 
     if body.from_template_id is not None and body.from_agent_id is not None:
         raise HTTPException(422, "템플릿과 복사할 에이전트 중 하나만 고를 수 있습니다.")
     if body.from_template_id is not None:
-        template = await session.get(AgentTemplate, body.from_template_id)
-        if template is None or not template.enabled:
+        template = await session.get(AgentTemplate, body.from_template_id, with_for_update=True)
+        if template is None or not template_visible(template, user):
             raise HTTPException(404, "템플릿이 없거나 꺼져 있습니다.")
         execution = getattr(request.app.state, "agent_execution", None)
         if not spec_ready(template.spec, execution.tools if execution else {}, load_catalog()):
             raise HTTPException(409, "아직 준비 중인 템플릿입니다.")
+        await session.execute(update(AgentTemplate).where(AgentTemplate.id == template.id)
+                              .values(usage_count=AgentTemplate.usage_count + 1))
         return template.spec
     if body.from_agent_id is not None:
         if not await can_use_agent(session, body.from_agent_id, user.login_id):
@@ -188,12 +239,18 @@ async def create_agent(body: AgentIn, user: CurrentUser, session: Database, requ
 
 
 @router.post("/agents/draft-edit")
-async def draft_edit_agent(body: DraftEditIn, _user: CurrentUser,
+async def draft_edit_agent(body: DraftEditIn, user: CurrentUser, session: Database,
                            execution: Annotated[AgentExecution, Depends(get_agent_execution)]):
     """말로 설명해 초안을 만들거나 고친다. 저장은 하지 않고 고친 초안만 돌려준다."""
+    models = load_catalog()
     try:
-        spec, summary = await draft_edit(execution.resolve_model(draft_model_id()), body.spec, body.instruction,
-                                         execution.tools, load_catalog())
+        model_id = draft_model(models, body.model_id, draft_model_id())
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    documents = await readable_documents(session, user, limit=50)  # 지식으로 고를 후보
+    try:
+        spec, summary = await draft_edit(execution.resolve_model(model_id), body.spec, body.instruction,
+                                         execution.tools, models, documents)
     except DraftError as error:
         raise HTTPException(502, "초안을 만들지 못했어요. 잠시 뒤 다시 시도해 주세요.") from error
     except RuntimeError as error:  # 모델 주소·키 설정이 없을 때
@@ -274,7 +331,8 @@ async def test_run_agent(
     thread_id = body.thread_id
     if not (thread_id and test_agent_id(thread_id) == agent_id and live.test_owner(thread_id) == user.id):
         thread_id = new_test_thread(agent_id)
-    ctx = RunContext(await principal_for(session, user), session_id=thread_id, agent_id=str(agent_id), run_id=thread_id)
+    ctx = RunContext(await principal_for(session, user), session_id=thread_id, agent_id=str(agent_id), run_id=thread_id,
+                     memory="read", knowledge=knowledge_of(agent.draft_spec))  # 시험에선 기억을 읽기만
     live.start_test(thread_id, TestThread(user.id, agent_id, ctx), graph, body.message)
     return {"thread_id": thread_id}
 
@@ -298,16 +356,28 @@ async def run_agent(
         raise HTTPException(503, "에이전트 모델의 서버 설정을 확인해 주세요.") from error
 
     principal = await principal_for(session, user)
+    user_id = user.id
     version_no = version.version_no
     chat = ChatSession(user_id=user.id, agent_id=agent_id, agent_version_no=version_no)
     session.add(chat)
     await session.flush()
     session_id = str(chat.id)
     await session.commit()
-    context = RunContext(principal, session_id=session_id, agent_id=str(agent_id), run_id=session_id)
-    outcome = await execution.runner.start(
-        graph, thread_id=session_id, ctx=context, inputs={"messages": [("user", body.message)]},
-    )
+    context = RunContext(principal, session_id=session_id, agent_id=str(agent_id), run_id=session_id, memory="write",
+                         knowledge=knowledge_of(version.spec))
+    try:
+        outcome = await execution.runner.start(
+            graph, thread_id=session_id, ctx=context, inputs={"messages": [("user", body.message)]},
+        )
+    except Exception:
+        session.add(AuditLog(event_type="agent_run_finished", user_id=user_id, agent_id=agent_id,
+                             executed=True, tool_ok=False))
+        await session.commit()
+        raise
+    if outcome.status == "completed":
+        session.add(AuditLog(event_type="agent_run_finished", user_id=user_id, agent_id=agent_id,
+                             executed=True, tool_ok=True))
+        await session.commit()
     return {"session_id": session_id, "agent_id": agent_id, "version_no": version_no,
             "status": outcome.status, "reply": outcome.reply, "approval_ids": outcome.approvals}
 
@@ -321,8 +391,24 @@ async def create_share(agent_id: int, body: ShareIn, user: CurrentUser, session:
 
 
 @router.get("/share-requests")
-async def list_shares(user: CurrentUser, session: Database):
-    return await shares_out(session, await visible_share_requests(session, user.login_id), user)
+async def list_shares(user: CurrentUser, session: Database,
+                      status: Literal["pending", "approved", "rejected"] | None = None):
+    requests = await visible_share_requests(session, user.login_id)
+    return await shares_out(session, [item for item in requests if status is None or item.status == status], user)
+
+
+@router.get("/admin/share-requests/{request_id}", dependencies=[Depends(require_admin)])
+async def admin_share_detail(request_id: int, user: CurrentUser, session: Database):
+    share = await session.get(AgentShareRequest, request_id)
+    if share is None:
+        raise HTTPException(404, "공유 요청을 찾을 수 없습니다.")
+    agent = await session.get(Agent, share.agent_id)
+    version = await session.scalar(select(AgentVersion).where(
+        AgentVersion.agent_id == share.agent_id, AgentVersion.version_no == share.version_no,
+    ))
+    (item,) = await shares_out(session, [share], user)
+    return {**item, "source_scope": agent.scope if share.status == "pending" else None,
+            "description": agent.description, "submitted_spec": version.spec if version else None}
 
 
 @router.post("/share-requests/{request_id}/decision")

@@ -54,6 +54,14 @@ def test_words_on_same_line_keep_left_to_right_order():
     assert [w[0] for w in order_words(words)] == ["중량물", "취급작업은", "양호한가?"]
 
 
+def apply_line_tables(doc, lines, words):
+    """선 격자만 근거로 고르기 층을 돌린 기록."""
+    from types import SimpleNamespace
+    from knowledge.ingestion.parsers.pdf.arbiter import arrange_tables
+    from knowledge.ingestion.parsers.pdf.line_tables import LineCandidates
+    return SimpleNamespace(**arrange_tables(doc, LineCandidates(lines, words), [], lambda o, **kw: None)["line_tables"])
+
+
 def _doc_with_table(l, t, r, b, H=800):
     from docling_core.types.doc import (BoundingBox, CoordOrigin, DoclingDocument, ProvenanceItem, Size, TableCell,
                                         TableData)
@@ -68,7 +76,6 @@ def _doc_with_table(l, t, r, b, H=800):
 
 def test_open_sided_table_left_alone():
     """Docling 표(40~460)보다 선 묶음(100~400)이 가로로 많이 좁으면 양옆이 트인 표 → 바꾸지 않는다."""
-    from knowledge.ingestion.parsers.pdf.line_tables import apply_line_tables
     from knowledge.ingestion.parsers.pdf.pdf_lines import PageLines
     hs, vs = _grid_lines()
     d = _doc_with_table(40, 100, 460, 190)
@@ -77,7 +84,6 @@ def test_open_sided_table_left_alone():
 
 
 def test_fully_ruled_table_replaced():
-    from knowledge.ingestion.parsers.pdf.line_tables import apply_line_tables
     from knowledge.ingestion.parsers.pdf.pdf_lines import PageLines
     hs, vs = _grid_lines()
     d = _doc_with_table(98, 98, 402, 192)
@@ -89,7 +95,6 @@ def test_duplicate_text_inside_new_table_removed_and_box_updated():
     """Docling이 표 아래쪽만 표로 잡고(130~190) 위 줄 글자를 본문 글자로 따로 냈을 때:
     선 격자로 표 자리(100~190)를 고치고, 표 안에 이미 들어간 글자 항목은 지우며, 표 밖 글자는 남긴다."""
     from docling_core.types.doc import BoundingBox, CoordOrigin, DocItemLabel, ProvenanceItem, TableItem, TextItem
-    from knowledge.ingestion.parsers.pdf.line_tables import apply_line_tables
     from knowledge.ingestion.parsers.pdf.pdf_lines import PageLines
 
     def prov(l, t, r, b):
@@ -111,7 +116,6 @@ def test_duplicate_text_inside_new_table_removed_and_box_updated():
 def test_words_below_grid_inside_old_box_restored_after_table():
     """Docling 표 상자(100~260)가 표(100~190) 아래 서명란까지 잡았으면, 선 격자 밖 낱말을 표 뒤 본문 글자로 살린다."""
     from docling_core.types.doc import TableItem, TextItem
-    from knowledge.ingestion.parsers.pdf.line_tables import apply_line_tables
     from knowledge.ingestion.parsers.pdf.pdf_lines import PageLines
     hs, vs = _grid_lines()
     d = _doc_with_table(98, 98, 402, 260)
@@ -125,7 +129,6 @@ def test_words_below_grid_inside_old_box_restored_after_table():
 def test_table_kept_when_grid_loses_text():
     """낱말 위치가 선 격자 칸과 어긋나 새 표 글자가 거의 없으면(글자 보존 안 됨) 원래 표를 그대로 둔다."""
     from docling_core.types.doc import TableItem
-    from knowledge.ingestion.parsers.pdf.line_tables import apply_line_tables
     from knowledge.ingestion.parsers.pdf.pdf_lines import PageLines
     hs, vs = _grid_lines()
     d = _doc_with_table(98, 98, 402, 192)
@@ -145,13 +148,12 @@ def test_one_side_open_table_left_alone(monkeypatch):
     hs, vs = _grid_lines()
     hs = [(y, 60 if x0 == XS[0] else x0, x1) for y, x0, x1 in hs]      # 왼쪽으로 40pt 튀어나감
     d = _doc_with_table(98, 98, 402, 192)
-    log = lt.apply_line_tables(d, {1: PageLines(height=800, h=hs, v=vs)}, {1: [("구분", 110, 105, 140, 117)]})
+    log = apply_line_tables(d, {1: PageLines(height=800, h=hs, v=vs)}, {1: [("구분", 110, 105, 140, 117)]})
     assert not log.replaced and "한쪽이 트인" in log.skipped[0]["why"]
 
 
 def test_one_side_open_table_closed_with_virtual_border():
     """가상 테두리(기본): 트인 왼쪽에 테두리를 합성해 왼쪽 열(60~100)까지 살린 선 격자 표로 바꾼다."""
-    from knowledge.ingestion.parsers.pdf.line_tables import apply_line_tables
     from knowledge.ingestion.parsers.pdf.pdf_lines import PageLines
     hs, vs = _grid_lines()
     hs = [(y, 60 if x0 == XS[0] else x0, x1) for y, x0, x1 in hs]
@@ -205,3 +207,14 @@ def test_picture_without_text_inside_new_table_kept():
     dropped = _drop_duplicates(d, t, 1, (98, 98, 402, 192))
     assert dropped == [] and any(isinstance(it, PictureItem) for it, _ in d.iterate_items())
 
+
+
+def test_empty_full_height_edge_columns_are_dropped():
+    """사진 자리·겹테두리 틈처럼 위아래로 통째로 빈 바깥 열은 뺀다. 행마다 나뉜 빈 열(비고 칸)은 둔다."""
+    from knowledge.ingestion.parsers.pdf.line_tables import grid_table
+    ws = [("가", 110, 105, 120, 115), ("나", 160, 105, 170, 115), ("다", 110, 135, 120, 145), ("라", 160, 135, 170, 145)]
+    vs = [(x, 100, 160) for x in (40, 100, 150, 200, 260)]
+    hs = [(100, 40, 260), (130, 100, 200), (160, 40, 260)]
+    t = grid_table(hs, vs, ws)
+    assert (t.num_rows, t.num_cols) == (2, 2) and [c.text for c in t.table_cells] == ["가", "나", "다", "라"]
+    assert grid_table([(100, 40, 260), (130, 40, 260), (160, 40, 260)], vs, ws).num_cols == 4

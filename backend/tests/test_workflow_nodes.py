@@ -1,0 +1,318 @@
+"""워크플로 칸 15종: 편집기 그래프 → 실행. 모델은 가짜, 체크포인터는 메모리."""
+
+from __future__ import annotations
+
+import uuid
+
+import pytest
+from langchain_core.messages import AIMessage
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
+
+from agents.deep.builder import AgentSpec, build_agent
+from agents.workflow import nodes as n
+from agents.workflow.compiler import EditorGraph, GraphError, Parts, WorkflowConfig, compile_workflow
+from core.middleware.stack import GuardDeps, load_middleware_config, middleware_factory, tool_middleware
+from core.run_context import RunContext
+from permission.contracts import Decision, Principal
+from tests.fakes import ListAudit, TableChecker, call_tool, make_tools, scripted, test_catalog
+
+CONFIG = WorkflowConfig(recursion_limit=50, max_subworkflow_depth=2, max_loop_items=5, sweep_seconds=1, schedule_seconds=1)
+CTX = RunContext(principal=Principal(user_id="u1", attributes={"security_grade": 3}), session_id="wf",
+                 run_id=str(uuid.uuid4()))
+
+
+def node(node_id: str, kind: str, **data) -> dict:
+    return {"id": node_id, "type": kind, "position": {"x": 0, "y": 0}, "data": {"label": node_id, **data}}
+
+
+def wf(*nodes: dict, edges: list[tuple], inputs: tuple[str, ...] = ()) -> dict:
+    return {"inputs": [{"key": k, "type": "string", "description": ""} for k in inputs],
+            "nodes": [node("s", "start"), *nodes],
+            "edges": [{"id": f"e{i}", "source": e[0], "target": e[1], **({"branch": e[2]} if len(e) > 2 else {})}
+                      for i, e in enumerate(edges)]}
+
+
+class Env:
+    """가짜 툴·권한으로 에이전트와 툴 가드를 만든다."""
+
+    def __init__(self, table: dict[str, Decision] | None = None) -> None:
+        self.executed: list[str] = []
+        self.tools = make_tools(self.executed)
+        self.audit = ListAudit()
+        deps = GuardDeps(checker=TableChecker(table or {}, default=Decision.ALLOW), audit=self.audit, tools=self.tools)
+        self.config = load_middleware_config()
+        self.deps = deps
+        self.factory = middleware_factory(self.config, deps, test_catalog())
+        self.notified: list[tuple] = []
+
+    def agent(self, *messages: AIMessage, outputs: list[dict] = (), name: str = "a") -> n.PublishedAgent:
+        schema = n.output_schema(name, [n.FieldDef.model_validate(f) for f in outputs])
+        graph = build_agent(AgentSpec(name=name, system_prompt="", tools=("send_mail",)), tools=self.tools,
+                            resolve_model=lambda _: scripted(*messages), middleware=self.factory,
+                            response_format=schema)
+        return n.PublishedAgent(1, graph)
+
+    def guards(self):
+        return tool_middleware(self.config, self.deps, None)
+
+    async def notifier(self, user_ids, title, body, run_id):
+        self.notified.append((tuple(user_ids), title, body))
+
+    def compile(self, raw: dict, **parts):
+        parts.setdefault("tool_guards", self.guards)
+        parts.setdefault("notifier", self.notifier)
+        return compile_workflow(EditorGraph.parse(raw), Parts(**parts), config=CONFIG, checkpointer=InMemorySaver())
+
+
+async def run(graph, inputs: dict | None = None, *, resume: dict | None = None, thread: str = "t"):
+    config = {"configurable": {"thread_id": thread}}
+    payload = Command(resume=resume) if resume is not None else {"inputs": inputs or {}}
+    await graph.ainvoke(payload, config=config, context=CTX)
+    return await graph.aget_state(config)
+
+
+def answer(text: str) -> AIMessage:
+    return AIMessage(content=text)
+
+
+# ── 모양 검사 ─────────────────────────────────────────────
+
+@pytest.mark.parametrize(("raw", "message"), [
+    (wf(node("x", "teleport"), edges=[("s", "x")]), "알 수 없는 칸"),
+    (wf(node("c", "condition", rules=[{"attr": "input.a", "op": "eq", "value": 1}]), node("e", "end"),
+        edges=[("s", "c"), ("c", "e")]), "갈래"),
+    (wf(node("e", "end"), node("x", "end"), edges=[("s", "e")]), "이어지지 않은"),
+    (wf(node("c", "condition", rules=[{"attr": "input.a", "op": "eq", "value": 1}]), node("m", "merge", wait="all"),
+        edges=[("s", "c"), ("c", "m", "true"), ("c", "m", "false")]), "모두 기다림"),
+    (wf(node("a", "agent", agent_id=1, version_no=1, task=""), edges=[("s", "a")]), "a: 설정"),
+    ({"nodes": [node("s", "start"), node("t", "start")], "edges": []}, "시작 칸은 하나"),
+    (wf(node("values", "end"), edges=[("s", "values")]), "id 로 쓸 수 없는"),
+])
+def test_parse_rejects_bad_graphs(raw, message):
+    with pytest.raises(GraphError, match=message):
+        EditorGraph.parse(raw)
+
+
+def test_note_nodes_and_their_edges_are_ignored():
+    graph = EditorGraph.parse(wf(node("e", "end"), node("memo", "note", text="설명"),
+                                 edges=[("s", "e"), ("memo", "e")]))
+    assert set(graph.nodes) == {"s", "e"} and len(graph.edges) == 1
+
+
+def test_templates_and_rules():
+    state = {"inputs": {"amount": "1500", "names": ["가", "나"]}, "values": {"a": {"score": 7, "info": {"x": 1}}},
+             "loop": {"item": {"name": "가"}, "index": 0}}
+    assert n.render("{{input.amount}}", state) == "1500"
+    assert n.render("{{a.score}}", state) == 7  # 참조 하나면 값 그대로
+    assert n.render("점수 {{ a.score }} / {{item.name}} / {{a.info}}", state) == '점수 7 / 가 / {"x": 1}'
+    with pytest.raises(ValueError, match="찾을 수 없습니다"):
+        n.render("{{b.score}}", state)
+    assert n.holds("input.amount", "gt", 1000, state)  # 글자 숫자도 숫자와 비교
+    assert not n.holds("input.missing", "eq", 1, state)
+    assert n.holds("input.names", "contains", "가", state)
+    assert n.cast("3", "number") == 3 and n.cast("2.5", "number") == 2.5 and n.cast("예", "boolean") is True
+
+
+# ── 흐름 ──────────────────────────────────────────────────
+
+async def test_condition_transform_and_end_outputs():
+    env = Env()
+    raw = wf(node("c", "condition", match="all", rules=[{"attr": "input.amount", "op": "gt", "value": 1000}]),
+             node("big", "transform", assignments=[{"key": "level", "value": "높음", "type": "string"},
+                                                     {"key": "n", "value": "{{input.amount}}", "type": "number"}]),
+             node("small", "transform", assignments=[{"key": "level", "value": "낮음", "type": "string"}]),
+             node("e", "end", outputs=[{"key": "level", "value": "{{big.level}}"}, {"key": "n", "value": "{{big.n}}"}]),
+             node("e2", "end", outputs=[{"key": "level", "value": "{{small.level}}"}]),
+             edges=[("s", "c"), ("c", "big", "true"), ("c", "small", "false"), ("big", "e"), ("small", "e2")],
+             inputs=("amount",))
+    state = await run(env.compile(raw), {"amount": "1500"})
+    assert state.values["result"] == {"level": "높음", "n": 1500}
+    assert "small" not in state.values["values"]
+    state = await run(env.compile(raw), {"amount": "10"}, thread="t2")
+    assert state.values["result"] == {"level": "낮음"}
+
+
+async def test_switch_picks_first_matching_case_or_default():
+    env = Env()
+    raw = wf(node("sw", "switch", attr="input.kind", cases=[{"id": "loan", "op": "eq", "value": "대출"},
+                                                            {"id": "card", "op": "in", "value": "카드"}]),
+             *(node(i, "transform", assignments=[{"key": "v", "value": i}]) for i in ("L", "C", "D")),
+             edges=[("s", "sw"), ("sw", "L", "loan"), ("sw", "C", "card"), ("sw", "D", "default")], inputs=("kind",))
+    for value, expected in (("대출", "L"), ("예금", "D")):
+        state = await run(env.compile(raw), {"kind": value}, thread=value)
+        assert {k for k in state.values["values"] if k in "LCD"} == {expected}
+
+
+async def test_agent_task_template_and_structured_output_flow_to_next_step():
+    env = Env()
+    first = env.agent(call_tool("output_a1", {"risk": 8.0, "summary": "위험"}, "o1"),
+                      outputs=[{"key": "risk", "type": "number"}, {"key": "summary", "type": "string"}], name="a1")
+    second = env.agent(answer("보고서 완료"))
+    raw = wf(node("a1", "agent", agent_id=1, version_no=1, task="{{input.case}} 심사",
+                  outputs=[{"key": "risk", "type": "number", "description": ""},
+                           {"key": "summary", "type": "string", "description": ""}]),
+             node("c", "condition", rules=[{"attr": "a1.risk", "op": "gte", "value": 5}]),
+             node("a2", "agent", agent_id=1, version_no=1, task="위험 {{a1.risk}}: {{a1.summary}} 보고"),
+             edges=[("s", "a1"), ("a1", "c"), ("c", "a2", "true")], inputs=("case",))
+    state = await run(env.compile(raw, agents={"a1": first, "a2": second}), {"case": "K-1"})
+    values = state.values["values"]
+    assert values["a1"]["risk"] == 8.0 and values["a1"]["summary"] == "위험"
+    assert values["a2"]["reply"] == "보고서 완료" and state.values["messages"][-1].text == "보고서 완료"
+
+
+async def test_approval_branches_and_stop_without_rejected_edge():
+    env = Env()
+    raw = wf(node("ap", "approval", approver_user_id=None, message="{{input.amount}}원 송금", timeout_hours=2),
+             node("ok", "transform", assignments=[{"key": "v", "value": "ok"}]),
+             node("no", "transform", assignments=[{"key": "v", "value": "no"}]),
+             edges=[("s", "ap"), ("ap", "ok", "approved"), ("ap", "no", "rejected")], inputs=("amount",))
+    graph = env.compile(raw, approvers={"ap": "boss"})
+    state = await run(graph, {"amount": "500"})
+    [pending] = state.interrupts
+    assert pending.value["type"] == "workflow_approval" and pending.value["approver"] == "boss"
+    assert pending.value["reason"] == "500원 송금" and pending.value["timeout_hours"] == 2
+    state = await run(graph, resume={pending.id: {"outcome": "approved"}})
+    assert "ok" in state.values["values"] and "no" not in state.values["values"]
+
+    state = await run(graph, {"amount": "1"}, thread="t2")
+    state = await run(graph, resume={state.interrupts[0].id: {"outcome": "timeout"}}, thread="t2")
+    assert "no" in state.values["values"]  # 기한 지남 = 반려 갈래
+
+    only_ok = wf(node("ap", "approval"), node("ok", "transform", assignments=[{"key": "v", "value": "ok"}]),
+                 edges=[("s", "ap"), ("ap", "ok", "approved")])
+    graph = env.compile(only_ok)
+    state = await run(graph, thread="t3")
+    state = await run(graph, resume={state.interrupts[0].id: {"outcome": "rejected"}}, thread="t3")
+    assert state.values["stopped"]["node_id"] == "ap" and "ok" not in state.values["values"]
+
+
+async def test_parallel_then_merge_all_waits_for_every_branch():
+    env = Env()
+    raw = wf(node("p", "parallel"),
+             node("x", "agent", agent_id=1, version_no=1, task="x"), node("y", "agent", agent_id=1, version_no=1, task="y"),
+             node("m", "merge", wait="all"),
+             node("e", "end", outputs=[{"key": "both", "value": "{{x.reply}}+{{y.reply}}"}]),
+             edges=[("s", "p"), ("p", "x"), ("p", "y"), ("x", "m"), ("y", "m"), ("m", "e")])
+    graph = env.compile(raw, agents={"x": env.agent(answer("X")), "y": env.agent(answer("Y"))})
+    state = await run(graph)
+    assert state.values["result"] == {"both": "X+Y"} and state.values["values"]["m"]["arrivals"] == 1
+
+
+async def test_merge_any_goes_on_once():
+    env = Env()
+    counted: list[str] = []
+
+    async def count(user_ids, title, body, run_id):
+        counted.append(title)
+
+    raw = wf(node("p", "parallel"),
+             node("x", "transform", assignments=[{"key": "v", "value": "x"}]),
+             node("y1", "transform", assignments=[{"key": "v", "value": "y"}]),
+             node("y2", "transform", assignments=[{"key": "v", "value": "y"}]),
+             node("m", "merge", wait="any"),
+             node("t", "notify", channel="inbox", title="다음"),
+             edges=[("s", "p"), ("p", "x"), ("p", "y1"), ("y1", "y2"), ("x", "m"), ("y2", "m"), ("m", "t")])
+    state = await run(env.compile(raw, recipients={"t": [1]}, notifier=count))
+    assert state.values["values"]["m"]["arrivals"] == 2 and counted == ["다음"]  # 늦게 온 갈래는 합류에서 끝
+
+
+async def test_loop_runs_agent_per_item_in_order_and_keeps_failures():
+    env = Env()
+    raw = wf(node("L", "loop", items="input.names", agent_id=1, version_no=1, task="{{item}} 안내", concurrency=2,
+                  outputs=[], on_error="continue"),
+             node("e", "end", outputs=[{"key": "all", "value": "{{L.results}}"}]),
+             edges=[("s", "L"), ("L", "e")])
+    graph = env.compile(raw, agents={"L": env.agent(answer("완료"), answer("완료"), answer("완료"))})
+    state = await run(graph, {"names": ["가", "나", "다"]})
+    results = state.values["result"]["all"]
+    assert [r["reply"] for r in results] == ["완료"] * 3 and state.values["values"]["L"]["count"] == 3
+    # 목록이 아니면 실패 / 너무 길면 실패
+    with pytest.raises(ValueError, match="반복할 목록"):
+        await run(graph, {"names": "가"}, thread="t2")
+    with pytest.raises(ValueError, match="넘습니다"):
+        await run(graph, {"names": list("가나다라마바")}, thread="t3")
+    empty = await run(graph, {"names": []}, thread="t4")
+    assert empty.values["result"] == {"all": []}
+
+
+async def test_wait_until_given_time():
+    env = Env()
+    graph = env.compile(wf(node("w", "wait", mode="until", until="{{input.at}}"),
+                           edges=[("s", "w")], inputs=("at",)))
+    state = await run(graph, {"at": "2027-01-02T09:00:00+09:00"})
+    assert state.interrupts[0].value == {"type": "workflow_wait", "node_id": "w", "title": "w",
+                                         "due_at": "2027-01-02T09:00:00+09:00"}
+    state = await run(graph, resume={state.interrupts[0].id: {"outcome": "timeout"}})
+    assert state.values["values"]["w"]["waited_until"].startswith("2027-01-02")
+
+
+async def test_tool_node_goes_through_permission_approval_and_audit():
+    env = Env({"send_mail": Decision.ASK, "search_doc": Decision.ALLOW})
+    raw = wf(node("q", "tool", tool_id="search_doc", args=[{"key": "query", "value": "{{input.q}}"}]),
+             node("m", "tool", tool_id="send_mail", args=[{"key": "to", "value": "x@bank"}]),
+             edges=[("s", "q"), ("q", "m")], inputs=("q",))
+    graph = env.compile(raw, tools={"q": env.tools["search_doc"], "m": env.tools["send_mail"]})
+    state = await run(graph, {"q": "금리"})
+    assert state.values["values"]["q"] == {"result": "결과: 금리"}
+    [pending] = state.interrupts
+    assert pending.value["type"] == "approval" and pending.value["tool"] == "send_mail" and env.executed == ["search_doc"]
+    state = await run(graph, resume={pending.id: {"outcome": "approved"}})
+    assert env.executed == ["search_doc", "send_mail"] and state.values["values"]["m"]["result"] == "x@bank 에게 보냄"
+    assert [(r.call.tool_name, r.executed) for r in env.audit.records] == [("search_doc", True), ("send_mail", True)]
+
+
+async def test_denied_tool_fails_or_continues_by_policy():
+    env = Env({"send_mail": Decision.DENY})
+    stop = wf(node("m", "tool", tool_id="send_mail", args=[{"key": "to", "value": "x"}]), edges=[("s", "m")])
+    with pytest.raises(ValueError, match="권한 정책"):
+        await run(env.compile(stop, tools={"m": env.tools["send_mail"]}))
+    go_on = wf(node("m", "tool", tool_id="send_mail", args=[{"key": "to", "value": "x"}], retry=1, on_error="continue"),
+               node("t", "transform", assignments=[{"key": "v", "value": "다음"}]), edges=[("s", "m"), ("m", "t")])
+    state = await run(env.compile(go_on, tools={"m": env.tools["send_mail"]}), thread="t2")
+    assert "권한 정책" in state.values["values"]["m"]["error"] and state.values["values"]["t"] == {"v": "다음"}
+    assert len(env.audit.records) == 3  # 처음 1번 + 두 번째 그래프에서 재시도 포함 2번
+
+
+async def test_subworkflow_result_and_its_approval_bubble_up():
+    env = Env()
+    child_raw = wf(node("ap", "approval"),
+                   node("e", "end", outputs=[{"key": "echo", "value": "{{input.x}}!"}]),
+                   edges=[("s", "ap"), ("ap", "e", "approved")], inputs=("x",))
+    child = compile_workflow(EditorGraph.parse(child_raw), Parts(), config=CONFIG, checkpointer=None)
+    raw = wf(node("sub", "subworkflow", workflow_id=str(uuid.uuid4()), release_no=1,
+                  inputs=[{"key": "x", "value": "{{input.v}}"}]),
+             node("e", "end", outputs=[{"key": "got", "value": "{{sub.result.echo}}"}]),
+             edges=[("s", "sub"), ("sub", "e")], inputs=("v",))
+    graph = env.compile(raw, subworkflows={"sub": child})
+    state = await run(graph, {"v": "안녕"})
+    [pending] = state.interrupts
+    assert pending.value["type"] == "workflow_approval"
+    state = await run(graph, resume={pending.id: {"outcome": "approved"}})
+    assert state.values["result"] == {"got": "안녕!"}
+
+
+async def test_notify_inbox_and_mail():
+    env = Env({"send_mail": Decision.ASK})
+    raw = wf(node("in", "notify", channel="inbox", title="{{input.t}} 완료", message="본문"),
+             node("ml", "notify", channel="mail", title="메일 {{input.t}}"),
+             edges=[("s", "in"), ("in", "ml")], inputs=("t",))
+    graph = env.compile(raw, recipients={"in": [7, 8]}, mail={"ml": (env.tools["send_mail"], ["a@bank"])})
+    state = await run(graph, {"t": "보고"})
+    assert env.notified == [((7, 8), "보고 완료", "본문")]
+    state = await run(graph, resume={state.interrupts[0].id: {"outcome": "rejected"}})
+    assert env.executed == [] and "거절" in state.values["values"]["ml"]["error"]  # 반려돼서 안 나감, 실행은 끝까지
+    assert len(env.notified) == 1  # 이어 갈 때 알림함 칸은 다시 돌지 않는다
+
+
+async def test_loop_back_edge_reruns_until_condition_passes():
+    env = Env()
+    raw = wf(node("a", "agent", agent_id=1, version_no=1, task="작성"),
+             node("ap", "approval"),
+             edges=[("s", "a"), ("a", "ap"), ("ap", "a", "rejected")])
+    graph = env.compile(raw, agents={"a": env.agent(answer("초안1"), answer("초안2"))})
+    state = await run(graph)
+    state = await run(graph, resume={state.interrupts[0].id: {"outcome": "rejected"}})
+    assert state.values["values"]["a"]["reply"] == "초안2" and state.interrupts
+    state = await run(graph, resume={state.interrupts[0].id: {"outcome": "approved"}})
+    assert not state.interrupts and state.values["values"]["ap"]["outcome"] == "approved"

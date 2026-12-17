@@ -1,33 +1,40 @@
-// 딥에이전트 빌더 (단계형): 역할 → 모델 → 도구 → 지식 → 서브에이전트 → 미들웨어 → 배포.
-// 단계는 순서대로 가도 되고 위쪽 단계 줄에서 아무 데나 바로 가도 된다. 지금 단계는 주소(?step=)에 남는다.
-// 오른쪽은 초안 시험 대화(배포 전에도 됨)와 자연어로 고치기. 저장은 초안(PUT), 배포는 버전(POST versions).
+// 에이전트 편집 (피그마 U06): 왼쪽 에이전트 목록 · 가운데 설정 카드(시스템 프롬프트·서브에이전트·모델·도구·미들웨어·지식) · 오른쪽 AI 수정/테스트/설정.
+// 도구 '+ 추가'는 도구 추가 창(U07). 저장은 초안(PUT), 배포는 버전(POST versions). 고른 값은 모두 카탈로그(GET /api/catalog)에서 온다.
+// 오른쪽은 테스트 탭부터 연다 (새로 만든 직후 ?step=test 로 와도 같다).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, RotateCcw } from 'lucide-react'
-import { useState } from 'react'
-import { useParams, useSearchParams } from 'react-router'
+import type { LucideIcon } from 'lucide-react'
+import {
+  BookOpen, ChevronRight, Cpu, History, LayoutTemplate, Layers, Play, Plug, Plus, RotateCcw, Search, Share2, ShieldCheck, SlidersHorizontal, Sparkles, UsersRound, Wrench, X,
+} from 'lucide-react'
+import { useState, type ReactNode } from 'react'
+import { Link, NavLink, useParams } from 'react-router'
 import { toast } from 'sonner'
 import { api } from '@/api/client'
-import { useCan, useCatalog, useStartChat } from '@/api/hooks'
+import { useCan, useCatalog, useMe, useStartChat } from '@/api/hooks'
 import type { AgentDetail, AgentSpec, Catalog } from '@/api/types'
-import { LoadError, Panel, QueryStatus } from '@/components/layout'
+import { userApi } from '@/api/user-extra'
+import { LoadError, QueryStatus } from '@/components/layout'
 import { useCrumb } from '@/components/shell'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
+import { AGENT_TABS, useAgentLists, type AgentView } from '@/features/agents/agent-lists'
+import { StatusPill, Tile, VersionPill } from '@/features/agents/agent-tile'
 import { NlEdit } from '@/features/agents/nl-edit'
-import { KnowledgeStep, ModelStep, RoleStep, SafetyStep, STEPS, TeamStep, ToolsStep, type StepKey } from '@/features/agents/spec-steps'
+import { ApprovalPanel, KnowledgeStep, ModelParamsPanel, SafetyStep, TeamStep, ToolBrowser } from '@/features/agents/spec-steps'
 import { ChatPanel } from '@/features/chat/chat-panel'
 import { cn, errorMessage, formatTime, SCOPE } from '@/lib/utils'
-import { config } from '@/config'
 
 interface Draft {
   name: string
   description: string | null
   draft_spec: AgentSpec
 }
+
+type Side = 'ai' | 'test' | 'settings'
+type Picker = 'tools' | 'team' | 'middleware' | 'knowledge' | null
 
 const toDraft = (a: AgentDetail): Draft => ({ name: a.name, description: a.description, draft_spec: a.draft_spec })
 
@@ -38,11 +45,81 @@ export default function AgentBuilderPage() {
   const q = useQuery({ queryKey: ['agent', agentId], queryFn: () => api.agents.get(agentId), retry: false })
   const agent = q.data
   useCrumb(agent?.name)
-  if (q.error) return <LoadError message={errorMessage(q.error)} back="/agents" onRetry={q.refetch} />
-  if (agent && !config.useMock && !agent.can_edit) return <ReadOnlyAgent agent={agent} />
-  if (catalogQuery.error) return <LoadError message={errorMessage(catalogQuery.error)} back="/agents" onRetry={catalogQuery.refetch} />
-  if (!agent || !catalog) return <QueryStatus query={{ ...q, isPending: true }} kind="page" />
-  return <Builder key={agent.id} agent={agent} catalog={catalog} />
+
+  let body: ReactNode
+  if (q.error) body = <LoadError message={errorMessage(q.error)} back="/agents" onRetry={q.refetch} />
+  else if (agent && !agent.can_edit) body = <ReadOnlyAgent agent={agent} />
+  else if (catalogQuery.error) body = <LoadError message={errorMessage(catalogQuery.error)} back="/agents" onRetry={catalogQuery.refetch} />
+  else if (!agent || !catalog) body = <QueryStatus query={{ ...q, isPending: true }} kind="page" />
+  else body = <Builder key={agent.id} agent={agent} catalog={catalog} />
+
+  return (
+    <div className="@container flex h-full min-h-0">
+      <AgentRail currentId={agentId} />
+      <div className="min-w-0 flex-1">{body}</div>
+    </div>
+  )
+}
+
+// 왼쪽 에이전트 목록 (넓을 때만). 탭·검색은 이 화면 안에서만
+function AgentRail({ currentId }: { currentId: number }) {
+  const { can } = useCan()
+  const { query, lists } = useAgentLists()
+  const [view, setView] = useState<AgentView>(AGENT_TABS[0].key)
+  const [text, setText] = useState('')
+  const q = text.trim().toLowerCase()
+  const items = (lists[view] ?? []).filter((a) => !q || a.name.toLowerCase().includes(q))
+  return (
+    <aside className="hidden w-[248px] shrink-0 flex-col border-r bg-sidebar @[1150px]:flex">
+      <div className="flex items-center justify-between px-4 pt-4 pb-3">
+        <h2 className="text-lg font-bold tracking-tight">에이전트</h2>
+        {can('new') && (
+          <Button variant="outline" size="icon-sm" asChild title="새 에이전트">
+            <Link to="/new" aria-label="새 에이전트"><Plus /></Link>
+          </Button>
+        )}
+      </div>
+      <div className="space-y-2.5 px-4 pb-3">
+        <div className="relative">
+          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+          <Input className="h-9 bg-surface-2 pl-9 text-[13px]" placeholder="에이전트 검색" value={text} onChange={(e) => setText(e.target.value)} aria-label="에이전트 검색" />
+        </div>
+        <div role="tablist" className="flex rounded-lg bg-surface-2 p-1">
+          {AGENT_TABS.map((t) => (
+            <button key={t.key} type="button" role="tab" aria-selected={t.key === view} onClick={() => setView(t.key)}
+              className={cn('flex-1 truncate rounded-md px-1.5 py-1 text-xs text-muted-foreground', t.key === view && 'bg-card font-semibold text-foreground shadow-xs')}>
+              {t.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto px-2.5">
+        {query.isPending && <p className="px-2 py-3 text-xs text-muted-foreground">불러오는 중…</p>}
+        {query.isError && <p className="px-2 py-3 text-xs text-destructive">목록을 불러오지 못했어요.</p>}
+        {query.isSuccess && !items.length && <p className="px-2 py-3 text-xs text-muted-foreground">{q ? '맞는 에이전트가 없어요.' : '없어요.'}</p>}
+        {items.map((a) => (
+          <NavLink key={a.id} to={`/agents/${a.id}`}
+            className={cn('flex items-center gap-2.5 rounded-[10px] border border-transparent px-2 py-2 hover:bg-surface-3/60',
+              a.id === currentId && 'border-border bg-surface-3 hover:bg-surface-3')}>
+            <Tile id={a.id} size="sm" />
+            <span className="grid min-w-0 leading-tight">
+              <span className="truncate text-sm font-medium">{a.name}</span>
+              <span className="truncate text-xs text-muted-foreground">{a.version ? `v${a.version} 배포됨` : '초안'} · {formatTime(a.updated_at)}</span>
+            </span>
+          </NavLink>
+        ))}
+      </nav>
+      {can('templates') && (
+        <div className="p-3">
+          <Link to="/templates" className="flex h-10 items-center gap-2 rounded-[10px] border bg-card px-3 text-[13px] hover:bg-muted">
+            <LayoutTemplate className="size-4 text-muted-foreground" aria-hidden />
+            <span className="flex-1">템플릿 둘러보기</span>
+            <ChevronRight className="size-4 text-muted-foreground" aria-hidden />
+          </Link>
+        </div>
+      )}
+    </aside>
+  )
 }
 
 function ReadOnlyAgent({ agent }: { agent: AgentDetail }) {
@@ -56,29 +133,40 @@ function ReadOnlyAgent({ agent }: { agent: AgentDetail }) {
     },
     onError: (e) => toast.error(errorMessage(e)),
   })
-  return <Panel className="mx-auto mt-8 max-w-2xl space-y-4">
-    <h1 className="text-xl font-bold">{agent.name} <Badge variant="outline">{SCOPE[agent.scope]}</Badge></h1>
-    <p className="text-sm text-muted-foreground">제작자 {agent.owner.name}</p>
-    {agent.description && <p>{agent.description}</p>}
-    <div className="flex gap-2">
-      {agent.latest_version_no && <ChatButton agentId={agent.id}>대화하기</ChatButton>}
-      {agent.scope === 'dept' && agent.can_request_share &&
-        <Button variant="outline" disabled={promotion.isPending} onClick={() => promotion.mutate()}>전사 공유 요청</Button>}
+  return (
+    <div className="mx-auto max-w-2xl px-8 py-10">
+      <section className="rounded-[14px] border bg-card p-6">
+        <div className="flex items-start gap-4">
+          <Tile id={agent.id} size="lg" />
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-[22px] font-bold tracking-tight">{agent.name}</h1>
+              <VersionPill version={agent.latest_version_no} />
+              <span className="rounded-full border bg-surface-2 px-2.5 py-0.5 text-xs">{SCOPE[agent.scope]}</span>
+            </div>
+            <p className="mt-1 text-[13px] text-muted-foreground">만든 사람 {agent.owner.name} · {formatTime(agent.updated_at)}</p>
+          </div>
+        </div>
+        {agent.description && <p className="mt-4 text-sm text-strong">{agent.description}</p>}
+        <div className="mt-5 flex gap-2">
+          {agent.latest_version_no && <ChatButton agentId={agent.id}>대화하기</ChatButton>}
+          {agent.scope === 'dept' && agent.can_request_share &&
+            <Button variant="outline" disabled={promotion.isPending} onClick={() => promotion.mutate()}>전사 공유 요청</Button>}
+        </div>
+      </section>
     </div>
-  </Panel>
+  )
 }
 
 function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
   const agentId = agent.id
   const qc = useQueryClient()
   const { can } = useCan()
-  const [params, setParams] = useSearchParams()
-  const step = (STEPS.find((s) => s.key === params.get('step')) ?? STEPS[0]).key
-  const stepIndex = STEPS.findIndex((s) => s.key === step)
-  const goStep = (k: StepKey) => setParams({ step: k }, { replace: true })
+  const [side, setSide] = useState<Side>('test') // 시안처럼 테스트 탭부터
+  const [picker, setPicker] = useState<Picker>(null)
   const [draft, setDraft] = useState<Draft>(() => toDraft(agent)) // 화면에서 고치는 초안 (저장 전까지 서버 값과 따로)
   const [dirty, setDirty] = useState(false)
-  const [dialog, setDialog] = useState<'publish' | 'share' | 'versions' | null>(null)
+  const [dialog, setDialog] = useState<'publish' | 'share' | 'versions' | 'template' | null>(null)
   const [note, setNote] = useState('')
   const [shareScope, setShareScope] = useState<'dept' | 'company'>('dept')
   const [testRound, setTestRound] = useState(0) // 올리면 시험 대화를 새로 시작
@@ -87,6 +175,7 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
     setDraft((cur) => ({ ...cur, ...d }))
     setDirty(true)
   }
+  const spec = draft.draft_spec
   const setSpec = (s: AgentSpec) => edit({ draft_spec: s })
 
   const onSaved = (a: AgentDetail) => {
@@ -125,86 +214,220 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
     onError: (e) => toast.error(errorMessage(e)),
   })
 
-  const current = STEPS[stepIndex]
-  const stepProps = { spec: draft.draft_spec, catalog, onChange: setSpec }
+  // 내 에이전트를 템플릿으로 (POST /api/agents/:id/template): 서버는 내가 만든 active 에이전트이고 배포한 판이 있을 때만 받는다.
+  // 마지막 배포 판으로 꺼진 템플릿을 만들고, 관리자가 켜야 템플릿 목록에 나온다.
+  const me = useMe().data
+  const canTemplate = !!me && agent.owner.id === me.id && agent.status === 'active' && !!agent.latest_version_no
+  const toTemplate = useMutation({
+    mutationFn: () => userApi.templates.fromAgent(agentId),
+    onSuccess: () => { setDialog(null); toast.success('템플릿으로 등록했어요. 관리자가 켜면 템플릿 목록에 나와요.') },
+    onError: (e) => toast.error(errorMessage(e)),
+  })
+
+  const canEdit = can('agents.edit')
+  const modelId = spec.model_id ?? catalog.default_model
+  const model = catalog.models.find((m) => m.id === modelId)
+  const tools = spec.tools.map((id) => catalog.tools.find((t) => t.id === id) ?? { id, display_name: id, description: '카탈로그에 없는 도구', effect: 'read' as const, needs_approval: false })
+  const mates = spec.subagents.map((id) => catalog.subagents.find((s) => s.id === id) ?? { id, label: id, description: '', tools: [] })
+  const middleware = spec.middleware.map((m) => ({ ...m, label: catalog.middleware.find((x) => x.key === m.key)?.label ?? m.key }))
+  const knowledgeTool = catalog.tools.some((t) => t.uses_knowledge && spec.tools.includes(t.id))
+  const status = dirty ? '저장 안 한 변경' : agent.has_unpublished_changes ? '배포 안 한 변경' : '저장됨'
+  const setTools = (ids: string[]) => setSpec({ ...spec, tools: ids, interrupt_on: spec.interrupt_on?.filter((id) => ids.includes(id)) })
 
   return (
-    <div className="mx-auto max-w-7xl px-8 py-6">
-      <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2">
-        <Input className="h-10 w-auto min-w-48 max-w-sm flex-1 border-transparent bg-transparent px-2 text-xl font-bold shadow-none hover:border-input focus-visible:bg-card"
-          value={draft.name} onChange={(e) => edit({ name: e.target.value })} />
-        <Badge variant="outline">{SCOPE[agent.scope]}</Badge>
-        <span className="text-sm whitespace-nowrap text-muted-foreground">{agent.latest_version_no ? `배포 v${agent.latest_version_no}` : '배포 전'}</span>
-        {(dirty || agent.has_unpublished_changes) && <Badge variant="secondary">{dirty ? '저장 안 한 변경' : '배포 안 한 변경'}</Badge>}
-        <div className="ml-auto flex shrink-0 gap-2">
-          <Button variant="ghost" onClick={() => setDialog('versions')}>버전 {agent.versions.length}</Button>
-          {can('agents.share') && (config.useMock || agent.can_request_share) &&
-            <Button variant="outline" disabled={!agent.latest_version_no} onClick={() => setDialog('share')}>공유 요청</Button>}
-          {can('agents.edit') && <Button variant="outline" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>저장</Button>}
-          {can('agents.publish') && <Button onClick={() => setDialog('publish')}>배포</Button>}
+    <div className="flex h-full min-h-0">
+      {/* 가운데: 설정 카드 */}
+      <div className="@container/center min-w-0 flex-1 overflow-y-auto">
+        <div className="sticky top-0 z-10 flex flex-wrap items-center justify-end gap-2 border-b bg-background/90 px-6 py-2.5 backdrop-blur">
+          <span className="mr-auto inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+            <i aria-hidden className={cn('size-1.5 rounded-full', dirty ? 'bg-warning' : 'bg-success')} />{status}
+          </span>
+          <Button variant="ghost" size="sm" onClick={() => setDialog('versions')}><History /> 버전 기록 {agent.versions.length}</Button>
+          {can('agents.share') && agent.can_request_share &&
+            <Button variant="ghost" size="icon-sm" title="공유 요청" aria-label="공유 요청" disabled={!agent.latest_version_no} onClick={() => setDialog('share')}><Share2 /></Button>}
+          {canTemplate &&
+            <Button variant="ghost" size="icon-sm" title="템플릿으로 등록" aria-label="템플릿으로 등록" onClick={() => setDialog('template')}><LayoutTemplate /></Button>}
+          {canEdit && <Button variant="outline" size="sm" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>저장</Button>}
+          {can('agents.publish') && <Button size="sm" onClick={() => setDialog('publish')}>배포하기</Button>}
+        </div>
+
+        <div className="mx-auto max-w-[760px] space-y-4 px-6 py-6">
+          <header className="flex items-start gap-4">
+            <Tile id={agent.id} size="lg" />
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <Input aria-label="에이전트 이름" className="h-9 w-auto min-w-40 max-w-md flex-1 border-transparent bg-transparent px-1.5 text-[22px] font-bold tracking-tight shadow-none hover:border-input focus-visible:bg-card md:text-[22px]"
+                  value={draft.name} onChange={(e) => edit({ name: e.target.value })} disabled={!canEdit} />
+                <VersionPill version={agent.latest_version_no} />
+                <span className="rounded-full border bg-surface-2 px-2.5 py-0.5 text-xs">{SCOPE[agent.scope]}</span>
+              </div>
+              <Input aria-label="한 줄 설명" placeholder="한 줄 설명 (목록에 보여요)" disabled={!canEdit}
+                className="mt-0.5 h-7 border-transparent bg-transparent px-1.5 text-[13px] text-muted-foreground shadow-none hover:border-input focus-visible:bg-card md:text-[13px]"
+                value={draft.description ?? ''} onChange={(e) => edit({ description: e.target.value || null })} />
+            </div>
+          </header>
+
+          {/* 시스템 프롬프트 */}
+          <Card>
+            <div className="mb-3 flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[11px] font-medium tracking-[0.08em] text-accent-foreground uppercase">Instructions</p>
+                <h2 className="text-base font-bold">시스템 프롬프트</h2>
+              </div>
+              <button type="button" onClick={() => setSide('ai')} className="inline-flex h-6 items-center gap-1 rounded-full bg-accent px-2.5 text-xs font-medium text-accent-foreground hover:opacity-80">
+                <Sparkles className="size-3" aria-hidden />AI로 다듬기
+              </button>
+            </div>
+            <Textarea rows={11} disabled={!canEdit} value={spec.system_prompt} onChange={(e) => setSpec({ ...spec, system_prompt: e.target.value })}
+              placeholder="에이전트가 할 일과 꼭 지킬 규칙을 적어요." aria-label="시스템 프롬프트"
+              className="min-h-56 resize-y rounded-[10px] border bg-surface-2 p-4 font-mono text-[13px] leading-relaxed" />
+            <div className="mt-2.5 flex justify-between text-xs text-muted-foreground">
+              <span>에이전트가 할 일과 꼭 지킬 규칙을 적어요.</span>
+              <span className="tabular-nums">{spec.system_prompt.length.toLocaleString()}자</span>
+            </div>
+          </Card>
+
+          <div className="grid gap-4 @[560px]/center:grid-cols-2">
+            {/* 서브에이전트 */}
+            <Card>
+              <CardHead icon={UsersRound} title="서브에이전트" sub="일을 나눠 맡을 에이전트"
+                action={canEdit && <Button variant="outline" size="icon-sm" title="서브에이전트 고르기" aria-label="서브에이전트 고르기" onClick={() => setPicker('team')}><Plus /></Button>} />
+              {mates.length ? (
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  {mates.map((m) => (
+                    <span key={m.id} title={m.description} className="inline-flex h-6 items-center gap-1.5 rounded-full bg-accent px-2.5 text-xs font-medium text-accent-foreground">
+                      <i aria-hidden className="size-1.5 rounded-full bg-primary" />{m.label}
+                    </span>
+                  ))}
+                </div>
+              ) : <Empty>없음 · 메인 에이전트가 혼자 처리해요</Empty>}
+            </Card>
+
+            {/* 모델 */}
+            <Card>
+              <CardHead icon={Cpu} title="모델" sub="에이전트가 쓰는 언어 모델" />
+              <Select value={modelId} disabled={!canEdit} onValueChange={(v) => v !== modelId && setSpec({ ...spec, model_id: v, model_params: undefined })}>
+                <SelectTrigger className="mt-3 h-10 w-full bg-card" aria-label="모델"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {catalog.models.map((m) => (
+                    <SelectItem key={m.id} value={m.id} disabled={m.available === false && m.id !== modelId}>
+                      {m.label}{m.external ? ' · 외부' : ' · 사내'}{m.id === catalog.default_model ? ' · 기본' : ''}{m.available === false ? ' · 설정 없음' : ''}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {model && (
+                <p className="mt-2 text-xs text-muted-foreground">
+                  {model.external
+                    ? (model.max_doc_grade == null ? '외부 모델 · 사내 문서는 보내지 않아요.' : `외부 모델 · ${model.max_doc_grade}등급 문서까지만 보내요.`)
+                    : '사내 모델 · 등급 문서도 다룰 수 있어요.'}
+                  {model.params && <button type="button" className="ml-1 text-accent-foreground hover:underline" onClick={() => setSide('settings')}>파라미터</button>}
+                </p>
+              )}
+            </Card>
+          </div>
+
+          <div className="grid items-start gap-4 @[560px]/center:grid-cols-2">
+            {/* 도구 */}
+            <Card>
+              <CardHead icon={Wrench} title="도구" sub="외부 시스템·사내 데이터 연결"
+                action={canEdit && <AddButton onClick={() => setPicker('tools')} />} />
+              <div className="mt-3 space-y-2">
+                {tools.map((t) => {
+                  const approval = t.effect !== 'read' || t.needs_approval || spec.interrupt_on?.includes(t.id)
+                  return (
+                    <Row key={t.id} tile={<Tile id={t.id} icon={'mcp_server' in t && t.mcp_server ? Plug : Wrench} size="sm" />} title={t.display_name} sub={t.description}
+                      badge={approval && <StatusPill tone="warning" className="h-5 px-2 text-[11px]">승인</StatusPill>}
+                      onRemove={canEdit ? () => setTools(spec.tools.filter((id) => id !== t.id)) : undefined} />
+                  )
+                })}
+                {!tools.length && <Empty>연결한 도구가 없어요</Empty>}
+              </div>
+            </Card>
+
+            {/* 미들웨어 */}
+            <Card>
+              <CardHead icon={Layers} title="미들웨어" sub="실행 흐름 제어·보호"
+                action={canEdit && catalog.middleware.length > 0 && <AddButton onClick={() => setPicker('middleware')} />} />
+              <div className="mt-3 space-y-2">
+                {middleware.map((m) => (
+                  <Row key={m.key} tile={<Tile id={m.key} icon={ShieldCheck} size="sm" />} title={m.label}
+                    sub={Object.entries(m.params).map(([k, v]) => `${k} ${v}`).join(' · ') || undefined}
+                    onRemove={canEdit ? () => setSpec({ ...spec, middleware: spec.middleware.filter((x) => x.key !== m.key) }) : undefined} />
+                ))}
+                {!middleware.length && <Empty>더한 미들웨어가 없어요</Empty>}
+                <p className="pt-1 text-xs text-muted-foreground">권한 검사·문서 등급·개인정보 가리기·쓰기 전 승인은 늘 켜져 있어요.</p>
+              </div>
+            </Card>
+          </div>
+
+          {/* 지식 (시안에 없는 카드: 서버의 knowledge 설정을 쓰려고 둔다) */}
+          <Card>
+            <CardHead icon={BookOpen} title="지식" sub="답할 때 참고할 사내 문서"
+              action={canEdit && <Button variant="outline" size="sm" onClick={() => setPicker('knowledge')}>문서 고르기</Button>} />
+            <p className="mt-3 text-[13px] text-strong">
+              {spec.knowledge?.length ? <>고른 문서 <b>{spec.knowledge.length}</b>개 안에서만 찾아요.</> : '고른 문서 없음 · 권한 안의 전체 사내 문서에서 찾아요.'}
+            </p>
+            {!knowledgeTool && <p className="mt-2 rounded-lg bg-warning/10 px-3 py-2 text-xs text-warning">문서 검색 도구를 연결하지 않았어요. 도구에서 사내 문서 도구를 골라야 지식을 찾아 써요.</p>}
+          </Card>
         </div>
       </div>
 
-      <div className="flex flex-col gap-6 xl:flex-row xl:items-start">
-        <div className="min-w-0 flex-1 space-y-4">
-          <nav className="flex gap-1 rounded-xl border bg-card p-1.5">
-            {STEPS.map((s, i) => {
-              const filled = s.filled?.(draft.draft_spec)
-              return (
-                <button key={s.key} type="button" onClick={() => goStep(s.key)}
-                  className={cn('flex min-w-0 flex-1 flex-col items-center rounded-lg px-1.5 py-2 text-sm whitespace-nowrap text-muted-foreground hover:bg-muted',
-                    filled && 'text-success', s.key === step && 'bg-accent font-bold text-accent-foreground hover:bg-accent')}>
-                  <span className="flex items-center gap-1">{filled ? <Check className="size-3.5" strokeWidth={3} /> : i + 1} {s.title}</span>
-                  {s.sub && <small className="max-w-full truncate text-[11px] font-normal">{s.sub}</small>}
-                </button>
-              )
-            })}
-          </nav>
-
-          <Panel>
-            <h2 className="text-xl font-bold">{current.question}</h2>
-            <p className="mt-1 mb-5 text-sm text-muted-foreground">{current.hint}</p>
-            {step === 'role' && <RoleStep spec={draft.draft_spec} onChange={setSpec} description={draft.description} onDescription={(d) => edit({ description: d })} />}
-            {step === 'model' && <ModelStep {...stepProps} />}
-            {step === 'tools' && <ToolsStep {...stepProps} />}
-            {step === 'knowledge' && <KnowledgeStep {...stepProps} />}
-            {step === 'team' && <TeamStep {...stepProps} />}
-            {step === 'safety' && <SafetyStep {...stepProps} />}
-            {step === 'test' && agent.latest_version_no && <ChatButton agentId={agent.id}>{`배포한 v${agent.latest_version_no} 로 대화`}</ChatButton>}
-            <div className="mt-6 flex justify-between">
-              <Button variant="secondary" size="lg" disabled={stepIndex === 0} onClick={() => goStep(STEPS[stepIndex - 1].key)}>이전</Button>
-              {stepIndex < STEPS.length - 1
-                ? <Button size="lg" onClick={() => goStep(STEPS[stepIndex + 1].key)}>다음: {STEPS[stepIndex + 1].title}</Button>
-                : can('agents.publish') && <Button size="lg" onClick={() => setDialog('publish')}>배포하기</Button>}
-            </div>
-          </Panel>
+      {/* 오른쪽: AI 수정 · 테스트 · 설정 */}
+      <aside className="flex w-[360px] shrink-0 flex-col border-l bg-card max-lg:hidden">
+        <div role="tablist" className="flex shrink-0 gap-5 border-b px-5">
+          {([['ai', 'AI 수정', Sparkles], ['test', '테스트', Play], ['settings', '설정', SlidersHorizontal]] as const).map(([key, label, Icon]) => (
+            <button key={key} type="button" role="tab" aria-selected={side === key} onClick={() => setSide(key)}
+              className={cn('-mb-px flex items-center gap-1.5 border-b-2 border-transparent py-3.5 text-sm text-muted-foreground hover:text-foreground',
+                side === key && 'border-primary font-semibold text-foreground')}>
+              <Icon className="size-4" aria-hidden />{label}
+            </button>
+          ))}
         </div>
 
-        <aside className="grid shrink-0 gap-4 lg:grid-cols-2 xl:sticky xl:top-0 xl:w-[420px] xl:grid-cols-1">
-          <Panel className="flex flex-col overflow-hidden p-0">
-            <div className="flex items-center gap-2 border-b px-4 py-3">
-              <span className="font-bold">시험 대화</span>
-              <Badge variant="secondary">{dirty ? '고친 초안 · 보내면 저장' : '저장한 초안'}</Badge>
-              <Button variant="ghost" size="sm" className="ml-auto" onClick={() => setTestRound((n) => n + 1)}>
-                <RotateCcw /> 새로
-              </Button>
+        {side === 'test' && (
+          <div className="flex min-h-0 flex-1 flex-col">
+            <div className="flex items-center gap-2 px-4 py-2.5 text-xs text-muted-foreground">
+              {dirty ? '고친 초안 · 보내면 저장해요' : '저장한 초안으로 시험해요'}
+              <Button variant="ghost" size="sm" className="ml-auto" onClick={() => setTestRound((n) => n + 1)}><RotateCcw /> 새로</Button>
             </div>
-            <div className="h-[460px]">
-              <ChatPanel key={testRound} disabled={!can('agents.edit')}
-                placeholder="배포 전에 초안으로 물어봐요"
+            <div className="min-h-0 flex-1">
+              <ChatPanel key={testRound} disabled={!canEdit}
+                placeholder="테스트 메시지 입력…"
                 send={async (text, threadId) => {
                   await saveIfDirty()
                   return api.agents.testRun(agentId, { message: text, thread_id: threadId ?? undefined })
                 }}
               />
             </div>
-          </Panel>
-          <Panel className="p-5">
-            <div className="mb-2 font-bold">AI로 수정</div>
-            <NlEdit spec={draft.draft_spec} onApply={setSpec} />
-          </Panel>
-        </aside>
-      </div>
+          </div>
+        )}
+        {side === 'ai' && (
+          <div className="min-h-0 flex-1 overflow-y-auto p-5">
+            <p className="mb-3 text-[13px] text-muted-foreground">말로 요청하면 지금 초안을 고쳐 줘요. 확인한 뒤 저장을 눌러 주세요.</p>
+            <NlEdit spec={spec} onApply={setSpec} />
+          </div>
+        )}
+        {side === 'settings' && (
+          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
+            {model?.params ? <ModelParamsPanel spec={spec} model={model} onChange={setSpec} /> : <p className="text-[13px] text-muted-foreground">이 모델은 조정할 파라미터가 없어요.</p>}
+            <ApprovalPanel spec={spec} catalog={catalog} onChange={setSpec} />
+            {agent.latest_version_no && <ChatButton agentId={agent.id}>{`배포한 v${agent.latest_version_no} 로 대화`}</ChatButton>}
+          </div>
+        )}
+      </aside>
+
+      {/* 고르기 창들 */}
+      <ToolPicker open={picker === 'tools'} onOpenChange={(o) => setPicker(o ? 'tools' : null)} catalog={catalog} selected={spec.tools} onApply={setTools} />
+      <PickerDialog open={picker === 'team'} onOpenChange={(o) => setPicker(o ? 'team' : null)} title="서브에이전트" description="메인 에이전트가 맡길 일이 있는 서브에이전트만 골라요.">
+        <TeamStep spec={spec} catalog={catalog} onChange={setSpec} />
+      </PickerDialog>
+      <PickerDialog open={picker === 'middleware'} onOpenChange={(o) => setPicker(o ? 'middleware' : null)} title="미들웨어" description="권한 검사·문서 등급·개인정보 가리기·쓰기 전 승인은 늘 켜져 있어요. 여기서는 더할 것만 골라요.">
+        <SafetyStep spec={spec} catalog={catalog} onChange={setSpec} />
+      </PickerDialog>
+      <PickerDialog open={picker === 'knowledge'} onOpenChange={(o) => setPicker(o ? 'knowledge' : null)} title="지식 문서" description="고른 문서 안에서만 찾아 답해요. 비워 두면 권한 안의 전체 사내 문서를 찾아요.">
+        <KnowledgeStep spec={spec} catalog={catalog} onChange={setSpec} />
+      </PickerDialog>
 
       <Dialog open={dialog === 'publish'} onOpenChange={(o) => setDialog(o ? 'publish' : null)}>
         <DialogContent>
@@ -235,14 +458,27 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
         </DialogContent>
       </Dialog>
 
+      <Dialog open={dialog === 'template'} onOpenChange={(o) => setDialog(o ? 'template' : null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>템플릿으로 등록할까요?</DialogTitle>
+            <DialogDescription>
+              마지막으로 배포한 v{agent.latest_version_no} 그대로 우리 부서 템플릿이 만들어져요. 저장만 하고 배포하지 않은 변경은 들어가지 않아요.
+              처음엔 꺼진 상태라, 관리자가 켜면 템플릿 목록에 나와요.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter><Button onClick={() => toTemplate.mutate()} disabled={toTemplate.isPending}>등록</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={dialog === 'versions'} onOpenChange={(o) => setDialog(o ? 'versions' : null)}>
         <DialogContent>
-          <DialogHeader><DialogTitle>배포한 버전</DialogTitle></DialogHeader>
+          <DialogHeader><DialogTitle>버전 기록</DialogTitle></DialogHeader>
           <ul className="space-y-2 text-sm">
             {agent.versions.map((v) => (
-              <li key={v.version_no} className="flex justify-between rounded-xl bg-muted p-2.5">
+              <li key={v.version_no} className="flex justify-between gap-3 rounded-[10px] border bg-surface-2 px-3 py-2.5">
                 <span><b>v{v.version_no}</b> {v.note}</span>
-                <span className="text-muted-foreground">{v.published_by?.name} · {formatTime(v.published_at)}</span>
+                <span className="shrink-0 text-muted-foreground">{v.published_by?.name} · {formatTime(v.published_at)}</span>
               </li>
             ))}
             {!agent.versions.length && <li className="text-muted-foreground">아직 배포하지 않았어요.</li>}
@@ -250,6 +486,89 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
         </DialogContent>
       </Dialog>
     </div>
+  )
+}
+
+const Card = ({ children }: { children: ReactNode }) => <section className="rounded-[14px] border bg-card p-[18px]">{children}</section>
+
+function CardHead({ icon: Icon, title, sub, action }: { icon: LucideIcon; title: string; sub: string; action?: ReactNode }) {
+  return (
+    <div className="flex items-start gap-3">
+      <span aria-hidden className="grid size-8 shrink-0 place-items-center rounded-lg border bg-surface-2 text-strong"><Icon className="size-4" /></span>
+      <div className="min-w-0 flex-1">
+        <h2 className="text-[15px] font-bold">{title}</h2>
+        <p className="text-xs text-muted-foreground">{sub}</p>
+      </div>
+      {action}
+    </div>
+  )
+}
+
+const AddButton = ({ onClick }: { onClick: () => void }) => (
+  <Button variant="secondary" size="sm" className="border-input bg-surface-3 hover:bg-surface-3/70" onClick={onClick}><Plus /> 추가</Button>
+)
+
+const Empty = ({ children }: { children: ReactNode }) => <p className="mt-3 rounded-[10px] border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">{children}</p>
+
+function Row({ tile, title, sub, badge, onRemove }: { tile: ReactNode; title: string; sub?: string | null; badge?: ReactNode; onRemove?: () => void }) {
+  return (
+    <div className="flex items-center gap-3 rounded-[10px] border bg-surface-2/60 px-3 py-2.5">
+      {tile}
+      <span className="min-w-0 flex-1">
+        <span className="flex items-center gap-1.5"><span className="truncate text-sm font-semibold">{title}</span>{badge}</span>
+        {sub && <span className="block truncate text-xs text-muted-foreground">{sub}</span>}
+      </span>
+      {onRemove && <Button variant="ghost" size="icon-xs" title="빼기" aria-label={`${title} 빼기`} onClick={onRemove}><X /></Button>}
+    </div>
+  )
+}
+
+function PickerDialog({ open, onOpenChange, title, description, children }: { open: boolean; onOpenChange: (o: boolean) => void; title: string; description: string; children: ReactNode }) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-3xl">
+        <DialogHeader>
+          <DialogTitle className="text-xl">{title}</DialogTitle>
+          <DialogDescription>{description}</DialogDescription>
+        </DialogHeader>
+        {children}
+        <DialogFooter><Button onClick={() => onOpenChange(false)}>닫기</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+// 도구 추가 창 (피그마 U07): 창 안에서 고르고 '추가하기'를 눌러야 초안에 들어간다
+function ToolPicker({ open, onOpenChange, catalog, selected, onApply }: {
+  open: boolean; onOpenChange: (o: boolean) => void; catalog: Catalog; selected: string[]; onApply: (ids: string[]) => void
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-[900px]">
+        {open && <ToolPickerBody catalog={catalog} initial={selected} onCancel={() => onOpenChange(false)} onApply={(ids) => { onApply(ids); onOpenChange(false) }} />}
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function ToolPickerBody({ catalog, initial, onCancel, onApply }: { catalog: Catalog; initial: string[]; onCancel: () => void; onApply: (ids: string[]) => void }) {
+  const [picked, setPicked] = useState(initial)
+  return (
+    <>
+      <DialogHeader className="px-6 pt-6 pb-4">
+        <DialogTitle className="text-xl">도구 추가</DialogTitle>
+        <DialogDescription>에이전트가 쓸 도구를 고르세요. 승인 필요 도구는 실행 직전에 사용자에게 먼저 물어봐요.</DialogDescription>
+      </DialogHeader>
+      <div className="min-h-0 flex-1 overflow-y-auto border-t px-6 py-5">
+        <ToolBrowser catalog={catalog} selected={picked} onChange={setPicked} />
+      </div>
+      <div className="flex flex-wrap items-center gap-3 border-t bg-surface-2 px-6 py-4">
+        <span className="mr-auto inline-flex items-center gap-1.5 text-[13px] text-muted-foreground"><Plug className="size-4" aria-hidden />찾는 도구가 없으면 관리자에게 MCP 서버 연결을 요청하세요</span>
+        <span className="text-[13px] font-medium text-accent-foreground">{picked.length}개 선택됨</span>
+        <Button variant="ghost" onClick={onCancel}>취소</Button>
+        <Button onClick={() => onApply(picked)}>추가하기</Button>
+      </div>
+    </>
   )
 }
 

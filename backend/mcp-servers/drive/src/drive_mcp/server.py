@@ -82,6 +82,14 @@ def build_server(service: DriveService) -> MCPServer:
         """올린 파일(PDF·DOCX·XLSX·HWP 등)의 원본. 플랫폼이 사내 파서로 읽을 때만 쓴다 (LLM 도구로 노출하지 않음)."""
         return await _run(service.download(requester_id, file_id))
 
+    @mcp.tool()
+    async def account_connection_status(requester_id: str) -> dict:
+        """Platform-only account status for the authenticated requester."""
+        from drive_mcp.google_auth import connected_users
+
+        return {"connected": not simulated and requester_id in connected_users(service.settings),
+                "simulated": simulated}
+
     @mcp.custom_route("/health", methods=["GET"])
     async def health(_: Request) -> JSONResponse:
         return JSONResponse({"status": "ok", "server": "drive", "adapter": "fake" if simulated else "google"})

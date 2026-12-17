@@ -101,6 +101,12 @@ def build_server(service: MailService) -> MCPServer:
         except InvalidRequest as exc:
             raise ToolError(str(exc)) from exc
 
+    @mcp.tool()
+    async def account_connection_status(requester_id: str) -> dict:
+        """Platform-only account status for the authenticated requester."""
+        email = await service.store.get_account_email(requester_id)
+        return {"connected": email is not None, "simulated": is_simulated(service)}
+
     @mcp.custom_route("/", methods=["GET"])
     async def status_page(request: Request) -> HTMLResponse:
         tools = [(t.name, t.description or "") for t in await mcp.list_tools()]

@@ -17,6 +17,7 @@ export interface Me extends UserRef {
   security_grade: number
   roles: string[]
   is_admin: boolean // 관리자 메뉴를 보일지
+  screen_permissions?: ScreenPermissions // 역할별 화면 권한을 합친 것 (가장 좁은 것). 없는 화면은 제한 없음
 }
 
 // ── 카탈로그: 빌더에서 고를 수 있는 것 (config/*.yaml 을 서버가 내려준다) ──
@@ -29,6 +30,7 @@ export interface ModelOption {
   external: boolean // 회사 밖으로 나가는 모델
   max_doc_grade: number | null
   small: boolean
+  available?: boolean // false 면 서버에 이 모델 설정(이름·키)이 없어 지금 쓸 수 없다
   params?: ModelParamOptions // 빌더에서 조정할 수 있는 파라미터와 범위. 없으면 조정 칸을 숨긴다
 }
 
@@ -70,7 +72,7 @@ export interface McpServerOption {
   status: McpStatus
   tool_count: number
 }
-export type McpStatus = 'connected' | 'error' | 'disabled'
+export type McpStatus = 'connected' | 'unreachable' | 'unconfigured' | 'disabled' | 'error'
 
 export interface SubagentOption {
   id: string // subagents.yaml 의 키
@@ -191,26 +193,18 @@ export interface TemplateSaveRequest {
   enabled: boolean
 }
 
-// ── 화면 권한 (보안 등급별 화면·기능) ──
-// 키는 '화면' 또는 '화면.기능' (예: chat, chat.send). 서버가 API 마다 다시 확인하고, 화면은 메뉴·버튼을 숨기거나 막기만 한다.
-// GET /api/page-permissions: 지금 사용자가 쓸 수 있는지 (키 → true/false)
-export type MyPermissions = Record<string, boolean>
+// ── 화면 권한 (역할별) ──
+// 화면마다 read(보기만)·write(보기·쓰기)·none(못 봄). 사람이 가진 역할의 권한 중 가장 좁은 것이 적용된다.
+// 서버가 API 마다 다시 확인하고(쓰기 요청은 write 필요), 화면은 메뉴·버튼을 숨기거나 막기만 한다.
+export type Screen = 'chat' | 'agents' | 'workflows' | 'templates' | 'documents' | 'approvals' | 'sharing' | 'dashboard'
+  | 'admin_templates' | 'admin_knowledge' | 'mcp' | 'policy' | 'audit'
+export type ScreenAccess = 'read' | 'write' | 'none'
+export type ScreenPermissions = Partial<Record<Screen, ScreenAccess>>
 
-// GET /api/admin/page-permissions: 관리 표 (행 = 화면·기능, 열 = 보안 등급)
-export interface PagePermissionTable {
-  grades: number[] // 열 (users.security_grade 값들)
-  items: PagePermissionItem[] // 행 (화면 보기가 먼저, 그 화면의 기능이 뒤에)
-}
-export interface PagePermissionItem {
-  key: string // 'chat' | 'chat.send' ...
-  page: string // 묶을 화면 키 ('chat')
-  label: string // '작업 채팅 보기', '메시지 보내기'
-  grades: number[] // 허용한 등급. 비우면 아무도 못 쓴다
-}
-
-// PUT /api/admin/page-permissions/:key
-export interface PagePermissionUpdate {
-  grades: number[]
+// GET /api/admin/screen-roles: 역할마다 화면 권한 (기본 역할 admin·member·dept_head 는 비어 있어도 나온다)
+export interface ScreenRole {
+  name: string
+  permissions: ScreenPermissions
 }
 
 // PUT /api/agents/:id (저장)
@@ -230,6 +224,7 @@ export interface PublishRequest {
 export interface DraftEditRequest {
   spec: AgentSpec
   instruction: string
+  model_id?: string // 초안을 짜는 모델 (카탈로그 models 중 available). 없으면 서버 설정·기본 모델
 }
 export interface DraftEditResponse {
   spec: AgentSpec
@@ -286,12 +281,24 @@ export interface ChatMessage {
   content: string
   steps?: RunStep[]
   approval_ids?: number[] // 이 답 중에 생긴 승인 요청
+  memory_updated?: boolean // 이 답 중에 에이전트가 내 기억을 고쳤다
   created_at: ISODate
+}
+
+// 내 기억: GET /api/me/memories, PUT·DELETE /api/me/memories/common · /api/me/memories/agents/:agent_id
+// agent 가 null 이면 모든 에이전트가 읽는 공통 메모. 빌더에서 '사용자 기억'을 켠 에이전트가 대화 중에 적는다.
+export interface UserMemory {
+  id: number
+  agent: { id: number; name: string } | null
+  content: string
+  updated_via: 'agent' | 'user'
+  updated_at: ISODate
 }
 
 // POST /api/chat/sessions/:id/messages → RunStarted
 export interface SendMessageRequest {
   text: string
+  attachment_ids?: number[] // 다 읽은(ready) 첨부만, 최대 5개 (routers/chat.py MessageIn)
 }
 
 // ── 승인 대기함 (approval_request) ──
@@ -506,6 +513,7 @@ export type StreamEvent =
   | { type: 'step'; message_id: string; step: RunStep } // 진행 상황 (같은 step.id 면 갱신)
   | { type: 'approval_required'; message_id: string | null; approval: Approval }
   | { type: 'node'; node_id: string; status: 'running' | 'done' | 'waiting' | 'failed' | 'skipped'; output?: Record<string, unknown> } // 워크플로 노드
+  | { type: 'memory_updated'; message_id: string } // 이 답 중에 에이전트가 내 기억을 고쳤다
   | { type: 'run_finished'; status: 'completed' | 'waiting' | 'failed' | 'cancelled'; error?: string }
 
 // ── 관리자 ──
@@ -606,15 +614,17 @@ export interface KnowledgeDoc {
 }
 
 // ── MCP 서버 (관리자) ──
-// GET /api/admin/mcp-servers, POST, PUT /:id, DELETE /:id, POST /:id/refresh (도구 목록 다시 받기)
+// GET /api/admin/mcp-servers, POST, PUT /:id, DELETE /:id, POST /:id/reconnect (다시 연결해 도구 목록 받기)
+// GET /api/admin/mcp-servers/profiles (고를 수 있는 프로필), GET /:id/history (연결 기록)
 export interface McpServer {
   id: string // 도구 이름 앞에 붙는다 (서버id__도구)
   label: string
-  url: string // Streamable HTTP 주소
-  token_env: string | null // 인증 토큰을 담은 서버 환경변수 이름. 토큰 값은 화면으로 오가지 않는다
+  builtin: boolean // 사내 기본 서버(메일·드라이브·시장). 프로필이 없고, 도구 효과를 못 바꾸고, 지울 수 없다
+  profile: string | null // 운영자가 정해 둔 연결 프로필 (주소·토큰은 서버 환경변수에만 있다)
   enabled: boolean
   status: McpStatus
-  error: string | null // status 가 error 일 때 이유
+  error: string | null // 연결이 안 될 때 이유
+  latency_ms: number | null // 마지막 연결 응답 시간
   checked_at: ISODate | null
   tools: McpTool[]
 }
@@ -629,8 +639,7 @@ export interface McpTool {
 export interface McpServerSaveRequest {
   id: string
   label: string
-  url: string
-  token_env: string | null
+  profile: string | null // 범용 서버만. 기본 서버는 null
   enabled: boolean
   tools?: Pick<McpTool, 'id' | 'effect' | 'enabled'>[] // 도구별 효과·켜기 고치기
 }

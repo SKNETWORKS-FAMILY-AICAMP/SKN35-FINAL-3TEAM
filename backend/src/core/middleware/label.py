@@ -74,7 +74,7 @@ class DocLabelMiddleware(AgentMiddleware[LabelState]):
     def __init__(
         self,
         grades: DocGrades | None,
-        model: ModelSpec,
+        model: ModelSpec | None,  # None: 모델 없이 툴만 부를 때 (워크플로 툴 칸) — 외부 전송 검사 없음
         guarded_tools: Iterable[str],
         *,
         unknown_grade: int,
@@ -98,7 +98,7 @@ class DocLabelMiddleware(AgentMiddleware[LabelState]):
         return max(int(found[i]) if i in found else self.unknown_grade for i in ids)
 
     def _blocked(self, grade: int) -> bool:
-        if not self.model.external:
+        if self.model is None or not self.model.external:
             return False
         return self.model.max_doc_grade is None or grade > self.model.max_doc_grade
 

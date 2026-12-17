@@ -41,3 +41,11 @@ def test_drop_absorbed_only_items_in_table():
     d = _doc()
     gone = apply.drop_absorbed(d, list(d.texts), Counter("가나다라"), 0.8)
     assert [g.text for g in gone] == ["가 나", "다 라"] and [t.text for t in d.texts] == ["앞 문단"]
+
+
+def test_remove_items_accepts_the_same_item_twice():
+    """두 표가 같은 글 항목을 흡수하면 목록에 두 번 들어온다 — 예외로 문서 전체가 실패하면 안 된다 (12-16)."""
+    d = _doc()
+    it = d.texts[1]
+    apply.remove_items(d, [it, it, d.texts[2]])
+    assert [t.text for t in d.texts] == ["앞 문단"]

@@ -26,10 +26,11 @@ DEFAULT_TOP_K = 5  # 검색 실험: 정답이 99% 이상 들어오는 가장 작
 SEARCH_MODES = ("vector", "hybrid")
 
 
-class BackgroundEmbedder:
-    """KURE-v3 를 서버가 뜰 때 다른 스레드에서 미리 올린다 (CPU 로딩 약 24초 → 첫 검색이 툴 시간 제한에 걸리지 않게).
+class BackgroundModel:
+    """모델(KURE-v3 임베더·리랭커)을 서버가 뜰 때 다른 스레드에서 미리 올린다
+    (CPU 로딩 약 24초 → 첫 검색이 툴 시간 제한에 걸리지 않게).
 
-    factory 는 실제 임베더를 만드는 함수 (예: lambda: KureEmbedder()). embed_query 는 로딩이 끝날 때까지 기다린다.
+    factory 는 실제 모델을 만드는 함수 (예: lambda: KureEmbedder()). 메서드는 로딩이 끝날 때까지 기다린 뒤 그대로 부른다.
     """
 
     def __init__(self, factory) -> None:
@@ -47,11 +48,20 @@ class BackgroundEmbedder:
         finally:
             self._ready.set()
 
-    def embed_query(self, text: str) -> list[float]:
+    def _model(self):
         self._ready.wait()
         if self._error is not None:
-            raise RuntimeError(f"임베딩 모델을 불러오지 못했습니다: {self._error}")
-        return self._embedder.embed_query(text)
+            raise RuntimeError(f"모델을 불러오지 못했습니다: {self._error}")
+        return self._embedder
+
+    def embed_query(self, text: str) -> list[float]:
+        return self._model().embed_query(text)
+
+    def rerank(self, question: str, rows: list[dict], keep: int) -> list[dict]:
+        return self._model().rerank(question, rows, keep)
+
+
+BackgroundEmbedder = BackgroundModel  # 예전 이름
 
 
 def _location(row: dict) -> str:
@@ -76,10 +86,13 @@ async def _no_pins(agent_id: str | None) -> list[int] | None:
 
 
 class _PinnedScope:
-    """에이전트 고정 문서 → 검색 범위. None = 고정 안 함(볼 수 있는 문서 전체)."""
+    """에이전트 고정 문서 → 검색 범위. None = 고정 안 함(볼 수 있는 문서 전체).
+    실행 중인 spec 의 고정 문서(RunContext.knowledge → call.context['knowledge'])가 있으면 그것을 쓴다."""
     pinned_docs = staticmethod(_no_pins)
 
     async def _scope(self, call: ToolCall) -> list[int] | None:
+        if "knowledge" in call.context:
+            return list(call.context["knowledge"])
         return await self.pinned_docs(call.agent_id)
 
 
@@ -87,10 +100,13 @@ class DbSearchDocsTool(_PinnedScope):
     spec = SEARCH_DOC_SPEC
 
     def __init__(self, embedder, *, session_factory=_session_factory, top_k: int = DEFAULT_TOP_K,
-                 pinned_docs=None, mode: str = "vector") -> None:
+                 pinned_docs=None, mode: str = "vector", reranker=None, candidates: int | None = None) -> None:
+        """reranker 를 주면 candidates 개를 찾아 질문과 함께 다시 읽혀 위에서 top_k 개만 돌려준다 (RAG 7단계)."""
         if mode not in SEARCH_MODES:
             raise ValueError(f"검색 방식은 {SEARCH_MODES} 중 하나여야 합니다: {mode!r}")
         self.embedder = embedder
+        self.reranker = reranker
+        self.candidates = max(candidates or top_k, top_k)
         self.session_factory = session_factory
         self.top_k = top_k
         self.mode = mode
@@ -113,12 +129,15 @@ class DbSearchDocsTool(_PinnedScope):
             try:
                 doc_ids = await self._scope(call)
                 qvec = await asyncio.to_thread(self.embedder.embed_query, query)
+                k = self.candidates if self.reranker is not None else self.top_k
                 async with self.session_factory() as session:
                     if self.mode == "hybrid":
-                        rows = await hybrid_search(session, query, qvec, **access._asdict(), k=self.top_k,
-                                                   doc_ids=doc_ids)
+                        rows = await hybrid_search(session, query, qvec, **access._asdict(), k=k, doc_ids=doc_ids)
                     else:
-                        rows = await search_chunks(session, qvec, **access._asdict(), k=self.top_k, doc_ids=doc_ids)
+                        rows = await search_chunks(session, qvec, **access._asdict(), k=k, doc_ids=doc_ids)
+                if self.reranker is not None and rows:
+                    rows = [{**r, "score": r["rerank_score"]} for r in
+                            await asyncio.to_thread(self.reranker.rerank, query, rows, self.top_k)]
             except Exception:
                 return ToolResult(call.call_id, False, "문서 검색을 할 수 없습니다. 잠시 뒤 다시 시도해 주세요.")
 
@@ -131,7 +150,8 @@ class DbSearchDocsTool(_PinnedScope):
             "is_truncated": len(r["content"]) > PREVIEW_LENGTH,
             "score": r["score"],
         } for r in rows]
-        payload = {"query": query, "matches": matches, "search_backend": f"db_{self.mode}"}
+        backend = f"db_{self.mode}" + ("_rerank" if self.reranker is not None else "")
+        payload = {"query": query, "matches": matches, "search_backend": backend}
         return ToolResult(call.call_id, True, json.dumps(payload, ensure_ascii=False), data=payload)
 
 
@@ -173,3 +193,35 @@ class DbReadDocTool(_PinnedScope):
             "text": row["content"],
         }
         return ToolResult(call.call_id, True, json.dumps(payload, ensure_ascii=False), data=payload)
+
+
+def doc_tools_from_env() -> tuple[list, object] | tuple[None, None]:
+    """서버가 뜰 때: EMBEDDING_MODEL_PATH 가 있으면 팀 DB 툴을 만든다 → (문서 검색·열람 툴, 첨부 판독 툴).
+    없으면 (None, None) → 예시 파일 툴과 파일 첨부 판독.
+
+    임베더 하나를 문서 검색과 첨부 판독이 같이 쓴다 (다른 스레드에서 미리 올린다).
+    RERANKER_MODEL_PATH 가 있으면 SEARCH_K 개를 찾아 리랭커로 KEEP_K 개만 (knowledge.rag.settings, RAG 재실험 값).
+    없으면 벡터 검색 KEEP_K 개. 검색 방식은 DOC_SEARCH_MODE (vector 기본 · hybrid).
+    """
+    import os
+
+    from core.tools.attachment import DbAttachmentTool
+    from knowledge.rag import settings
+
+    if not os.environ.get("EMBEDDING_MODEL_PATH", "").strip():
+        return None, None
+
+    def embedder():
+        from knowledge.rag.step4_embed import KureEmbedder
+        return KureEmbedder()
+
+    def reranker():
+        from knowledge.rag.step7_rerank import KureReranker
+        return KureReranker()
+
+    embed = BackgroundModel(embedder)
+    rerank = BackgroundModel(reranker) if os.environ.get("RERANKER_MODEL_PATH", "").strip() else None
+    mode = os.environ.get("DOC_SEARCH_MODE", "vector").strip() or "vector"
+    search = [DbSearchDocsTool(embed, top_k=settings.KEEP_K, candidates=settings.SEARCH_K, reranker=rerank, mode=mode),
+              DbReadDocTool()]
+    return search, DbAttachmentTool(embed)

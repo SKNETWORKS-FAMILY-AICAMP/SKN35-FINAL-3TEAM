@@ -16,6 +16,10 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Literal, Protocol, runtime_checkable
 
+# 코드가 뜻을 아는 기본 역할 (user_role.role). 화면 권한용 사용자 정의 역할은 screen_role 에 따로 있다
+ADMIN, DEPT_HEAD, MEMBER = "admin", "dept_head", "member"
+BUILTIN_ROLES = frozenset({ADMIN, DEPT_HEAD, MEMBER})
+
 
 class Decision(str, Enum):
     ALLOW = "allow"
@@ -90,6 +94,7 @@ class AuditRecord:
     executed: bool = False
     tool_ok: bool | None = None  # executed 일 때 툴이 성공(ToolResult.ok)했는지. 실행 안 했으면 None
     timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    event_type: str = "tool_call"
 
 
 @runtime_checkable
@@ -145,18 +150,3 @@ class PolicyRule:
     roles: tuple[str, ...] = ()
     reason: str = ""
     conditions: tuple[Condition, ...] = ()
-
-
-class CheckerFactory(Protocol):
-    """각자 구현 패키지에서 `create_checker` 라는 이름으로 내보낸다."""
-
-    def __call__(
-        self, *, rules: list[PolicyRule], default: Decision
-    ) -> PermissionChecker: ...
-
-
-class AlwaysAllowChecker:
-    """개발용 임시 구현. 권한 구현이 나오기 전까지 하네스 테스트에 쓴다."""
-
-    async def check(self, call: ToolCall) -> PermissionResult:
-        return PermissionResult(Decision.ALLOW, reason="dev: always allow")

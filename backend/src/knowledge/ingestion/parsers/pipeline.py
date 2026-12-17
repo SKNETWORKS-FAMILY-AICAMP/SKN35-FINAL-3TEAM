@@ -27,10 +27,16 @@
 
 PDF·이미지 후처리 순서 (2026-11-19 최종본 = 실험 PY15 설정과 같다)
   1) 글자 충실도(낱말): 둥근 따옴표·원문자·글꼴 지문 (text_fidelity) — 표 칸 글자가 낱말에서 오므로 먼저
-  2) 스캔 쪽 다시 읽기 (ocr_reread) → 그림 속 글자 꺼내기 (picture_text) → 쪽 안 병합 칸 되살리기 (table_spans)
-  3·4) 표 후보(칸 클립·선 격자·늘려 만들기·가상 테두리·규칙선)를 근거 순위로 고르고 한 번에 반영 (pdf/arbiter.py)
+  2) 스캔 쪽 다시 읽기 (ocr_reread) → 그림으로 읽힌 표 (line_fill) → 그림 속 글자 꺼내기 (picture_text)
+     → 모델이 쪼갠 열 잇기 (split_columns, 글자층 쪽만)
+  3·4) 표 자리마다 칸 클립·선 격자·모델 중 하나를 고르고, 표가 없는 자리를 채운다 (pdf/arbiter.py).
+       선 격자 후보는 문서마다 한 번만 만든다: 가상 테두리(open_edges) → 격자(line_tables) → 뭉친 칸 나누기(stacked_cells)
   5) 쪽 넘김 표 합치기 (table_merge)
   6) 글자 충실도(문서): 글 항목·표 칸의 따옴표·원문자
+
+PDF 쪽 계획 (12-15, pdf/light_read.py)
+  글자층·선을 먼저 읽어 쪽마다 종류(scan/rich/text)와 예상 시간을 낸다. 20쪽 이하거나 제한 시간 안이면 한 번에 변환(예전과 같음),
+  넘으면 scan → rich → text 순서로 5쪽 묶음씩 변환하고 묶음 사이에서 멈춘다. 모델이 못 읽은 쪽은 글자층 문단과 선 격자 표로 채운다.
 
 원칙: 예외를 밖으로 던지지 않는다. 실패도 status=failed + 이유로 돌려준다. 인터넷에서 아무것도 받지 않는다(폐쇄망).
 """
@@ -44,7 +50,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 # 파서 코드를 고치면 이 이름도 꼭 올린다: 저장된 파싱본은 이름이 같으면 다시 파싱하지 않고 그대로 쓴다 (tools/parse_doc.load_cache).
-PARSER_VERSION = "parsers 0.4.2 (쪽 수 비례 제한 시간·일부만 읽음 표시 2026-12-15)"
+PARSER_VERSION = "parsers 0.5.2 (표 사이에서 가상 테두리 끊기·바깥 열 되살리기·나란한 상자·위아래 트인 표, 거의 빈 글자층, 두 쪽 나란히, 나란한 표·단계 상자·빈 바깥 열, 모델 표 보정은 쪼개진 열 잇기만 2026-12-16)"
+PDF_READ_THREADS = 1       # docling-parse 읽기 스레드 수 (이유는 _docling)
 SCHEMA = "parse_result/1"
 MODELS_ENV = "PARSER_MODELS_DIR"   # 모델 폴더 (heron 배치, TableFormer, RapidOcr) — 용량이 커서 git 에 넣지 않는다
 # PDF·이미지 변환 제한 시간(초) = min(TIMEOUT_CAP, TIMEOUT_BASE + TIMEOUT_PER_PAGE × 쪽 수)  (12-15)
@@ -109,6 +116,7 @@ class DocParser:
         self._converter = None
         self._pdf_pipe = None       # PDF·이미지 공용 Docling 파이프라인 (문서마다 제한 시간만 바꿔 끼운다)
         self._ocr_engine = None
+        self._heading_opts = None   # Docling 제목 단계 옵션 (묶음으로 읽은 PDF 의 제목 단계를 다시 맞출 때)
 
     def timeout_for(self, pages: int | None) -> float:
         """이 문서의 제한 시간(초). 고정값이 있으면 그것, 쪽 수를 모르면 상한."""
@@ -198,11 +206,14 @@ class DocParser:
         if r.format == "docx":                                  # 콘텐츠 컨트롤(체크박스·입력칸) 풀기 — 메모리에서만 (office/docx.py)
             from knowledge.ingestion.parsers.office.docx import unwrap_content_controls
             data, pre_log = unwrap_content_controls(data)
-        stream = DocumentStream(name=f"{Path(name).stem}{r.docling_ext or path.suffix}", stream=__import__("io").BytesIO(data))
+        stream_name = f"{Path(name).stem}{r.docling_ext or path.suffix}"
+        if r.format == "pdf":                                   # 쪽 계획 경로: 가볍게 먼저, 모델은 시간이 허락하는 만큼 (12-15)
+            return self._parse_pdf_planned(path, name, info, data, stream_name)
+        stream = DocumentStream(name=stream_name, stream=__import__("io").BytesIO(data))
         converter = self._docling()
         n_pages = limit = None
-        if r.format in ("pdf", "image"):                        # 제한 시간은 PDF·이미지 파이프라인에만 있다
-            n_pages = _count_pages(data) if r.format == "pdf" else 1
+        if r.format == "image":                                 # 제한 시간은 PDF·이미지 파이프라인에만 있다
+            n_pages = 1
             limit = self.timeout_for(n_pages)
             self._set_timeout(limit)
         conv = converter.convert(stream, raises_on_error=False)
@@ -230,14 +241,15 @@ class DocParser:
         return res
 
     # ---- PDF·이미지 후처리 (최종본 순서) ------------------------------------
-    def _postprocess(self, doc, path: Path, raw: bytes, fmt: str, sources: dict) -> dict:
+    def _postprocess(self, doc, path: Path, raw: bytes, fmt: str, sources: dict, ev=None) -> dict:
         from knowledge.ingestion.parsers.pdf import ocr_reread
         from knowledge.ingestion.parsers.pdf.clip_tables import clip_candidates
         from knowledge.ingestion.parsers.pdf.evidence import read_evidence
         from knowledge.ingestion.parsers.pdf.arbiter import arrange_tables
+        from knowledge.ingestion.parsers.pdf.line_fill import pictures_to_tables
         from knowledge.ingestion.parsers.pdf.picture_text import lift_picture_text
+        from knowledge.ingestion.parsers.pdf.split_columns import join_split_columns
         from knowledge.ingestion.parsers.pdf.table_merge import merge_split_tables
-        from knowledge.ingestion.parsers.pdf.table_spans import fix_table_spans
         from knowledge.ingestion.parsers.pdf.text_fidelity import fix_doc
 
         def tag(obj, **kw):
@@ -246,7 +258,7 @@ class DocParser:
 
         log: dict = {}
         # ① 읽기 층: 선·낱말(바로잡은 것)·따옴표 글자·한컴 여부·칸 클립 그래픽 (pdf/evidence.py)
-        ev = read_evidence(path, raw, fmt)
+        ev = ev or read_evidence(path, raw, fmt)               # PDF 는 쪽 계획 때 이미 읽었다
         lines, words, quotes, tflog = ev.lines, ev.words, ev.quotes, ev.tflog
         # 스캔 쪽(이미지 파일, 글자층 없는 PDF 쪽) 다시 읽기
         imgs = {}
@@ -258,14 +270,18 @@ class DocParser:
                 imgs = ocr_reread.page_images_from_pdf(raw, scan)
         if imgs:
             log["ocr_reread"] = ocr_reread.reread_doc(doc, self._ocr(), imgs).pages
+        if fmt == "pdf" and lines and words:                    # 그림으로 읽힌 숫자 표 → 표 (그림 글자 꺼내기보다 먼저)
+            log["picture_tables"], made = pictures_to_tables(doc, ev.line_candidates())
+            for t in made:
+                tag(t, source="선 격자(그림 자리)")
         log["picture_text"] = lift_picture_text(doc, words if words is not None else {}).pictures
-        log["table_spans"] = fix_table_spans(doc, lines, words).tables
         if fmt == "pdf" and lines and words:
             log["hancom_pdf"] = ev.hancom
             if ev.underlines:                                   # 표 근거에서 뺀 글자 밑줄 수 (읽기 층)
                 log["underlines"] = {pg: len(u) for pg, u in ev.underlines.items()}
-            # ②→③→④: 후보(칸 클립·선 격자·규칙선)를 근거 순위로 고르고 한 번에 반영 (pdf/arbiter.py)
-            log.update(arrange_tables(doc, lines, words, clip_candidates(path, words, graphics=ev.graphics()), tag))
+            log["joined_cols"] = join_split_columns(doc, lines, words, skip=set(sources))      # 모델 표만 (pdf/split_columns.py)
+            # ②→③→④: 후보(칸 클립·선 격자)를 근거 순위로 고르고, 표가 없는 자리를 채운다 (pdf/arbiter.py)
+            log.update(arrange_tables(doc, ev.line_candidates(), clip_candidates(path, words, graphics=ev.graphics()), tag))
         mlog = merge_split_tables(doc, lines)
         log["table_merge"] = {"merged": mlog.merged, "refused": mlog.refused}
         if tflog is not None:
@@ -277,6 +293,120 @@ class DocParser:
         log["leaders"] = strip_leaders(doc)
         return log
 
+    # ---- PDF: 쪽 계획 (12-15, B안) -------------------------------------------
+    def _parse_pdf_planned(self, path: Path, name: str, info: dict, data: bytes, stream_name: str) -> ParseResult:
+        """가볍게 먼저, 모델은 시간이 허락하는 만큼 (pdf/light_read.py).
+        1) 근거(글자층 낱말·선)를 먼저 읽고 쪽마다 종류(scan/rich/text)·예상 시간을 낸다.
+        2) 20쪽 이하거나 예상 시간이 제한 시간 안이면 지금처럼 한 번에 변환한다 (보통 문서는 예전과 같은 결과).
+           넘으면 scan → rich → text 순서로 최대 5쪽 묶음씩 변환하고, 묶음 사이에서 남은 시간을 본다 —
+           묶음 도중에 잘리지 않으니 '시간 다 쓴 뒤 읽기 순서 보정 건너뜀'도 생기지 않는다.
+        3) 모델이 읽지 못한 쪽은 글자층 문단과 선 격자 표로 채운다.
+        4) 글자층 쪽의 제목을 찾고, 제목 단계를 문서 전체로 다시 맞춘다 (pdf/light_headings.py).
+        글자층이 없거나 거의 비었고(light_read.thin_pages) 모델도 못 돌린 쪽만 partial 의 빠진 쪽으로 남는다."""
+        from docling.datamodel.base_models import DocumentStream
+        from docling_core.types.doc import DoclingDocument
+        from knowledge.ingestion.parsers.pdf import light_headings as lh, light_read as lr
+        from knowledge.ingestion.parsers.pdf.evidence import read_evidence
+
+        io = __import__("io")
+        ev = read_evidence(path, data, "pdf")
+        n_pages = _count_pages(data)
+        sizes = lr.page_sizes(data)
+        n_pages = n_pages or len(sizes)
+        thin = lr.thin_pages(data, ev.words, ev.lines)         # 글자층이 거의 빈 쪽: 스캔처럼 모델이 꼭 필요하다
+        kinds = lr.classify_pages(n_pages, ev.words, ev.lines, thin)
+        est = lr.estimate_seconds(kinds)
+        limit = self.timeout_for(n_pages)
+        converter = self._docling()
+        plan = {"pages": n_pages, "limit_s": limit, "estimate_s": round(est), "kinds": {k: sum(1 for v in kinds.values() if v == k)
+                                                                                          for k in lr.PRIORITY}, "thin_pages": sorted(thin)}
+        statuses, missing, docs = [], set(), []
+        t0 = time.perf_counter()
+        if lr.read_whole(kinds, limit):                                    # 한 번에 (예전 경로)
+            plan["mode"] = "whole"
+            self._set_timeout(limit)
+            conv = converter.convert(DocumentStream(name=stream_name, stream=io.BytesIO(data)), raises_on_error=False)
+            st = str(getattr(conv.status, "value", conv.status))
+            if st not in ("success", "partial_success") or conv.document is None:
+                errs = "; ".join(str(e.error_message)[:150] for e in (conv.errors or []))
+                return ParseResult("failed", f"Docling 변환 실패({st}) {errs}".strip(), name, info)
+            statuses.append(st)
+            missing |= _error_pages(conv)
+            doc = conv.document
+            model_pages = set(range(1, n_pages + 1)) - missing
+        else:                                                  # 쪽 묶음
+            plan["mode"] = "runs"
+            runs, done, skipped = lr.plan_runs(kinds), [], []
+            for a, b in runs:
+                left = limit - (time.perf_counter() - t0)
+                need = sum(lr.COST[kinds[p]] for p in range(a, b + 1))
+                if left < need:                                # 이 묶음은 시간 안에 못 끝낸다 → 건너뛰고 더 작은 묶음을 본다
+                    skipped.append((a, b))
+                    continue
+                self._set_timeout(left)
+                conv = converter.convert(DocumentStream(name=stream_name, stream=io.BytesIO(data)),
+                                         raises_on_error=False, page_range=(a, b))
+                st = str(getattr(conv.status, "value", conv.status))
+                if st not in ("success", "partial_success") or conv.document is None:
+                    skipped.append((a, b))
+                    continue
+                statuses.append(st)
+                missing |= _error_pages(conv) & set(range(a, b + 1))
+                done.append((a, b, conv.document))
+            plan["runs"] = [[a, b] for a, b, _ in done]
+            plan["skipped_runs"] = [[a, b] for a, b in skipped]
+            if not done:
+                doc = DoclingDocument(name=Path(stream_name).stem)
+            else:
+                done.sort(key=lambda x: x[0])
+                pieces = []
+                for i, (a, b, d) in enumerate(done):          # 쪽 번호를 그대로 잇도록 빈 쪽은 '앞' 묶음에만 채운다
+                    first = 1 if i == 0 else a                 # (뒤 묶음에도 채우면 concatenate 가 그만큼 쪽 번호를 밀어 버린다)
+                    last = done[i + 1][0] - 1 if i + 1 < len(done) else n_pages
+                    lr.pad_pages(d, first, last, sizes)
+                    pieces.append(d)
+                doc = pieces[0] if len(pieces) == 1 else DoclingDocument.concatenate(pieces)
+                doc.name = Path(stream_name).stem
+            model_pages = {p for a, b, _ in done for p in range(a, b + 1)} - missing
+        plan["seconds_model"] = round(time.perf_counter() - t0, 1)
+        lr.pad_pages(doc, 1, n_pages, sizes)
+        light_pages = sorted(p for p in range(1, n_pages + 1) if p not in model_pages and (ev.words or {}).get(p))
+        many_runs = plan["mode"] == "runs" and len(plan["runs"]) > 1
+        styles = learner = None
+        if light_pages or many_runs:                           # 글자 모양·북마크: 글자층 쪽 제목 찾기와 단계 맞추기에 쓴다
+            t1 = time.perf_counter()
+            try:
+                styles = lh.read_styles(data)
+                learner = lh.HeadingLearner(doc, model_pages, ev.words or {}, styles)
+            except Exception as e:                             # 못 읽으면 제목 찾기만 건너뛴다 (글자는 그대로 채운다)
+                plan["headings_error"] = f"{type(e).__name__}: {str(e)[:150]}"
+            plan["seconds_styles"] = round(time.perf_counter() - t1, 1)
+        n_heads = _count_headings(doc)
+        added, light_tables = lr.fill_light(doc, light_pages, ev.words or {}, sizes, ev.line_candidates(), learner)
+        plan["light_headings"] = _count_headings(doc) - n_heads
+        # 글자층이 거의 빈 쪽은 있는 글자를 넣되, 대부분 못 읽은 것이므로 빠진 쪽으로 알린다
+        unread = sorted(p for p in range(1, n_pages + 1) if p not in model_pages and (p not in light_pages or p in thin))
+        if many_runs or plan["light_headings"]:                # 묶음마다 따로 정한 제목 단계를 문서 전체로 다시
+            lh.relevel(doc, self._heading_opts, styles)
+            plan["headings_relevelled"] = True
+        plan.update({"model_pages": _page_ranges(sorted(model_pages)), "light_pages": _page_ranges(light_pages),
+                     "light_items": sum(added.values()), "light_tables": len(light_tables), "unread_pages": unread})
+        log = {"docling": "partial_success" if "partial_success" in statuses else (statuses[0] if statuses else "none"),
+               "timeout": {"pages": n_pages, "limit_s": limit}, "page_plan": plan}
+        sources: dict[int, dict] = {id(t): {"source": "선 격자(글자층 쪽)"} for t in light_tables}
+        log.update(self._postprocess(doc, path, data, "pdf", sources, ev=ev))
+        res = self._result(doc, name, info, sources, log, default_table_source="모델(TableFormer)")
+        filled = [p for p in light_pages if p not in thin]
+        if filled:
+            res.reason = f"{_page_ranges(filled)}쪽은 시간 안에 모델로 못 읽어 글자층으로 읽음"
+        if unread:                                             # 글자층이 없거나 거의 빈 쪽을 모델로도 못 읽음
+            res.status = "partial"
+            res.missing_pages = unread
+            res.reason = (f"시간 제한 {limit:,.0f}초 안에 {n_pages}쪽 중 {n_pages - len(unread)}쪽만 읽음 "
+                          f"(빠진 쪽: {_page_ranges(unread)} — 글자층이 없거나 거의 빈 쪽)" + (f"; {res.reason}" if res.reason else ""))
+            res.log["partial"] = {"timed_out": True, "missing_pages": unread, "limit_s": limit}
+        return res
+
     # ---- 결과 만들기 ---------------------------------------------------------
     def _result(self, doc, name: str, info: dict, sources: dict, log: dict, default_table_source: str) -> ParseResult:
         return ParseResult("ok", "", name, info, pages=len(doc.pages) or None,
@@ -286,6 +416,7 @@ class DocParser:
     # ---- 무거운 것은 처음 쓸 때 한 번만 -----------------------------------------
     def _docling(self):
         if self._converter is None:
+            from docling.datamodel.backend_options import ThreadedDoclingParseBackendOptions
             from docling.datamodel.base_models import InputFormat
             from docling.datamodel.pipeline_options import (HeadingHierarchyOptions, OcrMode, PdfPipelineOptions,
                                                             RapidOcrOptions, TableFormerMode)
@@ -300,7 +431,12 @@ class DocParser:
                                    do_table_structure=True, document_timeout=self.timeout)
             o.table_structure_options.mode = TableFormerMode.ACCURATE
             o.heading_hierarchy_options = HeadingHierarchyOptions(enabled=True)
-            self._converter = DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=o),
+            self._heading_opts = o.heading_hierarchy_options
+            # PDF 읽기(docling-parse) 스레드는 1개로 고정한다 (기본값은 4). 모델 스레드 수는 그대로다.
+            #   기본값에서 프로세스가 통째로 죽었다(힙 손상 0xc0000374 — 예외로 잡을 수 없다). 12-15, Docling 만으로 재현:
+            #   장래인구추계 1~5쪽 20번 중 기본값 4번 종료, 1개 0번.
+            backend = ThreadedDoclingParseBackendOptions(parser_threads=PDF_READ_THREADS)
+            self._converter = DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=o, backend_options=backend),
                                                                 InputFormat.IMAGE: ImageFormatOption(pipeline_options=o)})
             # 문서마다 제한 시간을 바꾸려면: Docling 은 설정(o) 값이 바뀌면 파이프라인을 새로 만든다(모델 다시 올림).
             # → 파이프라인을 한 번 만들어 두고, 그 파이프라인이 쓰는 설정만 복사본으로 바꿔 끼운다. o 는 그대로라 캐시가 유지되고,
@@ -394,6 +530,16 @@ def _count_pages(data: bytes) -> int | None:
             pdf.close()
     except Exception:
         return None
+
+
+def _count_headings(doc) -> int:
+    from docling_core.types.doc import SectionHeaderItem
+    return sum(isinstance(t, SectionHeaderItem) for t in doc.texts)
+
+
+def _error_pages(conv) -> set[int]:
+    """Docling 변환 결과에서 못 읽은 쪽 번호 (쪽마다 page_no 가 붙은 오류)."""
+    return {e.page_no for e in (getattr(conv, "errors", None) or []) if getattr(e, "page_no", None)}
 
 
 def _mark_partial(res: ParseResult, conv, n_pages: int | None, limit: float | None) -> None:

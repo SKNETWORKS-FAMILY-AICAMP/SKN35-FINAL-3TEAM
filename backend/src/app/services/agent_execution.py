@@ -1,8 +1,9 @@
 """Build and run the Deep Agent from a saved PostgreSQL version."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
+from langchain.agents.middleware import AgentMiddleware
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from pydantic import TypeAdapter
@@ -21,12 +22,15 @@ class AgentExecution:
     middleware: MiddlewareFactory
     checkpointer: BaseCheckpointSaver
     runner: Runner
+    # 모델 없이 툴만 부를 때 거는 가드 (워크플로 툴·알림 칸). core/middleware/stack.tool_middleware
+    tool_middleware: Callable[[], list[AgentMiddleware]] | None = None
 
-    def build(self, spec: dict, *, nested: bool = False):
+    def build(self, spec: dict, *, nested: bool = False, response_format: type | None = None):
         return build_agent(
             AGENT_SPEC.validate_python(spec),
             tools=self.tools,
             resolve_model=self.resolve_model,
             middleware=self.middleware,
             checkpointer=None if nested else self.checkpointer,
+            response_format=response_format,
         )

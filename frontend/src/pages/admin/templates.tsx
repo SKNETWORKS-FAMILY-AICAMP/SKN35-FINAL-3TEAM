@@ -1,7 +1,7 @@
 // 관리자: 추천 템플릿. 사용자는 '새로 만들기 → 템플릿 고르기'에서 켠 템플릿만 본다.
 // 편집 칸은 빌더 단계(프롬프트·모델·도구·서브에이전트·미들웨어)를 그대로 쓴다. 등록 안 된 도구를 쓰면 서버가 '준비 중'으로 표시한다.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Plus } from 'lucide-react'
+import { LayoutTemplate, Plus } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { api } from '@/api/client'
@@ -9,7 +9,6 @@ import { useCatalog } from '@/api/hooks'
 import type { AgentTemplate, Catalog, TemplateSaveRequest } from '@/api/types'
 import { PageHeader, QueryStatus } from '@/components/layout'
 import { KnowledgeStep, ModelStep, RoleStep, SafetyStep, STEPS, TeamStep, ToolsStep, type StepKey } from '@/features/agents/spec-steps'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -116,44 +115,87 @@ export default function TemplatesAdminPage() {
   })
   const toolName = (id: string) => catalog?.tools.find((t) => t.id === id)?.display_name ?? id
 
+  const shown = data.filter((t) => t.enabled)
+
   return (
-    <div>
+    <div className="pb-10">
       <PageHeader title="추천 템플릿" description="직원이 '새로 만들기 → 템플릿 고르기'에서 보는 시작점이에요. 켠 템플릿만 보이고, 등록 안 된 도구를 쓰면 '준비 중'으로 막혀요.">
-        <Button disabled={!catalog} onClick={() => catalog && setEditing({ id: null, initial: blank(catalog) })}><Plus /> 새 템플릿</Button>
+        <Button disabled={!catalog} onClick={() => catalog && setEditing({ id: null, initial: blank(catalog) })}><Plus /> 템플릿 등록</Button>
       </PageHeader>
-      <div className="px-8 pb-8">
-        <QueryStatus query={q} className="mb-3" />
-        <div className={cn('overflow-hidden rounded-xl border bg-card', !q.data && 'hidden')}>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>템플릿</TableHead><TableHead>도구</TableHead><TableHead>상태</TableHead><TableHead>고친 때</TableHead>
-                <TableHead>보이기</TableHead><TableHead />
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {data.map((t) => (
-                <TableRow key={t.id} className={t.enabled ? undefined : 'opacity-60'}>
-                  <TableCell>
-                    <div className="font-semibold">{t.name}</div>
-                    <div className="max-w-80 text-xs whitespace-normal text-muted-foreground">{t.description}</div>
-                  </TableCell>
-                  <TableCell className="max-w-72 text-xs whitespace-normal text-muted-foreground">{t.spec.tools.map(toolName).join(', ') || '없음'}</TableCell>
-                  <TableCell>{t.ready ? <Badge variant="outline">쓸 수 있음</Badge> : <Badge variant="secondary">준비 중</Badge>}</TableCell>
-                  <TableCell className="text-xs text-muted-foreground">{formatTime(t.updated_at)}{t.updated_by && <div>{t.updated_by.name}</div>}</TableCell>
-                  <TableCell><Switch checked={t.enabled} onCheckedChange={() => toggle.mutate(t)} /></TableCell>
-                  <TableCell className="text-right whitespace-nowrap">
-                    <Button size="sm" variant="outline" onClick={() => setEditing({ id: t.id, initial: toSave(t) })}>편집</Button>{' '}
-                    <Button size="sm" variant="ghost" onClick={() => confirm(`'${t.name}' 템플릿을 지울까요? 이미 만든 에이전트는 그대로예요.`) && remove.mutate(t.id)}>지우기</Button>
-                  </TableCell>
+      <div className="grid gap-4 px-8 xl:grid-cols-[minmax(0,1fr)_340px]">
+        <div className="min-w-0">
+          <QueryStatus query={q} className="mb-3" />
+          <div className={cn('overflow-hidden rounded-xl border bg-card', !q.data && 'hidden')}>
+            <Table>
+              <TableHeader className="bg-surface-2 [&_th]:h-10 [&_th]:text-xs [&_th]:font-normal [&_th]:text-muted-foreground">
+                <TableRow>
+                  <TableHead className="pl-4">템플릿</TableHead><TableHead>도구</TableHead><TableHead>상태</TableHead><TableHead>고친 때</TableHead>
+                  <TableHead>보이기</TableHead><TableHead />
                 </TableRow>
-              ))}
-              {q.isSuccess && !data.length && <TableRow><TableCell colSpan={6} className="py-8 text-center text-muted-foreground">아직 템플릿이 없어요.</TableCell></TableRow>}
-            </TableBody>
-          </Table>
+              </TableHeader>
+              <TableBody>
+                {data.map((t) => (
+                  <TableRow key={t.id} className={cn('[&_td]:py-3', !t.enabled && 'opacity-60')}>
+                    <TableCell className="pl-4">
+                      <div className="flex items-center gap-3">
+                        <TemplateIcon id={t.id} />
+                        <div className="min-w-0">
+                          <div className="truncate text-sm font-semibold">{t.name}</div>
+                          {t.description && <div className="max-w-80 truncate text-xs text-muted-foreground">{t.description}</div>}
+                        </div>
+                      </div>
+                    </TableCell>
+                    <TableCell className="max-w-64">
+                      <div className="flex flex-wrap gap-1">
+                        {t.spec.tools.length ? t.spec.tools.slice(0, 3).map((id) => <span key={id} className="rounded-full border bg-surface-2 px-2 py-0.5 text-xs">{toolName(id)}</span>) : <span className="text-xs text-muted-foreground">없음</span>}
+                        {t.spec.tools.length > 3 && <span className="px-1 text-xs text-muted-foreground">+{t.spec.tools.length - 3}</span>}
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <span className={cn('inline-flex h-6 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium', t.ready ? 'bg-success/10 text-success' : 'bg-warning/10 text-warning')}>
+                        <i aria-hidden className="size-1.5 rounded-full bg-current" />{t.ready ? '쓸 수 있음' : '준비 중'}
+                      </span>
+                    </TableCell>
+                    <TableCell className="text-xs text-muted-foreground">{formatTime(t.updated_at)}{t.updated_by && <div>{t.updated_by.name}</div>}</TableCell>
+                    <TableCell><Switch aria-label={`${t.name} 직원에게 보이기`} checked={t.enabled} onCheckedChange={() => toggle.mutate(t)} /></TableCell>
+                    <TableCell className="pr-4 text-right whitespace-nowrap">
+                      <Button size="sm" variant="outline" onClick={() => setEditing({ id: t.id, initial: toSave(t) })}>편집</Button>{' '}
+                      <Button size="sm" variant="ghost" onClick={() => confirm(`'${t.name}' 템플릿을 지울까요? 이미 만든 에이전트는 그대로예요.`) && remove.mutate(t.id)}>지우기</Button>
+                    </TableCell>
+                  </TableRow>
+                ))}
+                {q.isSuccess && !data.length && <TableRow><TableCell colSpan={6} className="py-10 text-center text-muted-foreground">아직 템플릿이 없어요.</TableCell></TableRow>}
+              </TableBody>
+            </Table>
+          </div>
         </div>
+
+        <aside className="self-start rounded-xl border bg-card p-5">
+          <h2 className="text-base font-bold">사용자에게 이렇게 보여요</h2>
+          {q.isSuccess && !shown.length && <p className="mt-3 text-sm text-muted-foreground">켠 템플릿이 없어서 직원 화면에 보일 템플릿이 없어요.</p>}
+          <div className="mt-3 grid grid-cols-2 gap-2">
+            {shown.map((t) => (
+              <div key={t.id} className={cn('grid gap-2 rounded-[10px] bg-surface-2 p-3', !t.ready && 'opacity-60')}>
+                <TemplateIcon id={t.id} small />
+                <span className="truncate text-[13px] font-medium">{t.name}</span>
+                {!t.ready && <span className="text-[11px] text-warning">준비 중</span>}
+              </div>
+            ))}
+          </div>
+          <p className="mt-3 text-xs leading-relaxed text-muted-foreground">끈 템플릿은 직원 목록에서 빠지고, 준비 중인 템플릿은 고를 수 없어요.</p>
+        </aside>
       </div>
       {editing && catalog && <TemplateSheet id={editing.id} initial={editing.initial} catalog={catalog} onClose={() => setEditing(null)} />}
     </div>
+  )
+}
+
+const TILES = ['bg-tile-violet', 'bg-tile-green', 'bg-tile-orange', 'bg-tile-pink', 'bg-tile-blue', 'bg-tile-cyan']
+
+function TemplateIcon({ id, small }: { id: number; small?: boolean }) {
+  return (
+    <span aria-hidden className={cn('grid shrink-0 place-items-center text-white', TILES[id % TILES.length], small ? 'size-6 rounded-md' : 'size-8 rounded-lg')}>
+      <LayoutTemplate className={small ? 'size-3.5' : 'size-4'} />
+    </span>
   )
 }

@@ -5,7 +5,8 @@
 - 새 실행을 시작하면 그 스레드의 이벤트 기록을 비우고, 승인 뒤 이어 가면 이어 붙인다. 도는 중에 늦게 연결한 화면은 기록을 처음부터 받고,
   끊겼다 다시 붙은 화면은 마지막으로 받은 id 뒤의 것만 받는다 (SSE id 줄, ?after=).
 - 기록과 구독은 이 서버 프로세스 메모리에 있다. 워커를 여럿 띄우면 Redis 같은 공용 큐로 바꿔야 한다.
-- 지금 실행기(Runner)는 끝난 뒤 결과만 주므로 답은 한 번에(message_delta 하나), 워크플로 노드는 끝난 것만 알린다.
+- 지금 실행기(Runner)는 끝난 뒤 결과만 주므로 답은 한 번에(message_delta 하나), 워크플로 칸은 끝난 것만 알린다.
+- sweep(): 승인 기한·대기 칸 시각이 지난 실행을 주기적으로 이어 간다.
 """
 
 from __future__ import annotations
@@ -17,12 +18,12 @@ import logging
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.graph.state import CompiledStateGraph
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,14 +33,25 @@ from app.services.agent_execution import AgentExecution
 from app.services.agent_sharing import ShareNotFound
 from app.services.auth import principal_for
 from app.services.runs import Runner, RunOutcome, SessionFactory
+from app.services.uploads import split_attachment_context
 from app.services.workflow_execution import PreparedRun, finish_workflow_run, reopen_workflow_run
-from core.run_context import RunContext
+from core.run_context import RunContext, knowledge_of
 from db.engine import session_scope
-from db.models import Agent, AgentVersion, ApprovalRequest, ChatSession, Dept, User, Workflow, WorkflowRun
+from db.models import Agent, AgentVersion, ApprovalRequest, AuditLog, ChatSession, Dept, User, Workflow, WorkflowRun
 
 logger = logging.getLogger(__name__)
 
+
+async def record_agent_run(sessions, user_id: int | None, agent_id: int | None, ok: bool, *, test: bool = False):
+    if user_id is None:
+        return
+    async with sessions() as session:
+        session.add(AuditLog(event_type="agent_test_finished" if test else "agent_run_finished",
+                             user_id=user_id, agent_id=agent_id, executed=True, tool_ok=ok))
+        await session.commit()
+
 TEST_PREFIX = "test-"
+MEMORY_WRITE_TOOLS = ("write_file", "edit_file")  # deepagents 파일 도구 중 /memories/ 를 고치는 것
 
 
 def new_test_thread(agent_id: int) -> str:
@@ -146,6 +158,19 @@ async def approvals_out(session: AsyncSession, approvals: Sequence[ApprovalReque
     } for a in approvals]
 
 
+def memory_written(state: Mapping[str, Any]) -> bool:
+    """이번 말(마지막 사람 메시지 뒤)에서 에이전트가 /memories/ 파일을 고치는 데 성공했는지."""
+    turn = []
+    for message in reversed(state.get("messages") or []):
+        if isinstance(message, HumanMessage):
+            break
+        turn.append(message)
+    paths = {call["id"]: str(call["args"].get("file_path", "")) for m in turn if isinstance(m, AIMessage)
+             for call in m.tool_calls if call["name"] in MEMORY_WRITE_TOOLS}
+    return any(isinstance(m, ToolMessage) and m.status != "error" and paths.get(m.tool_call_id, "").startswith("/memories/")
+               for m in turn)
+
+
 async def chat_history(graph: CompiledStateGraph, session_id: str) -> list[dict]:
     """대화 그래프 상태(체크포인터) → 프론트 ChatMessage (사람 말과 도구 호출이 없는 AI 답만)."""
     snapshot = await graph.aget_state(Runner.config(session_id))
@@ -154,7 +179,10 @@ async def chat_history(graph: CompiledStateGraph, session_id: str) -> list[dict]
     out = []
     for index, message in enumerate(messages):
         if isinstance(message, HumanMessage):
-            role = "user"
+            content, files = split_attachment_context(message.text)
+            out.append({"id": message.id or f"{session_id}:{index}", "role": "user", "content": content,
+                        "attachments": files, "created_at": at})
+            continue
         elif isinstance(message, AIMessage) and not message.tool_calls and message.text:
             role = "assistant"
         else:
@@ -174,6 +202,7 @@ class TestThread:
     user_id: int
     agent_id: int
     ctx: RunContext
+    spec: dict | None = None
 
 
 @dataclass
@@ -193,7 +222,7 @@ class LiveRuns:
     def start_chat(self, session_id: str, graph, ctx: RunContext, text: str) -> None:
         go = lambda: self.execution.runner.start(graph, thread_id=session_id, ctx=ctx,  # noqa: E731
                                                  inputs={"messages": [("user", text)]})
-        self._spawn(self._drive(session_id, "chat", go, reset=True))
+        self._spawn(self._drive(session_id, "chat", go, reset=True, ctx=ctx))
 
     def start_test(self, thread_id: str, test: TestThread, graph, text: str) -> None:
         """저장한 초안으로 시험 실행. 대화 목록에는 남기지 않고, 이어 갈 때(승인 뒤)도 그때의 초안으로 다시 만든다."""
@@ -204,53 +233,65 @@ class LiveRuns:
         test = self.tests.get(thread_id)
         return test.user_id if test else None
 
-    def start_workflow(self, prepared: PreparedRun, message: str) -> None:
+    def start_workflow(self, prepared: PreparedRun, inputs: Mapping[str, Any]) -> None:
         thread_id = str(prepared.run_id)
         go = lambda: self.execution.runner.start(prepared.graph, thread_id=thread_id, ctx=prepared.ctx,  # noqa: E731
-                                                 inputs={"message": message})
-        self._spawn(self._drive(thread_id, "workflow", go, reset=True, starts=prepared.starts, ends=prepared.ends))
+                                                 inputs={"inputs": dict(inputs)})
+        self._spawn(self._drive(thread_id, "workflow", go, reset=True))
 
     def resume(self, thread_id: str, decisions: dict) -> None:
         self._spawn(self._resume(thread_id, decisions))
 
+    async def sweep(self, every_seconds: float) -> None:
+        """기한이 지난 승인(timeout)과 시각이 된 대기 칸을 닫고 그 실행을 이어 간다. 서버가 떠 있는 동안 돈다."""
+        while True:
+            try:
+                for decided in await self.execution.runner.approvals.expire_due():
+                    self.resume(decided.thread_id, dict(decided.resume))
+            except Exception:
+                logger.exception("승인 기한·대기 확인에 실패했습니다")
+            await asyncio.sleep(every_seconds)
+
     async def _resume(self, thread_id: str, decisions: dict) -> None:
         try:
-            kind, graph, ctx, ends = await self._reopen(thread_id)
+            kind, graph, ctx = await self._reopen(thread_id)
         except Exception:
             logger.exception("이어 갈 실행을 다시 만들지 못했습니다: %s", thread_id)
             self.events.publish(thread_id, {"type": "run_finished", "status": "failed", "error": "이어 갈 실행을 찾지 못했습니다."})
             return
         go = lambda: self.execution.runner.resume(graph, thread_id=thread_id, ctx=ctx, decisions=decisions)  # noqa: E731
-        await self._drive(thread_id, kind, go, ends=ends)
+        await self._drive(thread_id, kind, go, ctx=ctx)
 
-    async def _reopen(self, thread_id: str) -> tuple[Kind, Any, RunContext, tuple[str, ...]]:
+    async def _reopen(self, thread_id: str) -> tuple[Kind, Any, RunContext]:
         if (test := self.tests.get(thread_id)) is not None:
+            if test.spec is not None:
+                return "chat", self.execution.build(test.spec), test.ctx
             async with self.sessions() as session:
                 agent = await session.get(Agent, test.agent_id)
             if agent is None:
                 raise ShareNotFound("시험하던 에이전트가 지워졌습니다.")
-            return "chat", self.execution.build(expand_subagents(agent.draft_spec)), test.ctx, ()
+            return "chat", self.execution.build(expand_subagents(agent.draft_spec)), test.ctx
         key = as_uuid(thread_id)
         async with self.sessions() as session:
             is_run = key is not None and await session.get(WorkflowRun, key) is not None
         if is_run:
             prepared = await reopen_workflow_run(key, self.execution, sessions=self.sessions)
-            return "workflow", prepared.graph, prepared.ctx, prepared.ends
+            return "workflow", prepared.graph, prepared.ctx
         graph, ctx = await reopen_chat(thread_id, self.execution, sessions=self.sessions)
-        return "chat", graph, ctx, ()
+        return "chat", graph, ctx
 
     async def _drive(self, thread_id: str, kind: Kind, go: Callable[[], Awaitable[RunOutcome]], *, reset: bool = False,
-                     starts: Sequence[str] = (), ends: Sequence[str] = ()) -> None:
+                     ctx: RunContext | None = None) -> None:
         publish = lambda event: self.events.publish(thread_id, event)  # noqa: E731
         self.events.publish(thread_id, {"type": "run_started", "thread_id": thread_id}, reset=reset)
-        for node_id in starts:
-            publish({"type": "node", "node_id": node_id, "status": "done"})
         try:
             outcome = await go()
         except Exception:
             logger.exception("실행 실패: %s", thread_id)
             if kind == "workflow":
                 await finish_workflow_run(uuid.UUID(thread_id), None, sessions=self.sessions)
+            elif ctx is not None:
+                await self._audit_chat(thread_id, ctx, False)
             publish({"type": "run_finished", "status": "failed", "error": "실행에 실패했습니다."})
             return
 
@@ -258,23 +299,38 @@ class LiveRuns:
         if kind == "chat" and outcome.reply:
             publish({"type": "message_delta", "message_id": message_id, "text": outcome.reply})
         if kind == "workflow":
-            for node_id, reply in (outcome.state.get("outputs") or {}).items():
-                publish({"type": "node", "node_id": node_id, "status": "done", "output": {"reply": reply}})
+            for node_id, value in (outcome.state.get("values") or {}).items():
+                failed = isinstance(value, Mapping) and "error" in value
+                publish({"type": "node", "node_id": node_id, "status": "failed" if failed else "done", "output": value})
         async with self.sessions() as session:
             approvals = (await session.scalars(select(ApprovalRequest).where(
                 ApprovalRequest.id.in_(outcome.approvals)))).all() if outcome.approvals else []
             for approval in await approvals_out(session, approvals):
                 publish({"type": "approval_required", "message_id": message_id if kind == "chat" else None,
                          "approval": approval})
+            if ctx is not None and ctx.memory == "write" and memory_written(outcome.state):
+                publish({"type": "memory_updated", "message_id": message_id})
             if kind == "chat" and (key := as_uuid(thread_id)) and (chat := await session.get(ChatSession, key)):
                 chat.updated_at = datetime.now(timezone.utc)
                 await session.commit()
+        status = outcome.status
         if kind == "workflow":
             await finish_workflow_run(uuid.UUID(thread_id), outcome, sessions=self.sessions)
-        if outcome.status == "completed":
-            for node_id in ends:
-                publish({"type": "node", "node_id": node_id, "status": "done"})
-        publish({"type": "run_finished", "status": outcome.status})
+            if (stopped := outcome.state.get("stopped")) and status == "completed":
+                publish({"type": "run_finished", "status": "cancelled", "error": stopped.get("reason")})
+                return
+        elif status == "completed" and ctx is not None:
+            await self._audit_chat(thread_id, ctx, True)
+        publish({"type": "run_finished", "status": status})
+
+    async def _audit_chat(self, thread_id: str, ctx: RunContext, ok: bool):
+        try:
+            async with self.sessions() as session:
+                user_id = await session.scalar(select(User.id).where(User.login_id == ctx.principal.user_id))
+            agent_id = int(ctx.agent_id) if ctx.agent_id is not None else None
+            await record_agent_run(self.sessions, user_id, agent_id, ok, test=thread_id in self.tests)
+        except Exception:
+            logger.exception("Failed to record execution metrics for %s", thread_id)
 
 
 async def reopen_chat(session_id: str, execution: AgentExecution, *, sessions: SessionFactory = session_scope):
@@ -289,5 +345,6 @@ async def reopen_chat(session_id: str, execution: AgentExecution, *, sessions: S
             raise ShareNotFound("대화에 쓴 에이전트 게시 버전이 없습니다.")
         principal = await principal_for(session, await session.get(User, chat.user_id))
         agent_id = chat.agent_id
-    ctx = RunContext(principal, session_id=session_id, agent_id=str(agent_id), run_id=session_id)
+    ctx = RunContext(principal, session_id=session_id, agent_id=str(agent_id), run_id=session_id, memory="write",
+                     knowledge=knowledge_of(spec))
     return execution.build(spec), ctx

@@ -1,0 +1,378 @@
+// [hm] 내 문서함: 에이전트가 만든 내 문서 + 내가 볼 수 있는 부서·직무·전사 문서를 한곳에. 묶음집(재생목록처럼 문서를 골라 모아 두기)도 여기서.
+// 전체는 섞어서 최근 순, 범위를 고르면 그 범위의 규칙대로 정렬한다 (아래 RULES).
+// 서버: /api/documents(내 문서) + /api/knowledge/documents(사내 문서)를 합친다. 묶음집은 /api/me/collections (서버에 아직 없음, api/hm-docs.ts).
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ArrowLeft, Download, FileText, Info, Layers, ListPlus, Plus, Search, SlidersHorizontal, Trash2, X } from 'lucide-react'
+import { useState } from 'react'
+import { useSearchParams } from 'react-router'
+import { toast } from 'sonner'
+import { formatDate, hmApi, LIBRARY_SCOPE_LABEL, type DocCollection, type LibraryItem, type LibraryScope } from '@/api/hm-docs'
+import { PageHeader, Panel, QueryStatus } from '@/components/layout'
+import { useCrumb } from '@/components/shell'
+import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { cn, errorMessage } from '@/lib/utils'
+
+type View = 'all' | LibraryScope
+const SCOPE_DOT: Record<LibraryScope, string> = { mine: 'bg-tile-violet', dept: 'bg-tile-orange', job: 'bg-tile-cyan', company: 'bg-tile-blue' }
+const TILE = ['bg-tile-violet', 'bg-tile-green', 'bg-tile-blue', 'bg-tile-orange', 'bg-tile-pink', 'bg-tile-cyan', 'bg-tile-yellow'] // 묶음집 아이콘 색 (목록 순서대로)
+
+// 범위별 정렬 규칙. 묶어 보이는 경우 group 이 제목 줄이 된다
+const RULES: Record<View, { hint: string; short?: string; group?: (d: LibraryItem) => string; sort: (a: LibraryItem, b: LibraryItem) => number }> = {
+  all: { hint: '모든 문서를 섞어서 최근에 바뀐 순서로 보여 줘요.', sort: (a, b) => b.updated_at.localeCompare(a.updated_at) },
+  mine: { hint: '에이전트가 만들어 준 내 문서를 최근에 만든 순서로 보여 줘요.', short: '최근 순', sort: (a, b) => b.updated_at.localeCompare(a.updated_at) },
+  dept: { hint: '부서 문서를 담당 부서별로 묶고, 부서 안에서는 최근 순서로 보여 줘요.', short: '부서별 → 최근 순', group: (d) => d.owner ?? '부서 미상',
+    sort: (a, b) => (a.owner ?? '').localeCompare(b.owner ?? '') || b.updated_at.localeCompare(a.updated_at) },
+  job: { hint: '내 직무에 공개된 문서를 분류별로 묶어 보여 줘요.', group: (d) => d.kind, sort: (a, b) => a.kind.localeCompare(b.kind) || a.title.localeCompare(b.title) },
+  company: { hint: '전사 문서를 분류별로 묶고, 분류 안에서는 이름 순서로 보여 줘요.', short: '분류별 → 이름 순', group: (d) => d.kind,
+    sort: (a, b) => a.kind.localeCompare(b.kind) || a.title.localeCompare(b.title) },
+}
+
+export default function MyDocumentsPage() {
+  const [params, setParams] = useSearchParams()
+  const openId = params.get('c')
+  const [text, setText] = useState('')
+  const library = useQuery({ queryKey: ['library', text.trim()], queryFn: () => hmApi.library.list(text.trim()) })
+  const everything = useQuery({ queryKey: ['library', ''], queryFn: () => hmApi.library.list(''), enabled: !!openId }) // 묶음집 안 문서는 검색어와 상관없이
+  const collections = useQuery({ queryKey: ['collections'], queryFn: hmApi.collections.list })
+  const opened = collections.data?.data.find((c) => c.id === openId) ?? null
+  useCrumb(opened?.name)
+  const open = (id: string | null) => setParams(id ? { c: id } : {})
+
+  return (
+    <div>
+      <PageHeader title="내 문서함"
+        description="에이전트가 만들어 준 내 문서와, 내가 볼 수 있는 부서·전사 문서를 한곳에서 봐요. 자주 같이 보는 문서는 묶음집으로 모아 두세요." />
+      <div className="grid items-start gap-4 px-8 pb-8 xl:grid-cols-[minmax(0,1fr)_300px]">
+        <div className="grid min-w-0 gap-3">
+          {opened ? (
+            <CollectionView collection={opened} items={everything.data?.items ?? []} loading={everything.isPending} onBack={() => open(null)} />
+          ) : (
+            <Library query={library} text={text} setText={setText} collections={collections.data} />
+          )}
+        </div>
+        <CollectionsPanel query={collections} openId={openId} onOpen={open} />
+      </div>
+    </div>
+  )
+}
+
+
+type LibraryQuery = ReturnType<typeof useQuery<Awaited<ReturnType<typeof hmApi.library.list>>>>
+type CollectionsData = Awaited<ReturnType<typeof hmApi.collections.list>>
+
+function Library({ query, text, setText, collections }: { query: LibraryQuery; text: string; setText: (t: string) => void; collections?: CollectionsData }) {
+  const [view, setView] = useState<View>('all')
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [adding, setAdding] = useState(false)
+  const items = query.data?.items ?? []
+  const counts = (v: View) => (v === 'all' ? items.length : items.filter((d) => d.scope === v).length)
+  const views: View[] = ['all', 'mine', 'dept', ...(counts('job') ? ['job' as const] : []), 'company']
+  const rule = RULES[view]
+  const rows = items.filter((d) => view === 'all' || d.scope === view).sort(rule.sort)
+  const toggle = (key: string, on: boolean) => setSelected((s) => { const n = new Set(s); if (on) n.add(key); else n.delete(key); return n })
+  const allOn = rows.length > 0 && rows.every((r) => selected.has(r.key))
+
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex gap-1 rounded-[10px] bg-surface-2 p-1">
+          {views.map((v) => (
+            <button key={v} type="button" onClick={() => setView(v)} aria-pressed={view === v}
+              className={cn('inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] text-strong hover:text-foreground', view === v && 'bg-card font-semibold text-foreground shadow-sm')}>
+              {v !== 'all' && <i aria-hidden className={cn('size-1.5 rounded-full', SCOPE_DOT[v])} />}
+              {v === 'all' ? '전체' : LIBRARY_SCOPE_LABEL[v]} <span className="text-xs font-normal text-muted-foreground tabular-nums">{counts(v)}</span>
+            </button>
+          ))}
+        </div>
+        <div className="relative ml-auto">
+          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input className="h-9 w-64 bg-card pl-9" placeholder="문서 이름·부서·분류로 검색" value={text} onChange={(e) => setText(e.target.value)} />
+        </div>
+      </div>
+      <div className="grid gap-2 rounded-[10px] bg-surface-2/60 px-3.5 py-2.5 text-xs text-strong">
+        <p className="flex items-center gap-2"><SlidersHorizontal className="size-3.5 text-muted-foreground" aria-hidden />{rule.hint}{view === 'all' && ' 위에서 범위를 고르면 아래 규칙대로 정리돼요.'}</p>
+        {view === 'all' && (
+          <div className="flex flex-wrap gap-1.5">
+            {(['mine', 'dept', 'company'] as const).map((v) => (
+              <span key={v} className="inline-flex items-center gap-1.5 rounded-md border bg-card px-2 py-1">
+                <i aria-hidden className={cn('size-1.5 rounded-full', SCOPE_DOT[v])} /><b className="font-semibold">{LIBRARY_SCOPE_LABEL[v]}</b>
+                <span className="text-muted-foreground">{RULES[v].short}</span>
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <QueryStatus query={query} />
+      {query.data && (
+        <div className="overflow-hidden rounded-xl border bg-card">
+          <div className="flex items-center gap-3 border-b bg-surface-2/60 px-4 py-2.5 text-xs text-muted-foreground">
+            <Checkbox checked={allOn} onCheckedChange={(on) => setSelected(on ? new Set(rows.map((r) => r.key)) : new Set())} aria-label="모두 고르기" />
+            <span className="flex-1">이름</span><span className="hidden w-20 sm:block">범위</span><span className="w-24">수정일</span>
+            <span className="hidden w-32 lg:block">담긴 묶음집</span><span className="w-16" />
+          </div>
+          <ul>
+            {rows.map((d, i) => {
+              const group = rule.group?.(d)
+              const head = group !== undefined && (i === 0 || rule.group!(rows[i - 1]) !== group)
+              return (
+                <li key={d.key}>
+                  {head && <div className="border-b bg-surface-2/40 px-4 py-1.5 text-xs font-semibold text-strong">{group}</div>}
+                  <Row item={d} checked={selected.has(d.key)} onCheck={(on) => toggle(d.key, on)} inside={collections?.ready ? collections.data.filter((c) => c.item_keys.includes(d.key)).map((c) => c.name) : undefined} />
+                </li>
+              )
+            })}
+            {!rows.length && <li className="py-10 text-center text-sm text-muted-foreground">{text ? '찾는 문서가 없어요.' : '이 범위에는 문서가 없어요.'}</li>}
+          </ul>
+        </div>
+      )}
+
+      {selected.size > 0 && (
+        <div className="sticky bottom-4 z-10 mx-auto flex w-fit items-center gap-3 rounded-xl border bg-popover py-2 pr-2 pl-4 shadow-lg">
+          <span className="text-sm font-semibold">{selected.size}개 선택됨</span>
+          <button type="button" className="text-[13px] text-muted-foreground hover:text-foreground" onClick={() => setSelected(new Set())}>선택 해제</button>
+          <Button size="sm" disabled={collections ? !collections.ready : true} onClick={() => setAdding(true)}><ListPlus />묶음집에 담기</Button>
+        </div>
+      )}
+      <AddToCollection open={adding} onOpenChange={setAdding} keys={[...selected]} collections={collections?.data ?? []} onDone={() => setSelected(new Set())} />
+    </>
+  )
+}
+
+function Row({ item: d, checked, onCheck, onRemove, inside }: { item: LibraryItem; checked?: boolean; onCheck?: (on: boolean) => void; onRemove?: () => void; inside?: string[] }) {
+  const qc = useQueryClient()
+  const remove = useMutation({
+    mutationFn: () => hmApi.library.remove(String(d.id)),
+    onSuccess: () => { toast.success('문서를 지웠어요.'); qc.invalidateQueries({ queryKey: ['library'] }); qc.invalidateQueries({ queryKey: ['collections'] }) },
+    onError: (e) => toast.error(errorMessage(e)),
+  })
+  return (
+    <div className={cn('flex items-center gap-3 border-b px-4 py-3 last:border-b-0 hover:bg-surface-2/50', checked && 'bg-accent/60 hover:bg-accent/60')}>
+      {onCheck && <Checkbox checked={checked} onCheckedChange={(on) => onCheck(on === true)} aria-label={`${d.title} 고르기`} />}
+      <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-surface-2"><FileText className="size-4 text-muted-foreground" /></span>
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-sm font-semibold">{d.title}</div>
+        <div className="truncate text-xs text-muted-foreground">
+          {d.kind}{d.owner ? ` · ${d.owner}` : ''}{d.has_customer_info ? ' · 고객 정보 포함' : ''}
+        </div>
+      </div>
+      <span className="hidden w-20 sm:block"><ScopePill scope={d.scope} /></span>
+      <span className="w-24 text-[13px] text-strong tabular-nums">{formatDate(d.updated_at)}</span>
+      {inside !== undefined && (
+        <span className="hidden w-32 truncate text-[13px] text-strong lg:block" title={inside.join(', ')}>
+          {inside.length ? (inside.length > 1 ? `${inside[0]} 외 ${inside.length - 1}곳` : inside[0]) : <span className="text-muted-foreground">—</span>}
+        </span>
+      )}
+      {inside === undefined && onCheck && <span className="hidden w-32 lg:block" />}
+      <span className="flex w-16 justify-end gap-0.5">
+        {d.source === 'generated' && (
+          <>
+            <Button size="icon-sm" variant="ghost" asChild title="PDF로 내려받기">
+              <a href={hmApi.library.downloadUrl(String(d.id), 'pdf')} download><Download /></a>
+            </Button>
+            {!onRemove && (
+              <Button size="icon-sm" variant="ghost" title="지우기" disabled={remove.isPending}
+                onClick={() => { if (window.confirm(`'${d.title}'을(를) 지울까요? 묶음집에서도 빠져요.`)) remove.mutate() }}><Trash2 /></Button>
+            )}
+          </>
+        )}
+        {onRemove && <Button size="icon-sm" variant="ghost" title="묶음집에서 빼기" onClick={onRemove}><X /></Button>}
+      </span>
+    </div>
+  )
+}
+
+function ScopePill({ scope }: { scope: LibraryScope | null }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 rounded-full border bg-card px-2.5 py-0.5 text-xs text-strong">
+      <i className={cn('size-1.5 rounded-full', scope ? SCOPE_DOT[scope] : 'bg-muted-foreground/50')} />
+      {scope ? LIBRARY_SCOPE_LABEL[scope] : '사내'}
+    </span>
+  )
+}
+
+function useSaveCollection() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, ...b }: { id?: string; name: string; description: string | null; item_keys: string[] }) =>
+      id ? hmApi.collections.update(id, b) : hmApi.collections.create(b),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['collections'] }),
+    onError: (e) => toast.error(errorMessage(e)),
+  })
+}
+
+function CollectionsPanel({ query, openId, onOpen }: { query: ReturnType<typeof useQuery<CollectionsData>>; openId: string | null; onOpen: (id: string | null) => void }) {
+  const [creating, setCreating] = useState(false)
+  const data = query.data
+  return (
+    <Panel className="grid gap-3 p-4 xl:sticky xl:top-4">
+      <div className="flex items-center gap-2">
+        <h2 className="text-base font-bold">내 묶음집</h2>
+        {data?.ready && <span className="text-xs text-muted-foreground tabular-nums">{data.data.length}</span>}
+        <Button size="icon-sm" variant="outline" className="ml-auto" disabled={!data?.ready} onClick={() => setCreating(true)} title="새 묶음집" aria-label="새 묶음집"><Plus /></Button>
+      </div>
+      <p className="text-xs text-muted-foreground">필요한 문서만 골라 재생목록처럼 모아 둬요.</p>
+      <QueryStatus query={query} />
+      {data && !data.ready && <p className="text-xs text-muted-foreground">{data.reason}</p>}
+      {data?.ready && !data.data.length && <p className="text-xs text-muted-foreground">문서를 고른 뒤 '묶음집에 담기'를 누르면 여기에 모여요.</p>}
+      <ul className="grid gap-1">
+        {data?.data.map((c, i) => (
+          <li key={c.id}>
+            <button type="button" onClick={() => onOpen(c.id)}
+              className={cn('flex w-full items-center gap-3 rounded-[10px] px-2 py-2 text-left hover:bg-surface-2', openId === c.id && 'bg-surface-2')}>
+              <span className={cn('grid size-10 shrink-0 place-items-center rounded-[10px] text-white', TILE[i % TILE.length])}><Layers className="size-[18px]" /></span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm font-semibold">{c.name}</span>
+                <span className="block text-xs text-muted-foreground">문서 {c.item_keys.length}개 · {formatDate(c.updated_at)}</span>
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      <p className="flex gap-2 rounded-lg bg-surface-2/60 px-3 py-2.5 text-xs text-strong">
+        <Info className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />묶음집은 문서를 복사하지 않고 연결만 해요. 문서를 지우거나 볼 권한이 없어지면 묶음집에서도 안 보여요.
+      </p>
+      <NameDialog open={creating} onOpenChange={setCreating} title="새 묶음집" onSave={(name, description) => ({ name, description, item_keys: [] })}
+        onSaved={(c) => onOpen(c.id)} />
+    </Panel>
+  )
+}
+
+function CollectionView({ collection: c, items, loading, onBack }: { collection: DocCollection; items: LibraryItem[]; loading: boolean; onBack: () => void }) {
+  const qc = useQueryClient()
+  const save = useSaveCollection()
+  const [renaming, setRenaming] = useState(false)
+  const remove = useMutation({
+    mutationFn: () => hmApi.collections.remove(c.id),
+    onSuccess: () => { toast.success('묶음집을 지웠어요. 문서는 그대로 있어요.'); qc.invalidateQueries({ queryKey: ['collections'] }); onBack() },
+    onError: (e) => toast.error(errorMessage(e)),
+  })
+  const byKey = new Map(items.map((d) => [d.key, d]))
+  const missing = c.item_keys.filter((k) => !byKey.has(k)).length
+  const pull = (key: string) => save.mutate({ id: c.id, name: c.name, description: c.description, item_keys: c.item_keys.filter((k) => k !== key) })
+
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" variant="ghost" onClick={onBack}><ArrowLeft />전체 문서</Button>
+        <div className="ml-auto flex gap-2">
+          <Button size="sm" variant="outline" onClick={() => setRenaming(true)}>이름 바꾸기</Button>
+          <Button size="sm" variant="outline" disabled={remove.isPending}
+            onClick={() => { if (window.confirm(`'${c.name}' 묶음집을 지울까요? 안에 든 문서는 지워지지 않아요.`)) remove.mutate() }}><Trash2 />묶음집 지우기</Button>
+        </div>
+      </div>
+      <Panel className="flex items-center gap-4 p-4">
+        <span className="grid size-12 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary"><Layers className="size-6" /></span>
+        <div className="min-w-0">
+          <h2 className="truncate text-lg font-extrabold">{c.name}</h2>
+          <div className="text-[13px] text-muted-foreground">{c.description ? `${c.description} · ` : ''}문서 {c.item_keys.length}개 · {formatDate(c.updated_at)} 바뀜</div>
+        </div>
+      </Panel>
+      {missing > 0 && !loading && (
+        <p className="text-xs text-muted-foreground">이제 볼 수 없는 문서 {missing}개는 목록에서 빠졌어요 (지워졌거나 공개 범위·등급이 바뀐 문서).</p>
+      )}
+      <div className="overflow-hidden rounded-xl border bg-card">
+        {loading && <div className="p-6 text-center text-sm text-muted-foreground">불러오는 중…</div>}
+        {!loading && c.item_keys.filter((k) => byKey.has(k)).map((k) => <Row key={k} item={byKey.get(k)!} onRemove={() => pull(k)} />)}
+        {!loading && !c.item_keys.length && <div className="py-10 text-center text-sm text-muted-foreground">아직 담긴 문서가 없어요. 전체 문서에서 골라 담아 보세요.</div>}
+      </div>
+      <NameDialog open={renaming} onOpenChange={setRenaming} title="묶음집 이름 바꾸기" initial={c}
+        onSave={(name, description) => ({ id: c.id, name, description, item_keys: c.item_keys })} />
+    </>
+  )
+}
+
+type NameProps = {
+  title: string; initial?: DocCollection
+  onSave: (name: string, description: string | null) => { id?: string; name: string; description: string | null; item_keys: string[] }
+  onSaved?: (c: DocCollection) => void
+}
+
+function NameDialog({ open, onOpenChange, ...props }: NameProps & { open: boolean; onOpenChange: (o: boolean) => void }) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>{open && <NameForm {...props} onClose={() => onOpenChange(false)} />}</DialogContent>
+    </Dialog>
+  )
+}
+
+// 열릴 때마다 새로 그려서 처음 값으로 시작한다
+function NameForm({ title, initial, onSave, onSaved, onClose }: NameProps & { onClose: () => void }) {
+  const save = useSaveCollection()
+  const [name, setName] = useState(initial?.name ?? '')
+  const [description, setDescription] = useState(initial?.description ?? '')
+  return (
+    <form className="grid gap-4" onSubmit={(e) => {
+      e.preventDefault()
+      if (!name.trim()) return
+      save.mutate(onSave(name.trim(), description.trim() || null), { onSuccess: (c) => { onClose(); onSaved?.(c) } })
+    }}>
+      <DialogHeader><DialogTitle>{title}</DialogTitle><DialogDescription>나만 보는 묶음이에요. 문서 권한은 바뀌지 않아요.</DialogDescription></DialogHeader>
+      <div className="grid gap-1.5"><Label htmlFor="hm-col-name">이름</Label><Input id="hm-col-name" value={name} maxLength={60} onChange={(e) => setName(e.target.value)} autoFocus /></div>
+      <div className="grid gap-1.5"><Label htmlFor="hm-col-desc">설명 (선택)</Label><Input id="hm-col-desc" value={description} maxLength={120} onChange={(e) => setDescription(e.target.value)} /></div>
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={onClose}>취소</Button>
+        <Button type="submit" disabled={!name.trim() || save.isPending}>저장</Button>
+      </DialogFooter>
+    </form>
+  )
+}
+
+type AddProps = { keys: string[]; collections: DocCollection[]; onDone: () => void }
+
+function AddToCollection({ open, onOpenChange, ...props }: AddProps & { open: boolean; onOpenChange: (o: boolean) => void }) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>{open && <AddForm {...props} onClose={() => onOpenChange(false)} />}</DialogContent>
+    </Dialog>
+  )
+}
+
+function AddForm({ keys, collections, onDone, onClose }: AddProps & { onClose: () => void }) {
+  const save = useSaveCollection()
+  const [newName, setNewName] = useState('')
+  const finish = (c: DocCollection, added: number) => {
+    toast.success(added ? `'${c.name}'에 ${added}개를 담았어요.` : `이미 '${c.name}'에 다 들어 있어요.`)
+    onClose()
+    onDone()
+  }
+  const addTo = (c: DocCollection) => {
+    const fresh = keys.filter((k) => !c.item_keys.includes(k))
+    save.mutate({ id: c.id, name: c.name, description: c.description, item_keys: [...c.item_keys, ...fresh] }, { onSuccess: (saved) => finish(saved, fresh.length) })
+  }
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>묶음집에 담기</DialogTitle>
+        <DialogDescription>고른 문서 {keys.length}개를 담을 곳을 골라요. 이미 담긴 문서는 건너뛰어요.</DialogDescription>
+      </DialogHeader>
+      <ul className="grid max-h-64 gap-1 overflow-auto">
+        {collections.map((c) => {
+          const fresh = keys.filter((k) => !c.item_keys.includes(k)).length
+          return (
+            <li key={c.id}>
+              <button type="button" disabled={save.isPending} onClick={() => addTo(c)}
+                className="flex w-full items-center gap-3 rounded-lg border px-3 py-2 text-left hover:bg-muted disabled:opacity-50">
+                <Layers className="size-4 text-primary" />
+                <span className="min-w-0 flex-1 truncate text-sm font-semibold">{c.name}</span>
+                <span className="text-xs text-muted-foreground tabular-nums">{c.item_keys.length} → {c.item_keys.length + fresh}</span>
+              </button>
+            </li>
+          )
+        })}
+      </ul>
+      <form className="flex gap-2" onSubmit={(e) => {
+        e.preventDefault()
+        if (newName.trim()) save.mutate({ name: newName.trim(), description: null, item_keys: keys }, { onSuccess: (c) => finish(c, keys.length) })
+      }}>
+        <Input placeholder="새 묶음집 이름" value={newName} maxLength={60} onChange={(e) => setNewName(e.target.value)} />
+        <Button type="submit" variant="outline" disabled={!newName.trim() || save.isPending}><Plus />새로 만들어 담기</Button>
+      </form>
+      <DialogFooter><Button variant="ghost" onClick={onClose}>닫기</Button></DialogFooter>
+    </>
+  )
+}

@@ -2,7 +2,7 @@
 // 순서: 시작 노드부터 선을 따라간다 (갈래가 여럿이면 노드에 적힌 갈래 순서대로). 메모는 빼고, 단계 사이에는 앞 단계가 넘겨주는 값을 칩으로 보인다.
 import type { FieldDef, WorkflowGraph, WorkflowNode } from '@/api/types'
 import { cn } from '@/lib/utils'
-import { branchesOf, kindOf, STATUS_LABEL, type RunStatus } from './nodes'
+import { branchesOf, kindOf, STATUS_LABEL, TILE, type RunStatus } from './nodes'
 
 const STATUS_RING: Record<RunStatus, string> = {
   running: 'ring-2 ring-primary animate-pulse',
@@ -64,13 +64,13 @@ export function StepList({ graph, captions, selectedId, status, onSelect }: {
         return (
           <div key={n.id}>
             <button type="button" onClick={() => onSelect(n.id)}
-              className={cn('flex w-full items-start gap-3.5 rounded-xl border bg-card px-4 py-3.5 text-left transition hover:border-input',
+              className={cn('flex w-full items-start gap-3.5 rounded-xl border bg-card px-4 py-3.5 text-left shadow-xs transition hover:border-input',
                 selectedId === n.id && 'border-primary ring-3 ring-ring/20 hover:border-primary', s && STATUS_RING[s])}>
-              <span className={cn('grid size-10 shrink-0 place-items-center rounded-[10px] text-base font-extrabold [&_svg]:size-5', k.tone)}>
+              <span className={cn('grid size-9 shrink-0 place-items-center rounded-lg text-sm font-bold text-white [&_svg]:size-[18px]', TILE[n.type])}>
                 {n.type === 'agent' ? agentNo.get(n.id) : <Icon />}
               </span>
               <span className="min-w-0 flex-1">
-                <span className="flex items-center gap-2 text-[15px] font-bold">
+                <span className="flex items-center gap-2 text-[15px] font-medium">
                   {n.data.label}
                   <span className="text-xs font-medium text-muted-foreground">{s ? STATUS_LABEL[s] : k.label}</span>
                 </span>

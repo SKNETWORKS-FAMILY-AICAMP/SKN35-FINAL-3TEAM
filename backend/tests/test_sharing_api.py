@@ -51,6 +51,9 @@ async def test_company_share_removes_creators_edit_permission(db_sessions, alrea
             assert (await platform.get("/api/admin/policy-rules")).status_code == 200
             assert (await platform.get("/api/admin/audit-logs")).status_code == 200
             assert (await platform.get("/api/users", params={"q": "G1002"})).json()[0]["name"] == "김도영"
+            # 사람 찾기는 관리자가 아니어도 쓴다 (워크플로 승인자·알림 받는 사람 고르기)
+            assert (await owner.get("/api/users", params={"q": "G1002"})).json()[0]["name"] == "김도영"
+            assert (await guest.get("/api/users")).status_code == 401
 
             agent = await owner.post("/api/agents", json={"name": "공유 권한 검증", "draft_spec": {"name": "credit"}})
             assert agent.status_code == 201

@@ -1,52 +1,556 @@
-"""Run a published agent as one workflow step."""
+"""워크플로 칸 정의와 실행.
 
+편집기(frontend src/api/types.ts 의 WorkflowNode)가 저장한 칸을 그대로 읽어 LangGraph 노드 함수로 만든다.
+칸 사이 값은 state["values"][칸 id] 에 쌓이고, 글 안에서 {{input.key}} · {{칸id.key}} · {{item}} 으로 꺼내 쓴다.
+긴 산출물은 딥에이전트 가상 파일(state["files"])로 다음 에이전트 칸에 넘어간다 (출력 type: file = 파일 경로).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import NotRequired, TypedDict
+from datetime import datetime, timedelta, timezone
+from functools import partial
+from typing import Annotated, Any, Literal, NotRequired, TypedDict
 
-from langchain_core.messages import AIMessage
+from langchain.agents.middleware import AgentMiddleware, ToolCallRequest
+from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.tools import BaseTool
+from langgraph.errors import GraphBubbleUp
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.runtime import Runtime
+from langgraph.types import Command, interrupt
+from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from core.run_context import RunContext
+from permission.checker import OPS
+
+# ── 편집기 칸 (data) ─────────────────────────────────────
+
+Scalar = str | int | float | bool
+FieldType = Literal["string", "number", "boolean", "file"]
+Op = Literal["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "contains"]
+
+
+class _Data(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    label: str = ""
+
+
+class FieldDef(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    key: str = Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+    type: FieldType
+    description: str = ""
+
+
+class KeyValue(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    key: str = Field(min_length=1)
+    value: str = ""
+
+
+class RunPolicy(_Data):
+    retry: int = Field(default=0, ge=0, le=5)
+    on_error: Literal["stop", "continue"] = "stop"
+
+
+class StartData(_Data):
+    trigger: dict = Field(default_factory=lambda: {"type": "manual"})
+
+
+class EndData(_Data):
+    outputs: list[KeyValue] = Field(default_factory=list)
+
+
+class AgentData(RunPolicy):
+    agent_id: int = Field(gt=0)
+    version_no: int = Field(gt=0)
+    task: str = Field(min_length=1)
+    outputs: list[FieldDef] = Field(default_factory=list)
+
+
+class ApprovalData(_Data):
+    approver_user_id: int | None = None
+    message: str = ""
+    timeout_hours: float | None = Field(default=None, gt=0)
+
+
+class Rule(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    attr: str = Field(min_length=1)
+    op: Op
+    value: Scalar
+
+
+class ConditionData(_Data):
+    match: Literal["all", "any"] = "all"
+    rules: list[Rule] = Field(min_length=1)
+
+
+class Case(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(min_length=1)
+    op: Op
+    value: Scalar
+
+
+class SwitchData(_Data):
+    attr: str = Field(min_length=1)
+    cases: list[Case] = Field(min_length=1)
+
+
+class ParallelData(_Data):
+    pass
+
+
+class MergeData(_Data):
+    wait: Literal["all", "any"] = "all"
+
+
+class LoopData(RunPolicy):
+    items: str = Field(min_length=1)
+    agent_id: int = Field(gt=0)
+    version_no: int = Field(gt=0)
+    task: str = Field(min_length=1)
+    concurrency: int = Field(default=1, ge=1, le=10)
+    outputs: list[FieldDef] = Field(default_factory=list)
+
+
+class WaitData(_Data):
+    mode: Literal["duration", "until"]
+    minutes: float | None = Field(default=None, ge=0)
+    until: str | None = None
+
+
+class ToolData(RunPolicy):
+    tool_id: str = Field(min_length=1)
+    args: list[KeyValue] = Field(default_factory=list)
+
+
+class Assignment(KeyValue):
+    type: FieldType = "string"
+
+
+class TransformData(_Data):
+    assignments: list[Assignment] = Field(min_length=1)
+
+
+class SubworkflowData(RunPolicy):
+    workflow_id: str = Field(min_length=1)
+    release_no: int = Field(gt=0)
+    inputs: list[KeyValue] = Field(default_factory=list)
+
+
+class NotifyData(_Data):
+    channel: Literal["inbox", "mail"]
+    to_user_ids: list[int] = Field(default_factory=list)  # 비면 실행한 사람
+    title: str = Field(min_length=1)
+    message: str = ""
+
+
+class NoteData(_Data):
+    text: str = ""
+
+
+NODE_DATA: dict[str, type[_Data]] = {
+    "start": StartData, "end": EndData, "agent": AgentData, "approval": ApprovalData,
+    "condition": ConditionData, "switch": SwitchData, "parallel": ParallelData, "merge": MergeData,
+    "loop": LoopData, "wait": WaitData, "tool": ToolData, "transform": TransformData,
+    "subworkflow": SubworkflowData, "notify": NotifyData, "note": NoteData,
+}
+# 나가는 갈래로 길을 고르는 칸 → 고정 갈래 이름 (switch 는 case id + default)
+BRANCHES: dict[str, tuple[str, ...]] = {"approval": ("approved", "rejected"), "condition": ("true", "false")}
+
+
+def output_schema(name: str, fields: Sequence[FieldDef]) -> type[BaseModel] | None:
+    """칸의 출력 필드 → 에이전트 response_format 모델. 필드가 없으면 None (답 글만 {{칸id.reply}} 로 넘긴다)."""
+    if not fields:
+        return None
+    py = {"string": str, "number": float, "boolean": bool, "file": str}
+    return create_model(re.sub(r"[^A-Za-z0-9_]", "_", f"output_{name}"), **{
+        f.key: (py[f.type], Field(description=f.description + (" (공유 파일 경로)" if f.type == "file" else "")))
+        for f in fields})
+
+
+# ── 실행 중 상태 ─────────────────────────────────────────
+
+def _merge(a: dict | None, b: dict | None) -> dict:
+    return {**(a or {}), **(b or {})}
+
+
+def _merge_items(a: dict | None, b: dict | None) -> dict:
+    """반복 칸 항목 결과. {칸id: None} 은 그 칸의 이전 결과를 지운다 (되돌아와 다시 돌 때)."""
+    out = {key: dict(value) for key, value in (a or {}).items()}
+    for key, value in (b or {}).items():
+        if value is None:
+            out.pop(key, None)
+        else:
+            out.setdefault(key, {}).update(value)
+    return out
+
+
+def _max(a: int | None, b: int | None) -> int | None:
+    return b if a is None else a if b is None else max(a, b)
+
+
+def _union(a: list | None, b: list | None) -> list:
+    return sorted(set(a or []) | set(b or []))
+
+
+def _add(a: list | None, b: list | None) -> list:
+    return [*(a or []), *(b or [])]
 
 
 class WorkflowState(TypedDict):
-    message: str
-    outputs: NotRequired[dict[str, str]]
-    messages: NotRequired[list[AIMessage]]
-    doc_label: NotRequired[int | None]
-    doc_sources: NotRequired[list[str]]
+    inputs: dict[str, Any]  # 실행할 때 받은 값 (graph.inputs)
+    values: NotRequired[Annotated[dict[str, Any], _merge]]  # 칸 id → 그 칸이 낸 값
+    files: NotRequired[Annotated[dict[str, Any], _merge]]  # 에이전트 칸끼리 나누는 가상 파일
+    items: NotRequired[Annotated[dict[str, dict], _merge_items]]  # 반복 칸: 칸 id → {순번: 결과}
+    messages: NotRequired[Annotated[list[AIMessage], _add]]  # 에이전트 칸의 답 (실행 결과의 마지막 답)
+    doc_label: NotRequired[Annotated[int | None, _max]]
+    doc_sources: NotRequired[Annotated[list[str], _union]]
+    result: NotRequired[Annotated[dict[str, Any], _merge]]  # 종료 칸이 내보낸 값
+    stopped: NotRequired[dict[str, Any]]  # 반려 갈래가 없어 멈춘 자리
+    loop: NotRequired[dict[str, Any]]  # 반복 칸 항목 하나를 돌 때만 (Send 로 받는다)
+
+
+# ── 값 꺼내기 ────────────────────────────────────────────
+
+TEMPLATE = re.compile(r"\{\{\s*([^{}]+?)\s*\}\}")
+_MISSING = object()
+
+
+def lookup(path: str, state: Mapping[str, Any]) -> Any:
+    """'input.key' · '칸id.key.sub' · 'item' · 'item.key' → 값. 없으면 _MISSING."""
+    head, *rest = path.strip().split(".")
+    if head == "input":
+        cur: Any = state.get("inputs") or {}
+    elif head == "item":
+        if "loop" not in state:
+            return _MISSING
+        cur = state["loop"]["item"]
+    else:
+        cur = (state.get("values") or {}).get(head, _MISSING)
+    for key in rest:
+        if isinstance(cur, Mapping) and key in cur:
+            cur = cur[key]
+        elif isinstance(cur, list) and key.isdigit() and int(key) < len(cur):
+            cur = cur[int(key)]
+        else:
+            return _MISSING
+    return cur
+
+
+def render(template: str, state: Mapping[str, Any]) -> Any:
+    """{{…}} 를 채운다. 글 전체가 참조 하나면 값을 그대로(숫자·목록 그대로), 아니면 글로 바꿔 넣는다."""
+    def value(path: str) -> Any:
+        found = lookup(path, state)
+        if found is _MISSING:
+            raise ValueError(f"{{{{{path}}}}} 값을 찾을 수 없습니다.")
+        return found
+
+    whole = TEMPLATE.fullmatch(template.strip())
+    if whole:
+        return value(whole.group(1))
+    return TEMPLATE.sub(lambda m: _text(value(m.group(1))), template)
+
+
+def _text(value: Any) -> str:
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+
+
+def holds(attr: str, op: str, expected: Any, state: Mapping[str, Any]) -> bool:
+    """규칙 하나. 값이 없으면 거짓 (정책 규칙과 같은 연산자)."""
+    left = lookup(attr, state)
+    if left is _MISSING:
+        return False
+    if isinstance(expected, (int, float)) and not isinstance(expected, bool) and isinstance(left, str):
+        try:
+            left = float(left)
+        except ValueError:
+            return False
+    try:
+        return bool(OPS[op](left, expected))
+    except TypeError:
+        return False
+
+
+def cast(value: Any, kind: str) -> Any:
+    if kind == "number":
+        number = float(value)
+        return int(number) if number.is_integer() else number
+    if kind == "boolean":
+        return value if isinstance(value, bool) else str(value).strip().lower() in ("true", "1", "yes", "y", "예")
+    return value if isinstance(value, str) else _text(value)
+
+
+# ── 칸 실행 ──────────────────────────────────────────────
+
+Node = Callable[[WorkflowState, Runtime[RunContext]], Awaitable[dict]]
 
 
 @dataclass(frozen=True)
 class PublishedAgent:
     agent_id: int
-    graph: CompiledStateGraph
-    max_input_grade: int | None = None
+    graph: CompiledStateGraph  # 체크포인터 없이 만든 그래프 (부모 워크플로의 체크포인터를 물려받는다)
+    max_input_grade: int | None = None  # 외부 모델이면 넘겨받을 수 있는 최고 문서 등급
+    knowledge: tuple[int, ...] | None = None  # 이 버전에 고정한 지식 문서 (문서 검색 범위)
 
 
-def agent_step(node_id: str, agent: PublishedAgent, previous_id: str | None):
+def policy(node_id: str, data: RunPolicy, run: Node,
+           failed: Callable[[WorkflowState, str], dict] | None = None) -> Node:
+    """retry 만큼 다시 하고, 그래도 안 되면 on_error 에 따라 멈추거나 오류를 값으로 남기고 다음으로 간다.
+    failed: continue 일 때 남길 갱신 (기본: values[칸 id] = {"error": …}).
+    승인 대기(interrupt)는 오류가 아니므로 그대로 올려 보낸다."""
+    async def guarded(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
+        for attempt in range(data.retry + 1):
+            try:
+                return await run(state, runtime)
+            except GraphBubbleUp:
+                raise
+            except Exception as error:
+                if attempt < data.retry:
+                    continue
+                if data.on_error == "continue":
+                    message = str(error) or type(error).__name__
+                    return failed(state, message) if failed else {"values": {node_id: {"error": message}}}
+                raise
+        raise AssertionError  # pragma: no cover
+
+    return guarded
+
+
+def passthrough(node_id: str) -> Node:
+    """시작·병렬 칸: 하는 일 없이 지나간다 (진행 화면에 완료로 보이게 값만 남긴다)."""
     async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
-        grade = state.get("doc_label")
-        if grade is not None and agent.max_input_grade is not None and grade > agent.max_input_grade:
-            raise ValueError(f"{node_id}: 앞 단계의 문서 등급을 이 모델에 전달할 수 없습니다.")
+        return {"values": {node_id: {}}}
 
-        outputs = state.get("outputs", {})
-        message = state["message"] if previous_id is None else outputs[previous_id]
-        inputs = {"messages": [("user", message)], "doc_label": grade,
-                  "doc_sources": state.get("doc_sources", [])}
-        # LangGraph supplies the parent checkpointer and a separate namespace to the nested graph.
-        result = await agent.graph.ainvoke(inputs, context=replace(runtime.context, agent_id=str(agent.agent_id)))
-        reply = next((msg for msg in reversed(result["messages"])
-                      if isinstance(msg, AIMessage) and not msg.tool_calls), None)
-        if reply is None:
-            raise ValueError(f"{node_id}: 다음 단계로 전달할 답변이 없습니다.")
-        grades = [value for value in (grade, result.get("doc_label")) if value is not None]
-        return {
-            "outputs": {**outputs, node_id: str(reply.text)},
-            "messages": [reply],
-            "doc_label": max(grades, default=None),
-            "doc_sources": sorted(set(state.get("doc_sources", [])) | set(result.get("doc_sources", []))),
-        }
+    return run
+
+
+def end_node(node_id: str, data: EndData) -> Node:
+    async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
+        outputs = {kv.key: render(kv.value, state) for kv in data.outputs}
+        return {"values": {node_id: outputs}, "result": outputs}
+
+    return run
+
+
+async def _invoke_agent(agent: PublishedAgent, node_id: str, task: str, state: Mapping[str, Any],
+                        runtime: Runtime[RunContext]) -> dict:
+    grade = state.get("doc_label")
+    if grade is not None and agent.max_input_grade is not None and grade > agent.max_input_grade:
+        raise ValueError(f"{node_id}: 앞 단계의 문서 등급을 이 에이전트의 외부 모델에 넘길 수 없습니다.")
+    result = await agent.graph.ainvoke(
+        {"messages": [("user", task)], "files": state.get("files") or {},
+         "doc_label": grade, "doc_sources": state.get("doc_sources") or []},
+        context=replace(runtime.context, agent_id=str(agent.agent_id), memory="off", knowledge=agent.knowledge),
+    )
+    reply = next((m for m in reversed(result.get("messages") or [])
+                  if isinstance(m, AIMessage) and not m.tool_calls and m.text), None)
+    structured = result.get("structured_response")
+    value = {"reply": reply.text if reply else ""}
+    if structured is not None:
+        value.update(structured.model_dump() if isinstance(structured, BaseModel) else dict(structured))
+    elif not reply:
+        raise ValueError(f"{node_id}: 에이전트가 답을 내지 않았습니다.")
+    return {"value": value, "reply": reply, "files": result.get("files") or {},
+            "doc_label": result.get("doc_label"), "doc_sources": result.get("doc_sources") or []}
+
+
+def agent_node(node_id: str, data: AgentData, agent: PublishedAgent) -> Node:
+    async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
+        out = await _invoke_agent(agent, node_id, _text(render(data.task, state)), state, runtime)
+        return {"values": {node_id: out["value"]}, "messages": [out["reply"]] if out["reply"] else [],
+                "files": out["files"], "doc_label": out["doc_label"], "doc_sources": out["doc_sources"]}
+
+    return policy(node_id, data, run)
+
+
+def approval_node(node_id: str, data: ApprovalData, approver: str | None, has_rejected: bool) -> Node:
+    """사람 승인. 승인 대기함(kind workflow_step)에 쌓이고, 결정이 오면 approved / rejected 갈래로 간다.
+    기한(timeout_hours)이 지나면 반려와 같다. 반려 갈래를 잇지 않았으면 반려 때 실행을 멈춘다."""
+    async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
+        decision = interrupt({
+            "type": "workflow_approval", "node_id": node_id, "title": data.label or "워크플로 승인",
+            "approver": approver, "reason": _text(render(data.message, state)) if data.message else None,
+            "timeout_hours": data.timeout_hours,
+        })
+        outcome = decision.get("outcome") if isinstance(decision, Mapping) else decision
+        branch = "approved" if outcome == "approved" else "rejected"
+        update: dict = {"values": {node_id: {"outcome": outcome or "rejected", "branch": branch}}}
+        if branch == "rejected" and not has_rejected:
+            update["stopped"] = {"node_id": node_id, "reason": "승인이 반려되어 실행을 멈췄습니다."
+                                 if outcome != "timeout" else "승인 기한이 지나 실행을 멈췄습니다."}
+        return update
+
+    return run
+
+
+def condition_node(node_id: str, data: ConditionData) -> Node:
+    async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
+        results = [holds(r.attr, r.op, r.value, state) for r in data.rules]
+        ok = all(results) if data.match == "all" else any(results)
+        return {"values": {node_id: {"result": ok, "branch": "true" if ok else "false"}}}
+
+    return run
+
+
+def switch_node(node_id: str, data: SwitchData) -> Node:
+    async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
+        case = next((c.id for c in data.cases if holds(data.attr, c.op, c.value, state)), "default")
+        return {"values": {node_id: {"branch": case}}}
+
+    return run
+
+
+def merge_node(node_id: str) -> Node:
+    """합류. wait=all 은 그래프 연결이 모든 갈래를 기다린 뒤 한 번 부르고,
+    wait=any 는 먼저 온 갈래에서 다음으로 가고 늦게 온 갈래는 여기서 끝난다 (arrivals 로 센다)."""
+    async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
+        before = ((state.get("values") or {}).get(node_id) or {}).get("arrivals", 0)
+        return {"values": {node_id: {"arrivals": before + 1}}}
+
+    return run
+
+
+def loop_start(node_id: str, data: LoopData, max_items: int) -> Node:
+    async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
+        items = lookup(data.items, state)
+        if items is _MISSING or not isinstance(items, list):
+            raise ValueError(f"{node_id}: 반복할 목록({data.items})을 찾을 수 없습니다.")
+        if len(items) > max_items:
+            raise ValueError(f"{node_id}: 항목이 {len(items)}개라 한 번에 처리할 수 있는 {max_items}개를 넘습니다.")
+        return {"items": {node_id: None}, "values": {node_id: {"count": len(items)}}}
+
+    return run
+
+
+def loop_item(node_id: str, data: LoopData, agent: PublishedAgent, limit: asyncio.Semaphore) -> Node:
+    """항목 하나 (Send 로 항목마다 따로 돈다). 동시에 도는 수는 concurrency 로 묶는다."""
+    async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
+        index = state["loop"]["index"]
+        async with limit:
+            out = await _invoke_agent(agent, f"{node_id}[{index}]", _text(render(data.task, state)), state, runtime)
+        return {"items": {node_id: {index: out["value"]}}, "files": out["files"],
+                "doc_label": out["doc_label"], "doc_sources": out["doc_sources"]}
+
+    # continue 로 넘어간 항목은 결과 목록의 그 자리에 오류를 남긴다
+    return policy(node_id, data, run,
+                  failed=lambda state, message: {"items": {node_id: {state["loop"]["index"]: {"error": message}}}})
+
+
+def loop_done(node_id: str) -> Node:
+    async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
+        done = (state.get("items") or {}).get(node_id) or {}
+        results = [done[i] for i in sorted(done, key=int)]
+        count = ((state.get("values") or {}).get(node_id) or {}).get("count", len(results))
+        return {"values": {node_id: {"count": count, "results": results}}}
+
+    return run
+
+
+def wait_node(node_id: str, data: WaitData) -> Node:
+    """정해 둔 시간만큼 멈춘다. 서버가 시각을 확인해 이어 간다 (승인함에는 보이지 않는다)."""
+    async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
+        if data.mode == "duration":
+            due = datetime.now(timezone.utc) + timedelta(minutes=data.minutes or 0)
+        else:
+            due = datetime.fromisoformat(_text(render(data.until or "", state)))
+            due = due if due.tzinfo else due.replace(tzinfo=timezone.utc)
+        interrupt({"type": "workflow_wait", "node_id": node_id, "title": data.label or "대기",
+                   "due_at": due.isoformat()})
+        return {"values": {node_id: {"waited_until": due.isoformat()}}}
+
+    return run
+
+
+# 툴을 모델 없이 부르기: 에이전트와 같은 툴 가드(라벨·권한 승인·감사·재시도·시간 제한)를 그대로 거친다
+ToolGuards = Callable[[], Sequence[AgentMiddleware]]
+
+
+async def call_tool(tool: BaseTool, args: Mapping[str, Any], call_id: str, guards: ToolGuards,
+                    state: Mapping[str, Any], runtime: Runtime[RunContext]) -> tuple[Any, dict]:
+    """→ (결과 값, state 갱신). 거부·반려·오류면 ValueError."""
+    request = ToolCallRequest(
+        tool_call={"name": tool.name, "args": dict(args), "id": call_id, "type": "tool_call"},
+        tool=tool, runtime=runtime,
+        state={"messages": [], "doc_label": state.get("doc_label"), "doc_sources": state.get("doc_sources") or []},
+    )
+
+    async def execute(req: ToolCallRequest) -> ToolMessage | Command:
+        return await req.tool.ainvoke(req.tool_call)
+
+    handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command]] = execute
+    for middleware in reversed(guards()):
+        if type(middleware).awrap_tool_call is not AgentMiddleware.awrap_tool_call:
+            handler = partial(middleware.awrap_tool_call, handler=handler)
+    response = await handler(request)
+    update: dict = {}
+    if isinstance(response, Command):
+        update = {k: v for k, v in (response.update or {}).items() if k in ("doc_label", "doc_sources")}
+        response = next(m for m in response.update["messages"] if isinstance(m, ToolMessage))
+    if response.status == "error":
+        raise ValueError(f"{tool.name}: {response.text}")
+    try:
+        value = json.loads(response.text)
+    except (TypeError, ValueError):
+        value = response.text
+    return value, update
+
+
+def tool_node(node_id: str, data: ToolData, tool: BaseTool, guards: ToolGuards) -> Node:
+    async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
+        args = {kv.key: render(kv.value, state) for kv in data.args}
+        value, update = await call_tool(tool, args, f"wf-{node_id}", guards, state, runtime)
+        return {"values": {node_id: {"result": value}}, **update}
+
+    return policy(node_id, data, run)
+
+
+def transform_node(node_id: str, data: TransformData) -> Node:
+    async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
+        return {"values": {node_id: {a.key: cast(render(a.value, state), a.type) for a in data.assignments}}}
+
+    return run
+
+
+def subworkflow_node(node_id: str, data: SubworkflowData, child: CompiledStateGraph) -> Node:
+    """게시한 다른 워크플로를 버전 고정으로 부른다. 그 워크플로의 승인·대기도 이 실행의 대기로 올라온다."""
+    async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
+        inputs = {kv.key: render(kv.value, state) for kv in data.inputs}
+        result = await child.ainvoke({"inputs": inputs, "doc_label": state.get("doc_label"),
+                                      "doc_sources": state.get("doc_sources") or []}, context=runtime.context)
+        if result.get("stopped"):
+            raise ValueError(f"{node_id}: 하위 워크플로가 멈췄습니다 — {result['stopped'].get('reason')}")
+        return {"values": {node_id: {"result": result.get("result") or {}}},
+                "doc_label": result.get("doc_label"), "doc_sources": result.get("doc_sources") or []}
+
+    return policy(node_id, data, run)
+
+
+Notifier = Callable[[Sequence[int], str, str, str | None], Awaitable[None]]  # (받는 사람 users.id, 제목, 본문, run_id)
+
+
+def notify_node(node_id: str, data: NotifyData, *, recipients: Sequence[int], notifier: Notifier | None = None,
+                mail: tuple[BaseTool, Sequence[str], ToolGuards] | None = None) -> Node:
+    """알림함에 넣거나 메일을 보낸다. 메일은 send_mail 툴을 툴 가드와 함께 불러 정책에 따라 승인을 받는다.
+    메일이 거부·반려되면 실행을 멈추지 않고 이 칸에 오류로 남긴다 (진행 화면에 실패로 보인다)."""
+    async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
+        title, body = _text(render(data.title, state)), _text(render(data.message, state)) if data.message else ""
+        if data.channel == "mail":
+            tool, emails, guards = mail
+            try:
+                value, update = await call_tool(tool, {"to": list(emails), "subject": title, "body": body or title},
+                                                f"wf-{node_id}", guards, state, runtime)
+            except ValueError as error:
+                return {"values": {node_id: {"error": str(error)}}}
+            return {"values": {node_id: {"sent": value}}, **update}
+        await notifier(recipients, title, body, runtime.context.run_id)
+        return {"values": {node_id: {"notified": len(recipients)}}}
 
     return run

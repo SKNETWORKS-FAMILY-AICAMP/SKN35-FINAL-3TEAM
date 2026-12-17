@@ -1,3 +1,4 @@
+import json
 from secrets import token_urlsafe
 
 import pytest
@@ -7,7 +8,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from sqlalchemy import select, update
 
 from app.main import app
-from app.services.agent_drafts import DraftError, draft_edit, draft_from_published, spec_ready
+from app.services.agent_drafts import DraftAnswerError, DraftError, draft_edit, draft_from_published, draft_model, spec_ready
 from app.services.agent_execution import AgentExecution
 from app.services.auth import hash_password
 from app.services.live_runs import LiveRuns
@@ -16,6 +17,7 @@ from db.engine import get_session
 from db.models import Agent, AgentTemplate, AgentVersion, User
 from db.seed_demo_org import seed_demo_org
 from tests.conftest import needs_db
+from core.models import ModelCatalog, ModelSpec
 from tests.fakes import make_tools, scripted, test_catalog
 
 SPEC = {"name": "x", "system_prompt": "", "model_id": None, "tools": [], "subagents": [], "middleware": []}
@@ -33,8 +35,58 @@ async def test_draft_edit_keeps_only_known_ids():
 
 
 async def test_draft_edit_rejects_non_json_answer():
-    with pytest.raises(DraftError):
-        await draft_edit(scripted(AIMessage(content="잘 모르겠어요")), SPEC, "아무거나", make_tools([]), test_catalog())
+    model = scripted(AIMessage(content="잘 모르겠어요"), AIMessage(content="여전히 모르겠어요"))
+    with pytest.raises(DraftAnswerError):
+        await draft_edit(model, SPEC, "아무거나", make_tools([]), test_catalog())
+    assert issubclass(DraftAnswerError, DraftError)
+
+
+async def test_draft_edit_keeps_what_the_answer_leaves_out():
+    """프롬프트만 고친 답이면 도구·서브에이전트·미들웨어·지식은 그대로 둔다."""
+    spec = {**SPEC, "system_prompt": "원래", "tools": ["search_doc"], "middleware": [{"key": "todo_list", "params": {}}],
+            "knowledge": [3]}
+    edited, _ = await draft_edit(scripted(AIMessage(content='{"system_prompt": "표로 답하세요.", "summary": "ok"}')),
+                                 spec, "표로", make_tools([]), test_catalog())
+    assert edited == {**spec, "system_prompt": "표로 답하세요."}
+
+
+async def test_draft_edit_reads_json_after_think_block_and_retries_bad_answers():
+    answer = '<think>{생각}</think>\n```json\n{"tools": ["search_doc"], "summary": "s"}\n```'
+    edited, _ = await draft_edit(scripted(AIMessage(content=answer)), SPEC, "x", make_tools([]), test_catalog())
+    assert edited["tools"] == ["search_doc"]
+    model = scripted(AIMessage(content="잠시만요"), AIMessage(content='{"tools": ["send_mail"], "summary": "s"}'))
+    edited, _ = await draft_edit(model, SPEC, "x", make_tools([]), test_catalog())
+    assert edited["tools"] == ["send_mail"]  # 처음 답은 JSON 이 아니어서 다시 시켰다
+
+
+async def test_draft_edit_edits_middleware_and_knowledge_within_choices():
+    documents = [{"id": 1, "title": "내규", "category": "내규", "security_grade": 2},
+                 {"id": 2, "title": "비밀", "category": "내규", "security_grade": 5}]
+    answer = json.dumps({"middleware": [{"key": "tool_call_limit", "params": {"run_limit": 3, "몰래": 1}},
+                                        {"key": "없는것"}, "todo_list"],
+                         "knowledge": [1, 2, 99, "x"], "summary": "s"})
+    edited, _ = await draft_edit(scripted(AIMessage(content=answer)), {**SPEC, "knowledge": [7]}, "x",
+                                 make_tools([]), test_catalog(), documents)
+    assert edited["middleware"] == [{"key": "tool_call_limit", "params": {"run_limit": 3}},
+                                    {"key": "todo_list", "params": {}}]
+    assert edited["knowledge"] == [1, 2]  # 후보에 없는 99·이미 고정했던 7 도 답에서 빠졌으니 뺀다
+    cleared, _ = await draft_edit(scripted(AIMessage(content='{"knowledge": [], "summary": "s"}')),
+                                  {**SPEC, "knowledge": [1]}, "x", make_tools([]), test_catalog(), documents)
+    assert "knowledge" not in cleared
+
+
+def test_draft_model_prefers_request_then_config_and_needs_settings(monkeypatch):
+    ready = ModelSpec(id="main", label="사내", model_env="T_DRAFT_MODEL", api_key_env="T_DRAFT_KEY")
+    models = ModelCatalog(default="main", models={"main": ready})
+    monkeypatch.setenv(ready.model_env, "m")
+    monkeypatch.setenv(ready.api_key_env, "k")
+    assert draft_model(models, None, None) == models.default
+    assert draft_model(models, ready.id, "다른것") == ready.id
+    with pytest.raises(ValueError):
+        draft_model(models, "없는모델", None)
+    monkeypatch.delenv(ready.api_key_env)
+    with pytest.raises(ValueError, match="쓸 수 없어요"):
+        draft_model(models, ready.id, None)
 
 
 def test_published_spec_becomes_draft_with_subagent_ids():

@@ -64,6 +64,12 @@ def _optional(env: Mapping[str, str], name: str | None) -> str | None:
     return env.get(name) or None if name else None
 
 
+def model_ready(spec: ModelSpec, env: Mapping[str, str] | None = None) -> bool:
+    """모델 이름·키 환경변수가 채워져 있는지 (비어 있으면 그 모델로 실행하면 실패한다)."""
+    env = os.environ if env is None else env
+    return bool(env.get(spec.model_env)) and bool(env.get(spec.api_key_env))
+
+
 def build_chat_model(spec: ModelSpec, env: Mapping[str, str] | None = None) -> BaseChatModel:
     """ModelSpec 과 환경변수로 OpenAI 호환 채팅 모델을 만든다 (Raon·OpenAI 공통)."""
     env = os.environ if env is None else env
