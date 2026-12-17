@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Check, Plug, RotateCcw, Search, Wrench } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { api } from '@/api/client'
-import { hmApi, LIBRARY_SCOPES, type LibraryScope } from '@/api/hm-docs'
+import { documentsApi, LIBRARY_SCOPES, type LibraryScope } from '@/api/documents'
 import type { AgentSpec, Catalog, KnowledgeDoc, McpStatus, MiddlewareChoice, ModelOption, ToolEffect } from '@/api/types'
 import { QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
@@ -296,7 +296,7 @@ export function KnowledgeStep({ spec, catalog, onChange }: StepProps) {
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState('all')
   const docs = useQuery({ queryKey: ['documents', ''], queryFn: () => api.documents('') })
-  const collections = useQuery({ queryKey: ['collections'], queryFn: hmApi.collections.list })
+  const collections = useQuery({ queryKey: ['collections'], queryFn: documentsApi.collections.list })
   const picked = spec.knowledge ?? []
   const model = catalog.models.find((m) => m.id === (spec.model_id ?? catalog.default_model))
   const limit = model?.external ? (model.max_doc_grade ?? 0) : null // 외부 모델에 보낼 수 있는 최고 등급
@@ -355,11 +355,10 @@ export function KnowledgeStep({ spec, catalog, onChange }: StepProps) {
       {tab === 'collections' && (
         <>
           <QueryStatus query={collections} />
-          {collections.data && !collections.data.ready && <p className="text-sm text-muted-foreground">{collections.data.reason}</p>}
-          {collections.data?.ready && (
+          {collections.data && (
             <div className="overflow-hidden rounded-xl border bg-card">
               <ul className="divide-y">
-                {collections.data.data.filter((c) => hit(c.name, c.description)).map((c) => {
+                {collections.data.filter((c) => hit(c.name, c.description)).map((c) => {
                   // 사내 문서(knowledge:)·올린 문서(upload:)는 doc id 라 지식으로 고를 수 있다. 목록에 없는 것(에이전트가 만든 문서 등)은 못 쓴다
                   const ids = c.item_keys.map((k) => /^(knowledge|upload):(\d+)$/.exec(k)).filter((m) => m && known.has(Number(m[2]))).map((m) => Number(m![2]))
                   const others = c.item_keys.length - ids.length
@@ -382,7 +381,7 @@ export function KnowledgeStep({ spec, catalog, onChange }: StepProps) {
                     </li>
                   )
                 })}
-                {!collections.data.data.length && <li className="px-4 py-8 text-center text-sm text-muted-foreground">{t('아직 묶음집이 없어요. 내 문서함에서 만들 수 있어요.')}</li>}
+                {!collections.data.length && <li className="px-4 py-8 text-center text-sm text-muted-foreground">{t('아직 묶음집이 없어요. 내 문서함에서 만들 수 있어요.')}</li>}
               </ul>
             </div>
           )}

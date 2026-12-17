@@ -12,7 +12,7 @@ import { toast } from 'sonner'
 import { api } from '@/api/client'
 import { useCan, useCatalog, useMe, useStartChat } from '@/api/hooks'
 import type { AgentDetail, AgentSpec, Catalog } from '@/api/types'
-import { userApi } from '@/api/user-extra'
+import { meApi } from '@/api/me'
 import { LoadError, QueryStatus } from '@/components/layout'
 import { useCrumb } from '@/components/shell'
 import { Button } from '@/components/ui/button'
@@ -224,7 +224,7 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
   const me = useMe().data
   const canTemplate = !!me && agent.owner.id === me.id && agent.status === 'active' && !!agent.latest_version_no
   const toTemplate = useMutation({
-    mutationFn: () => userApi.templates.fromAgent(agentId),
+    mutationFn: () => meApi.templates.fromAgent(agentId),
     onSuccess: () => { setDialog(null); toast.success(t('템플릿으로 등록했어요. 관리자가 켜면 템플릿 목록에 나와요.')) },
     onError: (e) => toast.error(errorMessage(e)),
   })

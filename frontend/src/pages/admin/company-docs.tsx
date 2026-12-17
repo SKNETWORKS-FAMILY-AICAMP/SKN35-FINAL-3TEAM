@@ -1,11 +1,11 @@
-// [hm] 관리자: 전사 문서 관리. 관리자 문서 API(/api/admin/knowledge/documents)에 scope=company 를 붙여 전사 문서만 다룬다.
+// 관리자: 전사 문서 관리. 관리자 문서 API(/api/admin/knowledge/documents)에 scope=company 를 붙여 전사 문서만 다룬다.
 // 직원 개인 문서·부서 문서는 이 화면에 나오지 않는다.
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { LucideIcon } from 'lucide-react'
 import { CircleOff, Download, FileCheck, Loader, Lock, RefreshCw, Search, TriangleAlert, Upload } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
-import { formatDate, hmApi, type ManagedDoc } from '@/api/hm-docs'
+import { formatDate, documentsApi, type ManagedDoc } from '@/api/documents'
 import { PageHeader, Panel, QueryStatus } from '@/components/layout'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -36,7 +36,7 @@ export default function CompanyDocsPage() {
 
   const q = useInfiniteQuery({
     queryKey: ['company-docs', filter],
-    queryFn: ({ pageParam }) => hmApi.companyDocs.list({ ...filter, before_id: pageParam }),
+    queryFn: ({ pageParam }) => documentsApi.companyDocs.list({ ...filter, before_id: pageParam }),
     initialPageParam: undefined as number | undefined,
     getNextPageParam: (last) => last.next_before_id ?? undefined,
     refetchInterval: (query) => (query.state.data?.pages.some((p) => p.items.some((d) => d.status === 'processing')) ? 4000 : false),
@@ -192,14 +192,14 @@ function Detail({ doc: row }: { doc: ManagedDoc }) {
   const t = useT()
   const q = useQuery({
     queryKey: ['company-doc', row.id],
-    queryFn: () => hmApi.companyDocs.get(row.id),
+    queryFn: () => documentsApi.companyDocs.get(row.id),
     refetchInterval: (query) => ((query.state.data ?? row).status === 'processing' ? 4000 : false),
   })
   const doc = q.data ?? row
   const p = doc.parsing
-  const toggle = useDocAction((enabled: boolean) => hmApi.companyDocs.setEnabled(doc.id, enabled), doc.enabled ? '검색에서 뺐어요. 파일은 그대로 있어요.' : '다시 검색에 쓰도록 켰어요.')
-  const retry = useDocAction(() => hmApi.companyDocs.retry(doc.id), '다시 처리하도록 대기열에 넣었어요.')
-  const accept = useDocAction(() => hmApi.companyDocs.acceptPartial(doc.id), '읽힌 부분만 검색에 쓰도록 승인했어요.')
+  const toggle = useDocAction((enabled: boolean) => documentsApi.companyDocs.setEnabled(doc.id, enabled), doc.enabled ? '검색에서 뺐어요. 파일은 그대로 있어요.' : '다시 검색에 쓰도록 켰어요.')
+  const retry = useDocAction(() => documentsApi.companyDocs.retry(doc.id), '다시 처리하도록 대기열에 넣었어요.')
+  const accept = useDocAction(() => documentsApi.companyDocs.acceptPartial(doc.id), '읽힌 부분만 검색에 쓰도록 승인했어요.')
 
   return (
     <Panel className="grid gap-4 p-4 xl:sticky xl:top-4">
@@ -242,9 +242,9 @@ function Detail({ doc: row }: { doc: ManagedDoc }) {
       </div>
 
       <div className="grid grid-cols-2 gap-2">
-        <Button variant="outline" asChild><a href={hmApi.companyDocs.fileUrl(doc.id, 'original')} download><Download />{t('원본')}</a></Button>
+        <Button variant="outline" asChild><a href={documentsApi.companyDocs.fileUrl(doc.id, 'original')} download><Download />{t('원본')}</a></Button>
         <Button variant="outline" disabled={!['ready', 'partial'].includes(doc.status)} asChild={['ready', 'partial'].includes(doc.status)}>
-          {['ready', 'partial'].includes(doc.status) ? <a href={hmApi.companyDocs.fileUrl(doc.id, 'parsed')} download><Download />{t('파싱 결과')}</a> : <span><Download />{t('파싱 결과')}</span>}
+          {['ready', 'partial'].includes(doc.status) ? <a href={documentsApi.companyDocs.fileUrl(doc.id, 'parsed')} download><Download />{t('파싱 결과')}</a> : <span><Download />{t('파싱 결과')}</span>}
         </Button>
       </div>
       <Button variant={doc.enabled ? 'outline' : 'default'} disabled={toggle.isPending} onClick={() => toggle.mutate(!doc.enabled)}>
@@ -269,7 +269,7 @@ function UploadForm({ onClose, categories }: { onClose: () => void; categories: 
   const [title, setTitle] = useState('')
   const [category, setCategory] = useState('')
   const [grade, setGrade] = useState('')
-  const upload = useDocAction(() => hmApi.companyDocs.upload({ file: file!, title, category: category.trim(), security_grade: Number(grade) }),
+  const upload = useDocAction(() => documentsApi.companyDocs.upload({ file: file!, title, category: category.trim(), security_grade: Number(grade) }),
     '올렸어요. 처리가 끝나면 검색에 반영돼요.')
   const ready = !!file && !!category.trim() && Number(grade) >= 1
   const submit = (e: FormEvent) => {
@@ -283,22 +283,22 @@ function UploadForm({ onClose, categories }: { onClose: () => void; categories: 
             <DialogDescription>{t('공개 범위는 전 직원으로 정해져요. 분류·등급이 맞지 않으면 서버가 이유를 알려 줘요.')}</DialogDescription>
           </DialogHeader>
           <div className="grid gap-1.5">
-            <Label htmlFor="hm-doc-file">{t('파일')}</Label>
-            <Input id="hm-doc-file" type="file" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+            <Label htmlFor="doc-file">{t('파일')}</Label>
+            <Input id="doc-file" type="file" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
           </div>
           <div className="grid gap-1.5">
-            <Label htmlFor="hm-doc-title">{t('문서 이름 (비우면 파일 이름)')}</Label>
-            <Input id="hm-doc-title" value={title} maxLength={255} onChange={(e) => setTitle(e.target.value)} />
+            <Label htmlFor="doc-title">{t('문서 이름 (비우면 파일 이름)')}</Label>
+            <Input id="doc-title" value={title} maxLength={255} onChange={(e) => setTitle(e.target.value)} />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-1.5">
-              <Label htmlFor="hm-doc-category">{t('분류')}</Label>
-              <Input id="hm-doc-category" list="hm-doc-categories" value={category} onChange={(e) => setCategory(e.target.value)} />
-              <datalist id="hm-doc-categories">{categories.map((c) => <option key={c} value={c} />)}</datalist>
+              <Label htmlFor="doc-category">{t('분류')}</Label>
+              <Input id="doc-category" list="doc-categories" value={category} onChange={(e) => setCategory(e.target.value)} />
+              <datalist id="doc-categories">{categories.map((c) => <option key={c} value={c} />)}</datalist>
             </div>
             <div className="grid gap-1.5">
-              <Label htmlFor="hm-doc-grade">{t('보안 등급')}</Label>
-              <Input id="hm-doc-grade" type="number" min={1} step={1} value={grade} onChange={(e) => setGrade(e.target.value)} />
+              <Label htmlFor="doc-grade">{t('보안 등급')}</Label>
+              <Input id="doc-grade" type="number" min={1} step={1} value={grade} onChange={(e) => setGrade(e.target.value)} />
             </div>
           </div>
           <DialogFooter>

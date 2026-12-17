@@ -1,5 +1,4 @@
-// [hm] 관리자 대시보드 · 전사 문서 관리 · 내 문서함 화면이 쓰는 API.
-// 팀 공용 client.ts·types.ts 를 건드리지 않으려고 이 파일 하나에 타입과 함수를 같이 둔다. 합칠 때 그쪽으로 옮겨도 된다.
+// 관리자 대시보드 · 전사 문서 관리 · 내 문서함 · 묶음집 화면이 쓰는 API.
 //
 // 서버 주소
 //   GET    /api/admin/dashboard?days=  (export_csv=true 면 CSV)
@@ -10,12 +9,10 @@
 //   POST   /api/admin/knowledge/documents  (multipart: file, scope, security_grade, category, title?) → 202
 //   GET    /api/admin/knowledge/documents/:id,  PATCH { enabled },  POST :id/retry,  POST :id/accept-partial
 //   GET    /api/admin/knowledge/documents/:id/files/original|parsed
-//   GET·POST /api/me/collections, PUT·DELETE /api/me/collections/:id → 묶음집 (서버에 아직 없음)
-//
-// 묶음집처럼 서버에 아직 없는 주소(404·405)는 ready=false 로 돌려준다. 화면은 그 안내를 띄운다.
+//   GET·POST /api/me/collections, PUT·DELETE /api/me/collections/:id → 묶음집
 import { getChosenLang } from '@/lib/i18n'
-import { apiUrl, ApiRequestError } from './client'
-import { userApi, type Attachment } from './user-extra'
+import { apiUrl, http } from './client'
+import { meApi, type Attachment } from './me'
 
 // ── 타입 (서버 응답 그대로) ──
 
@@ -79,54 +76,19 @@ export interface LibraryItem {
 export interface DocCollection { id: string; name: string; description: string | null; item_keys: string[]; updated_at: string }
 export type CollectionSave = Pick<DocCollection, 'name' | 'description' | 'item_keys'>
 
-export type Maybe<R> = { ready: true; data: R } | { ready: false; data: R; reason: string }
-
-// ── 요청 ──
-
-async function req<R>(method: string, path: string, body?: unknown): Promise<R> {
-  const form = body instanceof FormData
-  const res = await fetch(apiUrl(path), {
-    method,
-    headers: body === undefined || form ? undefined : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : form ? body : JSON.stringify(body),
-    credentials: 'include',
-  })
-  if (!res.ok) {
-    const err = (await res.json().catch(() => null)) as { detail?: unknown } | null
-    throw new ApiRequestError(res.status, typeof err?.detail === 'string' ? err.detail : res.statusText)
-  }
-  return res.status === 204 ? (undefined as R) : res.json()
-}
-
-function qs(params: Record<string, string | number | boolean | undefined>) {
-  const entries = Object.entries(params).filter(([, v]) => v !== undefined && v !== '')
-  return entries.length ? `?${new URLSearchParams(entries.map(([k, v]) => [k, String(v)]))}` : ''
-}
-
-const missing = (e: unknown) => e instanceof ApiRequestError && (e.status === 404 || e.status === 405)
-
-async function maybe<R>(call: () => Promise<R>, empty: R, reason: string): Promise<Maybe<R>> {
-  try {
-    return { ready: true, data: await call() }
-  } catch (e) {
-    if (!missing(e)) throw e
-    return { ready: false, data: empty, reason }
-  }
-}
-
 type KnowledgeRow = { id: number; title: string; category: string; security_grade: number; owner_dept: string; updated_at: string; scope: DocScope }
 type GeneratedRow = { document_id: string; kind: string; title: string; created_at: string; has_customer_info: boolean }
 const LIBRARY_SCOPE: Record<DocScope, LibraryScope | null> = { company: 'company', dept: 'dept', personal: null }
 const ADMIN_DOCS = '/admin/knowledge/documents'
 
-export const hmApi = {
-  dashboard: (days: number) => req<AdminDashboard>('GET', `/admin/dashboard${qs({ days })}`),
-  dashboardCsvUrl: (days: number) => apiUrl(`/admin/dashboard${qs({ days, export_csv: true })}`),
+export const documentsApi = {
+  dashboard: (days: number) => http.get<AdminDashboard>(`/admin/dashboard${http.qs({ days })}`),
+  dashboardCsvUrl: (days: number) => apiUrl(`/admin/dashboard${http.qs({ days, export_csv: true })}`),
 
   // 전사 문서 관리: 관리자 문서 API 에 scope=company 를 붙여 전사 문서만 받는다
   companyDocs: {
-    list: (q: ManagedDocQuery) => req<ManagedDocPage>('GET', `${ADMIN_DOCS}${qs({ scope: 'company', ...q })}`),
-    get: (id: number) => req<ManagedDoc>('GET', `${ADMIN_DOCS}/${id}`),
+    list: (q: ManagedDocQuery) => http.get<ManagedDocPage>(`${ADMIN_DOCS}${http.qs({ scope: 'company', ...q })}`),
+    get: (id: number) => http.get<ManagedDoc>(`${ADMIN_DOCS}/${id}`),
     upload: (b: DocUpload) => {
       const form = new FormData()
       form.append('file', b.file)
@@ -134,11 +96,11 @@ export const hmApi = {
       form.append('security_grade', String(b.security_grade))
       form.append('category', b.category)
       if (b.title?.trim()) form.append('title', b.title.trim())
-      return req<{ id: number; title: string; status: string }>('POST', ADMIN_DOCS, form)
+      return http.post<{ id: number; title: string; status: string }>(ADMIN_DOCS, form)
     },
-    setEnabled: (id: number, enabled: boolean) => req<ManagedDoc>('PATCH', `${ADMIN_DOCS}/${id}`, { enabled }),
-    retry: (id: number) => req<ManagedDoc>('POST', `${ADMIN_DOCS}/${id}/retry`, {}),
-    acceptPartial: (id: number) => req<ManagedDoc>('POST', `${ADMIN_DOCS}/${id}/accept-partial`, {}),
+    setEnabled: (id: number, enabled: boolean) => http.patch<ManagedDoc>(`${ADMIN_DOCS}/${id}`, { enabled }),
+    retry: (id: number) => http.post<ManagedDoc>(`${ADMIN_DOCS}/${id}/retry`, {}),
+    acceptPartial: (id: number) => http.post<ManagedDoc>(`${ADMIN_DOCS}/${id}/accept-partial`, {}),
     fileUrl: (id: number, kind: 'original' | 'parsed') => apiUrl(`${ADMIN_DOCS}/${id}/files/${kind}`),
   },
 
@@ -146,9 +108,9 @@ export const hmApi = {
   library: {
     list: async (q: string): Promise<{ items: LibraryItem[] }> => {
       const [mine, shared, uploads] = await Promise.all([
-        req<{ items: GeneratedRow[] }>('GET', `/documents${qs({ q, limit: 100 })}`),
-        req<KnowledgeRow[]>('GET', `/knowledge/documents${qs({ q })}`),
-        userApi.documentUploads.list(q),
+        http.get<{ items: GeneratedRow[] }>(`/documents${http.qs({ q, limit: 100 })}`),
+        http.get<KnowledgeRow[]>(`/knowledge/documents${http.qs({ q })}`),
+        meApi.documentUploads.list(q),
       ])
       const visible = shared.filter((d) => d.scope !== 'personal')
       return {
@@ -162,15 +124,15 @@ export const hmApi = {
         ],
       }
     },
-    downloadUrl: (documentId: string, format: 'pdf' | 'docx') => apiUrl(`/documents/${documentId}/download${qs({ format })}`),
-    remove: (documentId: string) => req<void>('DELETE', `/documents/${documentId}`),
+    downloadUrl: (documentId: string, format: 'pdf' | 'docx') => apiUrl(`/documents/${documentId}/download${http.qs({ format })}`),
+    remove: (documentId: string) => http.del(`/documents/${documentId}`),
   },
 
   collections: {
-    list: () => maybe(() => req<DocCollection[]>('GET', '/me/collections'), [], '묶음집 API(/api/me/collections)가 서버에 아직 없어요. 만들어지면 여기서 바로 쓸 수 있어요.'),
-    create: (b: CollectionSave) => req<DocCollection>('POST', '/me/collections', b),
-    update: (id: string, b: CollectionSave) => req<DocCollection>('PUT', `/me/collections/${encodeURIComponent(id)}`, b),
-    remove: (id: string) => req<void>('DELETE', `/me/collections/${encodeURIComponent(id)}`),
+    list: () => http.get<DocCollection[]>('/me/collections'),
+    create: (b: CollectionSave) => http.post<DocCollection>('/me/collections', b),
+    update: (id: string, b: CollectionSave) => http.put<DocCollection>(`/me/collections/${encodeURIComponent(id)}`, b),
+    remove: (id: string) => http.del(`/me/collections/${encodeURIComponent(id)}`),
   },
 }
 

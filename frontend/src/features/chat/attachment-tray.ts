@@ -2,7 +2,7 @@
 // 다 읽은(ready) 파일만 보낼 수 있다. 일부만 읽힌(partial) 파일은 '읽힌 부분만 쓰기'를 눌러야 ready 가 된다.
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { ATTACHMENT_LIMIT, userApi, type Attachment } from '@/api/user-extra'
+import { ATTACHMENT_LIMIT, meApi, type Attachment } from '@/api/me'
 import { errorMessage } from '@/lib/utils'
 
 export type Slot = { key: string; filename: string; item?: Attachment; uploading?: boolean; fresh?: boolean } // fresh: 이 입력칸에서 막 올린 파일
@@ -29,7 +29,7 @@ export function useAttachmentTray() {
     const timer = setInterval(() => {
       const ids = live.current.filter((s) => s.item?.status === 'processing').map((s) => s.item!.id)
       ids.forEach((id) => {
-        userApi.attachments.get(id)
+        meApi.attachments.get(id)
           .then((fresh) => setSlots((cur) => cur.map((s) => (s.item?.id === id ? { ...s, item: fresh } : s))))
           .catch(() => { /* 다음 번에 다시 묻는다 */ })
       })
@@ -45,7 +45,7 @@ export function useAttachmentTray() {
       if (bad) { toast.error(bad); continue }
       const key = `up-${Date.now()}-${file.name}`
       setSlots((cur) => [...cur, { key, filename: file.name, uploading: true }])
-      userApi.attachments.upload(file)
+      meApi.attachments.upload(file)
         .then((item) => setSlots((cur) => cur.map((s) => (s.key === key ? { key: `a-${item.id}`, filename: item.filename, item, fresh: true } : s))))
         .catch((e) => { toast.error(errorMessage(e)); setSlots((cur) => cur.filter((s) => s.key !== key)) })
     }
@@ -60,12 +60,12 @@ export function useAttachmentTray() {
   // 칩에서 뺀다. 이번에 막 올린 파일은 서버에서도 지우고, 예전에 올린 파일은 칩에서만 뺀다.
   function drop(slot: Slot) {
     setSlots((cur) => cur.filter((s) => s.key !== slot.key))
-    if (slot.fresh && slot.item) userApi.attachments.remove(slot.item.id).catch((e) => toast.error(errorMessage(e)))
+    if (slot.fresh && slot.item) meApi.attachments.remove(slot.item.id).catch((e) => toast.error(errorMessage(e)))
   }
 
   async function acceptPartial(id: number) {
     try {
-      const fresh = await userApi.attachments.acceptPartial(id)
+      const fresh = await meApi.attachments.acceptPartial(id)
       setSlots((cur) => cur.map((s) => (s.item?.id === id ? { ...s, item: fresh } : s)))
     } catch (e) { toast.error(errorMessage(e)) }
   }

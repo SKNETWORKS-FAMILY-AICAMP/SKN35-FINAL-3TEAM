@@ -8,7 +8,7 @@ import { ArrowLeft, Eye, EyeOff, KeyRound, ShieldCheck, Ticket, UserRound, X } f
 import { useState } from 'react'
 import { useNavigate } from 'react-router'
 import { toast } from 'sonner'
-import { authExtra } from '@/api/admin-extra'
+import { authApi } from '@/api/admin'
 import { api } from '@/api/client'
 import { LangSwitch } from '@/components/lang-toggle'
 import { ArgusArt } from '@/features/login/argus-art'
@@ -42,7 +42,7 @@ function ResetForm({ onDone }: { onDone: () => void }) {
   const t = useT()
   const mismatch = !!again && password !== again
   const reset = useMutation({
-    mutationFn: () => authExtra.resetPassword(token.trim(), password),
+    mutationFn: () => authApi.resetPassword(token.trim(), password),
     onSuccess: () => { toast.success(t('비밀번호를 바꿨어요. 새 비밀번호로 로그인해 주세요.')); onDone() },
   })
   const ready = token.trim().length >= 32 && password.length >= MIN_PASSWORD && password === again
@@ -95,7 +95,7 @@ function LoginForm({ onForgot }: { onForgot: () => void }) {
   const navigate = useNavigate()
   const login = useMutation({
     mutationFn: async () => {
-      await (asAdmin ? authExtra.adminLogin(loginId.trim(), password) : api.login(loginId.trim(), password))
+      await (asAdmin ? authApi.adminLogin(loginId.trim(), password) : api.login(loginId.trim(), password))
       return api.me()
     },
     onSuccess: (user) => {

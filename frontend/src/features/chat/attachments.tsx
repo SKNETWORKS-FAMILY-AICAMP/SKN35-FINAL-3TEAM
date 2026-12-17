@@ -3,7 +3,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { AlertTriangle, CheckCircle2, FileText, History, Loader2, Paperclip, X } from 'lucide-react'
 import { useRef, useState } from 'react'
-import { ATTACHMENT_LIMIT, userApi, type Attachment, type MessageAttachment } from '@/api/user-extra'
+import { ATTACHMENT_LIMIT, meApi, type Attachment, type MessageAttachment } from '@/api/me'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { STATUS_TEXT, type AttachmentTray } from '@/features/chat/attachment-tray'
@@ -29,7 +29,7 @@ export function AttachButtons({ tray, disabled }: { tray: AttachmentTray; disabl
 }
 
 function PickPrevious({ onPick }: { onPick: (items: Attachment[]) => void }) {
-  const q = useQuery({ queryKey: ['attachments'], queryFn: userApi.attachments.list })
+  const q = useQuery({ queryKey: ['attachments'], queryFn: meApi.attachments.list })
   const [chosen, setChosen] = useState<Set<number>>(new Set())
   const ready = (q.data ?? []).filter((a) => a.status === 'ready')
   return (

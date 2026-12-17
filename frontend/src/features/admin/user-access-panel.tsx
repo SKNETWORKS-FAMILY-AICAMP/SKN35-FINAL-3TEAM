@@ -6,7 +6,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Copy, KeyRound, Search, UserMinus, UserPlus, X } from 'lucide-react'
 import { useDeferredValue, useState } from 'react'
 import { toast } from 'sonner'
-import { adminExtra, type PasswordResetIssued } from '@/api/admin-extra'
+import { adminApi, type PasswordResetIssued } from '@/api/admin'
 import { api } from '@/api/client'
 import type { ScreenRole, UserRef } from '@/api/types'
 import { Button } from '@/components/ui/button'
@@ -28,17 +28,17 @@ export function UserAccessPanel({ customRoles, label }: { customRoles: ScreenRol
   const pick = (u: UserRef) => { setUser(u); setIssued(null) }
   const changed = () => qc.invalidateQueries({ queryKey: ['admin-roles'] })
   const assign = useMutation({
-    mutationFn: () => adminExtra.assignRole(role, user!.id),
+    mutationFn: () => adminApi.assignRole(role, user!.id),
     onSuccess: () => { changed(); toast.success(t("{name} 님에게 '{role}' 역할을 배정했어요.", { name: user!.name, role })) },
     onError: (e) => toast.error(errorMessage(e)),
   })
   const revoke = useMutation({
-    mutationFn: () => adminExtra.revokeRole(role, user!.id),
+    mutationFn: () => adminApi.revokeRole(role, user!.id),
     onSuccess: () => { changed(); toast.success(t("{name} 님의 '{role}' 역할을 해제했어요.", { name: user!.name, role })) },
     onError: (e) => toast.error(errorMessage(e)),
   })
   const reset = useMutation({
-    mutationFn: () => adminExtra.issuePasswordReset(user!.id),
+    mutationFn: () => adminApi.issuePasswordReset(user!.id),
     onSuccess: (r) => setIssued({ ...r, for: user!.name }),
     onError: (e) => toast.error(errorMessage(e)),
   })

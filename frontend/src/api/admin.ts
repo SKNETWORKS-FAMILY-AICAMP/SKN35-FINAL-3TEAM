@@ -36,7 +36,7 @@ export interface LoginOut {
   name: string
 }
 
-export const adminExtra = {
+export const adminApi = {
   roles: () => http.get<RoleCount[]>('/admin/roles'),
   setRuleEnabled: (id: string, enabled: boolean) => http.patch<{ policy_rule_id: string; enabled: boolean }>(`/admin/policy-rules/${enc(id)}`, { enabled }),
   createScreenRole: (name: string, permissions: ScreenPermissions) =>
@@ -47,7 +47,7 @@ export const adminExtra = {
   issuePasswordReset: (userId: number) => http.post<PasswordResetIssued>(`/admin/users/${userId}/password-reset`, {}),
 }
 
-export const authExtra = {
+export const authApi = {
   adminLogin: (login_id: string, password: string) =>
     http.post<LoginOut>('/auth/admin/login', { login_id, password }),
   resetPassword: (token: string, password: string) => http.post<void>('/auth/password-reset', { token, password }),

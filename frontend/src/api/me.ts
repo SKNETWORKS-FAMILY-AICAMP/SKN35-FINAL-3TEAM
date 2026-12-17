@@ -2,8 +2,8 @@
 // 모양은 백엔드 코드에서 확인한 그대로다:
 //   routers/attachments.py + services/attachments.py(attachment_out), services/uploads.py(MAX_UPLOAD_BYTES·ALLOWED_EXTENSIONS·MAX_ATTACHMENTS)
 //   routers/connections.py, routers/templates.py(preview_template · submit_agent_template)
-import { ApiRequestError, apiUrl, http } from '@/api/client'
-import type { AgentTemplate, ApiError, RunStarted } from '@/api/types'
+import { apiUrl, http } from '@/api/client'
+import type { AgentTemplate, RunStarted } from '@/api/types'
 
 // ── 채팅 첨부 ──
 // POST /api/attachments (multipart file) → 202, 올리자마자 적재 워커가 읽기 시작한다.
@@ -35,26 +35,21 @@ export const ATTACHMENT_LIMIT = {
 // 대화 기록(GET /chat/sessions/:id/messages)의 사용자 메시지에 붙어 오는 첨부 (services/live_runs.py)
 export type MessageAttachment = { file_id: string; filename: string }
 
-async function upload(file: File, endpoint: '/attachments' | '/document-uploads' = '/attachments'): Promise<Attachment> {
+function upload(file: File, endpoint: '/attachments' | '/document-uploads' = '/attachments'): Promise<Attachment> {
   const form = new FormData()
   form.append('file', file)
-  const res = await fetch(apiUrl(endpoint), { method: 'POST', body: form, credentials: 'include' })
-  if (!res.ok) {
-    const err = (await res.json().catch(() => null)) as ApiError | null
-    throw new ApiRequestError(res.status, err?.detail ?? res.statusText)
-  }
-  return res.json()
+  return http.post<Attachment>(endpoint, form)
 }
 
 // ── 계정 연결 ──
 // GET /api/connections → [{ provider: 'gmail'|'drive', status }]
-// status: connected | disconnected | simulated(시연용 가짜 계정) | unconfigured(서버에 MCP 설정 없음) | unknown | unreachable
+// status: connected | disconnected | unconfigured(서버에 MCP 설정 없음) | unknown | unreachable
 // POST /api/connections/:provider/connect → { url } (조직 계정 연결 포털). 포털이 없으면 503 과 이유 문장.
 export type ConnectionProvider = 'gmail' | 'drive'
-export type ConnectionStatus = 'connected' | 'disconnected' | 'simulated' | 'unconfigured' | 'unknown' | 'unreachable'
+export type ConnectionStatus = 'connected' | 'disconnected' | 'unconfigured' | 'unknown' | 'unreachable'
 export interface Connection { provider: ConnectionProvider; status: ConnectionStatus }
 
-export const userApi = {
+export const meApi = {
   documentUploads: {
     list: (q: string) => http.get<Attachment[]>(`/document-uploads?${new URLSearchParams({ q })}`),
     upload: (file: File) => upload(file, '/document-uploads'),

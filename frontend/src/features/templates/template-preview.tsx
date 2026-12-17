@@ -4,7 +4,7 @@
 import { ArrowRight } from 'lucide-react'
 import { Link } from 'react-router'
 import type { AgentTemplate } from '@/api/types'
-import { userApi } from '@/api/user-extra'
+import { meApi } from '@/api/me'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { ChatPanel } from '@/features/chat/chat-panel'
@@ -24,7 +24,7 @@ export function TemplatePreviewDialog({ template, canStart, onClose }: { templat
           <div className="min-h-0 flex-1">
             <KoreanOnly>
               <ChatPanel key={template.id} agentName={template.name} placeholder={template.example || undefined}
-                send={(text) => userApi.templates.preview(template.id, text)} />
+                send={(text) => meApi.templates.preview(template.id, text)} />
             </KoreanOnly>
           </div>
           {canStart && (

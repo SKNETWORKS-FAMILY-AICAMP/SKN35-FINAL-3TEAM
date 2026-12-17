@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, Plus, RotateCcw, Save, ShieldAlert } from 'lucide-react'
 import { Fragment, useState } from 'react'
 import { toast } from 'sonner'
-import { adminExtra } from '@/api/admin-extra'
+import { adminApi } from '@/api/admin'
 import { api } from '@/api/client'
 import type { Screen, ScreenAccess, ScreenPermissions } from '@/api/types'
 import { PageHeader, QueryStatus } from '@/components/layout'
@@ -42,7 +42,7 @@ export default function PermissionsPage() {
   const roleLabel = (name: string) => (ROLE_LABEL[name] ? t(ROLE_LABEL[name]) : name)
   const qc = useQueryClient()
   const q = useQuery({ queryKey: ['admin-screen-roles'], queryFn: api.admin.screenRoles })
-  const counts = useQuery({ queryKey: ['admin-roles'], queryFn: adminExtra.roles })
+  const counts = useQuery({ queryKey: ['admin-roles'], queryFn: adminApi.roles })
   const [draft, setDraft] = useState<Record<string, ScreenPermissions>>({})
   const [creating, setCreating] = useState(false)
   const people = (role: string) => counts.data?.find((c) => c.role === role)?.active_user_count

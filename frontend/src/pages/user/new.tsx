@@ -102,12 +102,12 @@ function FromText() {
     <Panel className="space-y-4 rounded-[14px]">
       <div className="space-y-1.5">
         <Label>{t('이름')}</Label>
-        <Input placeholder={t('예: 만기 안내 도우미')} value={name} onChange={(e) => setName(e.target.value)} />
+        <Input placeholder={t('예: 내규 안내 도우미')} value={name} onChange={(e) => setName(e.target.value)} />
       </div>
       <div className="space-y-1.5">
         <Label>{t('하는 일')}</Label>
         <Textarea rows={5} className="bg-surface-2" value={text} onChange={(e) => setText(e.target.value)}
-          placeholder={t('예: 이번 달 만기 도래 여신을 조회해서 안내문 초안을 만들고, 보내기 전에 나한테 물어봐')} />
+          placeholder={t('예: 내규에서 근거를 찾아 답하고, 고객 안내 메일 초안을 쓰면 보내기 전에 나한테 물어봐')} />
       </div>
       <DraftModelSelect value={model} onChange={setModel} />
       <div className="flex justify-between">

@@ -1,4 +1,4 @@
-// [hm] 관리자: 대시보드 (관리자 콘솔 첫 화면). GET /api/admin/dashboard?days= 를 그대로 그린다.
+// 관리자: 대시보드 (관리자 콘솔 첫 화면). GET /api/admin/dashboard?days= 를 그대로 그린다.
 // 배치는 피그마 A01. '확인이 필요한 일'의 전사 문서 줄은 관리자 문서 API(scope=company)를 같이 쓴다.
 // 시안의 '부서별 사용' 표와 'MCP 서버 정상' 칸은 대시보드 API에 값이 없어 넣지 않았다.
 import { useQuery } from '@tanstack/react-query'
@@ -6,7 +6,7 @@ import type { LucideIcon } from 'lucide-react'
 import { ChevronRight, CircleCheck, Download, FileText, Play, Share2, Shield, TriangleAlert, Users } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router'
-import { hmApi, type AdminDashboard } from '@/api/hm-docs'
+import { documentsApi, type AdminDashboard } from '@/api/documents'
 import { PageHeader, Panel, QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -22,7 +22,7 @@ const RANGES = [7, 14, 30]
 export default function DashboardPage() {
   const t = useT()
   const [days, setDays] = useState(7)
-  const q = useQuery({ queryKey: ['admin-dashboard', days], queryFn: () => hmApi.dashboard(days) })
+  const q = useQuery({ queryKey: ['admin-dashboard', days], queryFn: () => documentsApi.dashboard(days) })
   const d = q.data
 
   return (
@@ -33,7 +33,7 @@ export default function DashboardPage() {
           <SelectContent>{RANGES.map((n) => <SelectItem key={n} value={String(n)}>{t('최근 {n}일', { n })}</SelectItem>)}</SelectContent>
         </Select>
         <Button variant="outline" asChild>
-          <a href={hmApi.dashboardCsvUrl(days)} download><Download />{t('CSV 내려받기')}</a>
+          <a href={documentsApi.dashboardCsvUrl(days)} download><Download />{t('CSV 내려받기')}</a>
         </Button>
       </PageHeader>
       <div className="grid gap-4 px-8 pb-8">
@@ -220,7 +220,7 @@ function DecisionCard({ decisions }: { decisions: Record<string, number> }) {
 // 확인이 필요한 일: 숫자가 있는 것만 줄로 (공유 요청 · 실행 승인 · 실패한 실행 · 전사 문서 처리 문제)
 function TodoCard({ d }: { d: AdminDashboard }) {
   const t = useT()
-  const docs = useQuery({ queryKey: ['company-docs', 'summary'], queryFn: () => hmApi.companyDocs.list({ limit: 100 }) })
+  const docs = useQuery({ queryKey: ['company-docs', 'summary'], queryFn: () => documentsApi.companyDocs.list({ limit: 100 }) })
   const items = docs.data?.items ?? []
   const docTrouble = items.filter((x) => x.status === 'failed' || x.status === 'partial').length
   const docBusy = items.filter((x) => x.status === 'processing').length

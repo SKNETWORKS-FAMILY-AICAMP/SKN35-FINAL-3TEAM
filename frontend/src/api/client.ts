@@ -14,16 +14,18 @@ export function apiUrl(path: string) {
   return `${config.apiBaseUrl}/api${path}`
 }
 
+// body 가 FormData 면 파일 올리기 (multipart, Content-Type 은 브라우저가 정한다), 아니면 JSON
 async function request<R>(method: string, path: string, body?: unknown): Promise<R> {
+  const form = body instanceof FormData
   const res = await fetch(apiUrl(path), {
     method,
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    headers: body === undefined || form ? undefined : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : form ? body : JSON.stringify(body),
     credentials: 'include',
   })
   if (!res.ok) {
-    const err = (await res.json().catch(() => null)) as T.ApiError | null
-    throw new ApiRequestError(res.status, err?.detail ?? res.statusText)
+    const err = (await res.json().catch(() => null)) as Partial<T.ApiError> | null
+    throw new ApiRequestError(res.status, typeof err?.detail === 'string' ? err.detail : res.statusText) // 422 는 detail 이 목록
   }
   return res.status === 204 ? (undefined as R) : res.json()
 }
@@ -38,7 +40,7 @@ const post = <R>(p: string, b?: unknown) => request<R>('POST', p, b ?? {})
 const put = <R>(p: string, b: unknown) => request<R>('PUT', p, b)
 const del = (p: string) => request<void>('DELETE', p)
 
-// 화면별로 따로 둔 API 파일(api/*-extra.ts)이 같은 요청 방식(쿠키·오류 문장)을 쓰게 내보낸다
+// 화면별 API 파일(api/admin·documents·me·workflows.ts)이 같은 요청 방식(쿠키·오류 문장)을 쓰게 내보낸다
 export const http = { get, post, put, del, patch: <R>(p: string, b: unknown) => request<R>('PATCH', p, b), qs }
 
 function agentSummary(agent: T.HomeAgent): T.AgentSummary {
