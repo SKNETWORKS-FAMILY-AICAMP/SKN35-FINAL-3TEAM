@@ -48,14 +48,14 @@
 
 ## 추가 화면 동작
 
-새 API를 사용하는 서버에 Alembic 리비전 `0004`가 적용되어 있어야 한다.
+백엔드 디렉터리에서 `uv run alembic upgrade head`로 DB를 최신 리비전으로 올린다. 묶음집 테이블은 `0009`에서 추가된다.
 
 | 동작 | API와 호출 계약 |
 | --- | --- |
 | 로그인 유지 | 두 로그인 API에 선택 `remember_me`. `true`는 7일, `false`는 브라우저 세션 쿠키와 8시간 서버 만료, 생략은 기존 8시간 쿠키를 사용한다. |
 | 비밀번호 재설정 | 관리자가 `POST /api/admin/users/{user_id}/password-reset`으로 15분짜리 코드를 발급하고 본인 확인 후 전달한다. 사용자는 `POST /api/auth/password-reset`에 `{"token":"…","password":"…"}`을 보내면 기존 로그인 세션도 만료된다. 비밀번호는 12자 이상이다. |
 | Gmail·Drive 계정 | `GET /api/connections`으로 본인의 연결 상태 확인. `POST /api/connections/{provider}/connect`의 `url`을 열어 조직 포털에서 연결한다. 서버 설정은 `ARGUS_GMAIL_CONNECTION_PORTAL`, `ARGUS_DRIVE_CONNECTION_PORTAL`이며 포털은 자체 로그인과 Google 승인을 처리해야 한다. 계정 상태 확인에는 업데이트된 Gmail·Drive MCP 서버가 필요하다. |
-| 채팅 첨부 | `POST /api/chat/sessions/{id}/attachments`에 멀티파트 `file` 하나를 보내고 응답의 `file_id`를 보관한다. 메시지 전송 본문에 `file_ids` 최대 5개를 포함한다. 파일당 20MB이며 소유자를 확인한다. 사용 에이전트에 문서 파싱 도구를 연결해야 파일을 읽을 수 있다. |
+| 채팅 첨부 | `POST /api/attachments`에 멀티파트 `file`을 보내고 응답의 정수 `id`를 보관한다. `GET /api/attachments/{id}`에서 `ready`를 확인한 뒤 `POST /api/chat/sessions/{id}/messages` 본문에 `attachment_ids`를 최대 5개 보낸다. `partial`은 소유자가 `POST /api/attachments/{id}/accept-partial`로 확인할 수 있다. 파일당 20MB다. |
 | 에이전트별 주간 활동 | `GET /api/agents`의 `weekly_runs`, `weekly_tests`. 현재 사용자 기준 최근 7일간 종료한 실행을 집계한다. 새 실행 기록부터 반영된다. |
 | 워크플로 통계 | `GET /api/workflows/stats`에 최근 7일 실행 상태·성공률·평균 및 최대 소요 시간, 직전 7일 건수, 대기 승인 건수와 가장 오래된 대기 시각. 시험 실행은 집계에서 제외한다. 목록에는 활성 `triggers` 배열이 있으며 `trigger=manual`, `schedule`, `mail`, `document`로 필터링한다. |
 | 초안·단일 단계 실행 | `POST /api/workflows/{id}/test-runs`에 `inputs`와 선택 `node_id`. 당시 초안을 기록하고 SSE에서 결과를 받는다. 기존 엔진이 실행 가능한 에이전트 노드에 적용한다. 도구·조건·독립 승인 노드는 기존 그래프 실행 제한을 따른다. 시험에서도 에이전트 도구 권한·승인 규칙이 적용된다. |
@@ -78,6 +78,8 @@
 | 항목 열기 | `GET /api/documents/{document_id}`. `document.blocks`에 제목·본문·목록·표 등이 구조화되어 있다. |
 | 다운로드 | `GET /api/documents/{document_id}/download?format=pdf` 또는 `format=docx`. 성공한 다운로드는 기존 저장소에 기록된다. 한국어 PDF 글꼴을 자동으로 찾지 못하는 서버는 `ARGUS_DOCUMENT_PDF_FONT`에 글꼴 경로를 설정한다. |
 | 내 문서 삭제 | `DELETE /api/documents/{document_id}`. 성공하면 `204`, 남의 문서나 없는 문서는 `404`. |
+| 묶음집 목록 | `GET /api/me/collections`. 각 묶음집의 `id`, `name`, `description`, `item_keys`, `updated_at`을 반환한다. 삭제됐거나 이용 권한이 사라진 문서는 목록의 `item_keys`에서 제외한다. |
+| 묶음집 저장·삭제 | `POST /api/me/collections` 또는 `PUT /api/me/collections/{id}`에 `name`, 선택 `description`, `item_keys` 배열을 보낸다. 키는 `generated:{document_id}` 또는 `knowledge:{id}` 형식이다. 내 문서이거나 읽을 수 있는 사내 문서만 저장할 수 있다. `DELETE /api/me/collections/{id}`가 성공하면 `204`이며 담았던 문서 자체는 보존된다. |
 
 ### 관리자 문서 관리함
 
