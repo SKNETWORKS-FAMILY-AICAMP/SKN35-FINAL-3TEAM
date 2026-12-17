@@ -18,6 +18,11 @@ always:
     max_retries: 2
     on_failure: error
 
+  # 답 언어: 모든 에이전트·서브에이전트가 모델을 부를 때 시스템 지시 맨 끝에 붙인다 (core/middleware/reply_language.py).
+  # deepagents 기본 지시·툴 결과가 영어라 사내 모델이 가끔 영어로 답해서 둔다. 비우면 붙이지 않는다.
+  reply_language:
+    instruction: 사용자가 다른 언어를 요청하지 않으면 답은 항상 한국어로 쓴다. 도구 결과나 문서가 영어여도 한국어로 옮겨 답한다. 코드·명령·고유명사·도구 이름은 원래 표기를 둔다.
+
   # 툴 일시 오류 재시도. 같은 동작이 두 번 일어나면 안 되는 쓰기·발송 툴은 재시도하지 않는다.
   tool_retry:
     max_retries: 2

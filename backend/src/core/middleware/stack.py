@@ -5,6 +5,7 @@
      · 문서 등급 라벨(외부 전송 검사) · 주입 거르기 · 권한 · 읽기 툴 재시도 · 툴 시간 제한
   B. 사용자가 빌더에서 고른 미들웨어 (config/middleware.yaml 의 selectable 안에서만).
      kind: memory 는 사용자 기억(core/middleware/memory.py) — GuardDeps.memory 가 있어야 붙는다.
+  C. 답 언어 지시 (always.reply_language) — 맨 안쪽이라 시스템 지시의 맨 끝에 붙는다.
 B 는 A 안쪽에 붙으므로 A 를 건너뛸 수 없다. 설정 값은 config/middleware.yaml 에서 읽는다 (core/config.py 가 찾는다).
 """
 
@@ -30,6 +31,7 @@ from core.middleware.injection_guard import InjectionGuard, InjectionGuardMiddle
 from core.middleware.label import DocGrades, DocLabelMiddleware
 from core.middleware.memory import UserMemoryBackend, UserMemoryMiddleware
 from core.middleware.permission import PermissionMiddleware
+from core.middleware.reply_language import ReplyLanguageMiddleware
 from core.middleware.tool_timeout import ToolTimeoutMiddleware
 from core.config import load_yaml
 from core.models import ModelCatalog, ModelSpec
@@ -125,6 +127,12 @@ def tool_middleware(config: MiddlewareConfig, deps: GuardDeps, model: ModelSpec 
     return stack
 
 
+def reply_language(config: MiddlewareConfig) -> list[AgentMiddleware]:
+    """답 언어 지시. 설정 문장이 비어 있으면 붙이지 않는다."""
+    instruction = ((config.always.get("reply_language") or {}).get("instruction") or "").strip()
+    return [ReplyLanguageMiddleware(instruction)] if instruction else []
+
+
 def selected_middleware(config: MiddlewareConfig, choices: Sequence[MiddlewareChoice],
                         memory: UserMemoryBackend | None = None) -> list[AgentMiddleware]:
     stack: list[AgentMiddleware] = []
@@ -160,6 +168,7 @@ def middleware_factory(config: MiddlewareConfig, deps: GuardDeps, catalog: Model
     def build(model_id: str | None, choices: Sequence[MiddlewareChoice], *,
               actor: Mapping[str, Any] | None = None) -> list[AgentMiddleware]:
         return (always_middleware(config, deps, catalog.get(model_id), actor)
-                + selected_middleware(config, choices, deps.memory))
+                + selected_middleware(config, choices, deps.memory)
+                + reply_language(config))
 
     return build
