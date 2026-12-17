@@ -6,24 +6,20 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-import yaml
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import BaseTool
 
 from agents.workflow.compiler import EditorGraph, GraphError
 from app.services.agent_drafts import DraftAnswerError, ask_json, json_model
-
-DEFAULT_CONFIG = Path(__file__).resolve().parents[3] / "config" / "workflow_draft.yaml"
-
+from core.config import load_yaml
 
 def load_config(path: str | Path | None = None) -> dict:
-    return yaml.safe_load(Path(path or os.environ.get("WORKFLOW_DRAFT_CONFIG") or DEFAULT_CONFIG).read_text(encoding="utf-8"))
+    return load_yaml("workflow_draft.yaml", path)
 
 
 def _agents_text(agents: Sequence[Mapping[str, Any]]) -> str:

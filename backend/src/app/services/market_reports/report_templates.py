@@ -71,7 +71,7 @@ class ReportTemplateCatalog:
 
     def all(self) -> list[dict]:
         if not self.directory.is_dir():
-            raise MarketError("보고서 양식 폴더를 찾을 수 없습니다. REPORT_TEMPLATES_DIR를 확인해 주세요.")
+            raise MarketError("보고서 양식 폴더를 찾을 수 없습니다. 설정 프로필(CONFIG_PROFILE)의 report_templates를 확인해 주세요.")
         result, ids = [], set()
         for path in sorted(self.directory.glob("*.json")):
             try:

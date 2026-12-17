@@ -1,4 +1,4 @@
-# 서버 공통 설정. app/settings.py 가 읽는다 (APP_CONFIG 로 위치 변경).
+# 서버 공통 설정. app/settings.py 가 읽는다.
 # 업무 기능별 설정은 각자 파일에 있다 (권한 permission.yaml, 워크플로 workflow.yaml, 툴 tools.yaml …).
 
 # 날짜를 나누는 기준 시간대 (대시보드 일별 집계, 감사 로그 기간, 예약 실행 시각)

@@ -73,6 +73,27 @@ async def _pending(session: AsyncSession, agent_id: int) -> bool:
     ).limit(1)) is not None
 
 
+async def _require_refs_shared(session: AsyncSession, agent_id: int, version_no: int, scope: str, dept_id: int | None) -> None:
+    """서브에이전트로 쓴 게시 에이전트도 공유하려는 범위의 사람들이 쓸 수 있어야 한다.
+    전사 공유면 참조 에이전트도 전사, 부서 공유면 전사이거나 그 부서에 배정된 부서 에이전트."""
+    spec = await session.scalar(select(AgentVersion.spec).where(AgentVersion.agent_id == agent_id,
+                                                                AgentVersion.version_no == version_no))
+    ref_ids = {int(item["agent_id"]) for item in (spec or {}).get("subagents") or []
+               if isinstance(item, dict) and "agent_id" in item}
+    if not ref_ids:
+        return
+    assigned = select(AgentAssignment.agent_id).where(AgentAssignment.agent_id == Agent.id,
+                                                      AgentAssignment.dept_id == dept_id).exists()
+    covered = Agent.scope == "company" if scope == "company" else or_(
+        Agent.scope == "company", and_(Agent.scope == "dept", assigned))
+    ok = set((await session.scalars(select(Agent.id).where(Agent.id.in_(ref_ids), Agent.status == "active",
+                                                           covered))).all())
+    if missing := ref_ids - ok:
+        names = (await session.scalars(select(Agent.name).where(Agent.id.in_(missing)))).all()
+        raise ShareError(f"서브에이전트로 쓴 에이전트({', '.join(names) or '삭제됨'})가 아직 이 범위에 공유되지 않았습니다. "
+                         "그 에이전트를 먼저 공유해 주세요.")
+
+
 def _visible_to(actor: User):
     assigned_dept = select(AgentAssignment.agent_id).where(
         AgentAssignment.agent_id == Agent.id, AgentAssignment.dept_id == actor.dept_id,
@@ -156,6 +177,7 @@ async def request_share(
     version_no = await _latest_version(session, agent_id)
     if version_no is None:
         raise ShareError("게시된 버전이 필요합니다.")
+    await _require_refs_shared(session, agent_id, version_no, scope, requester.dept_id)
     request = AgentShareRequest(
         agent_id=agent.id, requester_id=requester.id, approver_id=head.id,
         requested_scope=scope, version_no=version_no, comment=comment,
@@ -209,7 +231,8 @@ async def decide_share(
         request.decided_by = actor.id
         request.decided_at = now
         request.decision_comment = comment
-        if approved:
+        if approved:  # 요청한 뒤 참조 에이전트의 공유 범위가 줄었을 수 있어 다시 본다
+            await _require_refs_shared(session, agent_id, request.version_no, request.requested_scope, requester.dept_id)
             agent.scope = request.requested_scope
             if request.requested_scope == "dept":
                 session.add(AgentAssignment(agent_id=agent.id, dept_id=requester.dept_id, assigned_by=actor.id))

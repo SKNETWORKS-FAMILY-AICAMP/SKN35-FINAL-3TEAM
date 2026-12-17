@@ -28,7 +28,7 @@ from langgraph.graph.state import CompiledStateGraph
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.agent_drafts import expand_subagents
+from app.services.agent_drafts import resolve_agent_refs
 from app.services.agent_execution import AgentExecution
 from app.services.agent_sharing import ShareNotFound
 from app.services.auth import principal_for
@@ -295,9 +295,10 @@ class LiveRuns:
                 return "chat", self.execution.build(test.spec), test.ctx
             async with self.sessions() as session:
                 agent = await session.get(Agent, test.agent_id)
-            if agent is None:
-                raise ShareNotFound("시험하던 에이전트가 지워졌습니다.")
-            return "chat", self.execution.build(expand_subagents(agent.draft_spec)), test.ctx
+                if agent is None:
+                    raise ShareNotFound("시험하던 에이전트가 지워졌습니다.")
+                spec = await resolve_agent_refs(session, agent.draft_spec, test.ctx.principal.user_id)
+            return "chat", self.execution.build(spec), test.ctx
         key = as_uuid(thread_id)
         async with self.sessions() as session:
             is_run = key is not None and await session.get(WorkflowRun, key) is not None
@@ -376,6 +377,7 @@ async def reopen_chat(session_id: str, execution: AgentExecution, *, sessions: S
         if spec is None:
             raise ShareNotFound("대화에 쓴 에이전트 게시 버전이 없습니다.")
         principal = await principal_for(session, await session.get(User, chat.user_id))
+        spec = await resolve_agent_refs(session, spec, principal.user_id)  # 서브에이전트로 쓴 게시 에이전트 권한 다시 확인
         agent_id = chat.agent_id
     ctx = RunContext(principal, session_id=session_id, agent_id=str(agent_id), run_id=session_id, memory="write",
                      knowledge=knowledge_of(spec))

@@ -14,7 +14,7 @@ from sqlalchemy import or_, select
 from app.routers.admin import require_admin
 from app.routers.auth import CurrentUser, Database
 from app.routers.runs import Live
-from app.services.agent_drafts import draft_from_published, expand_subagents, new_spec, spec_ready
+from app.services.agent_drafts import draft_from_published, new_spec, resolve_agent_refs, spec_ready
 from app.services.auth import principal_for
 from app.services.live_runs import TestThread
 from core.models import load_catalog
@@ -92,7 +92,7 @@ async def preview_template(template_id: int, body: PreviewIn, user: CurrentUser,
         raise HTTPException(404, "템플릿이 없습니다.")
     if not spec_ready(template.spec, live.execution.tools, load_catalog()):
         raise HTTPException(409, "아직 준비 중인 템플릿입니다.")
-    spec = expand_subagents(template.spec)
+    spec = await resolve_agent_refs(session, template.spec, user.login_id)
     graph = live.execution.build(spec)
     thread = f"preview-{uuid4()}"
     context = RunContext(await principal_for(session, user), session_id=thread, run_id=thread)

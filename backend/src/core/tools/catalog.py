@@ -4,7 +4,6 @@ from collections.abc import Callable, Iterable
 from datetime import date
 from pathlib import Path
 
-import yaml
 from langchain_core.tools import BaseTool
 
 from app.services.bundles import BundleRecordingTool, RecordBundleStore
@@ -13,6 +12,7 @@ from app.services.documents import DocumentStore, load_forms
 from app.services.inbox import DbInboxStore, InboxStore
 from app.services.mail_accounts import GmailAccountResolver
 from app.services.uploads import UploadStore
+from core.config import config_path, load_yaml
 from core.tools.arithmetic import arithmetic_tools
 from core.tools.calculate import CalculateTool
 from core.tools.contracts import Tool
@@ -34,15 +34,11 @@ from core.tools.submit_review_request import SubmitReviewRequestTool
 from core.tools.today import TodayTool
 from knowledge.ingestion.parser_process import ParserProcess
 
-CONFIG = Path(__file__).resolve().parents[3] / "config"
-
-
 async def build_tools(
     data_dir: Path,
     *,
     doc_tools: Iterable[Tool] | None = None,
     attachment_tool: Tool | None = None,
-    config_dir: Path = CONFIG,
     gmail_accounts: GmailAccountResolver | None = None,
     loan_as_of: date | None = None,
     expose_wrap: Callable[[Callable[[Tool], Tool]], None] | None = None,
@@ -51,10 +47,7 @@ async def build_tools(
 ) -> dict[str, BaseTool]:
     """Build once at app startup. Business datasets are supplied by the caller.
     expose_wrap: 서버가 도는 중에 붙이는 툴(관리자가 등록한 MCP)도 같은 감싸기를 쓰도록 넘겨받는다."""
-    registry_path = config_dir / "tools.yaml"
-    if not registry_path.is_file():
-        registry_path = CONFIG / "tools.yaml"
-    registry_config = yaml.safe_load(registry_path.read_text(encoding="utf-8"))
+    registry_config = load_yaml("tools.yaml")
     tool_settings = registry_config["tools"]
     mcp_settings = registry_config["mcp_servers"]
 
@@ -74,7 +67,7 @@ async def build_tools(
     if inbox is None:
         inbox = InboxStore(data_dir / "inbox.sqlite3")
     if documents is None:
-        documents = DocumentStore(data_dir / "documents.sqlite3", load_forms(config_dir / "document_forms"))
+        documents = DocumentStore(data_dir / "documents.sqlite3", load_forms(config_path("document_forms")))
     bundles = RecordBundleStore(documents)
     fill = FillDocumentTool(
         documents, {"loans_maturing": lambda principal, params: loans.maturing(principal, params["days"])}, bundles
@@ -92,7 +85,7 @@ async def build_tools(
         LoansMaturingTool(loans), SendMaturityAlertTool(loans, inbox),
         PrepareMaturityNoticesTool(loans, notices), fill,
         *gmail, *(build_drive_tools(parse=ParserProcess().parse) if mcp_settings["drive"]["enabled"] else []),
-        *build_market_tools(report_service(documents, config_dir / "report_templates")),
+        *build_market_tools(report_service(documents, config_path("report_templates"))),
         *(await build_extra_mcp_tools() if mcp_settings["extra"]["enabled"] else []),
     ]
     if mailer is not None and enabled(mailer):

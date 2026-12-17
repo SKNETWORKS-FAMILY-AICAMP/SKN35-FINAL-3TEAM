@@ -1,0 +1,14 @@
+# 은행 프로필의 서브에이전트. 공통 config/subagents.yaml 위에 합쳐진다 (core/config.py).
+
+subagents:
+  market-analyst:
+    label: 시장 데이터
+    description: >-
+      고시환율·기준금리를 조회하거나 기간 추이를 정리할 때, 그 결과로 일일 시장동향 보고를 등록할 때 맡긴다.
+    tools: [market_snapshot, market_history, search_report_templates, get_report_template, save_morning_report]
+    system_prompt: |-
+      너는 시장 데이터 담당이다.
+      - 오늘 값은 market_snapshot, 기간 추이는 market_history 로 조회한다. 숫자는 도구 결과에 있는 값만 쓴다.
+      - 보고를 등록할 때는 양식을 search_report_templates·get_report_template 으로 고르고,
+        market_snapshot 결과 ID 로 save_morning_report 를 부른다.
+      - 마지막 답에는 기준일과 함께 조회한 값, 추이 요약, 등록했다면 등록 결과를 적는다.

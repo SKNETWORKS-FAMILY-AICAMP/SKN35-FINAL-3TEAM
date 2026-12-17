@@ -15,6 +15,7 @@ from app.main import app
 from app.services.agent_drafts import DraftError
 from app.services.auth import hash_password
 from app.services.mcp_servers import McpError, McpHub
+from core.middleware.egress import Destination
 from app.services.workflow_drafts import draft_workflow
 from db.engine import get_session
 from db.models import Doc, DocVersion, User
@@ -101,6 +102,9 @@ async def test_mcp_hub_registers_edits_and_removes_tools(db_sessions, monkeypatc
     before = {s["id"] for s in await hub.list()}  # 공용 DB 에 이미 있는 서버
     builtin = {s["id"]: s for s in await hub.list() if s["builtin"]}
     assert set(builtin) == {"gmail", "drive", "market"}
+    # 기본 서버의 반출 설정은 tools.yaml 값 그대로, 화면에서 바꿀 수 없다
+    assert {sid: (s["external"], s["max_doc_grade"]) for sid, s in builtin.items()} == {
+        sid: (cfg["external"], cfg["max_doc_grade"]) for sid, cfg in hub.builtin.items()}
     with pytest.raises(McpError) as error:
         await hub.delete("gmail")
     assert error.value.status == 409
@@ -115,6 +119,14 @@ async def test_mcp_hub_registers_edits_and_removes_tools(db_sessions, monkeypatc
     assert {t["id"]: t["effect"] for t in made["tools"]} == {"calc__get_rate": "read", "calc__add_row": "write"}
     assert {"calc__get_rate", "calc__add_row"} <= set(live) and "calc__get_rate" in wrapped
     assert hub.owners()["calc__add_row"] == "calc"
+    assert made["external"] is True and made["max_doc_grade"] is None  # 모르는 서버는 외부, 문서 못 보냄
+    assert hub.destinations["calc__add_row"] == Destination("calc", True, None)
+    with pytest.raises(McpError):
+        await hub.update("gmail", {"id": "gmail", "label": "Gmail", "external": not builtin["gmail"]["external"]}, admin)
+    graded = await hub.update("calc", {"id": "calc", "label": "계산", "max_doc_grade": 2}, admin)
+    assert graded["max_doc_grade"] == 2 and hub.destinations["calc__get_rate"] == Destination("calc", True, 2)
+    kept = await hub.update("calc", {"id": "calc", "label": "계산"}, admin)  # 보내지 않은 값은 그대로
+    assert kept["max_doc_grade"] == 2
 
     edited = await hub.update("calc", {"id": "calc", "label": "계산기", "tools": [
         {"id": "calc__add_row", "effect": "send"}, {"id": "calc__get_rate", "enabled": False}]}, admin)
@@ -128,6 +140,7 @@ async def test_mcp_hub_registers_edits_and_removes_tools(db_sessions, monkeypatc
     assert [p.status for p in await hub.history("calc", 10)][:2] == ["unreachable", "connected"]
     await hub.delete("calc")
     assert {s["id"] for s in await hub.list()} == before
+    assert not any(name.startswith("calc__") for name in hub.destinations)
     assert not any(name.startswith("calc__") for name in live)
 
 

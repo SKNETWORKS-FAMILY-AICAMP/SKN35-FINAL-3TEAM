@@ -221,6 +221,23 @@ async def set_policy_enabled(rule_id: str, body: PolicyEnabledIn, actor: Current
     return {"policy_rule_id": rule_id, "enabled": body.enabled}
 
 
+def _actor(context: dict | None) -> dict | None:
+    """감사 기록의 실행 주체 (메인·서브에이전트·참조 에이전트). core/middleware/permission.py 가 context.actor 에 남긴다."""
+    return (context or {}).get("actor")
+
+
+def _actor_text(context: dict | None) -> str | None:
+    actor = _actor(context)
+    if not actor:
+        return None
+    text = f"{actor.get('kind')}:{actor.get('name')}"
+    if actor.get("agent_id") is not None:
+        text += f" (#{actor['agent_id']} v{actor.get('version_no')})"
+    if inner := actor.get("in"):
+        text += f" < {inner.get('name')}"
+    return text
+
+
 def _csv_cell(value):
     if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
         return "'" + value
@@ -270,11 +287,11 @@ async def audit_logs(
         output = StringIO(newline="")
         writer = csv.writer(output)
         writer.writerow(("id", "ts", "user_id", "user_name", "department", "agent", "event_type",
-                         "tool_name", "decision", "rule_id", "tool_ok"))
+                         "actor", "tool_name", "decision", "rule_id", "tool_ok"))
         for log, name, dept, agent in rows:
             writer.writerow(_csv_cell(value) for value in (
                 log.id, log.ts.isoformat(), log.user_id, name, dept, agent, log.event_type,
-                log.tool_name, log.decision, log.rule_id, log.tool_ok,
+                _actor_text(log.context), log.tool_name, log.decision, log.rule_id, log.tool_ok,
             ))
         return Response("\ufeff" + output.getvalue(), media_type="text/csv",
                         headers={"Content-Disposition": 'attachment; filename="audit-logs.csv"'})
@@ -282,7 +299,7 @@ async def audit_logs(
     items = [{
         "id": log.id, "event_type": log.event_type, "ts": log.ts,
         "user": {"id": log.user_id, "name": name or (log.principal_snapshot or {}).get("user_id", str(log.user_id)),
-                 "dept_name": dept}, "agent_id": log.agent_id, "agent_name": agent,
+                 "dept_name": dept}, "agent_id": log.agent_id, "agent_name": agent, "actor": _actor(log.context),
         "session_id": log.session_id, "run_id": log.run_id, "tool_name": log.tool_name,
         "arguments": log.arguments, "context": log.context, "decision": log.decision, "reason": log.reason,
         "rule_id": log.rule_id, "approval": log.approval, "executed": log.executed, "tool_ok": log.tool_ok,
@@ -323,7 +340,16 @@ class McpServerIn(BaseModel):
     label: str = Field(min_length=1, max_length=100)
     profile: str | None = Field(default=None, max_length=50)  # 범용 서버: ARGUS_MCP_PROFILES 의 이름 (기본 서버는 비운다)
     enabled: bool = True
+    external: bool | None = None  # 반출 검사: 회사 밖 서버인지 (새 서버는 비우면 외부)
+    max_doc_grade: int | None = Field(default=None, ge=1, le=5)  # 보낼 수 있는 최고 문서 등급. null 로 보내면 문서를 못 보냄
     tools: list[McpToolIn] | None = None
+
+    def changes(self) -> dict:
+        """보낸 값만. max_doc_grade 는 null 도 '상한 없음(문서 못 보냄)' 으로 바꾸는 값이다."""
+        out = self.model_dump(exclude_none=True)
+        if "max_doc_grade" in self.model_fields_set:
+            out["max_doc_grade"] = self.max_doc_grade
+        return out
 
 
 def _hub(request: Request) -> McpHub:
@@ -345,12 +371,12 @@ async def mcp_profiles():
 
 @router.post("/admin/mcp-servers", status_code=201)
 async def create_mcp_server(body: McpServerIn, request: Request, user: CurrentUser):
-    return await _hub(request).create(body.model_dump(exclude_none=True), user)
+    return await _hub(request).create(body.changes(), user)
 
 
 @router.put("/admin/mcp-servers/{server_id}")
 async def update_mcp_server(server_id: str, body: McpServerIn, request: Request, user: CurrentUser):
-    return await _hub(request).update(server_id, body.model_dump(exclude_none=True), user)
+    return await _hub(request).update(server_id, body.changes(), user)
 
 
 @router.delete("/admin/mcp-servers/{server_id}", status_code=204)

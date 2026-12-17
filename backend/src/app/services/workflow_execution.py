@@ -16,6 +16,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agents.workflow import nodes as n
 from agents.workflow.compiler import EditorGraph, GraphError, Parts, WorkflowConfig, compile_workflow, load_workflow_config
+from agents.deep.builder import model_ids
+from app.services.agent_drafts import resolve_agent_refs
 from app.services.agent_execution import AGENT_SPEC, AgentExecution
 from app.services.agent_sharing import ShareDenied, ShareNotFound, can_use_agent
 from app.services.auth import principal_for
@@ -31,8 +33,7 @@ UnsupportedGraph = GraphError  # 라우터가 422 로 돌려준다
 
 
 def _max_input_grade(spec: dict, models: ModelCatalog) -> int | None:
-    agent = AGENT_SPEC.validate_python(spec)
-    used = [models.get(agent.model_id), *(models.get(sub.model_id or agent.model_id) for sub in agent.subagents)]
+    used = [models.get(model_id) for model_id in model_ids(AGENT_SPEC.validate_python(spec))]
     return min((model.max_doc_grade or 0 for model in used if model.external), default=None)
 
 
@@ -72,6 +73,7 @@ class _Resolver:
             AgentVersion.agent_id == d.agent_id, AgentVersion.version_no == d.version_no))
         if spec is None:
             raise ShareNotFound(f"{node.name}: 지정한 에이전트 게시 버전이 없습니다.")
+        spec = await resolve_agent_refs(self.session, spec, self.user.login_id)
         graph = self.execution.build(spec, nested=True, response_format=n.output_schema(node.id, d.outputs))
         return n.PublishedAgent(d.agent_id, graph, _max_input_grade(spec, self.models), knowledge_of(spec))
 
