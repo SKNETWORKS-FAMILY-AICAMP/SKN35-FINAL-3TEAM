@@ -9,7 +9,9 @@ import { createContext, Fragment, useContext, useEffect, useRef, useState, useSy
 import { Link, NavLink, useNavigate } from 'react-router'
 import { api } from '@/api/client'
 import type { Me } from '@/api/types'
+import { LangButton } from '@/components/lang-toggle'
 import { Button } from '@/components/ui/button'
+import { useT } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
 import { setTheme, useTheme } from '@/lib/theme'
 
@@ -82,6 +84,7 @@ export function Shell({ admin, home, groups, counts, switchTo, crumbs, me, onLog
   const narrow = useNarrow()
   const collapsed = folded || narrow
   const dark = useTheme() === 'dark'
+  const t = useT()
   const approvals = counts['/approvals'] ?? 0
   const unread = counts['/inbox'] ?? 0
 
@@ -92,7 +95,7 @@ export function Shell({ admin, home, groups, counts, switchTo, crumbs, me, onLog
     })
   }
   const themeButton = (
-    <Button variant="ghost" size="icon-sm" onClick={() => setTheme(dark ? 'light' : 'dark')} title={dark ? '라이트 모드로' : '다크 모드로'} aria-label={dark ? '라이트 모드로' : '다크 모드로'}>
+    <Button variant="ghost" size="icon-sm" onClick={() => setTheme(dark ? 'light' : 'dark')} title={dark ? t('라이트 모드로') : t('다크 모드로')} aria-label={dark ? t('라이트 모드로') : t('다크 모드로')}>
       {dark ? <Sun /> : <Moon />}
     </Button>
   )
@@ -107,12 +110,12 @@ export function Shell({ admin, home, groups, counts, switchTo, crumbs, me, onLog
             {!collapsed && (
               <span className="grid min-w-0 leading-tight">
                 <strong className="truncate text-[15px] font-bold tracking-tight">{BRAND}</strong>
-                <small className="truncate text-xs text-muted-foreground">{admin ? '관리자 콘솔' : 'Deep Agent Platform'}</small>
+                <small className="truncate text-xs text-muted-foreground">{admin ? t('관리자 콘솔') : 'Deep Agent Platform'}</small>
               </span>
             )}
           </Link>
           {!narrow && (
-            <Button variant="ghost" size="icon-sm" onClick={toggle} aria-expanded={!collapsed} title={collapsed ? '메뉴 펼치기' : '메뉴 접기'} aria-label={collapsed ? '메뉴 펼치기' : '메뉴 접기'}>
+            <Button variant="ghost" size="icon-sm" onClick={toggle} aria-expanded={!collapsed} title={collapsed ? t('메뉴 펼치기') : t('메뉴 접기')} aria-label={collapsed ? t('메뉴 펼치기') : t('메뉴 접기')}>
               <PanelLeft />
             </Button>
           )}
@@ -124,16 +127,16 @@ export function Shell({ admin, home, groups, counts, switchTo, crumbs, me, onLog
             !collapsed ? (
               <div className="flex h-[42px] items-center gap-2 rounded-[10px] border border-tile-orange/30 bg-tile-orange/10 px-3 text-[13px]">
                 <ShieldCheck className="size-4 text-tile-orange" aria-hidden />
-                <strong className="flex-1 font-semibold">관리자 모드</strong>
-                <small className="text-xs text-muted-foreground">운영 서버</small>
+                <strong className="flex-1 font-semibold">{t('관리자 모드')}</strong>
+                <small className="text-xs text-muted-foreground">{t('운영 서버')}</small>
               </div>
-            ) : <span title="관리자 모드" className="grid size-10 place-items-center rounded-[10px] bg-tile-orange/10 text-tile-orange"><ShieldCheck className="size-[18px]" /></span>
+            ) : <span title={t('관리자 모드')} className="grid size-10 place-items-center rounded-[10px] bg-tile-orange/10 text-tile-orange"><ShieldCheck className="size-[18px]" /></span>
           ) : (
-            <Link to="/new" title={collapsed ? '새 에이전트' : undefined}
+            <Link to="/new" title={collapsed ? t('새 에이전트') : undefined}
               className={cn('flex items-center gap-2.5 rounded-[10px] border border-input bg-card text-sm font-medium hover:bg-muted',
                 collapsed ? 'size-10 justify-center' : 'h-10 px-3')}>
               <span className="grid size-5 place-items-center rounded-md bg-primary text-primary-foreground"><Plus className="size-3.5" /></span>
-              {!collapsed && <span className="flex-1">새 에이전트</span>}
+              {!collapsed && <span className="flex-1">{t('새 에이전트')}</span>}
             </Link>
           )}
         </div>
@@ -173,29 +176,30 @@ export function Shell({ admin, home, groups, counts, switchTo, crumbs, me, onLog
           )}
           {me && (
             <div className={cn('flex min-w-0 items-center gap-2.5', collapsed && 'flex-col')}>
-              <Link to={admin ? home : '/memories'} title={admin ? me.name : '내 기억'} className="flex min-w-0 flex-1 items-center gap-2.5">
+              <Link to={admin ? home : '/memories'} title={admin ? me.name : t('내 기억')} className="flex min-w-0 flex-1 items-center gap-2.5">
                 <Avatar name={me.name} />
                 {!collapsed && (
                   <span className="grid min-w-0 leading-tight">
                     <strong className="truncate text-sm font-medium">{me.name}</strong>
                     <small className="truncate text-xs text-muted-foreground">
-                      {admin ? [me.dept_name, '시스템 관리자'].filter(Boolean).join(' · ') : [me.dept_name, me.job].filter(Boolean).join(' · ')}
+                      {admin ? [me.dept_name, t('시스템 관리자')].filter(Boolean).join(' · ') : [me.dept_name, me.job].filter(Boolean).join(' · ')}
                     </small>
                   </span>
                 )}
               </Link>
+              {!collapsed && <LangButton />}
               {!collapsed && themeButton}
-              {onLogout && <Button variant="ghost" size="icon-sm" onClick={onLogout} title="로그아웃" aria-label="로그아웃"><LogOut /></Button>}
+              {onLogout && <Button variant="ghost" size="icon-sm" onClick={onLogout} title={t('로그아웃')} aria-label={t('로그아웃')}><LogOut /></Button>}
             </div>
           )}
-          {collapsed && <div className="flex justify-center">{themeButton}</div>}
+          {collapsed && <div className="grid justify-center gap-1"><LangButton />{themeButton}</div>}
         </div>
       </aside>
 
       <div className="flex min-h-0 min-w-0 flex-col">
         {!admin && (
           <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b pr-5 pl-7">
-            <nav className="flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground" aria-label="현재 위치">
+            <nav className="flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground" aria-label={t('현재 위치')}>
               {trail.map((crumb, i) => (
                 <Fragment key={i}>
                   {i > 0 && <ChevronRight className="size-3.5 opacity-70" aria-hidden />}
@@ -206,16 +210,16 @@ export function Shell({ admin, home, groups, counts, switchTo, crumbs, me, onLog
             <div className="flex items-center gap-2">
               <GlobalSearch />
               {'/approvals' in counts && (
-                <Button asChild variant="ghost" size="icon" className="relative" title="승인함">
-                  <Link to="/approvals" aria-label={approvals ? `승인함, 기다리는 승인 ${approvals}개` : '승인함'}>
+                <Button asChild variant="ghost" size="icon" className="relative" title={t('승인함')}>
+                  <Link to="/approvals" aria-label={approvals ? t('승인함, 기다리는 승인 {n}개', { n: approvals }) : t('승인함')}>
                     <CircleCheck className="size-[18px]" />
                     {approvals > 0 && <span aria-hidden className="absolute top-2 right-2 size-[7px] rounded-full bg-destructive ring-2 ring-background" />}
                   </Link>
                 </Button>
               )}
               {'/inbox' in counts && (
-                <Button asChild variant="ghost" size="icon" className="relative" title="알림함">
-                  <Link to="/inbox" aria-label={unread ? `알림함, 읽지 않은 알림 ${unread}개` : '알림함'}>
+                <Button asChild variant="ghost" size="icon" className="relative" title={t('알림함')}>
+                  <Link to="/inbox" aria-label={unread ? t('알림함, 읽지 않은 알림 {n}개', { n: unread }) : t('알림함')}>
                     <Bell className="size-[18px]" />
                     {unread > 0 && <span aria-hidden className="absolute top-2 right-2 size-[7px] rounded-full bg-destructive ring-2 ring-background" />}
                   </Link>
@@ -233,16 +237,17 @@ export function Shell({ admin, home, groups, counts, switchTo, crumbs, me, onLog
 // 왼쪽 메뉴 '최근': 최근 대화 3개 (GET /api/chat/sessions)
 function Recents() {
   const sessions = useQuery({ queryKey: ['chat-sessions'], queryFn: api.chat.sessions }).data ?? []
+  const t = useT()
   if (!sessions.length) return null
   const dots = ['bg-tile-violet', 'bg-tile-green', 'bg-tile-orange']
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-0.5">
-      <p className="px-2.5 pt-2 pb-1 text-xs text-muted-foreground">최근</p>
+      <p className="px-2.5 pt-2 pb-1 text-xs text-muted-foreground">{t('최근')}</p>
       {sessions.slice(0, 3).map((s, i) => (
         <NavLink key={s.id} to={`/chat/${s.id}`}
           className={({ isActive }) => cn('flex h-[34px] items-center gap-2.5 rounded-lg px-2.5 text-[13px] text-sidebar-foreground hover:bg-sidebar-accent/60 hover:text-foreground', isActive && 'bg-sidebar-accent text-foreground')}>
           <i aria-hidden className={cn('size-2 shrink-0 rounded-full', dots[i])} />
-          <span className="min-w-0 truncate" title={s.title ?? undefined}>{s.title ?? s.agent_name ?? '새 대화'}</span>
+          <span className="min-w-0 truncate" title={s.title ?? undefined}>{s.title ?? s.agent_name ?? t('새 대화')}</span>
         </NavLink>
       ))}
     </div>
@@ -255,6 +260,7 @@ function GlobalSearch() {
   const [open, setOpen] = useState(false)
   const box = useRef<HTMLDivElement>(null)
   const navigate = useNavigate()
+  const t = useT()
   const agents = useQuery({ queryKey: ['agents', 'usable'], queryFn: () => api.agents.usable(), enabled: open })
   const sessions = useQuery({ queryKey: ['chat-sessions'], queryFn: api.chat.sessions, enabled: open })
   const q = text.trim()
@@ -277,8 +283,8 @@ function GlobalSearch() {
         onChange={(e) => { setText(e.target.value); setOpen(true) }}
         onFocus={() => setOpen(true)}
         onKeyDown={(e) => { if (e.key === 'Enter' && hits[0]) { navigate(hits[0].to); setOpen(false); setText('') } if (e.key === 'Escape') setOpen(false) }}
-        placeholder="에이전트·대화 검색"
-        aria-label="에이전트·대화 검색"
+        placeholder={t('에이전트·대화 검색')}
+        aria-label={t('에이전트·대화 검색')}
         className="h-9 w-64 rounded-[10px] border bg-surface-2 pr-3 pl-9 text-[13px] outline-none placeholder:text-muted-foreground focus:border-ring"
       />
       {open && q && (
@@ -288,7 +294,7 @@ function GlobalSearch() {
               <Icon className="size-4 text-muted-foreground" aria-hidden /><span className="truncate">{name}</span>
             </Link>
           ))}
-          {!hits.length && <p className="px-2.5 py-3 text-[13px] text-muted-foreground">{agents.isPending || sessions.isPending ? '찾는 중…' : '맞는 에이전트·대화가 없어요.'}</p>}
+          {!hits.length && <p className="px-2.5 py-3 text-[13px] text-muted-foreground">{agents.isPending || sessions.isPending ? t('찾는 중…') : t('맞는 에이전트·대화가 없어요.')}</p>}
         </div>
       )}
     </div>

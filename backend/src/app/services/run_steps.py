@@ -1,0 +1,203 @@
+"""실행 진행 단계: 답이 나오기까지의 흐름 → 화면 RunStep (프론트 src/api/types.ts, 채팅의 흐름 그래프).
+
+단계마다 stage 가 그래프의 칸이다.
+  plan(계획: 모델이 다음에 할 일을 정함 · 할 일 정리) · search(조회·검색: 읽기 도구) · subagent(서브에이전트에 맡김)
+  · tool(작업 실행: 쓰기·발송 도구) · approval(사람 승인 대기) · answer(답 작성) · done(완료)
+
+- 도는 중: Runner 가 그래프를 stream_mode=["tasks", "updates"], subgraphs=True 로 돌리며 넘기는 조각을 StepTracker 가
+  읽어 step 이벤트로 보낸다. 모델 호출은 시작할 때(tasks) 단계를 열고, 끝난 결과(updates)로 계획인지 답인지 정한다.
+  같은 단계(id)는 실행 중 → 완료/실패/승인 대기로 갱신된다.
+- 다 끝난 대화: 체크포인터에 남은 메시지로 같은 단계를 다시 만든다 (steps_from_messages). 서브에이전트 안의 도구 호출은
+  서브에이전트 상태에만 있어 다시 만들 수 없고, 서브에이전트 단계 하나로 남는다.
+- 답 글은 지금처럼 실행이 끝난 뒤 한 번에 보낸다 (message_delta). 여기서는 단계만 다룬다.
+- 보내는 것: 도구·서브에이전트의 화면 이름, 짧게 자른 첫 인자(검색어 등). 도구 결과·답 본문·프롬프트는 보내지 않는다.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from typing import Any
+
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
+from langchain_core.tools import BaseTool
+
+logger = logging.getLogger(__name__)
+
+Step = dict[str, Any]
+DETAIL_LENGTH = 60
+MODEL_NODE = "model"  # 딥에이전트(create_agent) 그래프에서 모델을 부르는 노드
+
+# 딥에이전트가 스스로 붙이는 도구 (tools.yaml 에 없음): 화면 이름, 읽기 여부
+BUILTIN_TOOLS = {
+    "write_todos": ("할 일 정리", False), "write_file": ("파일 쓰기", False), "edit_file": ("파일 고치기", False),
+    "read_file": ("파일 읽기", True), "ls": ("파일 목록", True), "glob": ("파일 찾기", True), "grep": ("파일 내용 찾기", True),
+}
+GENERAL_SUBAGENT = ("general-purpose", "범용 도우미")
+PLAN_LABEL, ANSWER_LABEL, DONE_LABEL = "계획 세우기", "답 작성", "완료"
+
+
+class StepLabels:
+    """도구·서브에이전트 이름 → 화면 이름 (tools.yaml display_name, subagents.yaml label)과 읽기 도구인지."""
+
+    def __init__(self, tools: Mapping[str, BaseTool] | None = None, subagents: Mapping[str, str] | None = None) -> None:
+        meta = {name: tool.metadata or {} for name, tool in (tools or {}).items()}
+        self.tools = {name: str(m.get("display_name") or name) for name, m in meta.items()}
+        self.reads = {name for name, m in meta.items() if m.get("effect") == "read"}
+        self.subagents = {GENERAL_SUBAGENT[0]: GENERAL_SUBAGENT[1], **(subagents or {})}
+
+    @classmethod
+    def load(cls, tools: Mapping[str, BaseTool]) -> StepLabels:
+        try:
+            from agents.deep.subagents import load_subagents
+
+            subagents = {key: entry.label for key, entry in load_subagents().items()}
+        except Exception:  # 이름을 못 읽어도 실행은 돌아야 한다
+            logger.exception("서브에이전트 이름을 읽지 못했습니다")
+            subagents = {}
+        return cls(tools, subagents)
+
+    def tool(self, name: str) -> str:
+        return self.tools.get(name) or BUILTIN_TOOLS.get(name, (name,))[0]
+
+    def is_read(self, name: str) -> bool:
+        return name in self.reads or BUILTIN_TOOLS.get(name, ("", False))[1]
+
+    def subagent(self, name: str) -> str:
+        return self.subagents.get(name) or name
+
+
+def _short(value: Any) -> str | None:
+    text = " ".join(str(value).split())
+    if not text:
+        return None
+    return text if len(text) <= DETAIL_LENGTH else text[:DETAIL_LENGTH - 1] + "…"
+
+
+def _clean(step: Step) -> Step:
+    return {k: v for k, v in step.items() if v is not None}
+
+
+def describe(call: Mapping[str, Any], labels: StepLabels, *, nested: bool = False) -> Step:
+    """도구 호출 하나 → 실행 중 단계. 서브에이전트 안의 호출은 그래프에서 서브에이전트 칸에 머문다."""
+    name, args = str(call.get("name") or ""), call.get("args") or {}
+    if name == "task":
+        sub = str(args.get("subagent_type") or "")
+        step = {"kind": "subagent", "stage": "subagent", "label": labels.subagent(sub),
+                "detail": _short(args.get("description") or "")}
+    elif name == "write_todos":
+        todos = [t for t in args.get("todos") or [] if isinstance(t, Mapping)]
+        doing = next((t.get("content") for t in todos if t.get("status") == "in_progress"), None)
+        step = {"kind": "todo", "stage": "plan", "label": labels.tool(name),
+                "detail": _short(doing) if doing else (f"{len(todos)}개" if todos else None)}
+    else:
+        first = args.get("query") or next((v for v in args.values() if isinstance(v, str) and v.strip()), None) \
+            if isinstance(args, Mapping) else None
+        detail = _short(first) if first else None
+        stage = "search" if labels.is_read(name) else "tool"
+        if nested:
+            detail = f"서브에이전트 안 · {detail}" if detail else "서브에이전트 안"
+            stage = "subagent"
+        step = {"kind": "tool", "stage": stage, "label": labels.tool(name), "detail": detail}
+    if nested:
+        step["nested"] = True
+    return _clean({"id": str(call.get("id") or name), **step, "status": "running"})
+
+
+def _messages(value: Any) -> Iterable[BaseMessage]:
+    """노드 갱신 값에서 메시지를 꺼낸다: {"messages": [...]} · Overwrite · Command · 그 목록."""
+    if value is None:
+        return
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _messages(item)
+        return
+    update = getattr(value, "update", None)  # Command
+    if update is not None and not isinstance(value, Mapping):
+        yield from _messages(update)
+        return
+    if isinstance(value, Mapping):
+        found = value.get("messages")
+        found = getattr(found, "value", found)  # Overwrite
+        if isinstance(found, (list, tuple)):
+            yield from (m for m in found if isinstance(m, BaseMessage))
+
+
+class StepTracker:
+    """stream 조각을 읽어 단계가 생기거나 바뀔 때마다 publish(step) 한다."""
+
+    def __init__(self, publish: Callable[[Step], None], labels: StepLabels) -> None:
+        self.publish = publish
+        self.labels = labels
+        self.steps: dict[str, Step] = {}
+        self._model: str | None = None  # 지금 도는 (맨 위) 모델 호출 단계 id
+
+    def _set(self, step: Step) -> None:
+        if self.steps.get(step["id"]) == step:
+            return
+        self.steps[step["id"]] = step
+        self.publish(dict(step))
+
+    def _acted(self) -> bool:
+        return any(s["stage"] not in ("plan", "answer") for s in self.steps.values())
+
+    def model_started(self, step_id: str) -> None:
+        """모델 호출 시작: 아직 아무것도 안 했으면 계획, 도구 결과를 받은 뒤면 답 작성으로 본다 (끝나면 결과로 고친다)."""
+        self._model = step_id
+        stage, label = ("answer", ANSWER_LABEL) if self._acted() else ("plan", PLAN_LABEL)
+        self._set({"id": step_id, "kind": "model", "stage": stage, "label": label, "status": "running"})
+
+    def model_finished(self, message: AIMessage, step_id: str | None = None) -> None:
+        """모델 답이 왔다: 도구를 부르면 계획, 아니면 답 작성."""
+        step_id = step_id or self._model or f"model:{message.id or len(self.steps)}"
+        self._model = None
+        stage, label = ("plan", PLAN_LABEL) if message.tool_calls else ("answer", ANSWER_LABEL)
+        self._set({"id": step_id, "kind": "model", "stage": stage, "label": label, "status": "done"})
+
+    def feed(self, namespace: Sequence[str], mode: str, data: Any) -> None:
+        nested = bool(namespace)
+        if mode == "tasks":
+            if not nested and isinstance(data, Mapping) and data.get("name") == MODEL_NODE and "input" in data:
+                self.model_started(f"model:{data.get('id')}")
+            return
+        if not isinstance(data, Mapping):
+            return
+        for node, value in data.items():
+            if node.startswith("__"):  # __interrupt__ 등은 끝날 때 처리한다
+                continue
+            for message in _messages(value):
+                if isinstance(message, AIMessage):
+                    if not nested and node == MODEL_NODE:
+                        self.model_finished(message)
+                    for call in message.tool_calls:
+                        if call.get("id") not in self.steps:
+                            self._set(describe(call, self.labels, nested=nested))
+                elif isinstance(message, ToolMessage) and message.tool_call_id in self.steps:
+                    status = "failed" if message.status == "error" else "done"
+                    self._set({**self.steps[message.tool_call_id], "status": status})
+
+    def finish(self, status: str) -> None:
+        """실행이 끝났다: 아직 도는 단계를 정리하고, 다 끝났으면 완료 단계를 붙인다.
+
+        승인 대기로 멈췄으면 그 도구 단계는 사람 승인 칸(approval)으로 옮긴다.
+        """
+        for step in list(self.steps.values()):
+            if step["status"] != "running":
+                continue
+            if status == "waiting" and step["kind"] in ("tool", "subagent") and not step.get("nested"):
+                self._set({**step, "stage": "approval", "status": "waiting"})
+            else:
+                self._set({**step, "status": "failed" if status in ("failed", "waiting") else "done"})
+        if status == "completed":
+            self._set({"id": "done", "kind": "model", "stage": "done", "label": DONE_LABEL, "status": "done"})
+
+
+def steps_from_messages(messages: Sequence[BaseMessage], labels: StepLabels, *, completed: bool = True) -> list[Step]:
+    """한 번의 답(사람 말 뒤 ~ AI 답까지)에 쌓인 메시지 → 단계 목록 (지난 대화 다시 보기)."""
+    tracker = StepTracker(lambda step: None, labels)
+    for index, message in enumerate(messages):
+        if isinstance(message, AIMessage):
+            tracker.model_finished(message, f"model:{message.id or index}")
+        tracker.feed((), "updates", {"history": {"messages": [message]}})
+    tracker.finish("completed" if completed else "stopped")
+    return list(tracker.steps.values())

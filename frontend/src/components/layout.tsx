@@ -2,6 +2,7 @@
 import type { ComponentProps, ReactNode } from 'react'
 import { Link } from 'react-router'
 import { Button } from '@/components/ui/button'
+import { useT } from '@/lib/i18n'
 import { cn, errorMessage } from '@/lib/utils'
 
 export function PageHeader({ title, description, children }: { title: ReactNode; description?: ReactNode; children?: ReactNode }) {
@@ -22,12 +23,13 @@ export function Panel({ className, ...props }: ComponentProps<'section'>) {
 
 // 상세 화면 불러오기 실패 (없는 주소·권한 없음·서버 오류): 서버가 준 이유, 다시 시도, 돌아갈 곳
 export function LoadError({ message, back, onRetry }: { message: string; back: string; onRetry?: () => unknown }) {
+  const t = useT()
   return (
     <div className="p-8">
       <div className="flex flex-wrap items-center gap-3 rounded-lg bg-destructive/10 px-4 py-3 text-sm text-destructive">
         <span className="flex-1">{message}</span>
-        {onRetry && <Button size="sm" variant="outline" onClick={() => onRetry()}>다시 시도</Button>}
-        <Button size="sm" variant="outline" asChild><Link to={back}>목록으로</Link></Button>
+        {onRetry && <Button size="sm" variant="outline" onClick={() => onRetry()}>{t('다시 시도')}</Button>}
+        <Button size="sm" variant="outline" asChild><Link to={back}>{t('목록으로')}</Link></Button>
       </div>
     </div>
   )
@@ -39,11 +41,12 @@ const Bar = ({ className }: { className?: string }) => <span className={cn('bloc
 type QueryLike = { isPending: boolean; isError: boolean; error: unknown; refetch: () => unknown }
 
 export function QueryStatus({ query, kind = 'rows', className }: { query: QueryLike; kind?: 'cards' | 'rows' | 'page'; className?: string }) {
+  const t = useT()
   if (query.isError) {
     return (
       <div className={cn('flex flex-wrap items-center gap-3 rounded-lg bg-destructive/10 px-4 py-3 text-sm text-destructive', className)}>
-        <span className="flex-1">불러오지 못했어요. {errorMessage(query.error)}</span>
-        <Button size="sm" variant="outline" onClick={() => query.refetch()}>다시 시도</Button>
+        <span className="flex-1">{t('불러오지 못했어요.')} {errorMessage(query.error)}</span>
+        <Button size="sm" variant="outline" onClick={() => query.refetch()}>{t('다시 시도')}</Button>
       </div>
     )
   }

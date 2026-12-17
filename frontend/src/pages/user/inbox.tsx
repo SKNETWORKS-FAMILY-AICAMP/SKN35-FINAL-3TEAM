@@ -8,14 +8,17 @@ import type { InboxDetail, InboxItem } from '@/api/types'
 import { PageHeader, Panel, QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { useT, type T } from '@/lib/i18n'
 import { errorMessage, formatTime } from '@/lib/utils'
 
 const KIND_LABEL: Record<string, string> = {
   maturity_alert: '만기 알림', notice_result: '안내 발송 결과', workflow: '워크플로',
 }
+const kindLabel = (kind: string, t: T) => KIND_LABEL[kind] ? t(KIND_LABEL[kind], undefined, '하나') : kind
 
 export default function InboxPage() {
   const qc = useQueryClient()
+  const t = useT()
   const { can } = useCan()
   const items = useQuery({ queryKey: ['inbox', 'list'], queryFn: api.inbox.list })
   const [detail, setDetail] = useState<InboxDetail | null>(null)
@@ -36,14 +39,14 @@ export default function InboxPage() {
       qc.setQueryData<InboxItem[]>(['inbox', 'list'], (previous) => previous?.filter((item) => item.alert_id !== id))
       setDetail(null)
       refresh()
-      toast.success('알림을 삭제했어요.')
+      toast.success(t('알림을 삭제했어요.'))
     },
     onError: (error) => toast.error(errorMessage(error)),
   })
 
   return (
     <div className="mx-auto max-w-4xl pb-8">
-      <PageHeader title="알림함" description="워크플로와 에이전트가 보낸 알림을 확인하세요." />
+      <PageHeader title={t('알림함')} description={t('워크플로와 에이전트가 보낸 알림을 확인하세요.')} />
       <div className="px-8">
         <QueryStatus query={items} />
         {items.isSuccess && <Panel>
@@ -54,28 +57,28 @@ export default function InboxPage() {
                 <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-surface-2"><Bell className="size-4" /></span>
                 <span className="grid min-w-0 flex-1 gap-1">
                   <span className={item.read_at ? 'break-words text-sm' : 'break-words text-sm font-bold'}>{item.title}</span>
-                  <span className="text-xs text-muted-foreground">{KIND_LABEL[item.kind] ?? item.kind} · {formatTime(item.created_at)}</span>
+                  <span className="text-xs text-muted-foreground">{kindLabel(item.kind, t)} · {formatTime(item.created_at)}</span>
                 </span>
-                {!item.read_at && <span className="shrink-0 text-xs font-medium text-primary">읽지 않음</span>}
+                {!item.read_at && <span className="shrink-0 text-xs font-medium text-primary">{t('읽지 않음')}</span>}
               </button>
             </li>)}
-          </ul> : <p className="p-8 text-center text-sm text-muted-foreground">받은 알림이 없어요.</p>}
+          </ul> : <p className="p-8 text-center text-sm text-muted-foreground">{t('받은 알림이 없어요.')}</p>}
         </Panel>}
       </div>
       <Dialog open={!!detail} onOpenChange={(shown) => { if (!shown && !remove.isPending) setDetail(null) }}>
         {detail && <DialogContent>
           <DialogHeader>
             <DialogTitle>{detail.title}</DialogTitle>
-            <DialogDescription>{KIND_LABEL[detail.kind] ?? detail.kind} · {formatTime(detail.created_at)}</DialogDescription>
+            <DialogDescription>{kindLabel(detail.kind, t)} · {formatTime(detail.created_at)}</DialogDescription>
           </DialogHeader>
           <div className="max-h-80 overflow-auto whitespace-pre-wrap break-words text-sm">
-            {detail.summary || (detail.summary_dropped ? '알림 본문이 가려졌어요.' : '표시할 본문이 없어요.')}
+            {detail.summary || (detail.summary_dropped ? t('알림 본문이 가려졌어요.') : t('표시할 본문이 없어요.'))}
           </div>
           <DialogFooter>
             {can('inbox.delete') && <Button variant="outline" disabled={remove.isPending} onClick={() => {
-              if (window.confirm('이 알림을 삭제할까요?')) remove.mutate(detail.alert_id)
-            }}><Trash2 /> 삭제</Button>}
-            <Button disabled={remove.isPending} onClick={() => setDetail(null)}>닫기</Button>
+              if (window.confirm(t('이 알림을 삭제할까요?'))) remove.mutate(detail.alert_id)
+            }}><Trash2 /> {t('삭제')}</Button>}
+            <Button disabled={remove.isPending} onClick={() => setDetail(null)}>{t('닫기')}</Button>
           </DialogFooter>
         </DialogContent>}
       </Dialog>

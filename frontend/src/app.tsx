@@ -12,6 +12,7 @@ import { useCan, useMe, usePendingApprovals } from '@/api/hooks'
 import type { Me } from '@/api/types'
 import { QueryStatus } from '@/components/layout'
 import { Shell } from '@/components/shell'
+import { KoreanOnly, useT } from '@/lib/i18n'
 import { errorMessage } from '@/lib/utils'
 import AuditPage from '@/pages/admin/audit'
 import CompanyDocsPage from '@/pages/admin/company-docs' // [hm]
@@ -27,7 +28,7 @@ import ApprovalsPage from '@/pages/user/approvals'
 import ChatPage from '@/pages/user/chat'
 import HomePage from '@/pages/user/home' // [hm]
 import InboxPage from '@/pages/user/inbox'
-import LoginPage from '@/pages/login'
+import LandingPage from '@/pages/landing'
 import MemoriesPage from '@/pages/user/memories'
 import MyDocumentsPage from '@/pages/user/my-documents' // [hm]
 import NewPage from '@/pages/user/new'
@@ -46,7 +47,7 @@ const BRAND = 'Agent Argus'
 const USER_GROUPS: Group[] = [
   { title: '업무', screens: [
     { path: '/home', name: '홈', icon: House, element: <HomePage /> }, // [hm]
-    { path: '/chat', route: '/chat/:sessionId?', name: '작업 채팅', icon: MessageSquare, perm: 'chat', element: <ChatPage /> },
+    { path: '/chat', route: '/chat/:sessionId?', name: '작업 채팅', icon: MessageSquare, perm: 'chat', element: <KoreanOnly><ChatPage /></KoreanOnly> }, // 채팅은 언제나 한국어
     { path: '/documents', name: '내 문서함', icon: FileText, perm: 'documents', element: <MyDocumentsPage /> }, // [hm]
     { path: '/approvals', name: '승인함', icon: CircleCheck, perm: 'approvals', element: <ApprovalsPage /> },
     { path: '/inbox', name: '알림함', icon: Bell, perm: 'inbox', element: <InboxPage /> },
@@ -80,15 +81,16 @@ const ADMIN_GROUPS: Group[] = [
 
 const ADMIN_HOME = ADMIN_GROUPS[0].screens[0].path
 
-const menu = (groups: Group[]) =>
-  groups.map((g) => ({ title: g.title, pages: g.screens.flatMap((s) => (s.icon ? [{ path: s.path, name: s.name, icon: s.icon }] : [])) }))
+// 메뉴·경로 줄 이름은 고른 언어로 바꿔 보여 준다 (lib/i18n.ts). 목록 안의 이름은 한국어 원문 그대로 둔다
+const menu = (groups: Group[], t: (ko: string) => string) =>
+  groups.map((g) => ({ title: t(g.title), pages: g.screens.flatMap((s) => (s.icon ? [{ path: s.path, name: t(s.name), icon: s.icon }] : [])) }))
 
 const screens = (groups: Group[]) => groups.flatMap((g) => g.screens.map((s) => ({ ...s, group: g.title })))
 
 export function App() {
   const query = useMe()
   if (!query.data) {
-    if (query.error instanceof ApiRequestError && query.error.status === 401) return <LoginPage />
+    if (query.error instanceof ApiRequestError && query.error.status === 401) return <LandingPage />
     return <QueryStatus query={query} kind="page" className="m-8" />
   }
   return <Workspace me={query.data} />
@@ -96,6 +98,7 @@ export function App() {
 
 function Workspace({ me }: { me?: Me }) {
   const { ready, can } = useCan()
+  const t = useT()
   const pending = usePendingApprovals().data?.length ?? 0
   const { pathname } = useLocation()
   const admin = !!me?.is_admin && pathname.startsWith('/admin')
@@ -112,10 +115,10 @@ function Workspace({ me }: { me?: Me }) {
     <Shell
       admin={admin} // [hm] 시안: 관리자 콘솔은 위쪽 줄 없이 왼쪽 메뉴만
       home={admin ? ADMIN_HOME : userHome}
-      groups={menu(admin ? adminGroups : userGroups)}
+      groups={menu(admin ? adminGroups : userGroups, t)}
       counts={{ ...(can('approvals') && { '/approvals': pending }), ...(can('inbox') && { '/inbox': unread }) }}
-      switchTo={me?.is_admin ? (admin ? { to: userHome, label: '업무 화면으로' } : { to: ADMIN_HOME, label: '관리자 콘솔' }) : undefined}
-      crumbs={current ? [current.group, current.name] : [BRAND]}
+      switchTo={me?.is_admin ? (admin ? { to: userHome, label: t('업무 화면으로') } : { to: ADMIN_HOME, label: t('관리자 콘솔') }) : undefined}
+      crumbs={current ? [t(current.group), t(current.name)] : [BRAND]}
       me={me}
       onLogout={() => {
         void api.logout().then(() => window.location.assign('/login')).catch((error) => toast.error(errorMessage(error)))
@@ -123,14 +126,14 @@ function Workspace({ me }: { me?: Me }) {
     >
       {ready && (
         <Routes>
-          <Route path="/" element={userHome === '/' ? <Notice text="쓸 수 있는 화면이 없어요. 관리자에게 화면 권한을 요청해 주세요." /> : <Navigate to={me?.is_admin ? ADMIN_HOME : userHome} replace />} />
+          <Route path="/" element={userHome === '/' ? <Notice text={t('쓸 수 있는 화면이 없어요. 관리자에게 화면 권한을 요청해 주세요.')} /> : <Navigate to={me?.is_admin ? ADMIN_HOME : userHome} replace />} />
           <Route path="/login" element={<Navigate to={me?.is_admin ? ADMIN_HOME : userHome} replace />} />
           {me?.is_admin && <Route path="/admin" element={<Navigate to={ADMIN_HOME} replace />} />}
           {visible.map((s) => (
             <Route key={s.path} path={s.route ?? s.path}
-              element={allowed(s) ? s.element : <Notice text={`'${s.name}' 화면을 쓸 권한이 없어요. 필요하면 관리자에게 요청해 주세요.`} />} />
+              element={allowed(s) ? s.element : <Notice text={t("'{name}' 화면을 쓸 권한이 없어요. 필요하면 관리자에게 요청해 주세요.", { name: t(s.name) })} />} />
           ))}
-          <Route path="*" element={<Notice text="없는 화면이에요." />} />
+          <Route path="*" element={<Notice text={t('없는 화면이에요.')} />} />
         </Routes>
       )}
     </Shell>

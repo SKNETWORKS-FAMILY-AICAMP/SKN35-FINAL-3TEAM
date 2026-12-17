@@ -107,7 +107,7 @@ async def chat_graph(chat: ChatSession, live: Live):
 @router.get("/sessions/{session_id}/messages")
 async def messages(chat: Owned, live: Live):
     graph, _ = await chat_graph(chat, live)
-    return await chat_history(graph, str(chat.id))
+    return await chat_history(graph, str(chat.id), live.step_labels())
 
 
 @router.post("/sessions/{session_id}/messages", status_code=202)

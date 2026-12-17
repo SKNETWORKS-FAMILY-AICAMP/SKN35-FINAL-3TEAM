@@ -13,6 +13,7 @@
 //   GET·POST /api/me/collections, PUT·DELETE /api/me/collections/:id → 묶음집 (서버에 아직 없음)
 //
 // 묶음집처럼 서버에 아직 없는 주소(404·405)는 ready=false 로 돌려준다. 화면은 그 안내를 띄운다.
+import { getChosenLang } from '@/lib/i18n'
 import { apiUrl, ApiRequestError } from './client'
 import { userApi, type Attachment } from './user-extra'
 
@@ -176,4 +177,7 @@ export const hmApi = {
 }
 
 export const LIBRARY_SCOPE_LABEL: Record<LibraryScope, string> = { mine: '내 문서', dept: '부서', job: '직무', company: '전사' }
-export const formatDate = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleDateString('ko-KR', { year: 'numeric', month: 'numeric', day: 'numeric' }) : '-')
+export const formatDate = (iso: string | null | undefined) => {
+  const en = getChosenLang() === 'en'
+  return iso ? new Date(iso).toLocaleDateString(en ? 'en-US' : 'ko-KR', { year: 'numeric', month: en ? 'short' : 'numeric', day: 'numeric' }) : '-'
+}

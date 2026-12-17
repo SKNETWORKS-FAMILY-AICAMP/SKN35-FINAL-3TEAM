@@ -16,6 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
+import { useT } from '@/lib/i18n'
 import { cn, DECISION, errorMessage } from '@/lib/utils'
 
 const OPS: ConditionOp[] = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in', 'not_in', 'contains']
@@ -37,6 +38,7 @@ const parseValue = (s: string): unknown => { try { return JSON.parse(s) } catch 
 const showValue = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v))
 
 function RuleDialog({ rule, isNew, onClose }: { rule: PolicyRuleWithMode; isNew: boolean; onClose: () => void }) {
+  const t = useT()
   const qc = useQueryClient()
   const tools = useCatalog().data?.tools ?? []
   const [r, setR] = useState(rule)
@@ -46,7 +48,7 @@ function RuleDialog({ rule, isNew, onClose }: { rule: PolicyRuleWithMode; isNew:
 
   const save = useMutation({
     mutationFn: () => (isNew ? api.admin.createRule(r) : api.admin.updateRule(rule.policy_rule_id, r)),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['policy-rules'] }); toast.success('저장했어요.'); onClose() },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['policy-rules'] }); toast.success(t('저장했어요.')); onClose() },
     onError: (e) => toast.error(errorMessage(e)),
   })
 
@@ -54,63 +56,63 @@ function RuleDialog({ rule, isNew, onClose }: { rule: PolicyRuleWithMode; isNew:
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>{isNew ? '새 규칙' : r.policy_rule_id}</DialogTitle>
-          <DialogDescription>조건은 모두 맞아야 이 규칙이 맞아요. 경로는 principal.…, args.…, tool.effect, envelope.label, recipient.external 같은 것을 써요.</DialogDescription>
+          <DialogTitle>{isNew ? t('새 규칙') : r.policy_rule_id}</DialogTitle>
+          <DialogDescription>{t('조건은 모두 맞아야 이 규칙이 맞아요. 경로는 principal.…, args.…, tool.effect, envelope.label, recipient.external 같은 것을 써요.')}</DialogDescription>
         </DialogHeader>
         <div className="grid grid-cols-2 gap-3">
-          <div className="space-y-1"><Label>규칙 ID</Label><Input disabled={!isNew} value={r.policy_rule_id} onChange={(e) => set('policy_rule_id', e.target.value)} /></div>
-          <div className="space-y-1"><Label>우선순위 (작을수록 먼저)</Label><Input type="number" value={r.priority} onChange={(e) => set('priority', Number(e.target.value))} /></div>
+          <div className="space-y-1"><Label>{t('규칙 ID')}</Label><Input disabled={!isNew} value={r.policy_rule_id} onChange={(e) => set('policy_rule_id', e.target.value)} /></div>
+          <div className="space-y-1"><Label>{t('우선순위 (작을수록 먼저)')}</Label><Input type="number" value={r.priority} onChange={(e) => set('priority', Number(e.target.value))} /></div>
           <div className="space-y-1">
-            <Label>도구</Label>
+            <Label>{t('도구', undefined, '하나')}</Label>
             <Select value={r.tool} onValueChange={(v) => set('tool', v)}>
               <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
               <SelectContent>
-                <SelectItem value={ANY_TOOL}>모든 도구 (*)</SelectItem>
-                {tools.map((t) => <SelectItem key={t.id} value={t.id}>{t.display_name} ({t.id})</SelectItem>)}
+                <SelectItem value={ANY_TOOL}>{t('모든 도구 (*)')}</SelectItem>
+                {tools.map((tool) => <SelectItem key={tool.id} value={tool.id}>{tool.display_name} ({tool.id})</SelectItem>)}
               </SelectContent>
             </Select>
           </div>
           <div className="space-y-1">
-            <Label>결정</Label>
+            <Label>{t('결정')}</Label>
             <Select value={r.decision} onValueChange={(v) => set('decision', v as PolicyRuleWithMode['decision'])}>
               <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-              <SelectContent>{Object.entries(DECISION).map(([k, d]) => <SelectItem key={k} value={k}>{d.label}</SelectItem>)}</SelectContent>
+              <SelectContent>{Object.entries(DECISION).map(([k, d]) => <SelectItem key={k} value={k}>{t(d.label)}</SelectItem>)}</SelectContent>
             </Select>
           </div>
           <div className="col-span-2 space-y-1">
-            <Label>적용 방식</Label>
+            <Label>{t('적용 방식')}</Label>
             <Select value={r.mode ?? 'enforce'} onValueChange={(v) => set('mode', v as PolicyMode)}>
               <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-              <SelectContent>{MODES.map((m) => <SelectItem key={m.value} value={m.value}>{m.label} · {m.meaning}</SelectItem>)}</SelectContent>
+              <SelectContent>{MODES.map((m) => <SelectItem key={m.value} value={m.value}>{t(m.label)} · {t(m.meaning)}</SelectItem>)}</SelectContent>
             </Select>
           </div>
           <div className="col-span-2 space-y-1">
-            <Label>역할 (쉼표로 나눔, 비우면 모든 사용자)</Label>
+            <Label>{t('역할 (쉼표로 나눔, 비우면 모든 사용자)')}</Label>
             <Input value={r.roles.join(', ')} onChange={(e) => set('roles', e.target.value.split(',').map((s) => s.trim()).filter(Boolean))} />
           </div>
         </div>
         <div className="space-y-2">
-          <Label>조건</Label>
+          <Label>{t('조건')}</Label>
           {conds.map((c, i) => (
             <div key={i} className="flex gap-1">
-              <Input placeholder="경로 (예: args.amount)" value={c.attr} onChange={(e) => setCond(i, { attr: e.target.value })} />
+              <Input placeholder={t('경로 (예: args.amount)')} value={c.attr} onChange={(e) => setCond(i, { attr: e.target.value })} />
               <Select value={c.op} onValueChange={(v) => setCond(i, { op: v as ConditionOp })}>
                 <SelectTrigger className="w-28"><SelectValue /></SelectTrigger>
                 <SelectContent>{OPS.map((o) => <SelectItem key={o} value={o}>{o}</SelectItem>)}</SelectContent>
               </Select>
-              <Input placeholder={c.value_from ? '' : '값'} disabled={!!c.value_from} value={c.value_from ? '' : showValue(c.value ?? '')} onChange={(e) => setCond(i, { value: parseValue(e.target.value) })} />
-              <Input placeholder="또는 비교할 경로" value={c.value_from ?? ''} onChange={(e) => setCond(i, { value_from: e.target.value || null })} />
+              <Input placeholder={c.value_from ? '' : t('값')} disabled={!!c.value_from} value={c.value_from ? '' : showValue(c.value ?? '')} onChange={(e) => setCond(i, { value: parseValue(e.target.value) })} />
+              <Input placeholder={t('또는 비교할 경로')} value={c.value_from ?? ''} onChange={(e) => setCond(i, { value_from: e.target.value || null })} />
               <Button size="icon" variant="ghost" onClick={() => set('conditions', conds.filter((_, j) => j !== i))}><X /></Button>
             </div>
           ))}
-          <Button size="sm" variant="outline" onClick={() => set('conditions', [...conds, { attr: '', op: 'eq', value: '' }])}><Plus /> 조건 추가</Button>
+          <Button size="sm" variant="outline" onClick={() => set('conditions', [...conds, { attr: '', op: 'eq', value: '' }])}><Plus /> {t('조건 추가')}</Button>
         </div>
         <div className="space-y-1">
-          <Label>사유 {r.decision !== 'allow' && <span className="text-destructive">(거부·승인 필요는 필수)</span>}</Label>
-          <Textarea value={r.reason ?? ''} onChange={(e) => set('reason', e.target.value || null)} placeholder="사용자·승인자에게 보일 설명" />
+          <Label>{t('사유')} {r.decision !== 'allow' && <span className="text-destructive">{t('(거부·승인 필요는 필수)')}</span>}</Label>
+          <Textarea value={r.reason ?? ''} onChange={(e) => set('reason', e.target.value || null)} placeholder={t('사용자·승인자에게 보일 설명')} />
         </div>
         <DialogFooter>
-          <Button disabled={!r.policy_rule_id || save.isPending} onClick={() => save.mutate()}>저장</Button>
+          <Button disabled={!r.policy_rule_id || save.isPending} onClick={() => save.mutate()}>{t('저장')}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -118,6 +120,7 @@ function RuleDialog({ rule, isNew, onClose }: { rule: PolicyRuleWithMode; isNew:
 }
 
 export default function PoliciesPage() {
+  const t = useT()
   const qc = useQueryClient()
   const q = useQuery({ queryKey: ['policy-rules'], queryFn: api.admin.rules })
   const data: PolicyRuleWithMode[] = q.data ?? []
@@ -131,7 +134,7 @@ export default function PoliciesPage() {
   })
   const remove = useMutation({
     mutationFn: (id: string) => api.admin.deleteRule(id),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['policy-rules'] }); toast.success('지웠어요.') },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['policy-rules'] }); toast.success(t('지웠어요.')) },
     onError: (e) => toast.error(errorMessage(e)),
   })
 
@@ -139,14 +142,14 @@ export default function PoliciesPage() {
 
   return (
     <div className="pb-10">
-      <PageHeader title="정책 규칙" description="도구를 부를 때마다 순위가 앞선 규칙부터 보고 처음 맞는 규칙으로 허용·거부·승인 필요를 정해요. 맞는 규칙이 없으면 기본 결정을 따라요.">
-        <Button onClick={() => setEditing({ rule: blank(), isNew: true })}><Plus /> 규칙 추가</Button>
+      <PageHeader title={t('정책 규칙')} description={t('도구를 부를 때마다 순위가 앞선 규칙부터 보고 처음 맞는 규칙으로 허용·거부·승인 필요를 정해요. 맞는 규칙이 없으면 기본 결정을 따라요.')}>
+        <Button onClick={() => setEditing({ rule: blank(), isNew: true })}><Plus /> {t('규칙 추가')}</Button>
       </PageHeader>
-      <nav role="tablist" aria-label="규칙 상태" className="mx-8 flex gap-6 border-b">
+      <nav role="tablist" aria-label={t('규칙 상태')} className="mx-8 flex gap-6 border-b">
         {([['all', '전체', data.length], ['on', '켜짐'], ['off', '꺼짐']] as [typeof tab, string, number?][]).map(([key, label, n]) => (
           <button key={key} type="button" role="tab" aria-selected={tab === key} onClick={() => setTab(key)}
             className={cn('-mb-px flex h-10 items-center border-b-2 text-sm', tab === key ? 'border-primary font-semibold text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground')}>
-            {label}{n ? <span className="ml-1.5 rounded-full bg-accent px-1.5 text-[11px] text-accent-foreground tabular-nums">{n}</span> : null}
+            {t(label)}{n ? <span className="ml-1.5 rounded-full bg-accent px-1.5 text-[11px] text-accent-foreground tabular-nums">{n}</span> : null}
           </button>
         ))}
       </nav>
@@ -157,8 +160,8 @@ export default function PoliciesPage() {
             <Table>
               <TableHeader className="bg-surface-2 [&_th]:h-10 [&_th]:text-xs [&_th]:font-normal [&_th]:text-muted-foreground">
                 <TableRow>
-                  <TableHead className="w-14 pl-4">순위</TableHead><TableHead>규칙</TableHead><TableHead>대상</TableHead><TableHead>동작</TableHead>
-                  <TableHead>적용 범위</TableHead><TableHead>켜짐</TableHead><TableHead />
+                  <TableHead className="w-14 pl-4">{t('순위')}</TableHead><TableHead>{t('규칙')}</TableHead><TableHead>{t('대상')}</TableHead><TableHead>{t('동작')}</TableHead>
+                  <TableHead>{t('적용 범위')}</TableHead><TableHead>{t('켜짐')}</TableHead><TableHead />
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -170,28 +173,28 @@ export default function PoliciesPage() {
                       {r.reason && <div className="max-w-60 text-xs whitespace-normal text-muted-foreground">{r.reason}</div>}
                     </TableCell>
                     <TableCell className="max-w-56 whitespace-normal">
-                      <span className="inline-block rounded-full border bg-surface-2 px-2.5 py-0.5 font-mono text-xs [overflow-wrap:anywhere]">{r.tool === ANY_TOOL ? '모든 도구' : r.tool}</span>
+                      <span className="inline-block rounded-full border bg-surface-2 px-2.5 py-0.5 font-mono text-xs [overflow-wrap:anywhere]">{r.tool === ANY_TOOL ? t('모든 도구') : r.tool}</span>
                       {(r.conditions ?? []).map((c, i) => <div key={i} className="mt-1 font-mono text-[11px] text-muted-foreground [overflow-wrap:anywhere]">{c.attr} {c.op} {c.value_from ?? showValue(c.value)}</div>)}
                     </TableCell>
                     <TableCell>
                       <span className={cn('inline-flex h-6 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium whitespace-nowrap', TONE[r.decision])}>
-                        <i aria-hidden className="size-1.5 rounded-full bg-current" />{DECISION[r.decision].label}
+                        <i aria-hidden className="size-1.5 rounded-full bg-current" />{t(DECISION[r.decision].label)}
                       </span>
                       {modeOf(r).value !== 'enforce' && (
-                        <span title={modeOf(r).meaning} className={cn('mt-1 ml-1 inline-flex h-5 items-center rounded-full px-2 text-[11px] font-medium whitespace-nowrap', modeOf(r).tone)}>{modeOf(r).label}</span>
+                        <span title={t(modeOf(r).meaning)} className={cn('mt-1 ml-1 inline-flex h-5 items-center rounded-full px-2 text-[11px] font-medium whitespace-nowrap', modeOf(r).tone)}>{t(modeOf(r).label)}</span>
                       )}
                     </TableCell>
-                    <TableCell className="text-sm whitespace-normal">{r.roles.length ? r.roles.join(', ') : '모든 사용자'}</TableCell>
-                    <TableCell><Switch aria-label={`${r.policy_rule_id} 켜기`} checked={r.enabled} onCheckedChange={(on) => update.mutate({ id: r.policy_rule_id, on })} /></TableCell>
+                    <TableCell className="text-sm whitespace-normal">{r.roles.length ? r.roles.join(', ') : t('모든 사용자')}</TableCell>
+                    <TableCell><Switch aria-label={t('{id} 켜기', { id: r.policy_rule_id })} checked={r.enabled} onCheckedChange={(on) => update.mutate({ id: r.policy_rule_id, on })} /></TableCell>
                     <TableCell className="pr-4 text-right whitespace-nowrap">
-                      <Button size="sm" variant="outline" onClick={() => setEditing({ rule: r, isNew: false })}>편집</Button>{' '}
-                      <Button size="sm" variant="ghost" onClick={() => confirm(`${r.policy_rule_id} 규칙을 지울까요?`) && remove.mutate(r.policy_rule_id)}>지우기</Button>
+                      <Button size="sm" variant="outline" onClick={() => setEditing({ rule: r, isNew: false })}>{t('편집')}</Button>{' '}
+                      <Button size="sm" variant="ghost" onClick={() => confirm(t('{id} 규칙을 지울까요?', { id: r.policy_rule_id })) && remove.mutate(r.policy_rule_id)}>{t('지우기')}</Button>
                     </TableCell>
                   </TableRow>
                 ))}
                 {q.isSuccess && !rows.length && (
                   <TableRow><TableCell colSpan={7} className="py-10 text-center text-muted-foreground">
-                    {data.length ? '이 상태의 규칙이 없어요.' : '규칙이 없어요. 모든 도구 호출이 기본 결정을 따라요.'}
+                    {data.length ? t('이 상태의 규칙이 없어요.') : t('규칙이 없어요. 모든 도구 호출이 기본 결정을 따라요.')}
                   </TableCell></TableRow>
                 )}
               </TableBody>
@@ -200,25 +203,25 @@ export default function PoliciesPage() {
         </div>
 
         <aside className="self-start rounded-xl border bg-card p-5">
-          <h2 className="text-base font-bold">동작 종류</h2>
+          <h2 className="text-base font-bold">{t('동작 종류')}</h2>
           <dl className="mt-3 grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-3 text-[13px]">
             {(['ask', 'deny', 'allow'] as const).map((d) => (
               <Fragment key={d}>
-                <dt><span className={cn('inline-flex h-6 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium whitespace-nowrap', TONE[d])}><i aria-hidden className="size-1.5 rounded-full bg-current" />{DECISION[d].label}</span></dt>
-                <dd className="text-muted-foreground">{MEANING[d]}</dd>
+                <dt><span className={cn('inline-flex h-6 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium whitespace-nowrap', TONE[d])}><i aria-hidden className="size-1.5 rounded-full bg-current" />{t(DECISION[d].label)}</span></dt>
+                <dd className="text-muted-foreground">{t(MEANING[d])}</dd>
               </Fragment>
             ))}
           </dl>
-          <h2 className="mt-5 border-t pt-4 text-base font-bold">적용 방식</h2>
+          <h2 className="mt-5 border-t pt-4 text-base font-bold">{t('적용 방식')}</h2>
           <dl className="mt-3 grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-3 text-[13px]">
             {MODES.map((m) => (
               <Fragment key={m.value}>
-                <dt><span className={cn('inline-flex h-6 items-center rounded-full px-2.5 text-xs font-medium whitespace-nowrap', m.tone)}>{m.label}</span></dt>
-                <dd className="text-muted-foreground">{m.meaning}</dd>
+                <dt><span className={cn('inline-flex h-6 items-center rounded-full px-2.5 text-xs font-medium whitespace-nowrap', m.tone)}>{t(m.label)}</span></dt>
+                <dd className="text-muted-foreground">{t(m.meaning)}</dd>
               </Fragment>
             ))}
           </dl>
-          <p className="mt-4 border-t pt-3 text-xs leading-relaxed text-muted-foreground">조건이 여러 개면 모두 맞아야 그 규칙이 맞아요. 거부·승인 필요 규칙의 사유는 사용자와 승인자에게 보여요.</p>
+          <p className="mt-4 border-t pt-3 text-xs leading-relaxed text-muted-foreground">{t('조건이 여러 개면 모두 맞아야 그 규칙이 맞아요. 거부·승인 필요 규칙의 사유는 사용자와 승인자에게 보여요.')}</p>
         </aside>
       </div>
       {editing && <RuleDialog rule={editing.rule} isNew={editing.isNew} onClose={() => setEditing(null)} />}

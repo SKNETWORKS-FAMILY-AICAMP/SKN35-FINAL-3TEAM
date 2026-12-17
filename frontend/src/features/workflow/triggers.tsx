@@ -13,6 +13,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
+import { useT } from '@/lib/i18n'
 import { cn, errorMessage, formatTime } from '@/lib/utils'
 import { fromScalars, toScalars } from './run-input-values'
 import { RunInputFields } from './run-inputs'
@@ -25,10 +26,11 @@ const KINDS: { kind: TriggerKind; label: string; icon: LucideIcon; tile: string;
 const WEEKDAYS = ['월', '화', '수', '목', '금', '토', '일'] // 서버 weekday(): 0=월
 
 export function TriggerSettings({ workflowId, fields, released, canEdit }: { workflowId: string; fields: FieldDef[]; released: boolean; canEdit: boolean }) {
+  const t = useT()
   const q = useQuery({ queryKey: ['workflow', workflowId, 'triggers'], queryFn: () => workflowApi.triggers(workflowId) })
   return (
     <div className="space-y-3">
-      {!released && <p className="rounded-lg bg-warning/12 px-3 py-2 text-xs text-warning">트리거는 최신 배포 버전으로 돌아요. 아직 배포 전이라 켜 두어도 실행되지 않아요.</p>}
+      {!released && <p className="rounded-lg bg-warning/12 px-3 py-2 text-xs text-warning">{t('트리거는 최신 배포 버전으로 돌아요. 아직 배포 전이라 켜 두어도 실행되지 않아요.')}</p>}
       <QueryStatus query={q} />
       {q.isSuccess && KINDS.map((k) => (
         <TriggerCard key={k.kind} meta={k} workflowId={workflowId} fields={fields} canEdit={canEdit} row={q.data.find((t) => t.kind === k.kind)} />
@@ -40,6 +42,7 @@ export function TriggerSettings({ workflowId, fields, released, canEdit }: { wor
 function TriggerCard({ meta, workflowId, fields, row, canEdit }: {
   meta: (typeof KINDS)[number]; workflowId: string; fields: FieldDef[]; row: WorkflowTriggerRow | undefined; canEdit: boolean
 }) {
+  const t = useT()
   const qc = useQueryClient()
   const c = row?.configuration ?? {}
   const [enabled, setEnabled] = useState(row?.enabled ?? false)
@@ -60,7 +63,7 @@ function TriggerCard({ meta, workflowId, fields, row, canEdit }: {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['workflow', workflowId, 'triggers'] })
       qc.invalidateQueries({ queryKey: ['workflows'] })
-      toast.success(`${meta.label} 트리거를 ${enabled ? '켜서' : '꺼서'} 저장했어요.`)
+      toast.success(enabled ? t('{name} 트리거를 켜서 저장했어요.', { name: t(meta.label) }) : t('{name} 트리거를 꺼서 저장했어요.', { name: t(meta.label) }))
     },
     onError: (e) => toast.error(errorMessage(e)),
   })
@@ -71,53 +74,53 @@ function TriggerCard({ meta, workflowId, fields, row, canEdit }: {
       <div className="flex items-center gap-3">
         <span aria-hidden className={cn('grid size-8 shrink-0 place-items-center rounded-lg text-white [&_svg]:size-4', meta.tile)}><meta.icon /></span>
         <div className="grid min-w-0 flex-1 leading-tight">
-          <strong className="text-sm">{meta.label}</strong>
+          <strong className="text-sm">{t(meta.label)}</strong>
           <small className="text-xs text-muted-foreground">
-            {schedule && row?.enabled && row.next_run_at ? `다음 실행 ${formatTime(row.next_run_at)}` : meta.hint}
+            {schedule && row?.enabled && row.next_run_at ? t('다음 실행 {time}', { time: formatTime(row.next_run_at) }) : t(meta.hint)}
           </small>
         </div>
-        <Switch aria-label={`${meta.label} 트리거 켜기`} checked={enabled} disabled={!canEdit} onCheckedChange={setEnabled} />
+        <Switch aria-label={t('{name} 트리거 켜기', { name: t(meta.label) })} checked={enabled} disabled={!canEdit} onCheckedChange={setEnabled} />
       </div>
 
       <div className="mt-3 space-y-3 border-t pt-3">
         {schedule ? (
           <>
             <div className="space-y-1">
-              <Label htmlFor={`${meta.kind}-time`}>시각</Label>
+              <Label htmlFor={`${meta.kind}-time`}>{t('시각')}</Label>
               <Input id={`${meta.kind}-time`} type="time" className="w-36" value={time} disabled={!canEdit} onChange={(e) => setTime(e.target.value)} />
             </div>
             <div className="space-y-1.5">
-              <Label>요일 <span className="text-xs font-normal text-muted-foreground">고르지 않으면 매일</span></Label>
+              <Label>{t('요일')} <span className="text-xs font-normal text-muted-foreground">{t('고르지 않으면 매일')}</span></Label>
               <div className="flex flex-wrap gap-1">
                 {WEEKDAYS.map((d, i) => (
                   <button key={d} type="button" disabled={!canEdit || lastDay} aria-pressed={weekdays.includes(i)} onClick={() => toggleDay(i)}
                     className={cn('size-8 rounded-md border text-xs disabled:opacity-50', weekdays.includes(i) && !lastDay ? 'border-primary bg-accent font-medium text-accent-foreground' : 'bg-surface-2 text-muted-foreground')}>
-                    {d}
+                    {t(d)}
                   </button>
                 ))}
               </div>
             </div>
             <label className="flex items-center gap-2 text-sm">
               <Checkbox checked={lastDay} disabled={!canEdit} onCheckedChange={(v) => setLastDay(v === true)} />
-              매월 말일에만 (요일 대신)
+              {t('매월 말일에만 (요일 대신)')}
             </label>
           </>
         ) : (
           <div className="space-y-1">
-            <Label htmlFor={`${meta.kind}-source`}>이벤트 출처</Label>
+            <Label htmlFor={`${meta.kind}-source`}>{t('이벤트 출처')}</Label>
             <Input id={`${meta.kind}-source`} maxLength={150} value={source} disabled={!canEdit} onChange={(e) => setSource(e.target.value)} />
-            <p className="text-xs text-muted-foreground">외부 시스템이 보내는 이벤트의 source 값과 똑같아야 실행돼요. 이벤트 ID는 입력값 event_id 로 자동으로 들어가요.</p>
+            <p className="text-xs text-muted-foreground">{t('외부 시스템이 보내는 이벤트의 source 값과 똑같아야 실행돼요. 이벤트 ID는 입력값 event_id 로 자동으로 들어가요.')}</p>
           </div>
         )}
         {fields.length > 0 && (
           <div className="space-y-2">
-            <div className="text-xs font-medium text-strong">실행할 때 넣을 입력값</div>
+            <div className="text-xs font-medium text-strong">{t('실행할 때 넣을 입력값')}</div>
             <RunInputFields fields={fields} values={values} onChange={setValues} disabled={!canEdit} />
           </div>
         )}
         {canEdit && (
           <div className="flex justify-end">
-            <Button size="sm" disabled={!ready || save.isPending} onClick={() => save.mutate()}>{save.isPending ? '저장 중…' : '저장'}</Button>
+            <Button size="sm" disabled={!ready || save.isPending} onClick={() => save.mutate()}>{save.isPending ? t('저장 중…') : t('저장')}</Button>
           </div>
         )}
       </div>

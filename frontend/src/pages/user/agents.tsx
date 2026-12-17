@@ -10,12 +10,14 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { AGENT_TABS as TABS, useAgentLists, type AgentItem as Item, type AgentView as View } from '@/features/agents/agent-lists'
 import { CountTabs, Tile, VersionPill } from '@/features/agents/agent-tile'
+import { useT } from '@/lib/i18n'
 import { formatTime, SCOPE } from '@/lib/utils'
 
 type Status = 'all' | 'published' | 'draft'
 type Sort = 'recent' | 'name'
 
 export default function AgentsPage() {
+  const t = useT()
   const { can } = useCan()
   const { query, lists } = useAgentLists()
   const [view, setView] = useState<View>(TABS[0].key)
@@ -31,34 +33,34 @@ export default function AgentsPage() {
 
   return (
     <div className="mx-auto max-w-[1200px] pb-10">
-      <PageHeader title="에이전트" description="시스템 프롬프트·모델·도구·서브에이전트를 골라 나만의 에이전트를 만들어요">
+      <PageHeader title={t('에이전트')} description={t('시스템 프롬프트·모델·도구·서브에이전트를 골라 나만의 에이전트를 만들어요')}>
         {can('new') && <>
-          <Button variant="secondary" className="h-9 border-input bg-surface-3 hover:bg-surface-3/70" asChild><Link to="/new?pick=template">템플릿에서 시작</Link></Button>
-          <Button className="h-9" asChild><Link to="/new"><Plus /> 새 에이전트</Link></Button>
+          <Button variant="secondary" className="h-9 border-input bg-surface-3 hover:bg-surface-3/70" asChild><Link to="/new?pick=template">{t('템플릿에서 시작')}</Link></Button>
+          <Button className="h-9" asChild><Link to="/new"><Plus /> {t('새 에이전트')}</Link></Button>
         </>}
       </PageHeader>
 
       <div className="px-8">
-        <CountTabs tabs={TABS.map((t) => ({ ...t, count: query.isSuccess ? lists[t.key]?.length : undefined }))} value={view} onChange={setView} />
+        <CountTabs tabs={TABS.map((tab) => ({ ...tab, label: t(tab.label), count: query.isSuccess ? lists[tab.key]?.length : undefined }))} value={view} onChange={setView} />
 
         <div className="mt-5 flex flex-wrap items-center gap-2">
           <div className="relative w-full max-w-[300px]">
             <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
-            <Input className="h-9 bg-surface-2 pl-9" placeholder="이름·설명·만든 사람으로 검색" value={text} onChange={(e) => setText(e.target.value)} aria-label="에이전트 검색" />
+            <Input className="h-9 bg-surface-2 pl-9" placeholder={t('이름·설명·만든 사람으로 검색')} value={text} onChange={(e) => setText(e.target.value)} aria-label={t('에이전트 검색')} />
           </div>
           <Select value={status} onValueChange={(v) => setStatus(v as Status)}>
-            <SelectTrigger className="h-9 w-auto bg-card" aria-label="상태"><SelectValue /></SelectTrigger>
+            <SelectTrigger className="h-9 w-auto bg-card" aria-label={t('상태')}><SelectValue /></SelectTrigger>
             <SelectContent>
-              <SelectItem value="all">상태: 전체</SelectItem>
-              <SelectItem value="published">상태: 배포됨</SelectItem>
-              <SelectItem value="draft">상태: 초안</SelectItem>
+              <SelectItem value="all">{t('상태: 전체')}</SelectItem>
+              <SelectItem value="published">{t('상태: 배포됨')}</SelectItem>
+              <SelectItem value="draft">{t('상태: 초안')}</SelectItem>
             </SelectContent>
           </Select>
           <Select value={sort} onValueChange={(v) => setSort(v as Sort)}>
-            <SelectTrigger className="ml-auto h-9 w-auto bg-card" aria-label="정렬"><SelectValue /></SelectTrigger>
+            <SelectTrigger className="ml-auto h-9 w-auto bg-card" aria-label={t('정렬')}><SelectValue /></SelectTrigger>
             <SelectContent>
-              <SelectItem value="recent">최근 수정 순</SelectItem>
-              <SelectItem value="name">이름 순</SelectItem>
+              <SelectItem value="recent">{t('최근 수정 순')}</SelectItem>
+              <SelectItem value="name">{t('이름 순')}</SelectItem>
             </SelectContent>
           </Select>
         </div>
@@ -71,7 +73,7 @@ export default function AgentsPage() {
               </div>
             ) : (
               <p className="rounded-[14px] border bg-card py-14 text-center text-sm text-muted-foreground">
-                {q || status !== 'all' ? '조건에 맞는 에이전트가 없어요.' : '아직 에이전트가 없어요.'}
+                {q || status !== 'all' ? t('조건에 맞는 에이전트가 없어요.') : t('아직 에이전트가 없어요.')}
               </p>
             )
           )}
@@ -82,9 +84,10 @@ export default function AgentsPage() {
 }
 
 function AgentCard({ agent: a, view }: { agent: Item; view: View }) {
+  const t = useT()
   const { can } = useCan()
   const startChat = useStartChat()
-  const editLabel = view === 'personal' ? '편집' : '상세' // 상세에서 권한(can_edit)에 따라 편집 또는 보기
+  const editLabel = view === 'personal' ? t('편집') : t('상세') // 상세에서 권한(can_edit)에 따라 편집 또는 보기
   return (
     <article className="flex flex-col rounded-[14px] border bg-card p-[18px] transition hover:border-input hover:shadow-sm">
       <div className="flex items-start justify-between gap-2">
@@ -94,7 +97,7 @@ function AgentCard({ agent: a, view }: { agent: Item; view: View }) {
       <h2 className="mt-4 truncate text-[17px] font-bold tracking-tight">{a.name}</h2>
       <p className="mt-1 line-clamp-1 min-h-5 text-[13px] text-muted-foreground">{a.description}</p>
       <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-strong">
-        <span>{SCOPE[a.scope]}</span>
+        <span>{t(SCOPE[a.scope])}</span>
         <span className="inline-flex items-center gap-1"><UserRound className="size-3.5 text-muted-foreground" aria-hidden />{a.owner}</span>
         <span className="inline-flex items-center gap-1"><Clock className="size-3.5 text-muted-foreground" aria-hidden />{formatTime(a.updated_at)}</span>
       </div>
@@ -105,8 +108,8 @@ function AgentCard({ agent: a, view }: { agent: Item; view: View }) {
           </Button>
         )}
         {can('agents.run') && (
-          <Button className="h-9 flex-1" disabled={!a.version || startChat.isPending} title={a.version ? undefined : '배포한 뒤에 대화할 수 있어요'}
-            onClick={() => startChat.mutate(a.id)}>대화하기</Button>
+          <Button className="h-9 flex-1" disabled={!a.version || startChat.isPending} title={a.version ? undefined : t('배포한 뒤에 대화할 수 있어요')}
+            onClick={() => startChat.mutate(a.id)}>{t('대화하기')}</Button>
         )}
       </div>
     </article>
