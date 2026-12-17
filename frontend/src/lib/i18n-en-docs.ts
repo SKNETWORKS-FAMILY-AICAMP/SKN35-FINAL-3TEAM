@@ -9,7 +9,6 @@ export const EN_DOCS: Record<string, string> = {
   '모든 문서를 섞어서 최근에 바뀐 순서로 보여 줘요.': 'Shows all documents mixed together, most recently changed first.',
   '직접 올리거나 에이전트가 만든 문서를 최근 순서로 보여 줘요.': 'Shows documents you uploaded or agents made, newest first.',
   '부서 문서를 담당 부서별로 묶고, 부서 안에서는 최근 순서로 보여 줘요.': 'Groups department documents by owning department, newest first within each.',
-  '내 직무에 공개된 문서를 분류별로 묶어 보여 줘요.': 'Groups documents shared with your job by category.',
   '전사 문서를 분류별로 묶고, 분류 안에서는 이름 순서로 보여 줘요.': 'Groups company documents by category, sorted by name within each.',
   '최근 순': 'Newest first',
   '부서별 → 최근 순': 'By department, then newest',

@@ -112,7 +112,7 @@ async def me(user: CurrentUser, session: Database):
     roles = (await session.scalars(select(UserRole.role).where(UserRole.user_id == user.id))).all()
     dept = await session.get(Dept, user.dept_id)
     return {"id": user.id, "login_id": user.login_id, "name": user.name, "dept_id": user.dept_id,
-            "dept_name": dept.name if dept else None, "job": user.job, "security_grade": user.security_grade,
+            "dept_name": dept.name if dept else None, "security_grade": user.security_grade,
             "is_admin": ADMIN in roles, "roles": roles, "screen_permissions": await screen_permissions(session, user.id)}
 
 

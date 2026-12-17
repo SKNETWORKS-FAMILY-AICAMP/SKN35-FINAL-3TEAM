@@ -150,7 +150,6 @@ const BASE: Record<string, string> = {
   '{m}분 {s}초': '{m}m {s}s',
   '{h}시간 {m}분': '{h}h {m}m',
   '내 문서': 'My documents',
-  '직무': 'Job',
   '사내 메일': 'Company mail',
   '사내 드라이브': 'Company drive',
   '연결됨': 'Connected',

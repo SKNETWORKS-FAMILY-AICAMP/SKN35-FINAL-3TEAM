@@ -13,7 +13,6 @@ export interface UserRef {
 // GET /api/me
 export interface Me extends UserRef {
   login_id?: string
-  job: string | null
   security_grade: number
   roles: string[]
   is_admin: boolean // 관리자 메뉴를 보일지
@@ -624,7 +623,7 @@ export interface KnowledgeDoc {
   id: number
   title: string
   category: string // 내규 | 매뉴얼 | 상품 | 법령 | 공문 | 개인 문서
-  scope: 'company' | 'dept' | 'job' | 'personal' // personal = 내가 올린 문서·나에게 공유된 문서 (실행자가 볼 수 있을 때만 검색)
+  scope: 'company' | 'dept' | 'personal' // personal = 내가 올린 문서·나에게 공유된 문서 (실행자가 볼 수 있을 때만 검색)
   security_grade: number
   owner_dept: string
   updated_at: ISODate

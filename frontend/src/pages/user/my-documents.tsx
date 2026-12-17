@@ -1,4 +1,4 @@
-// [hm] 내 문서함: 에이전트가 만든 내 문서 + 내가 볼 수 있는 부서·직무·전사 문서를 한곳에. 묶음집(재생목록처럼 문서를 골라 모아 두기)도 여기서.
+// [hm] 내 문서함: 에이전트가 만든 내 문서 + 내가 볼 수 있는 부서·전사 문서를 한곳에. 묶음집(재생목록처럼 문서를 골라 모아 두기)도 여기서.
 // 전체는 섞어서 최근 순, 범위를 고르면 그 범위의 규칙대로 정렬한다 (아래 RULES).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Download, FileText, Info, Layers, ListPlus, Plus, Search, SlidersHorizontal, Trash2, Upload, X } from 'lucide-react'
@@ -18,7 +18,7 @@ import { useT } from '@/lib/i18n'
 import { cn, errorMessage } from '@/lib/utils'
 
 type View = 'all' | LibraryScope
-const SCOPE_DOT: Record<LibraryScope, string> = { mine: 'bg-tile-violet', dept: 'bg-tile-orange', job: 'bg-tile-cyan', company: 'bg-tile-blue' }
+const SCOPE_DOT: Record<LibraryScope, string> = { mine: 'bg-tile-violet', dept: 'bg-tile-orange', company: 'bg-tile-blue' }
 const TILE = ['bg-tile-violet', 'bg-tile-green', 'bg-tile-blue', 'bg-tile-orange', 'bg-tile-pink', 'bg-tile-cyan', 'bg-tile-yellow'] // 묶음집 아이콘 색 (목록 순서대로)
 
 // 범위별 정렬 규칙. 묶어 보이는 경우 group 이 제목 줄이 된다
@@ -27,7 +27,6 @@ const RULES: Record<View, { hint: string; short?: string; group?: (d: LibraryIte
   mine: { hint: '직접 올리거나 에이전트가 만든 문서를 최근 순서로 보여 줘요.', short: '최근 순', sort: (a, b) => b.updated_at.localeCompare(a.updated_at) },
   dept: { hint: '부서 문서를 담당 부서별로 묶고, 부서 안에서는 최근 순서로 보여 줘요.', short: '부서별 → 최근 순', group: (d) => d.owner ?? '부서 미상',
     sort: (a, b) => (a.owner ?? '').localeCompare(b.owner ?? '') || b.updated_at.localeCompare(a.updated_at) },
-  job: { hint: '내 직무에 공개된 문서를 분류별로 묶어 보여 줘요.', group: (d) => d.kind, sort: (a, b) => a.kind.localeCompare(b.kind) || a.title.localeCompare(b.title) },
   company: { hint: '전사 문서를 분류별로 묶고, 분류 안에서는 이름 순서로 보여 줘요.', short: '분류별 → 이름 순', group: (d) => d.kind,
     sort: (a, b) => a.kind.localeCompare(b.kind) || a.title.localeCompare(b.title) },
 }
@@ -86,7 +85,7 @@ function Library({ query, text, setText, collections, view, setView }: {
   const [adding, setAdding] = useState(false)
   const items = query.data?.items ?? []
   const counts = (v: View) => (v === 'all' ? items.length : items.filter((d) => d.scope === v).length)
-  const views: View[] = ['all', 'mine', 'dept', ...(counts('job') ? ['job' as const] : []), 'company']
+  const views: View[] = ['all', 'mine', 'dept', 'company']
   const rule = RULES[view]
   const rows = items.filter((d) => view === 'all' || d.scope === view).sort(rule.sort)
   const toggle = (key: string, on: boolean) => setSelected((s) => { const n = new Set(s); if (on) n.add(key); else n.delete(key); return n })

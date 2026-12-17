@@ -15,6 +15,6 @@ from knowledge.retrieval import search_chunks
 
 
 async def vector_search(session: AsyncSession, qvec: list[float], *, dept_id: int | None, security_grade: int,
-                        job: str | None = None, doc_ids: Iterable[int] | None = None,
+                        doc_ids: Iterable[int] | None = None,
                         k: int = settings.SEARCH_K) -> list[dict]:
-    return await search_chunks(session, qvec, dept_id=dept_id, security_grade=security_grade, k=k, job=job, doc_ids=doc_ids)
+    return await search_chunks(session, qvec, dept_id=dept_id, security_grade=security_grade, k=k, doc_ids=doc_ids)
