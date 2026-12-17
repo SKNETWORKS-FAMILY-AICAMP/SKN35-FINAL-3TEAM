@@ -1,4 +1,4 @@
-"""가상 메일함 — 직원 한 명의 Gmail 을 흉내낸다. 테스트와 실제 계정 없이 하는 로컬 시연에 사용한다.
+"""시험용 가상 메일함 — 직원 한 명의 Gmail 을 흉내낸다.
 
 검색어 지원 범위 (Gmail 검색의 단순화)
 - list_messages:  동기화가 만드는 after:<epoch>  before:<epoch>
@@ -22,7 +22,7 @@ CHOI, CHOI_ID = "minjun.choi@acme.example", "E2002"
 
 
 def ts(day: int, hour: int = 0) -> datetime:
-    """2026년 11월 day일 hour시 (UTC). 테스트·시연 데이터용."""
+    """2026년 11월 day일 hour시 (UTC)."""
     return datetime(2026, 11, day, hour, tzinfo=timezone.utc)
 
 
@@ -72,8 +72,6 @@ def make_message(
 
 
 class FakeGmailClient:
-    simulated = True  # 서버·결과에 "가상 메일함" 임을 표시하는 데 쓴다
-
     def __init__(self, owner_email: str) -> None:
         self.owner_email = owner_email
         self.messages: dict[str, dict[str, Any]] = {}
@@ -121,7 +119,7 @@ class FakeGmailClient:
 
     @staticmethod
     def _text(msg: dict[str, Any]) -> str:
-        from .convert import message_from_api
+        from gmail_mcp.convert import message_from_api
 
         m = message_from_api(msg)
         return " ".join([m.subject, m.sender, *m.to, *m.cc, m.body]).lower()
@@ -147,21 +145,5 @@ class FakeGmailClient:
     async def send_message(self, raw):
         self.sent.append(raw)
         n = len(self.sent)
-        return {"id": f"sent-{n}", "threadId": f"sent-thread-{n}", "simulated": True}
+        return {"id": f"sent-{n}", "threadId": f"sent-thread-{n}"}
 
-
-def sample_mailboxes() -> dict[str, FakeGmailClient]:
-    """직원별 가상 메일함 (로컬 시연용)."""
-    kim = FakeGmailClient(KIM).add(
-        make_message("k1", thread_id="kt1", sender=f"김하늘 <{KIM}>", to=[LEE], subject="12월 인사평가 일정 안내",
-                     body="12월 8일부터 인사평가가 시작됩니다.", sent_at=ts(17, 1), labels=["SENT"]),
-        make_message("k2", thread_id="kt2", sender=PARK, to=[CHOI], cc=[KIM], subject="11월 경비 정산 마감",
-                     body="경비 정산은 11월 28일까지입니다.", sent_at=ts(18, 2)),
-    )
-    choi = FakeGmailClient(CHOI).add(
-        make_message("c1", thread_id="ct1", sender=PARK, to=[CHOI], cc=[KIM], subject="11월 경비 정산 마감",
-                     body="경비 정산은 11월 28일까지입니다.", sent_at=ts(18, 2)),
-        make_message("c2", thread_id="ct2", sender=PARK, to=[CHOI], subject="연봉 상한 확정",
-                     body="올해 연봉 상한은 5% 입니다.", sent_at=ts(19, 3)),
-    )
-    return {KIM_ID: kim, CHOI_ID: choi, LEE_ID: FakeGmailClient(LEE), PARK_ID: FakeGmailClient(PARK)}

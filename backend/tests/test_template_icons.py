@@ -17,7 +17,7 @@ from app.services.runs import DbApprovalStore, Runner
 from app.services.template_icons import icon_config, parse_icon, pick_icon, without_icon
 from db.engine import get_session
 from db.models import AgentTemplate, User
-from db.seed_demo_org import seed_demo_org
+from db.seed_org import seed_org
 from tests.conftest import needs_db
 from tests.fakes import make_tools, scripted, test_catalog
 
@@ -61,7 +61,7 @@ async def test_pick_icon_returns_none_when_model_fails_or_is_slow():
 async def test_template_save_picks_icon_once_and_agent_copy_drops_it(db_sessions, monkeypatch):
     password = token_urlsafe(24)
     async with db_sessions() as session:
-        await seed_demo_org(session)
+        await seed_org(session)
         await session.execute(update(User).where(User.login_id.in_(("admin", "G1002"))).values(
             password_hash=hash_password(password), failed_login_count=0, locked_until=None))
         await session.commit()

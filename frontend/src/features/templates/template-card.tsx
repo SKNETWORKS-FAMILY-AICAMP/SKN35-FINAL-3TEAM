@@ -1,4 +1,4 @@
-// [hm] 추천 템플릿 카드 (피그마 U02 홈·U10 템플릿 공용)
+// 추천 템플릿 카드 (피그마 U02 홈·U10 템플릿 공용)
 import { Play } from 'lucide-react'
 import { Link } from 'react-router'
 import { useCatalog } from '@/api/hooks'

@@ -96,8 +96,7 @@ def main():
     async def collector(days: int) -> dict:
         return await collect_and_load(collect_provider_from_env(), store, days=days)
 
-    mode = os.environ.get("MARKET_COLLECT_MODE", "live").strip().lower() or "live"
-    print(f"[market-mcp] 시장 DB 조회 · 수집 {mode} · http://{host}:{port}/mcp", flush=True)
+    print(f"[market-mcp] 시장 DB 조회 · 수집 ECOS · http://{host}:{port}/mcp", flush=True)
     uvicorn.run(build_http_app(service, os.environ.get("MARKET_MCP_TOKEN"), host=host, collector=collector),
                 host=host, port=port)
 

@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus, X } from 'lucide-react'
 import { Fragment, useState } from 'react'
 import { toast } from 'sonner'
-import { adminExtra, type PolicyMode, type PolicyRuleWithMode } from '@/api/admin-extra'
+import { adminApi, type PolicyMode, type PolicyRuleWithMode } from '@/api/admin'
 import { api } from '@/api/client'
 import { useCatalog } from '@/api/hooks'
 import type { ConditionOp, PolicyCondition } from '@/api/types'
@@ -128,7 +128,7 @@ export default function PoliciesPage() {
   const [tab, setTab] = useState<'all' | 'on' | 'off'>('all')
 
   const update = useMutation({
-    mutationFn: ({ id, on }: { id: string; on: boolean }) => adminExtra.setRuleEnabled(id, on), // PATCH: 켜짐만 바꾼다
+    mutationFn: ({ id, on }: { id: string; on: boolean }) => adminApi.setRuleEnabled(id, on), // PATCH: 켜짐만 바꾼다
     onSuccess: () => qc.invalidateQueries({ queryKey: ['policy-rules'] }),
     onError: (e) => toast.error(errorMessage(e)),
   })

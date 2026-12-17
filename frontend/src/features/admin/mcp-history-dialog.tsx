@@ -1,7 +1,7 @@
 // MCP 서버 연결 확인 기록 (GET /api/admin/mcp-servers/:id/history, 최신 순 최대 50개).
 // 기록은 서버가 연결·다시 연결할 때마다 mcp_probe 표에 한 줄씩 남긴다.
 import { useQuery } from '@tanstack/react-query'
-import { adminExtra } from '@/api/admin-extra'
+import { adminApi } from '@/api/admin'
 import { QueryStatus } from '@/components/layout'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
@@ -18,7 +18,7 @@ const TONE: Record<string, string> = {
 
 export function McpHistoryDialog({ server, onClose }: { server: { id: string; label: string }; onClose: () => void }) {
   const t = useT()
-  const q = useQuery({ queryKey: ['admin-mcp-history', server.id], queryFn: () => adminExtra.mcpHistory(server.id) })
+  const q = useQuery({ queryKey: ['admin-mcp-history', server.id], queryFn: () => adminApi.mcpHistory(server.id) })
   const rows = q.data ?? []
   const ok = rows.filter((r) => r.status === 'connected')
   const avg = ok.filter((r) => r.latency_ms != null)

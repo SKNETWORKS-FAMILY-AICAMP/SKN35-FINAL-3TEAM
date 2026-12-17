@@ -1,7 +1,7 @@
 // 영어 번역 (docs 화면 묶음): 한국어 원문 → 영어. 합치는 곳은 i18n-en.ts
 // 참고: '취소'·'승인'·'거절' 은 공통 사전에서 상태 이름(Cancelled·Approved·Rejected)이라, 단추 글자는 승인 카드·문서함에서 언어를 보고 직접 고른다.
 export const EN_DOCS: Record<string, string> = {
-  // 내 문서함 (pages/user/my-documents.tsx, api/hm-docs.ts 의 값)
+  // 내 문서함 (pages/user/my-documents.tsx, api/documents.ts 의 값)
   '직접 올린 문서, 에이전트가 만든 문서, 읽을 수 있는 사내 문서를 한곳에서 봐요.': 'See your uploads, agent-made documents, and company documents you can read, all in one place.',
   '문서 올리기': 'Upload document',
   '전체': 'All',
@@ -50,7 +50,6 @@ export const EN_DOCS: Record<string, string> = {
   '내 묶음집': 'My collections',
   '새 묶음집': 'New collection',
   '필요한 문서만 골라 재생목록처럼 모아 둬요.': 'Pick the documents you need and keep them together, like a playlist.',
-  '묶음집 API(/api/me/collections)가 서버에 아직 없어요. 만들어지면 여기서 바로 쓸 수 있어요.': "The collections API (/api/me/collections) isn't on the server yet. Once it is, you can use it here right away.",
   "문서를 고른 뒤 '묶음집에 담기'를 누르면 여기에 모여요.": "Select documents and choose 'Add to collection' to gather them here.",
   '문서 {n}개': '{n} documents',
   '묶음집은 문서를 복사하지 않고 연결만 해요. 문서를 지우거나 볼 권한이 없어지면 묶음집에서도 안 보여요.': "Collections only link to documents; they don't copy them. If a document is deleted or you lose access, it disappears from the collection too.",

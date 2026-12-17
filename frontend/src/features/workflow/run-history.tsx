@@ -1,6 +1,6 @@
 // 실행 기록 (GET /api/workflows/:id/runs, 최근 순). 시험 실행도 같이 나온다 (trigger = test).
 import { useQuery } from '@tanstack/react-query'
-import { formatSeconds, RUN_STATUS_DOT, RUN_STATUS_LABEL, runSeconds, TRIGGER_LABEL, workflowApi } from '@/api/workflow-extra'
+import { formatSeconds, RUN_STATUS_DOT, RUN_STATUS_LABEL, runSeconds, TRIGGER_LABEL, workflowApi } from '@/api/workflows'
 import { QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { useT } from '@/lib/i18n'

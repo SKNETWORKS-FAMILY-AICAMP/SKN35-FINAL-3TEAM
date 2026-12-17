@@ -7,7 +7,7 @@ from app.main import app
 from app.services.auth import hash_password
 from db.engine import get_session
 from db.models import Agent, AgentAssignment, User
-from db.seed_demo_org import seed_demo_org
+from db.seed_org import seed_org
 from tests.conftest import needs_db
 
 
@@ -17,7 +17,7 @@ async def test_home_list_only_shows_agents_available_to_signed_in_employee(db_se
     password = token_urlsafe(24)
     password_hash = hash_password(password)
     async with db_sessions() as session:
-        await seed_demo_org(session)
+        await seed_org(session)
         first, second = [await session.scalar(select(User).where(User.login_id == login)) for login in logins]
         for user in (first, second):
             user.password_hash = password_hash

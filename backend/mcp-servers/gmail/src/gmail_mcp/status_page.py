@@ -53,12 +53,12 @@ ol{{padding-left:20px;margin:0}} li{{margin:4px 0}}
 </main></body></html>"""
 
 
-def render_status_page(*, name: str, mode: str, simulated: bool, mcp_url: str, tools: list[tuple[str, str]]) -> str:
+def render_status_page(*, name: str, mode: str, mcp_url: str, tools: list[tuple[str, str]]) -> str:
     rows = "".join(f"<tr><td><code>{escape(n)}</code></td><td>{escape(d)}</td></tr>" for n, d in tools)
     return PAGE.format(
         name=escape(name),
         mode=escape(mode),
-        mode_class="warn" if simulated else "ok",
+        mode_class="ok",
         mcp_url=escape(mcp_url),
         tool_count=len(tools),
         tool_rows=rows,

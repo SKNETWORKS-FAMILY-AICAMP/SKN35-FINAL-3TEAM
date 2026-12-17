@@ -153,7 +153,6 @@ const BASE: Record<string, string> = {
   '사내 메일': 'Company mail',
   '사내 드라이브': 'Company drive',
   '연결됨': 'Connected',
-  '시연용 계정으로 연결됨': 'Connected with a demo account',
   '연결 안 됨': 'Not connected',
   '서버에 연결 설정이 없어요': 'No connection is configured on the server',
   '상태를 확인하지 못했어요': "Couldn't check the status",

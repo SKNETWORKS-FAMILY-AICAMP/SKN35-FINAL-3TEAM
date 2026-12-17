@@ -16,7 +16,7 @@ from core.models import load_catalog
 from core.run_context import RunContext
 from db.engine import get_session
 from db.models import Agent, AuditLog, User, UserMemory
-from db.seed_demo_org import seed_demo_org
+from db.seed_org import seed_org
 from permission.store import build_permission_stores, load_permission_config
 from tests.conftest import needs_db
 from tests.fakes import make_tools, scripted
@@ -42,7 +42,7 @@ async def test_agent_writes_reads_and_user_manages_memory(db_sessions):
     password = token_urlsafe(24)
     async with db_sessions() as session:
         await session.run_sync(lambda s: UserMemory.__table__.create(s.connection(), checkfirst=True))  # 되돌리는 트랜잭션 안
-        await seed_demo_org(session)
+        await seed_org(session)
         await session.execute(update(User).where(User.login_id == "G1002").values(
             password_hash=hash_password(password), failed_login_count=0, locked_until=None))
         user = await session.scalar(select(User).where(User.login_id == "G1002"))

@@ -12,14 +12,12 @@ tools:
     display_name: 내규·지침 검색
     effect: read
     enabled: true
-    implementation: core.tools.search_doc:SearchDocsTool
-    db_implementation: core.tools.db_docs:DbSearchDocsTool
+    implementation: core.tools.db_docs:DbSearchDocsTool
   get_doc_chunk:
     display_name: 내규 조문 열람
     effect: read
     enabled: true
-    implementation: core.tools.read_doc:ReadDocTool
-    db_implementation: core.tools.db_docs:DbReadDocTool
+    implementation: core.tools.db_docs:DbReadDocTool
   parse_doc:
     display_name: 첨부서류 판독
     effect: read

@@ -1,4 +1,4 @@
-// [hm] 추천 템플릿 카드가 쓰는 값 (홈·템플릿 화면 공용)
+// 추천 템플릿 카드가 쓰는 값 (홈·템플릿 화면 공용)
 import type { AgentTemplate } from '@/api/types'
 import type { T } from '@/lib/i18n'
 

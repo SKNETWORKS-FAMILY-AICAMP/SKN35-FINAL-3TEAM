@@ -26,9 +26,7 @@ async def connections(user: CurrentUser):
             reply = await asyncio.wait_for(server.call("account_connection_status", {"requester_id": owner}), timeout=5)
             if not reply.ok or not isinstance(reply.data, dict):
                 return {"provider": provider, "status": "unknown"}
-            state = "simulated" if reply.data.get("simulated") else (
-                "connected" if reply.data.get("connected") else "disconnected")
-            return {"provider": provider, "status": state}
+            return {"provider": provider, "status": "connected" if reply.data.get("connected") else "disconnected"}
         except Exception:
             return {"provider": provider, "status": "unreachable"}
 

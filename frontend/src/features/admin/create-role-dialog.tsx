@@ -3,7 +3,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { toast } from 'sonner'
-import { adminExtra } from '@/api/admin-extra'
+import { adminApi } from '@/api/admin'
 import type { ScreenRole } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -24,7 +24,7 @@ export function CreateRoleDialog({ roles, label, onClose }: { roles: ScreenRole[
   const [from, setFrom] = useState(EMPTY)
   const valid = NAME.test(suffix)
   const create = useMutation({
-    mutationFn: () => adminExtra.createScreenRole(PREFIX + suffix, roles.find((r) => r.name === from)?.permissions ?? {}),
+    mutationFn: () => adminApi.createScreenRole(PREFIX + suffix, roles.find((r) => r.name === from)?.permissions ?? {}),
     onSuccess: (r) => {
       qc.invalidateQueries({ queryKey: ['admin-screen-roles'] })
       qc.invalidateQueries({ queryKey: ['admin-roles'] })

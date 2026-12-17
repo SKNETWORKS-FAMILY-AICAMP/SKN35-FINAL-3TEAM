@@ -4,7 +4,7 @@
 2) 합성 파일(tmp_path): 샘플이 없는 형식(DOCX·PPTX·HTML·메일·이미지·CSV)과 함정(확장자 거짓말, DRM 흉내, 빈 파일).
 3) classify_ole 순수 함수: OLE 파일을 직접 못 만드는 경우(암호 Office, 옛 Office, MSG, 암호·배포용 HWP).
 
-실행 (apps/api에서): uv run pytest -q tests/unit
+실행 (backend에서): uv run pytest -q tests/knowledge/ingestion/test_router.py
 샘플 위치: 환경변수 INGEST_SAMPLES_DIR, 없으면 <저장소>/data/fixtures/ingestion. 샘플이 없으면 해당 테스트만 건너뜀.
 """
 

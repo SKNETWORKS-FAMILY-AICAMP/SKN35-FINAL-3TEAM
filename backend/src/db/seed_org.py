@@ -1,4 +1,7 @@
-"""Seed the approved demo roster. From backend: uv run python -m src.db.seed_demo_org."""
+"""조직 기초 데이터(부서·직원·플랫폼 관리자)를 넣는다. 이미 있으면 확인만 한다.
+
+    cd backend && uv run python -m src.db.seed_org
+"""
 
 import asyncio
 import sys
@@ -38,12 +41,12 @@ DEPARTMENT_PREFIXES = {
 }
 
 
-def demo_login_ids() -> tuple[str, ...]:
+def roster_login_ids() -> tuple[str, ...]:
     return tuple(f"{prefix}{number}" for prefix in DEPARTMENT_PREFIXES.values()
                  for number in range(1001, 1005)) + (PLATFORM_ADMIN[0],)
 
 
-async def seed_demo_org(session: AsyncSession) -> tuple[int, int]:
+async def seed_org(session: AsyncSession) -> tuple[int, int]:
     """Insert missing roster rows in the caller's transaction."""
     # dept.name is not unique. Serialize lookup and insertion at the database.
     await session.execute(text("LOCK TABLE dept IN SHARE ROW EXCLUSIVE MODE"))
@@ -54,6 +57,7 @@ async def seed_demo_org(session: AsyncSession) -> tuple[int, int]:
             session.add(department)
             await session.flush()
 
+        # (login_id, 옛 DB 의 이전 login_id → 있으면 새 ID 로 바꾼다, 이름, 직위, 보안등급, 역할)
         people = [
             (f"{DEPARTMENT_PREFIXES[code]}{number}", f"demo.{code}.{slot}", name, position, grade, role)
             for number, (name, (slot, position, grade, role)) in enumerate(zip(names, POSITIONS, strict=True), 1001)
@@ -95,7 +99,7 @@ async def main() -> None:
     load_dotenv(Path(__file__).resolve().parents[3] / ".env")
     try:
         async with session_scope() as session, session.begin():
-            departments, users = await seed_demo_org(session)
+            departments, users = await seed_org(session)
     finally:
         await dispose_engine()
     print(f"시드 확인 완료: 부서 {departments}개, 사용자 {users}명")

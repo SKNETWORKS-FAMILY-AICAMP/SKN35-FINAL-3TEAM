@@ -3,7 +3,7 @@
 import type { LucideIcon } from 'lucide-react'
 import { Bell, Bot, KeyRound, LayoutTemplate, ListChecks, MessageSquare, Plug, Share2, ShieldCheck, Workflow } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
-import { CircleCheck, FileText, House, LayoutDashboard } from 'lucide-react' // [hm]
+import { CircleCheck, FileText, House, LayoutDashboard } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { matchPath, Navigate, Route, Routes, useLocation } from 'react-router'
 import { toast } from 'sonner'
@@ -15,8 +15,8 @@ import { Shell } from '@/components/shell'
 import { KoreanOnly, useT } from '@/lib/i18n'
 import { errorMessage } from '@/lib/utils'
 import AuditPage from '@/pages/admin/audit'
-import CompanyDocsPage from '@/pages/admin/company-docs' // [hm]
-import DashboardPage from '@/pages/admin/dashboard' // [hm]
+import CompanyDocsPage from '@/pages/admin/company-docs'
+import DashboardPage from '@/pages/admin/dashboard'
 import McpServersPage from '@/pages/admin/mcp-servers'
 import PermissionsPage from '@/pages/admin/permissions'
 import PoliciesPage from '@/pages/admin/policies'
@@ -26,13 +26,13 @@ import AgentBuilderPage from '@/pages/user/agent-builder'
 import AgentsPage from '@/pages/user/agents'
 import ApprovalsPage from '@/pages/user/approvals'
 import ChatPage from '@/pages/user/chat'
-import HomePage from '@/pages/user/home' // [hm]
+import HomePage from '@/pages/user/home'
 import InboxPage from '@/pages/user/inbox'
 import LandingPage from '@/pages/landing'
 import MemoriesPage from '@/pages/user/memories'
-import MyDocumentsPage from '@/pages/user/my-documents' // [hm]
+import MyDocumentsPage from '@/pages/user/my-documents'
 import NewPage from '@/pages/user/new'
-import TemplatesPage from '@/pages/user/templates' // [hm]
+import TemplatesPage from '@/pages/user/templates'
 import WorkflowEditorPage from '@/pages/user/workflow-editor'
 import WorkflowsPage from '@/pages/user/workflows'
 
@@ -43,12 +43,12 @@ type Group = { title: string; screens: Screen[] }
 
 const BRAND = 'Agent Argus'
 
-// [hm] 메뉴 순서·묶음은 피그마 시안 기준 (사용자: 한 줄 목록 / 관리자: 개요·운영·연결·보안·기록)
+// 메뉴 순서·묶음은 피그마 시안 기준 (사용자: 한 줄 목록 / 관리자: 개요·운영·연결·보안·기록)
 const USER_GROUPS: Group[] = [
   { title: '업무', screens: [
-    { path: '/home', name: '홈', icon: House, element: <HomePage /> }, // [hm]
+    { path: '/home', name: '홈', icon: House, element: <HomePage /> },
     { path: '/chat', route: '/chat/:sessionId?', name: '작업 채팅', icon: MessageSquare, perm: 'chat', element: <KoreanOnly><ChatPage /></KoreanOnly> }, // 채팅은 언제나 한국어
-    { path: '/documents', name: '내 문서함', icon: FileText, perm: 'documents', element: <MyDocumentsPage /> }, // [hm]
+    { path: '/documents', name: '내 문서함', icon: FileText, perm: 'documents', element: <MyDocumentsPage /> },
     { path: '/approvals', name: '승인함', icon: CircleCheck, perm: 'approvals', element: <ApprovalsPage /> },
     { path: '/inbox', name: '알림함', icon: Bell, perm: 'inbox', element: <InboxPage /> },
     { path: '/shares', name: '공유 요청', icon: Share2, perm: 'approvals', element: <SharesPage /> }, // 팀장이 부서·전사 공유 요청을 결정하는 곳
@@ -56,17 +56,17 @@ const USER_GROUPS: Group[] = [
     { path: '/agents/:agentId', name: '에이전트', perm: 'agents', element: <AgentBuilderPage /> },
     { path: '/workflows', name: '워크플로', icon: Workflow, perm: 'workflows', element: <WorkflowsPage /> },
     { path: '/workflows/:workflowId', name: '워크플로', perm: 'workflows', element: <WorkflowEditorPage /> },
-    { path: '/templates', name: '템플릿', icon: LayoutTemplate, perm: 'templates', element: <TemplatesPage /> }, // [hm]
+    { path: '/templates', name: '템플릿', icon: LayoutTemplate, perm: 'templates', element: <TemplatesPage /> },
     { path: '/new', name: '새 에이전트', perm: 'new', element: <NewPage /> }, // 왼쪽 위 '새 에이전트' 단추로 연다
     { path: '/memories', name: '내 기억', element: <MemoriesPage /> }, // 왼쪽 아래 내 이름에서 연다
   ] },
 ]
 
 const ADMIN_GROUPS: Group[] = [
-  { title: '개요', screens: [{ path: '/admin/dashboard', name: '대시보드', icon: LayoutDashboard, element: <DashboardPage /> }] }, // [hm] 관리자 첫 화면
+  { title: '개요', screens: [{ path: '/admin/dashboard', name: '대시보드', icon: LayoutDashboard, element: <DashboardPage /> }] }, // 관리자 첫 화면
   { title: '운영', screens: [
     { path: '/admin/shares', name: '공유 요청 승인', icon: Share2, element: <SharesPage /> },
-    { path: '/admin/documents', name: '전사 문서', icon: FileText, element: <CompanyDocsPage /> }, // [hm]
+    { path: '/admin/documents', name: '전사 문서', icon: FileText, element: <CompanyDocsPage /> },
     { path: '/admin/templates', name: '추천 템플릿', icon: LayoutTemplate, element: <TemplatesAdminPage /> },
   ] },
   { title: '연결·보안', screens: [
@@ -109,11 +109,11 @@ function Workspace({ me }: { me?: Me }) {
   const adminGroups = ADMIN_GROUPS.map((g) => ({ ...g, screens: g.screens.filter(allowed) })).filter((g) => g.screens.length)
   const visible = [...screens(USER_GROUPS), ...(me?.is_admin ? screens(ADMIN_GROUPS) : [])]
   const current = visible.find((s) => matchPath(s.route ?? s.path, pathname))
-  const userHome = userGroups[0]?.screens[0].path ?? '/' // [hm] 시안: 첫 화면은 홈
+  const userHome = userGroups[0]?.screens[0].path ?? '/' // 시안: 첫 화면은 홈
 
   return (
     <Shell
-      admin={admin} // [hm] 시안: 관리자 콘솔은 위쪽 줄 없이 왼쪽 메뉴만
+      admin={admin} // 시안: 관리자 콘솔은 위쪽 줄 없이 왼쪽 메뉴만
       home={admin ? ADMIN_HOME : userHome}
       groups={menu(admin ? adminGroups : userGroups, t)}
       counts={{ ...(can('approvals') && { '/approvals': pending }), ...(can('inbox') && { '/inbox': unread }) }}

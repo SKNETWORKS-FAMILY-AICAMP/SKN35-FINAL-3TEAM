@@ -1,6 +1,6 @@
 // 계정 연결 화면 조각: 홈 상단 안내 띠, 내 기억 화면의 '연결된 계정' 목록
 import { CheckCircle2, CircleAlert, HardDrive, Link2, Mail } from 'lucide-react'
-import type { ConnectionProvider } from '@/api/user-extra'
+import type { ConnectionProvider } from '@/api/me'
 import { QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { isUsable, PROVIDER_NAME, STATUS_TEXT, useConnect, useConnections } from '@/features/connections/connection'

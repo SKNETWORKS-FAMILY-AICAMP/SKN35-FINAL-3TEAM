@@ -9,7 +9,7 @@ from app.main import app
 from app.services.auth import hash_password
 from db.engine import get_session
 from db.models import Agent, AgentShareRequest, User
-from db.seed_demo_org import seed_demo_org
+from db.seed_org import seed_org
 from tests.conftest import needs_db
 
 
@@ -21,7 +21,7 @@ async def test_company_share_removes_creators_edit_permission(db_sessions, alrea
     admin = "admin"
     password = token_urlsafe(24)
     async with db_sessions() as session:
-        await seed_demo_org(session)
+        await seed_org(session)
         for login_id in (creator, head, admin):
             await session.execute(update(User).where(User.login_id == login_id).values(
                 password_hash=hash_password(password), failed_login_count=0, locked_until=None,
@@ -131,7 +131,7 @@ async def test_agent_refs_resolve_check_permission_and_share_scope(db_sessions):
     from db.models import AgentVersion
 
     async with db_sessions() as session:
-        await seed_demo_org(session)
+        await seed_org(session)
         users = dict((await session.execute(select(User.login_id, User.id).where(
             User.login_id.in_(("G1002", "G1001"))))).all())
 
@@ -182,7 +182,7 @@ async def test_flagged_version_cannot_be_shared(db_sessions):
     from db.models import AgentVersion
 
     async with db_sessions() as session:
-        await seed_demo_org(session)
+        await seed_org(session)
         owner = await session.scalar(select(User.id).where(User.login_id == "G1002"))
         agent = Agent(owner_user_id=owner, name="걸린 것", draft_spec={"system_prompt": "x"}, scope="personal")
         session.add(agent)

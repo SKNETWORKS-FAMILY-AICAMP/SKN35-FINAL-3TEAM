@@ -7,7 +7,7 @@ import { Link } from 'react-router'
 import { useCan } from '@/api/hooks'
 import {
   formatSeconds, RUN_STATUS_DOT, RUN_STATUS_LABEL, TRIGGER_LABEL, workflowApi, type TriggerKind, type WorkflowListItem, type WorkflowStats,
-} from '@/api/workflow-extra'
+} from '@/api/workflows'
 import { Panel, PageHeader, QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'

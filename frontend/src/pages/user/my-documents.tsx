@@ -1,12 +1,12 @@
-// [hm] 내 문서함: 에이전트가 만든 내 문서 + 내가 볼 수 있는 부서·전사 문서를 한곳에. 묶음집(재생목록처럼 문서를 골라 모아 두기)도 여기서.
+// 내 문서함: 에이전트가 만든 내 문서 + 내가 볼 수 있는 부서·전사 문서를 한곳에. 묶음집(재생목록처럼 문서를 골라 모아 두기)도 여기서.
 // 전체는 섞어서 최근 순, 범위를 고르면 그 범위의 규칙대로 정렬한다 (아래 RULES).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Download, FileText, Info, Layers, ListPlus, Plus, Search, SlidersHorizontal, Trash2, Upload, X } from 'lucide-react'
 import { useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { toast } from 'sonner'
-import { formatDate, hmApi, LIBRARY_SCOPE_LABEL, LIBRARY_SCOPES, type DocCollection, type LibraryItem, type LibraryScope } from '@/api/hm-docs'
-import { ATTACHMENT_LIMIT, userApi } from '@/api/user-extra'
+import { formatDate, documentsApi, LIBRARY_SCOPE_LABEL, LIBRARY_SCOPES, type DocCollection, type LibraryItem, type LibraryScope } from '@/api/documents'
+import { ATTACHMENT_LIMIT, meApi } from '@/api/me'
 import { PageHeader, Panel, QueryStatus } from '@/components/layout'
 import { useCrumb } from '@/components/shell'
 import { Button } from '@/components/ui/button'
@@ -38,11 +38,11 @@ export default function MyDocumentsPage() {
   const [text, setText] = useState('')
   const [view, setView] = useState<View>('all')
   const [uploadOpen, setUploadOpen] = useState(false)
-  const library = useQuery({ queryKey: ['library', text.trim()], queryFn: () => hmApi.library.list(text.trim()),
+  const library = useQuery({ queryKey: ['library', text.trim()], queryFn: () => documentsApi.library.list(text.trim()),
     refetchInterval: (query) => query.state.data?.items.some((item) => item.upload?.status === 'processing') ? 3000 : false })
-  const everything = useQuery({ queryKey: ['library', ''], queryFn: () => hmApi.library.list(''), enabled: !!openId }) // 묶음집 안 문서는 검색어와 상관없이
-  const collections = useQuery({ queryKey: ['collections'], queryFn: hmApi.collections.list })
-  const opened = collections.data?.data.find((c) => c.id === openId) ?? null
+  const everything = useQuery({ queryKey: ['library', ''], queryFn: () => documentsApi.library.list(''), enabled: !!openId }) // 묶음집 안 문서는 검색어와 상관없이
+  const collections = useQuery({ queryKey: ['collections'], queryFn: documentsApi.collections.list })
+  const opened = collections.data?.find((c) => c.id === openId) ?? null
   useCrumb(opened?.name)
   const open = (id: string | null) => setParams(id ? { c: id } : {})
 
@@ -73,8 +73,8 @@ export default function MyDocumentsPage() {
 }
 
 
-type LibraryQuery = ReturnType<typeof useQuery<Awaited<ReturnType<typeof hmApi.library.list>>>>
-type CollectionsData = Awaited<ReturnType<typeof hmApi.collections.list>>
+type LibraryQuery = ReturnType<typeof useQuery<Awaited<ReturnType<typeof documentsApi.library.list>>>>
+type CollectionsData = Awaited<ReturnType<typeof documentsApi.collections.list>>
 
 function Library({ query, text, setText, collections, view, setView }: {
   query: LibraryQuery; text: string; setText: (t: string) => void; collections?: CollectionsData
@@ -137,7 +137,7 @@ function Library({ query, text, setText, collections, view, setView }: {
               return (
                 <li key={d.key}>
                   {head && <div className="border-b bg-surface-2/40 px-4 py-1.5 text-xs font-semibold text-strong">{t(group)}</div>}
-                  <Row item={d} checked={selected.has(d.key)} onCheck={(on) => toggle(d.key, on)} inside={collections?.ready ? collections.data.filter((c) => c.item_keys.includes(d.key)).map((c) => c.name) : undefined} />
+                  <Row item={d} checked={selected.has(d.key)} onCheck={(on) => toggle(d.key, on)} inside={collections?.filter((c) => c.item_keys.includes(d.key)).map((c) => c.name)} />
                 </li>
               )
             })}
@@ -150,10 +150,10 @@ function Library({ query, text, setText, collections, view, setView }: {
         <div className="sticky bottom-4 z-10 mx-auto flex w-fit items-center gap-3 rounded-xl border bg-popover py-2 pr-2 pl-4 shadow-lg">
           <span className="text-sm font-semibold">{t('{n}개 선택됨', { n: selected.size })}</span>
           <button type="button" className="text-[13px] text-muted-foreground hover:text-foreground" onClick={() => setSelected(new Set())}>{t('선택 해제')}</button>
-          <Button size="sm" disabled={collections ? !collections.ready : true} onClick={() => setAdding(true)}><ListPlus />{t('묶음집에 담기')}</Button>
+          <Button size="sm" disabled={!collections} onClick={() => setAdding(true)}><ListPlus />{t('묶음집에 담기')}</Button>
         </div>
       )}
-      <AddToCollection open={adding} onOpenChange={setAdding} keys={[...selected]} collections={collections?.data ?? []} onDone={() => setSelected(new Set())} />
+      <AddToCollection open={adding} onOpenChange={setAdding} keys={[...selected]} collections={collections ?? []} onDone={() => setSelected(new Set())} />
     </>
   )
 }
@@ -165,7 +165,7 @@ function UploadDocumentDialog({ open, onOpenChange, onUploaded }: {
   const [file, setFile] = useState<File | null>(null)
   const qc = useQueryClient()
   const upload = useMutation({
-    mutationFn: userApi.documentUploads.upload,
+    mutationFn: meApi.documentUploads.upload,
     onSuccess: () => {
       setFile(null)
       toast.success(t('문서를 올렸어요. 파싱 상태는 내 문서에서 확인할 수 있어요.'))
@@ -211,12 +211,12 @@ function Row({ item: d, checked, onCheck, onRemove, inside }: { item: LibraryIte
   const qc = useQueryClient()
   const refreshUploads = () => { void qc.invalidateQueries({ queryKey: ['library'] }); void qc.invalidateQueries({ queryKey: ['attachments'] }) }
   const remove = useMutation({
-    mutationFn: () => d.upload ? userApi.documentUploads.remove(d.upload.id) : hmApi.library.remove(String(d.id)),
+    mutationFn: () => d.upload ? meApi.documentUploads.remove(d.upload.id) : documentsApi.library.remove(String(d.id)),
     onSuccess: () => { toast.success(t('문서를 지웠어요.')); refreshUploads(); void qc.invalidateQueries({ queryKey: ['collections'] }) },
     onError: (e) => toast.error(errorMessage(e)),
   })
   const accept = useMutation({
-    mutationFn: userApi.documentUploads.acceptPartial,
+    mutationFn: meApi.documentUploads.acceptPartial,
     onSuccess: refreshUploads,
     onError: (e) => toast.error(errorMessage(e)),
   })
@@ -249,7 +249,7 @@ function Row({ item: d, checked, onCheck, onRemove, inside }: { item: LibraryIte
         {(d.source === 'generated' || d.upload) && (
           <>
             <Button size="icon-sm" variant="ghost" asChild title={d.upload ? t('원본 내려받기') : t('PDF로 내려받기')}>
-              <a href={d.upload ? userApi.documentUploads.downloadUrl(d.upload.id) : hmApi.library.downloadUrl(String(d.id), 'pdf')} download><Download /></a>
+              <a href={d.upload ? meApi.documentUploads.downloadUrl(d.upload.id) : documentsApi.library.downloadUrl(String(d.id), 'pdf')} download><Download /></a>
             </Button>
             {!onRemove && (
               <Button size="icon-sm" variant="ghost" title={t('지우기')} disabled={remove.isPending}
@@ -277,7 +277,7 @@ function useSaveCollection() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: ({ id, ...b }: { id?: string; name: string; description: string | null; item_keys: string[] }) =>
-      id ? hmApi.collections.update(id, b) : hmApi.collections.create(b),
+      id ? documentsApi.collections.update(id, b) : documentsApi.collections.create(b),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['collections'] }),
     onError: (e) => toast.error(errorMessage(e)),
   })
@@ -291,15 +291,14 @@ function CollectionsPanel({ query, openId, onOpen }: { query: ReturnType<typeof 
     <Panel className="grid gap-3 p-4 xl:sticky xl:top-4">
       <div className="flex items-center gap-2">
         <h2 className="text-base font-bold">{t('내 묶음집')}</h2>
-        {data?.ready && <span className="text-xs text-muted-foreground tabular-nums">{data.data.length}</span>}
-        <Button size="icon-sm" variant="outline" className="ml-auto" disabled={!data?.ready} onClick={() => setCreating(true)} title={t('새 묶음집')} aria-label={t('새 묶음집')}><Plus /></Button>
+        {data && <span className="text-xs text-muted-foreground tabular-nums">{data.length}</span>}
+        <Button size="icon-sm" variant="outline" className="ml-auto" disabled={!data} onClick={() => setCreating(true)} title={t('새 묶음집')} aria-label={t('새 묶음집')}><Plus /></Button>
       </div>
       <p className="text-xs text-muted-foreground">{t('필요한 문서만 골라 재생목록처럼 모아 둬요.')}</p>
       <QueryStatus query={query} />
-      {data && !data.ready && <p className="text-xs text-muted-foreground">{t(data.reason)}</p>}
-      {data?.ready && !data.data.length && <p className="text-xs text-muted-foreground">{t("문서를 고른 뒤 '묶음집에 담기'를 누르면 여기에 모여요.")}</p>}
+      {data && !data.length && <p className="text-xs text-muted-foreground">{t("문서를 고른 뒤 '묶음집에 담기'를 누르면 여기에 모여요.")}</p>}
       <ul className="grid gap-1">
-        {data?.data.map((c, i) => (
+        {data?.map((c, i) => (
           <li key={c.id}>
             <button type="button" onClick={() => onOpen(c.id)}
               className={cn('flex w-full items-center gap-3 rounded-[10px] px-2 py-2 text-left hover:bg-surface-2', openId === c.id && 'bg-surface-2')}>
@@ -327,7 +326,7 @@ function CollectionView({ collection: c, items, loading, onBack }: { collection:
   const save = useSaveCollection()
   const [renaming, setRenaming] = useState(false)
   const remove = useMutation({
-    mutationFn: () => hmApi.collections.remove(c.id),
+    mutationFn: () => documentsApi.collections.remove(c.id),
     onSuccess: () => { toast.success(t('묶음집을 지웠어요. 문서는 그대로 있어요.')); qc.invalidateQueries({ queryKey: ['collections'] }); onBack() },
     onError: (e) => toast.error(errorMessage(e)),
   })
@@ -395,8 +394,8 @@ function NameForm({ title, initial, withDocs, onSave, onSaved, onClose }: NamePr
       save.mutate(onSave(name.trim(), description.trim() || null, keys), { onSuccess: (c) => { onClose(); onSaved?.(c) } })
     }}>
       <DialogHeader><DialogTitle>{t(title)}</DialogTitle><DialogDescription>{t('나만 보는 묶음이에요. 문서 권한은 바뀌지 않아요.')}</DialogDescription></DialogHeader>
-      <div className="grid gap-1.5"><Label htmlFor="hm-col-name">{t('이름')}</Label><Input id="hm-col-name" value={name} maxLength={60} onChange={(e) => setName(e.target.value)} autoFocus /></div>
-      <div className="grid gap-1.5"><Label htmlFor="hm-col-desc">{t('설명 (선택)')}</Label><Input id="hm-col-desc" value={description} maxLength={120} onChange={(e) => setDescription(e.target.value)} /></div>
+      <div className="grid gap-1.5"><Label htmlFor="collection-name">{t('이름')}</Label><Input id="collection-name" value={name} maxLength={60} onChange={(e) => setName(e.target.value)} autoFocus /></div>
+      <div className="grid gap-1.5"><Label htmlFor="collection-desc">{t('설명 (선택)')}</Label><Input id="collection-desc" value={description} maxLength={120} onChange={(e) => setDescription(e.target.value)} /></div>
       {withDocs && <DocPicker keys={keys} setKeys={setKeys} />}
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onClose}>{t('취소')}</Button>
@@ -411,7 +410,7 @@ function DocPicker({ keys, setKeys }: { keys: string[]; setKeys: (k: string[]) =
   const t = useT()
   const [scope, setScope] = useState<View>('all')
   const [text, setText] = useState('')
-  const library = useQuery({ queryKey: ['library', ''], queryFn: () => hmApi.library.list('') })
+  const library = useQuery({ queryKey: ['library', ''], queryFn: () => documentsApi.library.list('') })
   const items = library.data?.items ?? []
   const q = text.trim().toLowerCase()
   const shown = items.filter((d) => (scope === 'all' || d.scope === scope)
