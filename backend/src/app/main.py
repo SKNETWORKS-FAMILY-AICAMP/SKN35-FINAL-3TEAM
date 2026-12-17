@@ -18,6 +18,7 @@ from app.services.mcp_servers import McpError, McpHub
 from app.services.runs import DbApprovalStore, Runner
 from app.services.workflow_triggers import scheduler
 from core.checkpoint import open_checkpointer
+from core.middleware.egress import EgressPolicy, EgressTexts
 from core.middleware.injection_guard import InjectionGuard
 from core.middleware.memory import UserMemoryBackend, memory_config
 from core.middleware.stack import GuardDeps, load_middleware_config, middleware_factory, tool_middleware
@@ -51,7 +52,10 @@ async def lifespan(_app: FastAPI):
         stores = build_permission_stores(load_permission_config())
         _app.state.policy_checker = stores.checker  # 관리자가 규칙을 바꾸면 캐시를 비운다
         middleware_config = load_middleware_config()
-        guards = GuardDeps(checker=stores.checker, audit=stores.audit, tools=tools,
+        # 외부 모델 권한·외부 MCP 반출 검사. 툴 → 서버 표는 McpHub 가 관리자 설정대로 그 자리에서 고친다
+        egress = EgressPolicy(stores.checker, stores.audit, _app.state.mcp_hub.destinations,
+                              EgressTexts(**middleware_config.always["egress"]))
+        guards = GuardDeps(checker=stores.checker, audit=stores.audit, tools=tools, egress=egress,
                            injection_guard=InjectionGuard.from_env(), doc_grades=stores.doc_grades,
                            memory=UserMemoryBackend(memory_config(middleware_config.memory, middleware_config.always["pii"]),
                                                     session_scope))
@@ -63,6 +67,7 @@ async def lifespan(_app: FastAPI):
                 checkpointer=checkpointer,
                 runner=Runner(DbApprovalStore()),
                 tool_middleware=lambda: tool_middleware(middleware_config, guards, None),
+                egress=egress,
             )
             _app.state.live_runs = LiveRuns(_app.state.agent_execution)
             background = [asyncio.create_task(_app.state.live_runs.sweep(load_workflow_config().sweep_seconds)),

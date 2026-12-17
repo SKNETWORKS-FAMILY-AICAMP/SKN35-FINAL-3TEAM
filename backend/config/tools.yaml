@@ -172,19 +172,28 @@ tools:
     implementation: null
 
 # 고정 도구는 tools에서 등록하고, extra는 설정된 서버에서 도구를 발견합니다.
+# 기본 서버의 external·max_doc_grade 는 반출 검사(core/middleware/egress.py)에 쓴다. 화면에서 바꾸지 않고 여기서만 바꾼다.
+#   external       회사 밖으로 데이터가 나가는 서버
+#   max_doc_grade  보낼 수 있는 최고 문서 등급 (1~5). null 이면 사내 문서를 읽은 실행에서는 이 서버 툴을 못 쓴다
 mcp_servers:
   gmail:
     enabled: true
     url_env: GMAIL_MCP_URL
     token_env: GMAIL_MCP_TOKEN
+    external: true
+    max_doc_grade: null
   drive:
     enabled: true
     url_env: GDRIVE_MCP_URL
     token_env: GDRIVE_MCP_TOKEN
+    external: true
+    max_doc_grade: null
   market:
     enabled: true
     url_env: MARKET_MCP_URL
     token_env: MARKET_MCP_TOKEN
+    external: false
+    max_doc_grade: null
   extra:
     enabled: true
     discovery_env: EXTRA_MCP_URLS

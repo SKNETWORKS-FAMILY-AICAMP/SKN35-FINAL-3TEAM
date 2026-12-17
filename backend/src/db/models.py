@@ -797,12 +797,16 @@ class McpServerRow(Base):
     나머지는 ARGUS_MCP_PROFILES 의 프로필로 붙는 범용 서버: 도구 이름은 '서버id__도구', 효과는 관리자가 고친다."""
     __tablename__ = "mcp_server"
     __table_args__ = (CheckConstraint("status IN ('connected', 'unreachable', 'unconfigured', 'disabled', 'error')",
-                                      name="ck_mcp_server_status"),)
+                                      name="ck_mcp_server_status"),
+                      CheckConstraint("max_doc_grade BETWEEN 1 AND 5", name="ck_mcp_server_max_doc_grade"))
     id: Mapped[str] = mapped_column(String(40), primary_key=True)
     label: Mapped[str] = mapped_column(String(100), nullable=False)
     profile: Mapped[str | None] = mapped_column(String(50))  # builtin 은 비운다
     builtin: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    # 반출 검사 (core/middleware/egress.py): 회사 밖 서버인지, 보낼 수 있는 최고 문서 등급 (비우면 문서를 읽은 실행에서는 못 씀)
+    external: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    max_doc_grade: Mapped[int | None] = mapped_column(Integer)
     tool_settings: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))  # 도구 id → {effect, enabled}
     tools: Mapped[list] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))  # 마지막으로 받은 도구 목록
     status: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'disabled'"))

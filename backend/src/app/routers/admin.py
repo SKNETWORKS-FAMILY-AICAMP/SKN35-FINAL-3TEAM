@@ -323,7 +323,16 @@ class McpServerIn(BaseModel):
     label: str = Field(min_length=1, max_length=100)
     profile: str | None = Field(default=None, max_length=50)  # 범용 서버: ARGUS_MCP_PROFILES 의 이름 (기본 서버는 비운다)
     enabled: bool = True
+    external: bool | None = None  # 반출 검사: 회사 밖 서버인지 (새 서버는 비우면 외부)
+    max_doc_grade: int | None = Field(default=None, ge=1, le=5)  # 보낼 수 있는 최고 문서 등급. null 로 보내면 문서를 못 보냄
     tools: list[McpToolIn] | None = None
+
+    def changes(self) -> dict:
+        """보낸 값만. max_doc_grade 는 null 도 '상한 없음(문서 못 보냄)' 으로 바꾸는 값이다."""
+        out = self.model_dump(exclude_none=True)
+        if "max_doc_grade" in self.model_fields_set:
+            out["max_doc_grade"] = self.max_doc_grade
+        return out
 
 
 def _hub(request: Request) -> McpHub:
@@ -345,12 +354,12 @@ async def mcp_profiles():
 
 @router.post("/admin/mcp-servers", status_code=201)
 async def create_mcp_server(body: McpServerIn, request: Request, user: CurrentUser):
-    return await _hub(request).create(body.model_dump(exclude_none=True), user)
+    return await _hub(request).create(body.changes(), user)
 
 
 @router.put("/admin/mcp-servers/{server_id}")
 async def update_mcp_server(server_id: str, body: McpServerIn, request: Request, user: CurrentUser):
-    return await _hub(request).update(server_id, body.model_dump(exclude_none=True), user)
+    return await _hub(request).update(server_id, body.changes(), user)
 
 
 @router.delete("/admin/mcp-servers/{server_id}", status_code=204)

@@ -13,6 +13,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 import asyncio
 
 from agents.deep.builder import AgentSpec, SubAgentSpec, build_agent
+from core.middleware.egress import EGRESS_BLOCKED, MODEL_EGRESS, Destination, EgressPolicy, EgressTexts
 from core.middleware.injection_guard import (
     REDACTED,
     UNCHECKED,
@@ -54,10 +55,10 @@ def guard(**kw) -> InjectionGuard:
     return InjectionGuard(classify=kw.pop("classify", fake_classify), **kw)
 
 
-def deps(tools=None, injection_guard=None, doc_grades=None, checker=None) -> GuardDeps:
+def deps(tools=None, injection_guard=None, doc_grades=None, checker=None, egress=None) -> GuardDeps:
     return GuardDeps(checker=checker or TableChecker({}, default=Decision.ALLOW), audit=ListAudit(),
                      tools=tools if tools is not None else make_tools([]), injection_guard=injection_guard,
-                     doc_grades=doc_grades)
+                     doc_grades=doc_grades, egress=egress)
 
 
 # ── 주입 거르기 (옛 테스트에서 옮김) ─────────────────────────
@@ -206,13 +207,13 @@ def make_reader(text: str):
 
 
 async def run_once(tools, model_id, config=CONFIG, injection_guard=None, model=None, doc_grades=None, checker=None,
-                   spec=None):
+                   spec=None, egress=None):
     model = model or scripted(call_tool("read_mail", {}, "c1"), AIMessage(content="끝"))
     agent = build_agent(
         spec or AgentSpec(name="m", system_prompt="", model_id=model_id, tools=tuple(tools)),
         tools=tools,
         resolve_model=lambda _: model,
-        middleware=middleware_factory(config, deps(tools, injection_guard, doc_grades, checker), test_catalog()),
+        middleware=middleware_factory(config, deps(tools, injection_guard, doc_grades, checker, egress), test_catalog()),
         checkpointer=InMemorySaver(),
     )
     return await agent.ainvoke({"messages": [{"role": "user", "content": "메일 읽어줘"}]},
@@ -361,3 +362,90 @@ def test_registry_carries_tool_timeout():
 
     assert "timeout" not in as_langchain_tool(Plain()).metadata
     assert as_langchain_tool(Parse()).metadata["timeout"] == 600.0
+
+
+# ── 반출 검사: 외부 모델 사용 권한 · 외부 MCP · 기록 (core/middleware/egress.py) ─────────────
+
+TEXTS = EgressTexts(**CONFIG.always["egress"])
+
+
+def egress_policy(table=None, destinations=None) -> EgressPolicy:
+    return EgressPolicy(TableChecker(table or {}, default=Decision.ALLOW), ListAudit(), destinations or {}, TEXTS)
+
+
+def events(policy) -> list[tuple[str, str]]:
+    return [(r.event_type, r.call.tool_name) for r in policy.audit.records]
+
+
+def test_egress_is_outermost_tool_guard():
+    stack = names(always_middleware(CONFIG, deps(egress=egress_policy()), test_catalog().get("ext")))
+    assert stack.index("EgressMiddleware") < stack.index("DocLabelMiddleware") < stack.index("PermissionMiddleware")
+    assert stack.index("ModelRetryMiddleware") < stack.index("EgressMiddleware")  # 다시 보낼 때마다 판정·기록
+
+
+async def test_external_model_denied_without_rule():
+    policy = egress_policy({"model:ext": Decision.DENY})
+    executed: list[str] = []
+    state = await run_once({**make_reader("x"), **make_tools(executed)}, "ext", egress=policy)
+    answer = state["messages"][-1]
+    assert answer.content == TEXTS.model_denied.format(model="", reason="test: model:ext")
+    assert not any(isinstance(m, ToolMessage) for m in state["messages"]) and executed == []
+    assert events(policy) == [(EGRESS_BLOCKED, "model:ext")]
+
+
+async def test_ask_rule_counts_as_denied_for_models():
+    policy = egress_policy({"model:ext": Decision.ASK})
+    await run_once(make_reader("x"), "ext", egress=policy)
+    assert [r.result.decision for r in policy.audit.records] == [Decision.DENY]
+
+
+async def test_allowed_external_model_is_recorded_per_call():
+    policy = egress_policy()
+    await run_once(make_reader(DOC), "ext3", doc_grades=grades, egress=policy)
+    assert events(policy) == [(MODEL_EGRESS, "model:ext3")] * 2  # 툴 부르기 전·후 두 번 불렀다
+    first, second = (r.call.context for r in policy.audit.records)
+    assert first["pii"]["masked"] is True and first["model"] == {"id": "ext3", "external": True, "max_doc_grade": 3}
+    assert first["envelope"]["label"] is None and second["envelope"] == {"label": 3, "sources": ["d1", "d2"]}
+    assert policy.audit.records[0].call.arguments == {}  # 프롬프트 본문은 남기지 않는다
+
+
+async def test_internal_model_is_not_checked():
+    policy = egress_policy({"model:main": Decision.DENY})
+    state = await run_once(make_reader("x"), "main", egress=policy)
+    assert state["messages"][-1].content == "끝" and policy.audit.records == []
+
+
+async def test_withheld_result_is_recorded():
+    policy = egress_policy()
+    await run_once(make_reader(DOC), "ext", doc_grades=grades, egress=policy)
+    assert (EGRESS_BLOCKED, "model:ext") in events(policy)
+
+
+@pytest.mark.parametrize(("reader", "limit", "blocked"), [
+    (DOC, None, True),        # 문서를 읽은 뒤 외부 서버: 상한이 없으면 막는다
+    (DOC, 2, True),           # 읽은 최고 등급 3 > 상한 2
+    (DOC, 3, False),          # 상한 3 까지는 보낸다
+    ("문서 아닌 결과", None, False),  # 문서를 읽지 않았으면 막지 않는다
+])
+async def test_external_mcp_tool_blocked_by_doc_grade(reader, limit, blocked):
+    executed: list[str] = []
+    policy = egress_policy(destinations={"send_mail": Destination("gmail", True, limit)})
+    model = scripted(call_tool("read_mail", {}, "c1"), call_tool("send_mail", {"to": "x"}, "c2"), AIMessage(content="끝"))
+    state = await run_once({**make_reader(reader), **make_tools(executed)}, "main", model=model, doc_grades=grades,
+                           egress=policy)
+    sent = [m for m in state["messages"] if isinstance(m, ToolMessage) and m.name == "send_mail"][0]
+    assert ("send_mail" not in executed) is blocked
+    assert (sent.content == TEXTS.tool_blocked.format(server="gmail", grade="3")) is blocked
+    assert ((EGRESS_BLOCKED, "send_mail") in events(policy)) is blocked
+
+
+async def test_internal_mcp_server_is_not_blocked_and_reaches_permission_context():
+    executed: list[str] = []
+    checker = TableChecker({}, default=Decision.ALLOW)
+    policy = egress_policy(destinations={"send_mail": Destination("market", False, None)})
+    model = scripted(call_tool("read_mail", {}, "c1"), call_tool("send_mail", {"to": "x"}, "c2"), AIMessage(content="끝"))
+    await run_once({**make_reader(DOC), **make_tools(executed)}, "main", model=model, doc_grades=grades,
+                   checker=checker, egress=policy)
+    assert "send_mail" in executed
+    sent = next(c for c in checker.calls if c.tool_name == "send_mail")
+    assert sent.context["destination"] == {"server": "market", "external": False, "max_doc_grade": None}

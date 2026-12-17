@@ -1,8 +1,8 @@
 """에이전트 하나에 붙일 미들웨어 묶음 만들기.
 
 순서 (앞이 바깥쪽):
-  A. 서버가 항상 거는 가드 — 모델 재시도 · 모델 호출 제한 · 개인정보 가리기 · 문서 등급 라벨(외부 전송 검사)
-     · 주입 거르기 · 권한 · 읽기 툴 재시도 · 툴 시간 제한
+  A. 서버가 항상 거는 가드 — 모델 재시도 · 모델 호출 제한 · 개인정보 가리기 · 반출 검사(외부 모델 권한·외부 MCP)
+     · 문서 등급 라벨(외부 전송 검사) · 주입 거르기 · 권한 · 읽기 툴 재시도 · 툴 시간 제한
   B. 사용자가 빌더에서 고른 미들웨어 (config/middleware.yaml 의 selectable 안에서만).
      kind: memory 는 사용자 기억(core/middleware/memory.py) — GuardDeps.memory 가 있어야 붙는다.
 B 는 A 안쪽에 붙으므로 A 를 건너뛸 수 없다. 설정 값은 config/middleware.yaml 에서 읽는다 (MIDDLEWARE_CONFIG 로 위치 변경).
@@ -27,6 +27,7 @@ from langchain.agents.middleware import (
 )
 from langchain_core.tools import BaseTool
 
+from core.middleware.egress import EgressMiddleware, EgressPolicy
 from core.middleware.injection_guard import InjectionGuard, InjectionGuardMiddleware
 from core.middleware.label import DocGrades, DocLabelMiddleware
 from core.middleware.memory import UserMemoryBackend, UserMemoryMiddleware
@@ -69,6 +70,7 @@ class GuardDeps:
     injection_guard: InjectionGuard | None = None  # None 이면 주입 거르기를 붙이지 않는다
     doc_grades: DocGrades | None = None  # doc_id → 등급 조회. None 이면 모든 문서를 unknown_grade 로 본다
     memory: UserMemoryBackend | None = None  # 사용자 기억 저장소. None 이면 user_memory 를 고를 수 없다
+    egress: EgressPolicy | None = None  # 외부 모델 권한·외부 MCP 반출 검사. None 이면 붙이지 않는다 (시험용)
 
 
 def _pii(cfg: Mapping[str, Any], model: ModelSpec) -> list[AgentMiddleware]:
@@ -90,23 +92,32 @@ def _tools_with_effect(tools: Mapping[str, BaseTool], effects: Sequence[str]) ->
 
 def always_middleware(config: MiddlewareConfig, deps: GuardDeps, model: ModelSpec) -> list[AgentMiddleware]:
     a = config.always
+    pii = _pii(a["pii"], model)
     return [
         ModelRetryMiddleware(**a["model_retry"]),
         ModelCallLimitMiddleware(**a["model_call_limit"]),
-        *_pii(a["pii"], model),
-        *tool_middleware(config, deps, model),
+        *pii,
+        *tool_middleware(config, deps, model, pii_masked=bool(pii)),
     ]
 
 
-def tool_middleware(config: MiddlewareConfig, deps: GuardDeps, model: ModelSpec | None) -> list[AgentMiddleware]:
-    """툴 호출에 거는 가드만 (라벨 · 주입 거르기 · 권한 · 재시도 · 시간 제한).
+def tool_middleware(config: MiddlewareConfig, deps: GuardDeps, model: ModelSpec | None, *,
+                    pii_masked: bool = False) -> list[AgentMiddleware]:
+    """툴 호출에 거는 가드 (반출 검사 · 라벨 · 주입 거르기 · 권한 · 재시도 · 시간 제한). 반출 검사는 모델 호출에도 건다.
     model=None 은 모델 없이 툴을 바로 부르는 워크플로 툴·알림 칸이 쓴다."""
     a = config.always
+    stack: list[AgentMiddleware] = []
+    egress = None
+    if deps.egress is not None:  # 모델 재시도 안쪽: 다시 보낼 때마다 판정·기록한다
+        egress = EgressMiddleware(deps.egress, model, pii_masked=pii_masked)
+        stack.append(egress)
     # 라벨은 주입 거르기보다 바깥: 안쪽 미들웨어가 ToolMessage 를 그대로 받아 거를 수 있게
-    stack: list[AgentMiddleware] = [DocLabelMiddleware(deps.doc_grades, model, deps.tools, **a["doc_label"])]
+    stack.append(DocLabelMiddleware(deps.doc_grades, model, deps.tools, **a["doc_label"],
+                                    on_withheld=egress.withheld if egress else None))
     if deps.injection_guard is not None:
         stack.append(InjectionGuardMiddleware(deps.injection_guard, guarded_tools=deps.tools))
-    stack.append(PermissionMiddleware(deps.checker, deps.audit, guarded_tools=deps.tools))
+    stack.append(PermissionMiddleware(deps.checker, deps.audit, guarded_tools=deps.tools,
+                                      destinations=deps.egress.destinations if deps.egress else None))
     retry = a["tool_retry"]
     if retry_tools := _tools_with_effect(deps.tools, retry["effects"]):
         stack.append(ToolRetryMiddleware(max_retries=retry["max_retries"], tools=retry_tools))

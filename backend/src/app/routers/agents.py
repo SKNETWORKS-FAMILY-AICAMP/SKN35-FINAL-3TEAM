@@ -12,7 +12,7 @@ from app.routers.knowledge import readable_documents
 from app.routers.runs import Live
 from app.routers.templates import template_visible
 from app.services.agent_drafts import (
-    DraftError, draft_edit, draft_from_published, draft_model, draft_model_id, expand_subagents, new_spec,
+    DraftError, admit_draft_model, draft_edit, draft_from_published, draft_model, draft_model_id, expand_subagents, new_spec,
     spec_ready,
 )
 from app.services.agent_execution import AgentExecution
@@ -27,7 +27,7 @@ from core.middleware.stack import load_middleware_config
 from core.models import load_catalog, model_ready
 from core.run_context import RunContext, knowledge_of
 from db.models import Agent, AgentShareRequest, AgentTemplate, AgentVersion, AuditLog, ChatSession, Dept, User
-from permission.contracts import ADMIN, DEPT_HEAD
+from permission.contracts import ADMIN, DEPT_HEAD, Decision
 
 router = APIRouter(prefix="/api", tags=["agent sharing"])
 
@@ -177,9 +177,13 @@ async def list_agents(
 
 
 @router.get("/catalog")
-async def get_catalog(_user: CurrentUser, request: Request):
+async def get_catalog(user: CurrentUser, session: Database, request: Request):
     models = load_catalog()
     execution = getattr(request.app.state, "agent_execution", None)
+    egress = execution.egress if execution else None
+    principal = await principal_for(session, user) if egress else None
+    # 외부 모델 사용 권한 (egress.py): 막힌 모델은 allowed=false 와 이유를 같이 준다
+    decisions = {m.id: await egress.model_decision(principal, m) for m in models.models.values()} if egress else {}
     tools = execution.tools if execution else {}
     hub = getattr(request.app.state, "mcp_hub", None)
     servers = await hub.options() if hub else []
@@ -188,7 +192,11 @@ async def get_catalog(_user: CurrentUser, request: Request):
         "default_model": models.default,
         "models": [{"id": m.id, "label": m.label, "external": m.external,
                     "max_doc_grade": m.max_doc_grade, "small": m.small,
-                    "available": model_ready(m)} for m in models.models.values()],
+                    "available": model_ready(m),
+                    "allowed": m.id not in decisions or decisions[m.id].decision is Decision.ALLOW,
+                    "denied_reason": decisions[m.id].reason if m.id in decisions
+                    and decisions[m.id].decision is not Decision.ALLOW else None}
+                   for m in models.models.values()],
         "tools": [{"id": name, "display_name": (tool.metadata or {}).get("display_name", name),
                    "effect": (tool.metadata or {}).get("effect", "write"),
                    "needs_approval": (tool.metadata or {}).get("effect") == "send",
@@ -247,6 +255,10 @@ async def draft_edit_agent(body: DraftEditIn, user: CurrentUser, session: Databa
         model_id = draft_model(models, body.model_id, draft_model_id())
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
+    try:
+        await admit_draft_model(execution.egress, await principal_for(session, user), models, model_id)
+    except PermissionError as error:
+        raise HTTPException(403, str(error)) from error
     documents = await readable_documents(session, user, limit=50)  # 지식으로 고를 후보
     try:
         spec, summary = await draft_edit(execution.resolve_model(model_id), body.spec, body.instruction,

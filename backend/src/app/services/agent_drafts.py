@@ -18,8 +18,10 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.tools import BaseTool
 
 from agents.deep.subagents import CONFIG_DIR, load_subagents
+from core.middleware.egress import EgressPolicy
 from core.middleware.stack import load_middleware_config
 from core.models import ModelCatalog, model_ready
+from permission.contracts import Decision, Principal
 
 DEFAULT_DRAFT_CONFIG = CONFIG_DIR / "agent_draft.yaml"
 EMPTY_SPEC = {"system_prompt": "", "model_id": None, "tools": [], "subagents": [], "middleware": []}
@@ -80,6 +82,17 @@ def draft_model(models: ModelCatalog, requested: str | None, configured: str | N
     if not model_ready(spec):
         raise ValueError(f"'{spec.label}' 모델은 서버 설정이 없어 지금 쓸 수 없어요.")
     return model_id
+
+
+async def admit_draft_model(egress: EgressPolicy | None, principal: Principal, models: ModelCatalog, model_id: str) -> None:
+    """초안은 그래프 밖에서 모델을 부르므로 여기서 외부 모델 사용 권한을 판정·기록한다 (core/middleware/egress.py).
+    막히면 PermissionError(화면에 보여 줄 문장)."""
+    if egress is None:
+        return
+    spec = models.get(model_id)
+    result = await egress.admit_model(principal, spec)
+    if result.decision is not Decision.ALLOW:
+        raise PermissionError(egress.model_denied_text(spec, result))
 
 
 def json_model(model: BaseChatModel, config: Mapping[str, Any]) -> BaseChatModel:

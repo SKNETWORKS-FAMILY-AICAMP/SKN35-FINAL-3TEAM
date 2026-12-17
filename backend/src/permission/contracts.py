@@ -20,6 +20,14 @@ from typing import Any, Literal, Protocol, runtime_checkable
 ADMIN, DEPT_HEAD, MEMBER = "admin", "dept_head", "member"
 BUILTIN_ROLES = frozenset({ADMIN, DEPT_HEAD, MEMBER})
 
+# 외부 모델 사용도 같은 정책 규칙으로 판정한다. 규칙의 tool 에 'model:<models.yaml id>' 를 적는다.
+# 모델 판정에는 tool '*' 규칙을 쓰지 않는다 (툴용 규칙이 모델 허용으로 새지 않게). 맞는 규칙이 없으면 기본값(거절).
+MODEL_RULE_PREFIX = "model:"
+
+
+def model_rule_name(model_id: str) -> str:
+    return MODEL_RULE_PREFIX + model_id
+
 
 class Decision(str, Enum):
     ALLOW = "allow"
@@ -61,6 +69,8 @@ class ToolCall:
     #   envelope  {label, sources, held}         이번 실행이 읽은 문서의 최고 등급·근거·검증 보류 여부
     #   recipient {external, clearance}          발송 툴의 받는 사람
     #   env       {business_hours}               환경
+    #   model     {id, external, max_doc_grade}  외부 모델 사용 판정 (tool_name 이 'model:<id>' 일 때)
+    #   destination {server, external, max_doc_grade}  툴이 데이터를 보내는 MCP 서버 (반출 검사·감사 기록)
     # dict 라서 해시에서는 뺀다.
     context: dict[str, Any] = field(default_factory=dict, hash=False)
 

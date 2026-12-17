@@ -12,7 +12,8 @@ from sqlalchemy import String, cast, func, select
 
 from app.routers.auth import CurrentUser, Database
 from app.routers.runs import Live
-from app.services.agent_drafts import DraftAnswerError, DraftError, draft_model
+from app.services.agent_drafts import DraftAnswerError, DraftError, admit_draft_model, draft_model
+from app.services.auth import principal_for
 from app.services.agent_sharing import visible_agents
 from app.services.workflow_drafts import draft_workflow
 from app.services.workflow_drafts import load_config as draft_config
@@ -270,9 +271,14 @@ async def create_workflow(body: WorkflowIn, user: CurrentUser, session: Database
 async def draft_from_text(body: DraftTextIn, user: CurrentUser, session: Database, live: Live):
     """말로 설명해 워크플로 초안을 만든다. 저장하지 않고 그래프만 돌려준다."""
     try:
-        model_id = draft_model(load_catalog(), body.model_id, draft_config().get("model_id"))
+        models = load_catalog()
+        model_id = draft_model(models, body.model_id, draft_config().get("model_id"))
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
+    try:
+        await admit_draft_model(live.execution.egress, await principal_for(session, user), models, model_id)
+    except PermissionError as error:
+        raise HTTPException(403, str(error)) from error
     agents = await visible_agents(session, user)
     try:
         graph, summary = await draft_workflow(live.execution.resolve_model(model_id), body.prompt, agents,
