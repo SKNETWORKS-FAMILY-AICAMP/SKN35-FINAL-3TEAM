@@ -36,6 +36,7 @@ import {
   autoLayout, branchesOf, fieldPaths, fromFlow, KINDS, kindOf, nodeTypes, START_ID, TILE, toFlow, toFlowEdge, upstreamOf, type FlowNode, type RunStatus,
 } from '@/features/workflow/nodes'
 import { orderSteps, StepList } from '@/features/workflow/step-list'
+import { useT } from '@/lib/i18n'
 import { cn, errorMessage } from '@/lib/utils'
 import { useThreadEvents } from '@/providers/stream'
 import { DraftModelSelect } from '@/features/agents/nl-edit'
@@ -74,12 +75,13 @@ function makeData(p: Palette): FlowNode['data'] | null {
 }
 
 function PaletteItem({ item, children }: { item: Palette; children: React.ReactNode }) {
+  const t = useT()
   const k = kindOf(item.type)
   return (
     <div
       draggable
       onDragStart={(e) => { e.dataTransfer.setData(DND_TYPE, JSON.stringify(item)); e.dataTransfer.effectAllowed = 'move' }}
-      title={k.hint}
+      title={t(k.hint)}
       className="flex h-9 cursor-grab items-center gap-2.5 rounded-lg border bg-card px-2.5 text-[13px] hover:border-input hover:bg-surface-2"
     >
       <span className={cn('grid size-6 shrink-0 place-items-center rounded-md text-white [&_svg]:size-3.5', TILE[item.type])}><k.icon /></span>
@@ -98,6 +100,7 @@ function MenuItem({ onClick, disabled, shortcut, children }: { onClick: () => vo
 }
 
 function Editor({ workflow }: { workflow: WorkflowDetail }) {
+  const t = useT()
   const qc = useQueryClient()
   const navigate = useNavigate()
   const { can } = useCan()
@@ -179,7 +182,7 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
   const shown = nodes.map((n) => ({ ...n, data: { ...n.data, caption: captions[n.id], status: run?.nodes[n.id] } }) as FlowNode)
   const selected = nodes.find((n) => n.id === selectedId) ?? null
   const upstream = selected ? upstreamOf(selected.id, edges) : new Set<string>()
-  const vars = fieldPaths(nodes.filter((n) => upstream.has(n.id)), inputs)
+  const vars = fieldPaths(nodes.filter((n) => upstream.has(n.id)), inputs, t)
 
   const onConnect = (c: Connection) => {
     remember()
@@ -324,7 +327,7 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
   const saveDraft = () => api.workflows.saveDraft(workflow.id, { name, draft_graph: graph() })
   const save = useMutation({
     mutationFn: saveDraft,
-    onSuccess: (w) => { onSaved(w); toast.success('초안을 저장했어요.') },
+    onSuccess: (w) => { onSaved(w); toast.success(t('초안을 저장했어요.')) },
     onError: (e) => toast.error(errorMessage(e)),
   })
   const publish = useMutation({
@@ -337,7 +340,7 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
       qc.invalidateQueries({ queryKey: ['workflows'] })
       setDialog(null)
       setText('')
-      toast.success(`v${r.release_no} 로 배포했어요.`)
+      toast.success(t('v{n} 로 배포했어요.', { n: r.release_no }))
     },
     onError: (e) => toast.error(errorMessage(e)),
   })
@@ -403,7 +406,7 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
         qc.invalidateQueries({ queryKey: ['workflow', workflow.id, 'runs'] })
         qc.invalidateQueries({ queryKey: ['workflows'] })
         return { ...r, status: e.status, approvals: e.status === 'cancelled' ? [] : r.approvals,
-          log: [...r.log, `${r.test ? '시험 실행' : '실행'} ${RUN_LABEL[e.status]}${e.error ? ` · ${e.error}` : ''}`] }
+          log: [...r.log, `${t(r.test ? '시험 실행 {status}' : '실행 {status}', { status: t(RUN_LABEL[e.status] ?? e.status) })}${e.error ? ` · ${e.error}` : ''}`] }
       case 'node': return { ...r, nodes: { ...r.nodes, [e.node_id]: e.status },
         log: e.status === 'running' ? r.log : [...r.log, `${label(e.node_id)}: ${e.status}${e.output ? ` ${JSON.stringify(e.output)}` : ''}`] }
       case 'approval_required': return { ...r, approvals: [e.approval, ...r.approvals] }
@@ -417,32 +420,32 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
         <Input className="h-9 w-auto min-w-48 max-w-xs flex-1 border-transparent bg-transparent px-2 text-base font-bold shadow-none hover:border-input dark:bg-transparent" value={name} onChange={(e) => { setName(e.target.value); setDirty(true) }} />
         <span className="inline-flex items-center gap-1.5 rounded-full border bg-surface-2 px-2.5 py-0.5 text-xs whitespace-nowrap text-strong">
           <i aria-hidden className={cn('size-1.5 rounded-full', workflow.latest_release_no ? 'bg-success' : 'bg-muted-foreground')} />
-          {workflow.latest_release_no ? `배포됨 v${workflow.latest_release_no}` : '초안'}
+          {workflow.latest_release_no ? t('배포됨 v{n}', { n: workflow.latest_release_no }) : t('초안')}
         </span>
-        {dirty && <Badge variant="secondary" className="rounded-full bg-warning/12 text-warning">저장 안 한 변경</Badge>}
+        {dirty && <Badge variant="secondary" className="rounded-full bg-warning/12 text-warning">{t('저장 안 한 변경')}</Badge>}
         <div className="flex shrink-0 rounded-lg border bg-surface-2 p-0.5">
           {([['list', <ListOrdered key="l" />, '목록'], ['canvas', <Network key="c" />, '캔버스']] as const).map(([v, icon, label]) => (
             <button key={v} type="button" onClick={() => setView(v)}
               className={cn('flex items-center gap-1.5 rounded-md px-3 py-1 text-[13px] whitespace-nowrap text-muted-foreground [&_svg]:size-4', view === v && 'bg-card font-medium text-foreground shadow-xs')}>
-              {icon}{label}
+              {icon}{t(label)}
             </button>
           ))}
         </div>
         <div className="ml-auto flex shrink-0 gap-2">
           {editable && <>
-            <Button variant="ghost" size="icon" title="실행 취소 (Ctrl/⌘+Z)" disabled={!hist.past.length} onClick={undo}><Undo2 /></Button>
-            <Button variant="ghost" size="icon" title="다시 실행 (Ctrl/⌘+Shift+Z)" disabled={!hist.future.length} onClick={redo}><Redo2 /></Button>
-            <Button variant="outline" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>저장</Button>
+            <Button variant="ghost" size="icon" title={t('실행 취소 (Ctrl/⌘+Z)')} disabled={!hist.past.length} onClick={undo}><Undo2 /></Button>
+            <Button variant="ghost" size="icon" title={t('다시 실행 (Ctrl/⌘+Shift+Z)')} disabled={!hist.future.length} onClick={redo}><Redo2 /></Button>
+            <Button variant="outline" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>{t('저장')}</Button>
           </>}
-          <Button variant="outline" onClick={() => setDialog('triggers')}><CalendarClock /> 트리거</Button>
-          {can('workflows.run') && <Button variant="outline" disabled={activeRun || runBusy} onClick={() => setDialog('test')}><FlaskConical /> 시험 실행</Button>}
+          <Button variant="outline" onClick={() => setDialog('triggers')}><CalendarClock /> {t('트리거')}</Button>
+          {can('workflows.run') && <Button variant="outline" disabled={activeRun || runBusy} onClick={() => setDialog('test')}><FlaskConical /> {t('시험 실행')}</Button>}
           {can('workflows.run') && (activeRun && run
-            ? <Button variant="outline" disabled={stop.isPending} onClick={() => stop.mutate(run.threadId)}><Square /> 멈추기</Button>
-            : <Button variant="outline" disabled={!workflow.latest_release_no || runBusy} onClick={() => setDialog('run')}><Play /> 실행</Button>)}
-          {can('workflows.publish') && <Button onClick={() => setDialog('publish')}>배포하기</Button>}
-          {can('workflows.delete') && <Button variant="ghost" size="icon" title="워크플로 삭제" aria-label="워크플로 삭제"
+            ? <Button variant="outline" disabled={stop.isPending} onClick={() => stop.mutate(run.threadId)}><Square /> {t('멈추기')}</Button>
+            : <Button variant="outline" disabled={!workflow.latest_release_no || runBusy} onClick={() => setDialog('run')}><Play /> {t('실행')}</Button>)}
+          {can('workflows.publish') && <Button onClick={() => setDialog('publish')}>{t('배포하기')}</Button>}
+          {can('workflows.delete') && <Button variant="ghost" size="icon" title={t('워크플로 삭제')} aria-label={t('워크플로 삭제')}
             disabled={remove.isPending || activeRun || runBusy} onClick={() => {
-              if (window.confirm(`‘${workflow.name}’ 워크플로와 실행 기록을 삭제할까요?`)) remove.mutate()
+              if (window.confirm(t('‘{name}’ 워크플로와 실행 기록을 삭제할까요?', { name: workflow.name }))) remove.mutate()
             }}><Trash2 /></Button>}
         </div>
       </div>
@@ -454,31 +457,33 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
               <StepList graph={graph()} captions={captions} selectedId={selectedId} status={run?.nodes ?? {}} onSelect={setSelectedId} />
               {editable && (
                 <div className="rounded-xl border border-dashed border-input bg-card/60 p-4">
-                  <div className="mb-1 font-medium">노드 추가</div>
+                  <div className="mb-1 font-medium">{t('노드 추가')}</div>
                   <p className="mb-3 text-xs text-muted-foreground">
-                    {selected ? `'${selected.data.label}' ${branchesOf(selected).length ? '뒤에' : '앞에'}` : '맨 끝에'} 넣어요. 위에서 단계를 고르면 그 자리에 들어가요.
+                    {selected
+                      ? t(branchesOf(selected).length ? "'{name}' 뒤에 넣어요. 위에서 단계를 고르면 그 자리에 들어가요." : "'{name}' 앞에 넣어요. 위에서 단계를 고르면 그 자리에 들어가요.", { name: selected.data.label })
+                      : t('맨 끝에 넣어요. 위에서 단계를 고르면 그 자리에 들어가요.')}
                   </p>
                   <Select value="" onValueChange={(v) => {
                     const a = agents.find((x) => x.id === Number(v))
                     if (a) insertStep({ type: 'agent', agent: { agent_id: a.id, version_no: a.latest_version_no!, label: a.name } })
                   }}>
-                    <SelectTrigger className="mb-2 h-auto w-full rounded-xl bg-card py-2.5"><Bot className="text-primary" /><SelectValue placeholder="에이전트 노드 (배포된 버전)" /></SelectTrigger>
+                    <SelectTrigger className="mb-2 h-auto w-full rounded-xl bg-card py-2.5"><Bot className="text-primary" /><SelectValue placeholder={t('에이전트 노드 (배포된 버전)')} /></SelectTrigger>
                     <SelectContent>{agents.map((a) => <SelectItem key={a.id} value={String(a.id)}>{a.name} v{a.latest_version_no}</SelectItem>)}</SelectContent>
                   </Select>
                   <div className="grid grid-cols-3 gap-2 lg:grid-cols-4">
-                    {ADDABLE.filter((t) => t !== 'note').map((t) => {
-                      const k = kindOf(t)
+                    {ADDABLE.filter((ty) => ty !== 'note').map((ty) => {
+                      const k = kindOf(ty)
                       return (
-                        <Button key={t} variant="outline" className="h-auto justify-start py-2" title={k.hint} disabled={t === 'loop' && !firstAgent}
-                          onClick={() => insertStep({ type: t, agent: firstAgent })}>
-                          <span className={cn('grid size-5 place-items-center rounded-md text-white [&_svg]:size-3', TILE[t])}><k.icon /></span>{k.label}
+                        <Button key={ty} variant="outline" className="h-auto justify-start py-2" title={t(k.hint)} disabled={ty === 'loop' && !firstAgent}
+                          onClick={() => insertStep({ type: ty, agent: firstAgent })}>
+                          <span className={cn('grid size-5 place-items-center rounded-md text-white [&_svg]:size-3', TILE[ty])}><k.icon /></span>{t(k.label, undefined, '노드')}
                         </Button>
                       )
                     })}
                   </div>
                   {nodes.length <= 1 && (
                     <button type="button" className="mt-3 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-primary hover:underline" onClick={() => setDialog('draft')}>
-                      <Sparkles className="size-3.5" /> AI로 초안 생성
+                      <Sparkles className="size-3.5" /> {t('AI로 초안 생성')}
                     </button>
                   )}
                 </div>
@@ -490,21 +495,21 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
           <div className="space-y-4 overflow-auto border-r bg-sidebar p-3">
             {GROUPS.map((g) => (
               <div key={g} className="space-y-1.5">
-                <div className="px-0.5 text-xs text-muted-foreground">{g === '에이전트' ? '에이전트 (배포된 버전)' : g}</div>
+                <div className="px-0.5 text-xs text-muted-foreground">{t(g === '에이전트' ? '에이전트 (배포된 버전)' : g)}</div>
                 {g === '에이전트' && agents.map((a) => (
                   <PaletteItem key={a.id} item={{ type: 'agent', agent: { agent_id: a.id, version_no: a.latest_version_no!, label: a.name } }}>
                     {a.name} <span className="text-xs text-muted-foreground">v{a.latest_version_no}</span>
                   </PaletteItem>
                 ))}
-                {ADDABLE.filter((t) => kindOf(t).group === g && (t !== 'loop' || firstAgent)).map((t) => (
-                  <PaletteItem key={t} item={{ type: t, agent: firstAgent }}>{kindOf(t).label}</PaletteItem>
+                {ADDABLE.filter((ty) => kindOf(ty).group === g && (ty !== 'loop' || firstAgent)).map((ty) => (
+                  <PaletteItem key={ty} item={{ type: ty, agent: firstAgent }}>{t(kindOf(ty).label, undefined, '노드')}</PaletteItem>
                 ))}
               </div>
             ))}
-            <p className="text-xs text-muted-foreground">끌어다 놓고, 노드 오른쪽 점에서 다음 노드 왼쪽 점으로 이어요. 오른쪽 클릭으로 복제·삭제·붙여넣기.</p>
+            <p className="text-xs text-muted-foreground">{t('끌어다 놓고, 노드 오른쪽 점에서 다음 노드 왼쪽 점으로 이어요. 오른쪽 클릭으로 복제·삭제·붙여넣기.')}</p>
             {editable && nodes.length <= 1 && (
               <button type="button" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-primary hover:underline" onClick={() => setDialog('draft')}>
-                <Sparkles className="size-3.5" /> AI로 초안 생성
+                <Sparkles className="size-3.5" /> {t('AI로 초안 생성')}
               </button>
             )}
           </div>
@@ -531,6 +536,7 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
               fitView
               fitViewOptions={FIT_VIEW}
               minZoom={MIN_ZOOM}
+              proOptions={{ hideAttribution: true }}
               deleteKeyCode={editable ? ['Backspace', 'Delete'] : null}
               style={{ background: 'transparent' }}
             >
@@ -542,22 +548,22 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
                 {run && (
                   <span className="inline-flex items-center gap-1.5 rounded-full border bg-card px-3 py-1 text-xs text-strong shadow-xs">
                     <i aria-hidden className={cn('size-1.5 rounded-full', run.status === 'completed' ? 'bg-success' : run.status === 'failed' ? 'bg-destructive' : run.status === 'running' ? 'bg-primary' : 'bg-warning')} />
-                    지금 실행 · {RUN_LABEL[run.status] ?? run.status}
+                    {t('지금 실행 · {status}', { status: RUN_LABEL[run.status] ? t(RUN_LABEL[run.status]) : run.status })}
                   </span>
                 )}
-                {editable && <Button variant="outline" size="sm" className="bg-card" onClick={() => tidy()}><LayoutGrid /> 자동 정렬</Button>}
+                {editable && <Button variant="outline" size="sm" className="bg-card" onClick={() => tidy()}><LayoutGrid /> {t('자동 정렬')}</Button>}
               </Panel>
             </ReactFlow>
             {menu && (
               <div className="absolute z-20 min-w-44 rounded-lg border bg-popover p-1 text-sm shadow-md" style={{ left: menu.x, top: menu.y }} onContextMenu={(e) => e.preventDefault()}>
                 {menu.nodeId ? <>
-                  <MenuItem shortcut="Ctrl+D" disabled={menu.nodeId === START_ID} onClick={() => { duplicate([menu.nodeId!]); setMenu(null) }}>복제</MenuItem>
-                  <MenuItem shortcut="Ctrl+C" disabled={menu.nodeId === START_ID} onClick={() => { copy([menu.nodeId!]); setMenu(null) }}>복사</MenuItem>
-                  <MenuItem shortcut="Del" disabled={menu.nodeId === START_ID} onClick={() => { deleteNode(menu.nodeId!); setMenu(null) }}>삭제</MenuItem>
+                  <MenuItem shortcut="Ctrl+D" disabled={menu.nodeId === START_ID} onClick={() => { duplicate([menu.nodeId!]); setMenu(null) }}>{t('복제')}</MenuItem>
+                  <MenuItem shortcut="Ctrl+C" disabled={menu.nodeId === START_ID} onClick={() => { copy([menu.nodeId!]); setMenu(null) }}>{t('복사')}</MenuItem>
+                  <MenuItem shortcut="Del" disabled={menu.nodeId === START_ID} onClick={() => { deleteNode(menu.nodeId!); setMenu(null) }}>{t('삭제')}</MenuItem>
                 </> : <>
-                  <MenuItem shortcut="Ctrl+V" disabled={!clip.nodes.length} onClick={() => { paste(); setMenu(null) }}>붙여넣기</MenuItem>
-                  <MenuItem onClick={() => { addNote(menu.at); setMenu(null) }}>메모 추가</MenuItem>
-                  <MenuItem onClick={() => { tidy(); setMenu(null) }}>자동 정렬</MenuItem>
+                  <MenuItem shortcut="Ctrl+V" disabled={!clip.nodes.length} onClick={() => { paste(); setMenu(null) }}>{t('붙여넣기')}</MenuItem>
+                  <MenuItem onClick={() => { addNote(menu.at); setMenu(null) }}>{t('메모 추가')}</MenuItem>
+                  <MenuItem onClick={() => { tidy(); setMenu(null) }}>{t('자동 정렬')}</MenuItem>
                 </>}
               </div>
             )}
@@ -571,18 +577,18 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
                 <>
                   <span className={cn('grid size-8 shrink-0 place-items-center rounded-lg text-white [&_svg]:size-4', TILE[selected.type])}><k.icon /></span>
                   <span className="grid min-w-0 flex-1 leading-tight">
-                    <small className="text-[11px] tracking-wide text-accent-foreground">{k.label} 단계</small>
+                    <small className="text-[11px] tracking-wide text-accent-foreground">{t('{name} 단계', { name: t(k.label, undefined, '노드') })}</small>
                     <strong className="truncate text-[15px] font-bold">{selected.data.label}</strong>
                   </span>
                 </>
               ) })()}
-              <Button variant="ghost" size="icon-sm" title="닫기" aria-label="설정 닫기" onClick={() => setSelectedId(null)}><X /></Button>
+              <Button variant="ghost" size="icon-sm" title={t('닫기')} aria-label={t('설정 닫기')} onClick={() => setSelectedId(null)}><X /></Button>
             </div>
           )}
           <TabsList className="m-3 self-start">
-            <TabsTrigger value="settings">설정</TabsTrigger>
-            <TabsTrigger value="run">실행{run && ` · ${RUN_LABEL[run.status] ?? run.status}`}</TabsTrigger>
-            <TabsTrigger value="history">기록</TabsTrigger>
+            <TabsTrigger value="settings">{t('설정')}</TabsTrigger>
+            <TabsTrigger value="run">{t('실행')}{run && ` · ${RUN_LABEL[run.status] ? t(RUN_LABEL[run.status]) : run.status}`}</TabsTrigger>
+            <TabsTrigger value="history">{t('기록', undefined, '실행')}</TabsTrigger>
           </TabsList>
           <TabsContent value="settings" className="min-h-0 flex-1 overflow-auto">
             <Inspector
@@ -607,8 +613,8 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
             />
           </TabsContent>
           <TabsContent value="run" className="min-h-0 flex-1 space-y-3 overflow-auto p-4">
-            {!run && <p className="text-sm text-muted-foreground">실행·시험 실행을 누르면 진행 상황이 여기 나와요.</p>}
-            {run?.test && <p className="text-xs text-muted-foreground">저장한 초안으로 도는 시험 실행이에요.</p>}
+            {!run && <p className="text-sm text-muted-foreground">{t('실행·시험 실행을 누르면 진행 상황이 여기 나와요.')}</p>}
+            {run?.test && <p className="text-xs text-muted-foreground">{t('저장한 초안으로 도는 시험 실행이에요.')}</p>}
             {run?.approvals.map((a) => <ApprovalCard key={a.id} approval={a} compact />)}
             {run && (
               <ol className="space-y-1 text-xs text-muted-foreground">
@@ -626,59 +632,63 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
       <Dialog open={dialog === 'draft'} onOpenChange={(o) => setDialog(o ? 'draft' : null)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>AI로 워크플로 초안 생성</DialogTitle>
-            <DialogDescription>배포된 에이전트로 단계를 짜서 지금 워크플로를 통째로 바꿔요. 저장 전이라 마음에 안 들면 다시 불러오면 돼요.</DialogDescription>
+            <DialogTitle>{t('AI로 워크플로 초안 생성')}</DialogTitle>
+            <DialogDescription>{t('배포된 에이전트로 단계를 짜서 지금 워크플로를 통째로 바꿔요. 저장 전이라 마음에 안 들면 다시 불러오면 돼요.')}</DialogDescription>
           </DialogHeader>
           <DraftModelSelect value={draftModel} onChange={setDraftModel} />
-          <Textarea rows={5} placeholder="예: 시장동향 보고를 만들고, 팀장 확인을 받은 뒤 메일로 보내 줘" value={text} onChange={(e) => setText(e.target.value)} />
-          <DialogFooter><Button disabled={!text.trim() || draft.isPending} onClick={() => draft.mutate()}>{draft.isPending ? '만드는 중…' : '초안 만들기'}</Button></DialogFooter>
+          <Textarea rows={5} placeholder={t('예: 시장동향 보고를 만들고, 팀장 확인을 받은 뒤 메일로 보내 줘')} value={text} onChange={(e) => setText(e.target.value)} />
+          <DialogFooter><Button disabled={!text.trim() || draft.isPending} onClick={() => draft.mutate()}>{draft.isPending ? t('만드는 중…') : t('초안 만들기')}</Button></DialogFooter>
         </DialogContent>
       </Dialog>
 
       <Dialog open={dialog === 'publish'} onOpenChange={(o) => setDialog(o ? 'publish' : null)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>v{(workflow.latest_release_no ?? 0) + 1} 로 배포할까요?</DialogTitle>
-            <DialogDescription>실행은 배포 버전으로만 돌아요. 에이전트 노드의 버전도 지금 고른 대로 굳어요.</DialogDescription>
+            <DialogTitle>{t('v{n} 로 배포할까요?', { n: (workflow.latest_release_no ?? 0) + 1 })}</DialogTitle>
+            <DialogDescription>{t('실행은 배포 버전으로만 돌아요. 에이전트 노드의 버전도 지금 고른 대로 굳어요.')}</DialogDescription>
           </DialogHeader>
-          <Input placeholder="배포 메모 (선택)" value={text} onChange={(e) => setText(e.target.value)} />
-          <DialogFooter><Button disabled={publish.isPending} onClick={() => publish.mutate()}>배포</Button></DialogFooter>
+          <Input placeholder={t('배포 메모 (선택)')} value={text} onChange={(e) => setText(e.target.value)} />
+          <DialogFooter><Button disabled={publish.isPending} onClick={() => publish.mutate()}>{t('배포')}</Button></DialogFooter>
         </DialogContent>
       </Dialog>
 
       <Dialog open={dialog === 'run'} onOpenChange={(o) => setDialog(o ? 'run' : null)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>v{workflow.latest_release_no} 실행</DialogTitle>
-            <DialogDescription>{dirty || workflow.updated_at > (workflow.releases[0]?.published_at ?? '') ? '배포 안 한 변경은 들어가지 않아요. ' : ''}사람 승인 노드에 닿으면 멈추고 승인 대기함에 쌓여요.</DialogDescription>
+            <DialogTitle>{t('v{n} 실행', { n: workflow.latest_release_no ?? '' })}</DialogTitle>
+            <DialogDescription>{dirty || workflow.updated_at > (workflow.releases[0]?.published_at ?? '')
+              ? t('배포 안 한 변경은 들어가지 않아요. 사람 승인 노드에 닿으면 멈추고 승인 대기함에 쌓여요.')
+              : t('사람 승인 노드에 닿으면 멈추고 승인 대기함에 쌓여요.')}</DialogDescription>
           </DialogHeader>
           <RunInputFields fields={workflow.draft_graph.inputs} values={runInputs} onChange={setRunInputs} />
-          <DialogFooter><Button disabled={start.isPending} onClick={() => start.mutate()}>실행</Button></DialogFooter>
+          <DialogFooter><Button disabled={start.isPending} onClick={() => start.mutate()}>{t('실행')}</Button></DialogFooter>
         </DialogContent>
       </Dialog>
 
       <Dialog open={dialog === 'test'} onOpenChange={(o) => setDialog(o ? 'test' : null)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>시험 실행</DialogTitle>
-            <DialogDescription>배포하지 않고 지금 초안으로 돌려 봐요.{dirty ? ' 저장 안 한 변경은 먼저 저장해요.' : ''} 실행 통계에는 들어가지 않아요.</DialogDescription>
+            <DialogTitle>{t('시험 실행')}</DialogTitle>
+            <DialogDescription>{dirty
+              ? t('배포하지 않고 지금 초안으로 돌려 봐요. 저장 안 한 변경은 먼저 저장해요. 실행 통계에는 들어가지 않아요.')
+              : t('배포하지 않고 지금 초안으로 돌려 봐요. 실행 통계에는 들어가지 않아요.')}</DialogDescription>
           </DialogHeader>
           {selected && selected.id !== START_ID && (
             <label className="flex items-center gap-2 text-sm">
               <Checkbox checked={testOne} onCheckedChange={(v) => setTestOne(v === true)} />
-              고른 단계 '{selected.data.label}'만 돌리기
+              {t("고른 단계 '{name}'만 돌리기", { name: selected.data.label })}
             </label>
           )}
           <RunInputFields fields={inputs} values={runInputs} onChange={setRunInputs} />
-          <DialogFooter><Button disabled={testRun.isPending} onClick={() => testRun.mutate()}>{testRun.isPending ? '시작하는 중…' : '시험 실행'}</Button></DialogFooter>
+          <DialogFooter><Button disabled={testRun.isPending} onClick={() => testRun.mutate()}>{testRun.isPending ? t('시작하는 중…') : t('시험 실행')}</Button></DialogFooter>
         </DialogContent>
       </Dialog>
 
       <Dialog open={dialog === 'triggers'} onOpenChange={(o) => setDialog(o ? 'triggers' : null)}>
         <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
-            <DialogTitle>트리거</DialogTitle>
-            <DialogDescription>켜 둔 트리거가 없으면 직접 실행할 때만 돌아요.</DialogDescription>
+            <DialogTitle>{t('트리거')}</DialogTitle>
+            <DialogDescription>{t('켜 둔 트리거가 없으면 직접 실행할 때만 돌아요.')}</DialogDescription>
           </DialogHeader>
           <TriggerSettings workflowId={workflow.id} fields={workflow.draft_graph.inputs} released={!!workflow.latest_release_no} canEdit={can('workflows.triggers')} />
         </DialogContent>

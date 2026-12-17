@@ -7,6 +7,7 @@
 //   PUT  /api/workflows/:id/triggers/:kind    → 트리거 켜기·끄기·설정 (kind: schedule | mail | document)
 import { http } from '@/api/client'
 import type { ISODate, RunStarted, WorkflowSummary } from '@/api/types'
+import { translate, type T } from '@/lib/i18n'
 
 export type TriggerKind = 'schedule' | 'mail' | 'document'
 export type RunTrigger = 'manual' | 'chat' | 'schedule' | 'mail' | 'document' | 'test'
@@ -84,11 +85,11 @@ export const RUN_STATUS_DOT: Record<WorkflowRunStatus, string> = {
   queued: 'bg-muted-foreground', running: 'bg-primary', waiting: 'bg-warning', completed: 'bg-success', failed: 'bg-destructive', cancelled: 'bg-muted-foreground',
 }
 
-export function formatSeconds(s: number | null | undefined) {
+export function formatSeconds(s: number | null | undefined, t: T = (ko, vars) => translate('ko', ko, vars)) {
   if (s === null || s === undefined) return '-'
-  if (s < 60) return `${Math.round(s)}초`
+  if (s < 60) return t('{n}초', { n: Math.round(s) })
   const m = Math.floor(s / 60)
-  return m < 60 ? `${m}분 ${Math.round(s % 60)}초` : `${Math.floor(m / 60)}시간 ${m % 60}분`
+  return m < 60 ? t('{m}분 {s}초', { m, s: Math.round(s % 60) }) : t('{h}시간 {m}분', { h: Math.floor(m / 60), m: m % 60 })
 }
 
 export function runSeconds(r: Pick<WorkflowRunRow, 'started_at' | 'finished_at'>) {

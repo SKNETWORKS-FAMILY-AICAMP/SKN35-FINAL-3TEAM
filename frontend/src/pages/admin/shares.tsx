@@ -10,6 +10,7 @@ import { PageHeader, QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Textarea } from '@/components/ui/textarea'
+import { useT } from '@/lib/i18n'
 import { cn, errorMessage, formatTime, SCOPE } from '@/lib/utils'
 
 type Tab = 'pending' | 'approved' | 'rejected'
@@ -35,6 +36,7 @@ function Pill({ tone = 'muted', dot, children }: { tone?: 'muted' | 'brand' | 's
 }
 
 export default function SharesPage() {
+  const t = useT()
   const qc = useQueryClient()
   const [tab, setTab] = useState<Tab>('pending')
   const [deciding, setDeciding] = useState<{ req: ShareRequest; outcome: 'approved' | 'rejected' } | null>(null)
@@ -51,8 +53,8 @@ export default function SharesPage() {
       qc.invalidateQueries({ queryKey: ['agents'] })
       setDeciding(null)
       setComment('')
-      toast.success(r.status === 'pending' ? '1차 승인했습니다. 관리자 최종 승인 대기 중입니다.'
-        : r.status === 'approved' ? `${r.agent.name} 을(를) ${SCOPE[r.requested_scope]}에 공유했어요.` : '거절했어요.')
+      toast.success(r.status === 'pending' ? t('1차 승인했습니다. 관리자 최종 승인 대기 중입니다.')
+        : r.status === 'approved' ? t('{name} 을(를) {scope}에 공유했어요.', { name: r.agent.name, scope: t(SCOPE[r.requested_scope]) }) : t('거절했어요.'))
     },
     onError: (e) => toast.error(errorMessage(e)),
   })
@@ -61,12 +63,12 @@ export default function SharesPage() {
 
   return (
     <div className="pb-10">
-      <PageHeader title="공유 요청 승인" description="직원이 만든 에이전트를 부서·전사에 공유하기 전에 검토해요." />
-      <nav role="tablist" aria-label="요청 상태" className="mx-8 flex gap-6 border-b">
+      <PageHeader title={t('공유 요청 승인')} description={t('직원이 만든 에이전트를 부서·전사에 공유하기 전에 검토해요.')} />
+      <nav role="tablist" aria-label={t('요청 상태')} className="mx-8 flex gap-6 border-b">
         {([['pending', '대기', pending.data?.length], ['approved', '승인함'], ['rejected', '거절함']] as [Tab, string, number?][]).map(([key, label, n]) => (
           <button key={key} type="button" role="tab" aria-selected={tab === key} onClick={() => setTab(key)}
             className={cn('-mb-px flex h-10 items-center border-b-2 text-sm', tab === key ? 'border-primary font-semibold text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground')}>
-            {label}{count(n)}
+            {t(label, undefined, '탭')}{count(n)}
           </button>
         ))}
       </nav>
@@ -88,33 +90,33 @@ export default function SharesPage() {
                   </p>
                 </div>
                 <span className="flex items-center gap-1.5">
-                  {r.stage && r.status === 'pending' && <Pill>{r.stage === 'admin' ? '관리자 승인 단계' : '팀장 승인 단계'}</Pill>}
+                  {r.stage && r.status === 'pending' && <Pill>{r.stage === 'admin' ? t('관리자 승인 단계') : t('팀장 승인 단계')}</Pill>}
                   <ChevronRight aria-hidden className="size-4 text-muted-foreground" />
-                  <Pill tone="brand" dot>{SCOPE[r.requested_scope]} 공유</Pill>
+                  <Pill tone="brand" dot>{t('{scope} 공유', { scope: t(SCOPE[r.requested_scope]) })}</Pill>
                 </span>
               </div>
 
               <div className="mt-4 rounded-[10px] bg-surface-2 px-4 py-3 text-sm">
-                <p className="mb-1 text-xs text-muted-foreground">요청 사유</p>
-                <p className="whitespace-pre-wrap">{r.comment ?? '적은 사유가 없어요.'}</p>
+                <p className="mb-1 text-xs text-muted-foreground">{t('요청 사유')}</p>
+                <p className="whitespace-pre-wrap">{r.comment ?? t('적은 사유가 없어요.')}</p>
               </div>
 
               {r.status === 'pending' ? (
                 <div className="mt-4 flex flex-wrap items-center gap-2">
                   <p className="min-w-0 flex-1 text-xs text-muted-foreground">
-                    {r.can_decide === false ? (r.stage === 'admin' ? '관리자 승인을 기다리고 있어요.' : '팀장 승인을 기다리고 있어요.')
-                      : `승인하면 ${SCOPE[r.requested_scope]} 사용자가 이 에이전트의 배포 버전을 쓸 수 있어요.`}
+                    {r.can_decide === false ? (r.stage === 'admin' ? t('관리자 승인을 기다리고 있어요.') : t('팀장 승인을 기다리고 있어요.'))
+                      : t('승인하면 {scope} 사용자가 이 에이전트의 배포 버전을 쓸 수 있어요.', { scope: t(SCOPE[r.requested_scope]) })}
                   </p>
                   {r.can_decide !== false && (
                     <>
-                      <Button variant="ghost" onClick={() => setDeciding({ req: r, outcome: 'rejected' })}>거절</Button>
-                      <Button onClick={() => setDeciding({ req: r, outcome: 'approved' })}>승인</Button>
+                      <Button variant="ghost" onClick={() => setDeciding({ req: r, outcome: 'rejected' })}>{t('거절')}</Button>
+                      <Button onClick={() => setDeciding({ req: r, outcome: 'approved' })}>{t('승인')}</Button>
                     </>
                   )}
                 </div>
               ) : (
                 <div className="mt-4 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                  <Pill tone={r.status === 'approved' ? 'success' : 'muted'} dot>{r.status === 'approved' ? '승인' : '거절'}</Pill>
+                  <Pill tone={r.status === 'approved' ? 'success' : 'muted'} dot>{r.status === 'approved' ? t('승인', undefined, '상태') : t('거절', undefined, '상태')}</Pill>
                   <span>{r.decided_by?.name ?? '-'} · {formatTime(r.decided_at)}</span>
                   {r.decision_comment && <span className="w-full text-sm text-foreground">{r.decision_comment}</span>}
                 </div>
@@ -123,26 +125,26 @@ export default function SharesPage() {
           ))}
           {q.isSuccess && !rows.length && (
             <p className="rounded-xl border bg-card py-12 text-center text-sm text-muted-foreground">
-              {tab === 'pending' ? '검토할 공유 요청이 없어요.' : tab === 'approved' ? '승인한 요청이 없어요.' : '거절한 요청이 없어요.'}
+              {tab === 'pending' ? t('검토할 공유 요청이 없어요.') : tab === 'approved' ? t('승인한 요청이 없어요.') : t('거절한 요청이 없어요.')}
             </p>
           )}
         </div>
 
         <aside className="grid content-start gap-3">
           <section className="rounded-xl border bg-card p-5">
-            <h2 className="text-base font-bold">검토할 때 보는 것</h2>
+            <h2 className="text-base font-bold">{t('검토할 때 보는 것')}</h2>
             <ul className="mt-3 grid gap-2.5 text-[13px]">
-              {CHECKS.map((c) => <li key={c} className="flex gap-2"><Check aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />{c}</li>)}
+              {CHECKS.map((c) => <li key={c} className="flex gap-2"><Check aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />{t(c)}</li>)}
             </ul>
             <div className="mt-4 border-t pt-3">
-              <p className="mb-2 text-xs text-muted-foreground">최근 처리</p>
-              {done.isPending && <p className="text-xs text-muted-foreground">불러오는 중…</p>}
-              {done.isSuccess && !done.data.length && <p className="text-xs text-muted-foreground">아직 처리한 요청이 없어요.</p>}
+              <p className="mb-2 text-xs text-muted-foreground">{t('최근 처리')}</p>
+              {done.isPending && <p className="text-xs text-muted-foreground">{t('불러오는 중…')}</p>}
+              {done.isSuccess && !done.data.length && <p className="text-xs text-muted-foreground">{t('아직 처리한 요청이 없어요.')}</p>}
               <ul className="grid gap-2">
                 {done.data?.slice(0, 5).map((r) => (
                   <li key={r.id} className="flex items-center gap-2 text-[13px]">
-                    <span className="min-w-0 flex-1 truncate">{r.agent.name} → {SCOPE[r.requested_scope]}</span>
-                    <Pill tone={r.status === 'approved' ? 'success' : 'muted'} dot>{r.status === 'approved' ? '승인' : '거절'}</Pill>
+                    <span className="min-w-0 flex-1 truncate">{r.agent.name} → {t(SCOPE[r.requested_scope])}</span>
+                    <Pill tone={r.status === 'approved' ? 'success' : 'muted'} dot>{r.status === 'approved' ? t('승인', undefined, '상태') : t('거절', undefined, '상태')}</Pill>
                   </li>
                 ))}
               </ul>
@@ -156,15 +158,15 @@ export default function SharesPage() {
           {deciding && (
             <>
               <DialogHeader>
-                <DialogTitle>{deciding.req.agent.name} 공유를 {deciding.outcome === 'approved' ? '승인' : '거절'}할까요?</DialogTitle>
+                <DialogTitle>{deciding.outcome === 'approved' ? t('{name} 공유를 승인할까요?', { name: deciding.req.agent.name }) : t('{name} 공유를 거절할까요?', { name: deciding.req.agent.name })}</DialogTitle>
                 <DialogDescription>
-                  {deciding.outcome === 'approved' ? `${SCOPE[deciding.req.requested_scope]} 사용자가 이 에이전트의 배포 버전을 쓸 수 있게 돼요.` : '요청자에게 사유가 전달돼요.'}
+                  {deciding.outcome === 'approved' ? t('{scope} 사용자가 이 에이전트의 배포 버전을 쓸 수 있게 돼요.', { scope: t(SCOPE[deciding.req.requested_scope]) }) : t('요청자에게 사유가 전달돼요.')}
                 </DialogDescription>
               </DialogHeader>
-              <Textarea placeholder="메모 (선택)" value={comment} onChange={(e) => setComment(e.target.value)} />
+              <Textarea placeholder={t('메모 (선택)')} value={comment} onChange={(e) => setComment(e.target.value)} />
               <DialogFooter>
                 <Button variant={deciding.outcome === 'approved' ? 'default' : 'destructive'} disabled={decide.isPending} onClick={() => decide.mutate()}>
-                  {deciding.outcome === 'approved' ? '승인' : '거절'}
+                  {deciding.outcome === 'approved' ? t('승인') : t('거절')}
                 </Button>
               </DialogFooter>
             </>

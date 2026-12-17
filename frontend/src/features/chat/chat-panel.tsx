@@ -9,6 +9,7 @@ import type { Approval, ChatMessage, RunStarted, RunStep, StreamEvent } from '@/
 import type { MessageAttachment } from '@/api/user-extra'
 import { Button } from '@/components/ui/button'
 import { ApprovalCard, ApprovalCardById } from '@/features/approvals/approval-card'
+import { AgentFlow, FlowLegend, summarizeFlow } from '@/features/chat/agent-flow'
 import { AgentIcon } from '@/features/chat/agent-icon'
 import { useAttachmentTray } from '@/features/chat/attachment-tray'
 import { AttachButtons, AttachmentChips, SentAttachments } from '@/features/chat/attachments'
@@ -22,35 +23,46 @@ const STEP_ICON: Record<RunStep['status'], React.ReactNode> = {
   failed: <XCircle className="size-3.5 text-destructive" />,
   waiting: <Hourglass className="size-3.5 text-warning" />,
 }
-const STEP_KIND = { tool: '도구', subagent: '서브에이전트', todo: '할 일' }
+const STEP_KIND = { tool: '도구', subagent: '서브에이전트', todo: '할 일', model: '' }
 
-// 실행 과정: 접힌 한 줄(단계 수·단계 이름)을 누르면 단계별 목록을 편다 (시안 U03)
+// 실행 과정: 접힌 한 줄(지나온 흐름 요약)을 누르면 흐름 그래프와 단계별 목록을 편다 (시안 U03, 예전 사이트의 진행 그래프)
 function Steps({ steps }: { steps: RunStep[] }) {
   const [open, setOpen] = useState(false)
   const overall: RunStep['status'] = steps.some((s) => s.status === 'failed') ? 'failed'
     : steps.some((s) => s.status === 'running') ? 'running'
     : steps.some((s) => s.status === 'waiting') ? 'waiting' : 'done'
   return (
-    <div className="grid justify-items-start gap-1.5">
+    <div className="grid max-w-full min-w-0 grid-cols-[minmax(0,1fr)] justify-items-start gap-1.5">
       <button type="button" onClick={() => setOpen(!open)} aria-expanded={open}
         className="flex max-w-full items-center gap-2 rounded-[10px] border bg-card px-3 py-1.5 text-left text-xs hover:bg-surface-2">
         {STEP_ICON[overall]}
-        <strong className="shrink-0 font-semibold">실행 과정 {steps.length}단계</strong>
-        <span className="min-w-0 truncate text-muted-foreground">{steps.map((s) => s.label).join(' · ')}</span>
+        <strong className="shrink-0 font-semibold">실행 과정</strong>
+        <span className="min-w-0 truncate text-muted-foreground">{summarizeFlow(steps)}</span>
         <ChevronDown className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform', open && 'rotate-180')} />
       </button>
       {open && (
-        <ul className="ml-1 space-y-1 border-l-2 pl-3 text-xs text-muted-foreground">
-          {steps.map((s) => (
-            <li key={s.id} className="flex items-center gap-1.5">
-              {STEP_ICON[s.status]}
-              <span className="text-strong">{STEP_KIND[s.kind]}</span> {s.label}
-              {s.detail && <span className="truncate">· {s.detail}</span>}
-            </li>
-          ))}
-        </ul>
+        <div className="grid w-full grid-cols-[minmax(0,1fr)] justify-items-start gap-2">
+          <AgentFlow steps={steps} finished />
+          <FlowLegend />
+          <StepList steps={steps} />
+        </div>
       )}
     </div>
+  )
+}
+
+function StepList({ steps }: { steps: RunStep[] }) {
+  return (
+    <ul className="ml-1 space-y-1 border-l-2 pl-3 text-xs text-muted-foreground">
+      {steps.map((s) => (
+        <li key={s.id} className={cn('flex min-w-0 items-center gap-1.5', s.nested && 'pl-4')}>
+          {STEP_ICON[s.status]}
+          {STEP_KIND[s.kind] && <span className="shrink-0 text-strong">{STEP_KIND[s.kind]}</span>}
+          <span className={cn('shrink-0', !STEP_KIND[s.kind] && 'text-strong')}>{s.label}</span>
+          {s.detail && <span className="min-w-0 truncate">· {s.detail}</span>}
+        </li>
+      ))}
+    </ul>
   )
 }
 
@@ -189,6 +201,18 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
     }
   }
 
+  // 도는 중에 진행 단계가 먼저 온 답: 그 말풍선 안에 '답을 만드는 중'을 붙인다 (따로 띄우지 않는다)
+  const last = messages[messages.length - 1]
+  const pendingId = running && last?.role === 'assistant' && !last.content ? last.id : null
+  const liveSteps = pendingId ? last.steps ?? [] : []
+  const progress = (
+    <div role="status" className="flex max-w-full items-center gap-2 rounded-2xl rounded-tl-md border bg-card px-4 py-2.5 text-xs text-muted-foreground">
+      <CircleDashed className="size-3.5 shrink-0 animate-spin" />
+      <span className="min-w-0 truncate">{liveSteps.length ? `${summarizeFlow(liveSteps)} …` : '답을 만드는 중…'}</span>
+      {sentAt && <span className="shrink-0">· <Elapsed since={sentAt} /></span>}
+    </div>
+  )
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex-1 overflow-auto">
@@ -207,7 +231,9 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
             <AgentIcon agentId={agentId} />
             <div className="grid min-w-0 justify-items-start gap-1.5">
               <span className="text-xs font-semibold text-strong">{agentName ?? '에이전트'}</span>
-              {!!m.steps?.length && <Steps steps={m.steps} />}
+              {m.id === pendingId
+                ? !!m.steps?.length && <div className="grid w-full grid-cols-[minmax(0,1fr)] justify-items-start gap-2"><AgentFlow steps={m.steps} /><FlowLegend /></div>
+                : !!m.steps?.length && <Steps steps={m.steps} />}
               {m.approval_ids?.map((id) =>
                 <div key={id} className="w-full">
                   {approvals[id] ? <ApprovalCard approval={approvals[id]} compact /> : <ApprovalCardById id={id} compact />}
@@ -222,9 +248,11 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
                   <Brain className="size-3.5" /> 기억했어요 · 보기
                 </Link>
               )}
-              <span className="px-1 text-[11px] text-muted-foreground" title={m.seconds != null ? '질문을 보낸 뒤 답이 올 때까지 걸린 시간' : undefined}>
-                {clock(m.created_at)}{m.seconds != null && ` · ${formatSeconds(m.seconds)} 걸림`}
-              </span>
+              {m.id === pendingId ? progress : (
+                <span className="px-1 text-[11px] text-muted-foreground" title={m.seconds != null ? '질문을 보낸 뒤 답이 올 때까지 걸린 시간' : undefined}>
+                  {clock(m.created_at)}{m.seconds != null && ` · ${formatSeconds(m.seconds)} 걸림`}
+                </span>
+              )}
             </div>
           </div>
         ))}
@@ -233,14 +261,12 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
             <XCircle className="size-4 shrink-0" /> {failure} 다시 보내 보세요.
           </div>
         )}
-        {running && (
+        {running && !pendingId && (
           <div className="grid grid-cols-[32px_minmax(0,1fr)] items-start gap-3">
             <AgentIcon agentId={agentId} />
             <div className="grid justify-items-start gap-1.5">
               <span className="text-xs font-semibold text-strong">{agentName ?? '에이전트'}</span>
-              <div role="status" className="flex items-center gap-2 rounded-2xl rounded-tl-md border bg-card px-4 py-2.5 text-xs text-muted-foreground">
-                <CircleDashed className="size-3.5 animate-spin" /> 답을 만드는 중…{sentAt && <> · <Elapsed since={sentAt} /></>}
-              </div>
+              {progress}
             </div>
           </div>
         )}

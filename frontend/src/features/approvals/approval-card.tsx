@@ -10,6 +10,7 @@ import type { Approval, ApprovalOutcome, ApprovalStatus } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Textarea } from '@/components/ui/textarea'
+import { useLang, useT, type Lang, type T } from '@/lib/i18n'
 import { cn, errorMessage, formatTime } from '@/lib/utils'
 
 const STATUS: Record<ApprovalStatus, { label: string; dot: string }> = {
@@ -34,10 +35,11 @@ function showValue(value: unknown) {
 }
 
 export function StatusPill({ status }: { status: ApprovalStatus }) {
+  const t = useT()
   const s = STATUS[status]
   return (
     <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border bg-card px-2.5 py-0.5 text-xs font-medium">
-      <i aria-hidden className={cn('size-1.5 rounded-full', s.dot)} />{s.label}
+      <i aria-hidden className={cn('size-1.5 rounded-full', s.dot)} />{t(s.label)}
     </span>
   )
 }
@@ -52,10 +54,11 @@ export function SourceIcon({ approval, size = 'md' }: { approval: Approval; size
   )
 }
 
-const meta = (a: Approval) => `${SOURCE[a.source.type].label} · ${a.source.name} · ${a.requester.name} · ${formatTime(a.created_at)}`
+const meta = (a: Approval, t: T, lang: Lang) => `${t(SOURCE[a.source.type].label)} · ${a.source.name} · ${a.requester.name} · ${formatTime(a.created_at, lang)}`
 
 // 도구 인자: 항목 이름 · 값. 긴 값은 접어 둔다. table 이면 시안 U04 의 '실행할 내용' 표 모양.
 function ArgList({ args, toolRow, table }: { args: Record<string, unknown>; toolRow?: ReactNode; table?: boolean }) {
+  const t = useT()
   const [open, setOpen] = useState<string[]>([])
   const entries = Object.entries(args)
   if (!entries.length && !toolRow) return null
@@ -64,10 +67,10 @@ function ArgList({ args, toolRow, table }: { args: Record<string, unknown>; tool
     const long = text.length > ARG_MAX && !open.includes(key)
     return { key, label: <span className="font-mono text-xs">{key}</span>, value: <>
       {long ? `${text.slice(0, ARG_MAX)}…` : text}
-      {long && <button type="button" className="ml-1 text-xs font-semibold text-accent-foreground hover:underline" onClick={() => setOpen([...open, key])}>전체 보기</button>}
+      {long && <button type="button" className="ml-1 text-xs font-semibold text-accent-foreground hover:underline" onClick={() => setOpen([...open, key])}>{t('전체 보기')}</button>}
     </> }
   })
-  const all = toolRow ? [{ key: '__tool', label: <span>도구</span>, value: toolRow }, ...rows] : rows
+  const all = toolRow ? [{ key: '__tool', label: <span>{t('도구', undefined, '하나')}</span>, value: toolRow }, ...rows] : rows
   return (
     <dl className={cn('grid grid-cols-[minmax(88px,auto)_minmax(0,1fr)] text-[13px]',
       table ? 'overflow-hidden rounded-xl border bg-card' : 'gap-x-4 gap-y-1.5 rounded-[10px] bg-surface-2 px-3.5 py-3')}>
@@ -83,6 +86,7 @@ function ArgList({ args, toolRow, table }: { args: Record<string, unknown>; tool
 
 // 결정하기: 결정하면 바로 바꿔 보여 주고 목록·카드를 새로 받는다
 function useDecision(initial: Approval) {
+  const t = useT()
   const [approval, setApproval] = useState(initial)
   const me = useMe().data
   const qc = useQueryClient()
@@ -95,7 +99,7 @@ function useDecision(initial: Approval) {
       setApproval(a)
       qc.setQueryData(['approval', a.id], a)
       qc.invalidateQueries({ queryKey: ['approvals'] })
-      toast.success(`${a.status === 'approved' ? '승인' : '거절'}했어요.${resumed ? ' 실행을 이어 가요.' : ''}`)
+      toast.success(`${a.status === 'approved' ? t('승인했어요.') : t('거절했어요.')}${resumed ? ` ${t('실행을 이어 가요.')}` : ''}`)
     },
     onError: (e) => toast.error(errorMessage(e)),
   })
@@ -109,12 +113,16 @@ function ToolName({ name }: { name: string }) {
 }
 
 function DecidedLine({ approval }: { approval: Approval }) {
+  const t = useT()
+  const lang = useLang()
   if (!approval.decided_by) return null
-  return <p className="text-[13px] text-muted-foreground">{approval.decided_by.name} 님이 {formatTime(approval.decided_at)}에 결정했어요.</p>
+  return <p className="text-[13px] text-muted-foreground">{t('{name} 님이 {time}에 결정했어요.', { name: approval.decided_by.name, time: formatTime(approval.decided_at, lang) })}</p>
 }
 
 // 채팅 안·워크플로 실행 화면의 카드
 export function ApprovalCard({ approval: initial, compact }: { approval: Approval; compact?: boolean }) {
+  const t = useT()
+  const lang = useLang()
   const { approval, decider, canDecide, decide } = useDecision(initial)
   const [rejecting, setRejecting] = useState(false)
   const [comment, setComment] = useState('')
@@ -129,7 +137,7 @@ export function ApprovalCard({ approval: initial, compact }: { approval: Approva
         <div className="grid min-w-0 flex-1 gap-0.5">
           <strong className="text-sm font-semibold">{approval.title}</strong>
           <span className="text-xs text-muted-foreground">
-            {approval.tool_name && <>{approval.tool_name} · </>}{meta(approval)}
+            {approval.tool_name && <>{approval.tool_name} · </>}{meta(approval, t, lang)}
           </span>
         </div>
         <StatusPill status={approval.status} />
@@ -140,11 +148,11 @@ export function ApprovalCard({ approval: initial, compact }: { approval: Approva
       {(canDecide || pending) && (
         <div className="flex flex-wrap items-center gap-2">
           <span className="min-w-0 flex-1 text-xs text-muted-foreground">
-            {canDecide ? `결정할 사람: ${decider.name}${approval.approver ? '' : ' (요청자 본인)'}` : `${decider.name} 님의 결정을 기다리고 있어요.`}
+            {canDecide ? t(approval.approver ? '결정할 사람: {name}' : '결정할 사람: {name} (요청자 본인)', { name: decider.name }) : t('{name} 님의 결정을 기다리고 있어요.', { name: decider.name })}
           </span>
           {canDecide && <>
-            <Button variant="ghost" onClick={() => setRejecting(true)} disabled={decide.isPending}>거절</Button>
-            <Button onClick={() => decide.mutate({ outcome: 'approved' })} disabled={decide.isPending}>승인</Button>
+            <Button variant="ghost" onClick={() => setRejecting(true)} disabled={decide.isPending}>{t('거절')}</Button>
+            <Button onClick={() => decide.mutate({ outcome: 'approved' })} disabled={decide.isPending}>{t('승인')}</Button>
           </>}
         </div>
       )}
@@ -152,14 +160,14 @@ export function ApprovalCard({ approval: initial, compact }: { approval: Approva
       <Dialog open={rejecting} onOpenChange={setRejecting}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>이 요청을 거절할까요?</DialogTitle>
-            <DialogDescription>요청자에게 사유가 전달되고, 이 작업은 실행되지 않아요.</DialogDescription>
+            <DialogTitle>{t('이 요청을 거절할까요?')}</DialogTitle>
+            <DialogDescription>{t('요청자에게 사유가 전달되고, 이 작업은 실행되지 않아요.')}</DialogDescription>
           </DialogHeader>
-          <Textarea placeholder="거절 사유 (선택)" value={comment} onChange={(e) => setComment(e.target.value)} />
+          <Textarea placeholder={t('거절 사유 (선택)')} value={comment} onChange={(e) => setComment(e.target.value)} />
           <DialogFooter>
-            <Button variant="outline" onClick={() => setRejecting(false)}>취소</Button>
+            <Button variant="outline" onClick={() => setRejecting(false)}>{t('취소')}</Button>
             <Button variant="destructive" disabled={decide.isPending}
-              onClick={() => decide.mutate({ outcome: 'rejected', comment }, { onSuccess: () => setRejecting(false) })}>거절하기</Button>
+              onClick={() => decide.mutate({ outcome: 'rejected', comment }, { onSuccess: () => setRejecting(false) })}>{t('거절하기')}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -175,6 +183,7 @@ export function ApprovalCardById({ id, compact }: { id: number; compact?: boolea
 
 // 승인함 왼쪽 목록 한 줄
 export function ApprovalListItem({ approval, selected, onSelect }: { approval: Approval; selected: boolean; onSelect: () => void }) {
+  const lang = useLang()
   return (
     <button type="button" onClick={onSelect} aria-pressed={selected}
       className={cn('grid w-full gap-2.5 rounded-2xl border bg-card p-4 text-left hover:border-input',
@@ -183,7 +192,7 @@ export function ApprovalListItem({ approval, selected, onSelect }: { approval: A
         <SourceIcon approval={approval} />
         <span className="grid min-w-0 flex-1 gap-0.5">
           <strong className="truncate text-sm font-semibold">{approval.title}</strong>
-          <span className="truncate text-xs text-muted-foreground">{approval.source.name} · {approval.requester.name} · {formatTime(approval.created_at)}</span>
+          <span className="truncate text-xs text-muted-foreground">{approval.source.name} · {approval.requester.name} · {formatTime(approval.created_at, lang)}</span>
         </span>
         <StatusPill status={approval.status} />
       </span>
@@ -196,6 +205,8 @@ export function ApprovalListItem({ approval, selected, onSelect }: { approval: A
 
 // 승인함 오른쪽 자세히 보기 (고른 건이 바뀌면 key 로 새로 그린다)
 export function ApprovalDetail({ approval: initial }: { approval: Approval }) {
+  const t = useT()
+  const lang = useLang()
   const { approval, decider, canDecide, decide } = useDecision(initial)
   const [comment, setComment] = useState('')
 
@@ -206,7 +217,7 @@ export function ApprovalDetail({ approval: initial }: { approval: Approval }) {
         <div className="grid min-w-0 flex-1 gap-1">
           <h2 className="text-lg font-bold tracking-tight">{approval.title}</h2>
           <p className="text-xs text-muted-foreground">
-            {SOURCE[approval.source.type].label} · {approval.source.name} · 요청자 {approval.requester.name} · {formatTime(approval.created_at)}
+            {t(SOURCE[approval.source.type].label)} · {approval.source.name} · {t('요청자 {name}', { name: approval.requester.name })} · {formatTime(approval.created_at, lang)}
           </p>
         </div>
         <StatusPill status={approval.status} />
@@ -217,30 +228,30 @@ export function ApprovalDetail({ approval: initial }: { approval: Approval }) {
           <div className="flex gap-3 rounded-xl border border-warning bg-warning/5 px-4 py-3.5">
             <ShieldCheck className="mt-0.5 size-[18px] shrink-0 text-warning" aria-hidden />
             <div className="grid gap-1">
-              <strong className="text-sm font-semibold">왜 승인이 필요한가요?</strong>
+              <strong className="text-sm font-semibold">{t('왜 승인이 필요한가요?')}</strong>
               <p className="text-[13px] text-strong">{approval.reason}</p>
             </div>
           </div>
         )}
         <div className="grid gap-2.5">
-          <h3 className="text-xs text-muted-foreground">실행할 내용</h3>
+          <h3 className="text-xs text-muted-foreground">{t('실행할 내용')}</h3>
           <ArgList table args={approval.payload} toolRow={approval.tool_name ? <ToolName name={approval.tool_name} /> : undefined} />
-          {!approval.tool_name && !Object.keys(approval.payload).length && <p className="text-[13px] text-muted-foreground">따로 넘길 값이 없어요.</p>}
+          {!approval.tool_name && !Object.keys(approval.payload).length && <p className="text-[13px] text-muted-foreground">{t('따로 넘길 값이 없어요.')}</p>}
         </div>
-        <p className="text-xs text-muted-foreground">결정할 사람: {decider.name}{approval.approver ? '' : ' (요청자 본인)'}</p>
+        <p className="text-xs text-muted-foreground">{t(approval.approver ? '결정할 사람: {name}' : '결정할 사람: {name} (요청자 본인)', { name: decider.name })}</p>
         <DecidedLine approval={approval} />
       </div>
 
       {canDecide && (
         <footer className="flex items-center gap-2.5 border-t bg-surface-2/60 px-5 py-3.5">
-          <input value={comment} onChange={(e) => setComment(e.target.value)} placeholder="거절 사유 (선택)" aria-label="거절 사유"
+          <input value={comment} onChange={(e) => setComment(e.target.value)} placeholder={t('거절 사유 (선택)')} aria-label={t('거절 사유')}
             className="h-9 min-w-0 flex-1 rounded-lg border bg-card px-3 text-[13px] outline-none placeholder:text-muted-foreground focus:border-ring" />
-          <Button variant="ghost" disabled={decide.isPending} onClick={() => decide.mutate({ outcome: 'rejected', comment })}>거절</Button>
-          <Button disabled={decide.isPending} onClick={() => decide.mutate({ outcome: 'approved' })}>승인</Button>
+          <Button variant="ghost" disabled={decide.isPending} onClick={() => decide.mutate({ outcome: 'rejected', comment })}>{t('거절')}</Button>
+          <Button disabled={decide.isPending} onClick={() => decide.mutate({ outcome: 'approved' })}>{t('승인')}</Button>
         </footer>
       )}
       {approval.status === 'pending' && !canDecide && (
-        <footer className="border-t px-6 py-3.5 text-[13px] text-muted-foreground">{decider.name} 님의 결정을 기다리고 있어요.</footer>
+        <footer className="border-t px-6 py-3.5 text-[13px] text-muted-foreground">{t('{name} 님의 결정을 기다리고 있어요.', { name: decider.name })}</footer>
       )}
     </section>
   )

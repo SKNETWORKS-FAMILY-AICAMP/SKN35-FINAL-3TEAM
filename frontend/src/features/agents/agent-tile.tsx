@@ -3,6 +3,7 @@
 import type { LucideIcon } from 'lucide-react'
 import { Bot } from 'lucide-react'
 import type { ReactNode } from 'react'
+import { useT } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
 
 const TILES = ['bg-tile-violet', 'bg-tile-green', 'bg-tile-orange', 'bg-tile-pink', 'bg-tile-cyan', 'bg-tile-blue', 'bg-tile-yellow']
@@ -36,8 +37,9 @@ export function StatusPill({ tone, children, className }: { tone: 'success' | 'w
 }
 
 export function VersionPill({ version, disabled }: { version: number | null; disabled?: boolean }) {
-  if (disabled) return <StatusPill tone="muted">꺼짐</StatusPill>
-  return version ? <StatusPill tone="success">배포됨 v{version}</StatusPill> : <StatusPill tone="warning">초안</StatusPill>
+  const t = useT()
+  if (disabled) return <StatusPill tone="muted">{t('꺼짐')}</StatusPill>
+  return version ? <StatusPill tone="success">{t('배포됨 v{n}', { n: version })}</StatusPill> : <StatusPill tone="warning">{t('초안')}</StatusPill>
 }
 
 // 밑줄 탭 + 개수 (에이전트 목록 탭, 편집 화면 왼쪽 목록 탭 등)
@@ -46,14 +48,14 @@ export function CountTabs<K extends string>({ tabs, value, onChange, className }
 }) {
   return (
     <div role="tablist" className={cn('flex gap-6 border-b', className)}>
-      {tabs.map((t) => (
-        <button key={t.key} type="button" role="tab" aria-selected={t.key === value} onClick={() => onChange(t.key)}
+      {tabs.map((tab) => (
+        <button key={tab.key} type="button" role="tab" aria-selected={tab.key === value} onClick={() => onChange(tab.key)}
           className={cn('-mb-px flex items-center gap-2 border-b-2 border-transparent pb-3 text-[15px] text-muted-foreground transition hover:text-foreground',
-            t.key === value && 'border-primary font-semibold text-foreground')}>
-          {t.label}
-          {t.count != null && (
+            tab.key === value && 'border-primary font-semibold text-foreground')}>
+          {tab.label}
+          {tab.count != null && (
             <span className={cn('grid h-5 min-w-5 place-items-center rounded-full border px-1.5 text-[11px] font-medium tabular-nums',
-              t.key === value ? 'border-transparent bg-accent text-accent-foreground' : 'bg-surface-2 text-muted-foreground')}>{t.count}</span>
+              tab.key === value ? 'border-transparent bg-accent text-accent-foreground' : 'bg-surface-2 text-muted-foreground')}>{tab.count}</span>
           )}
         </button>
       ))}
