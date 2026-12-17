@@ -8,7 +8,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import String, cast, func, select
+from sqlalchemy import String, cast, delete, func, select, update
 
 from app.routers.auth import CurrentUser, Database
 from app.routers.runs import Live
@@ -188,6 +188,46 @@ async def workflow_runs(workflow: Owned, session: Database, limit: Annotated[int
     rows = await session.scalars(select(WorkflowRun).where(WorkflowRun.workflow_id == workflow.id)
                                  .order_by(WorkflowRun.started_at.desc(), WorkflowRun.id.desc()).limit(limit))
     return [run_out(run) for run in rows]
+
+
+@router.post("/{workflow_id}/runs/{run_id}/stop", status_code=204)
+async def stop_workflow_run(run_id: UUID, workflow: Owned, user: CurrentUser, session: Database, live: Live):
+    run = await session.scalar(select(WorkflowRun).where(
+        WorkflowRun.id == run_id, WorkflowRun.workflow_id == workflow.id,
+    ).with_for_update())
+    if run is None:
+        raise HTTPException(404, "워크플로 실행을 찾을 수 없습니다.")
+    if run.status not in ("queued", "running", "waiting", "cancelled"):
+        raise HTTPException(409, "이미 끝난 실행입니다.")
+    now = datetime.now(timezone.utc)
+    newly_cancelled = run.status != "cancelled"
+    if newly_cancelled:
+        run.status, run.finished_at = "cancelled", now
+        run.error = "사용자가 실행을 멈췄습니다."
+    await session.commit()
+    if newly_cancelled or live.running(str(run_id)):
+        await live.stop(str(run_id))
+    await session.execute(update(ApprovalRequest).where(
+        ApprovalRequest.thread_id == str(run_id), ApprovalRequest.status == "pending",
+    ).values(status="rejected", decided_at=now, decided_by=user.id))
+    await session.commit()
+
+
+@router.delete("/{workflow_id}", status_code=204)
+async def delete_workflow(workflow: Owned, session: Database, live: Live):
+    await session.refresh(workflow, with_for_update=True)
+    runs = list(await session.execute(select(WorkflowRun.id, WorkflowRun.status)
+                                     .where(WorkflowRun.workflow_id == workflow.id).with_for_update()))
+    if any(status in ("queued", "running", "waiting") or live.running(str(run_id)) for run_id, status in runs):
+        raise HTTPException(409, "대기 중이거나 실행 중인 워크플로를 먼저 멈춰 주세요.")
+    threads = [str(run_id) for run_id, _ in runs]
+    if threads:
+        await session.execute(delete(ApprovalRequest).where(ApprovalRequest.thread_id.in_(threads)))
+    await session.delete(workflow)
+    await session.flush()
+    for thread_id in threads:
+        await live.execution.checkpointer.adelete_thread(thread_id)
+    await session.commit()
 
 
 @router.post("/{workflow_id}/test-runs", status_code=202)

@@ -96,6 +96,15 @@
 
 등록과 재파싱은 기존 DB 대기열을 사용한다. 사내 문서를 처리하려면 서버에서 기존 적재 워커 `uv run python -m app.ingest_worker --only library`와 임베딩 설정이 동작해야 한다. 완전히 파싱된 활성 문서는 기존 사내 지식 검색에 포함된다.
 
+### 대화·워크플로 정리 및 알림함
+
+| 동작 | API와 호출 계약 |
+| --- | --- |
+| 대화 멈추기·삭제 | `POST /api/chat/sessions/{id}/stop`으로 현재 메시지 실행을 멈춘다. `DELETE /api/chat/sessions/{id}`로 본인 대화와 체크포인트를 삭제한다. 실행 중 삭제는 `409`. |
+| 워크플로 실행 멈추기 | `POST /api/workflows/{id}/runs/{run_id}/stop`은 대기열·실행·승인 대기 상태를 `cancelled`로 전환한다. 실행을 멈추면 이미 완료된 외부 작업의 결과는 유지된다. |
+| 워크플로 삭제 | `DELETE /api/workflows/{id}`는 본인 워크플로의 버전과 실행 기록을 삭제한다. 진행 중인 실행이 있으면 `409`. |
+| 알림함 | `GET /api/inbox`는 목록, `GET /api/inbox/unread-count`는 `{"unread":N}`을 반환한다. `GET /api/inbox/{alert_id}`는 본인 알림을 열고 읽음 처리하며, `DELETE`는 본인 알림만 삭제한다. 기존 로컬 알림의 ID는 `local:` 접두사와 함께 반환된다. |
+
 ### 운영 연동이 필요한 부분
 
 - 브라우저 계정 승인과 토큰 발급은 조직 포털 또는 기존 MCP의 계정 등록 명령에서 처리한다. 플랫폼 API는 아이디 입력만으로 외부 계정을 연결하지 않는다.

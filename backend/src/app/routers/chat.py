@@ -6,7 +6,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select
 
 from app.routers.auth import CurrentUser, Database
 from app.routers.runs import Live
@@ -14,7 +14,7 @@ from app.services.agent_sharing import can_use_agent
 from app.services.attachments import for_message
 from app.services.live_runs import chat_history, reopen_chat
 from app.services.uploads import MAX_ATTACHMENTS, attachment_context
-from db.models import Agent, AgentVersion, ChatSession
+from db.models import Agent, AgentVersion, ApprovalRequest, ChatSession
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 
@@ -44,6 +44,27 @@ async def owned(session_id: UUID, user: CurrentUser, session: Database) -> ChatS
 
 
 Owned = Annotated[ChatSession, Depends(owned)]
+
+
+@router.delete("/sessions/{session_id}", status_code=204)
+async def delete_session(chat: Owned, session: Database, live: Live):
+    await session.refresh(chat, with_for_update=True)
+    thread_id = str(chat.id)
+    if live.running(thread_id):
+        raise HTTPException(409, "실행을 멈춘 뒤 대화를 지워 주세요.")
+    await session.execute(delete(ApprovalRequest).where(ApprovalRequest.thread_id == thread_id))
+    await session.delete(chat)
+    await session.flush()
+    await live.execution.checkpointer.adelete_thread(thread_id)
+    await session.commit()
+
+
+@router.post("/sessions/{session_id}/stop", status_code=204)
+async def stop_session(chat: Owned, live: Live):
+    thread_id = str(chat.id)
+    if not live.running(thread_id):
+        raise HTTPException(409, "현재 실행 중인 대화가 없습니다.")
+    await live.stop(thread_id)
 
 
 @router.get("/sessions")
@@ -91,6 +112,9 @@ async def messages(chat: Owned, live: Live):
 
 @router.post("/sessions/{session_id}/messages", status_code=202)
 async def send(body: MessageIn, chat: Owned, user: CurrentUser, session: Database, live: Live):
+    await session.refresh(chat, with_for_update=True)
+    if live.running(str(chat.id)):
+        raise HTTPException(409, "이 대화에서 이미 실행 중인 메시지가 있습니다.")
     if chat.agent_removed or chat.agent_id is None:
         raise HTTPException(409, "에이전트가 지워져 이어서 대화할 수 없습니다.")
     files = await for_message(session, body.attachment_ids, user)

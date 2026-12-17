@@ -212,17 +212,36 @@ class LiveRuns:
     sessions: SessionFactory = session_scope
     tests: dict[str, TestThread] = field(default_factory=dict)
     _tasks: set[asyncio.Task] = field(default_factory=set)
+    _by_thread: dict[str, asyncio.Task] = field(default_factory=dict)
 
-    def _spawn(self, work: Coroutine[Any, Any, None]) -> None:
+    def _spawn(self, thread_id: str, work: Coroutine[Any, Any, None]) -> None:
         # 요청이 끝나도 도는 실행이라 요청의 컨텍스트(요청 DB 세션 등)를 물려받지 않게 빈 컨텍스트로 띄운다
-        task = asyncio.get_running_loop().create_task(work, context=contextvars.Context())
+        task = asyncio.get_running_loop().create_task(work, name=thread_id, context=contextvars.Context())
         self._tasks.add(task)  # 끝나기 전에 가비지 수거되지 않게 잡아 둔다
-        task.add_done_callback(self._tasks.discard)
+        self._by_thread[thread_id] = task
+
+        def finished(done):
+            self._tasks.discard(done)
+            if self._by_thread.get(thread_id) is done:
+                self._by_thread.pop(thread_id)
+
+        task.add_done_callback(finished)
+
+    def running(self, thread_id: str) -> bool:
+        return any(task.get_name() == thread_id and not task.done() for task in self._tasks)
+
+    async def stop(self, thread_id: str) -> None:
+        tasks = [task for task in self._tasks if task.get_name() == thread_id and not task.done()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self.events.publish(thread_id, {"type": "run_finished", "status": "cancelled"})
 
     def start_chat(self, session_id: str, graph, ctx: RunContext, text: str) -> None:
         go = lambda: self.execution.runner.start(graph, thread_id=session_id, ctx=ctx,  # noqa: E731
                                                  inputs={"messages": [("user", text)]})
-        self._spawn(self._drive(session_id, "chat", go, reset=True, ctx=ctx))
+        self._spawn(session_id, self._drive(session_id, "chat", go, reset=True, ctx=ctx))
 
     def start_test(self, thread_id: str, test: TestThread, graph, text: str) -> None:
         """저장한 초안으로 시험 실행. 대화 목록에는 남기지 않고, 이어 갈 때(승인 뒤)도 그때의 초안으로 다시 만든다."""
@@ -237,10 +256,18 @@ class LiveRuns:
         thread_id = str(prepared.run_id)
         go = lambda: self.execution.runner.start(prepared.graph, thread_id=thread_id, ctx=prepared.ctx,  # noqa: E731
                                                  inputs={"inputs": dict(inputs)})
-        self._spawn(self._drive(thread_id, "workflow", go, reset=True))
+        self._spawn(thread_id, self._drive(thread_id, "workflow", go, reset=True))
 
     def resume(self, thread_id: str, decisions: dict) -> None:
-        self._spawn(self._resume(thread_id, decisions))
+        # An approval may be decided while the initial task publishes its final waiting event.
+        previous = self._by_thread.get(thread_id)
+
+        async def after_previous():
+            if previous is not None:
+                await asyncio.shield(previous)
+            await self._resume(thread_id, decisions)
+
+        self._spawn(thread_id, after_previous())
 
     async def sweep(self, every_seconds: float) -> None:
         """기한이 지난 승인(timeout)과 시각이 된 대기 칸을 닫고 그 실행을 이어 간다. 서버가 떠 있는 동안 돈다."""
@@ -282,6 +309,11 @@ class LiveRuns:
 
     async def _drive(self, thread_id: str, kind: Kind, go: Callable[[], Awaitable[RunOutcome]], *, reset: bool = False,
                      ctx: RunContext | None = None) -> None:
+        if kind == "workflow":
+            async with self.sessions() as session:
+                run = await session.get(WorkflowRun, uuid.UUID(thread_id))
+                if run is None or run.status == "cancelled":
+                    return
         publish = lambda event: self.events.publish(thread_id, event)  # noqa: E731
         self.events.publish(thread_id, {"type": "run_started", "thread_id": thread_id}, reset=reset)
         try:

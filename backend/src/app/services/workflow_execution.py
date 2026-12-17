@@ -209,7 +209,9 @@ async def reopen_workflow_run(
 async def finish_workflow_run(run_id: UUID, outcome: RunOutcome | None, *, sessions: SessionFactory = session_scope) -> None:
     """실행 결과를 workflow_run 에 적는다. outcome 이 없으면 실패, 반려로 멈췄으면 cancelled."""
     async with sessions() as session:
-        run = await session.get(WorkflowRun, run_id)
+        run = await session.get(WorkflowRun, run_id, with_for_update=True)
+        if run is None or run.status == "cancelled":
+            return
         if outcome is None:
             run.status = "failed"
             run.error = "워크플로 단계 실행에 실패했습니다."

@@ -71,6 +71,19 @@ async def test_thread_events_replay_then_follow_and_reset():
     await resumed.aclose()
 
 
+async def test_stop_cancels_only_the_requested_thread():
+    live = LiveRuns(None)
+    live._spawn("first", asyncio.sleep(3600))
+    live._spawn("second", asyncio.sleep(3600))
+    try:
+        await live.stop("first")
+        assert not live.running("first")
+        assert live.running("second")
+        assert (await events_until_finished(live, "first"))[-1]["status"] == "cancelled"
+    finally:
+        await live.stop("second")
+
+
 def request_scoped(db_sessions):
     """요청 안에서는 그 요청의 세션을, 뒤에서 도는 실행(빈 컨텍스트)은 따로 연 세션을 쓴다 (같은 되돌리는 트랜잭션)."""
     request_db: ContextVar[AsyncSession | None] = ContextVar("request_db", default=None)
@@ -174,10 +187,22 @@ async def test_workflow_and_chat_run_in_background_and_stream_events(db_sessions
             sessions = (await client.get("/api/chat/sessions")).json()
             assert sessions[0]["title"] == "이번 달 정리해 줘" and sessions[0]["agent_name"] == "정리"
             assert (await client.get("/api/approvals?box=to_decide&status=pending")).json() == []
-
-        async with db_sessions() as session:
-            run = await session.get(WorkflowRun, UUID(thread))
-            assert (run.status, run.user_id, run.inputs) == ("completed", user.id, {"month": "2027-01"})
+            async with db_sessions() as session:
+                run = await session.get(WorkflowRun, UUID(thread))
+                assert (run.status, run.user_id, run.inputs) == ("completed", user.id, {"month": "2027-01"})
+                queued = WorkflowRun(workflow_id=UUID(wid), user_id=user.id, release_no=1,
+                                     trigger="schedule", status="queued")
+                session.add(queued)
+                await session.flush()
+                await session.commit()
+            assert (await client.delete(f"/api/workflows/{wid}")).status_code == 409
+            assert (await client.post(f"/api/workflows/{wid}/runs/{queued.id}/stop")).status_code == 204
+            recorded = (await client.get(f"/api/workflows/{wid}/runs")).json()
+            assert next(row["status"] for row in recorded if row["id"] == str(queued.id)) == "cancelled"
+            assert (await client.delete(f"/api/workflows/{wid}")).status_code == 204
+            assert (await client.get(f"/api/workflows/{wid}")).status_code == 404
+            assert (await client.delete(f"/api/chat/sessions/{chat['id']}")).status_code == 204
+            assert (await client.get(f"/api/chat/sessions/{chat['id']}/messages")).status_code == 404
     finally:
         app.dependency_overrides.pop(get_session)
         app.state.live_runs = None

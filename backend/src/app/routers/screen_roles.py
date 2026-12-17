@@ -15,7 +15,7 @@ from permission.contracts import BUILTIN_ROLES
 
 router = APIRouter(prefix="/api/admin/screen-roles", tags=["admin"], dependencies=[Depends(require_admin)])
 
-Screen = Literal["chat", "agents", "workflows", "templates", "documents", "approvals", "sharing", "dashboard",
+Screen = Literal["chat", "agents", "workflows", "templates", "documents", "inbox", "approvals", "sharing", "dashboard",
                  "admin_templates", "admin_knowledge", "mcp", "policy", "audit"]
 Access = Literal["read", "write", "none"]
 BUILTIN = BUILTIN_ROLES
@@ -31,6 +31,7 @@ PREFIXES = (
     ("/api/approvals", "approvals"),
     ("/api/chat", "chat"),
     ("/api/documents", "documents"),
+    ("/api/inbox", "inbox"),
     ("/api/document-uploads", "documents"),
     ("/api/me/collections", "documents"),
     ("/api/knowledge/documents", "agents"),  # 빌더 지식 단계 (등록은 관리자·부서장만, 라우터가 따로 본다)

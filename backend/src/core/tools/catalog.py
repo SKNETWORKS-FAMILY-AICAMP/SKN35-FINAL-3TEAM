@@ -10,7 +10,7 @@ from langchain_core.tools import BaseTool
 from app.services.bundles import BundleRecordingTool, RecordBundleStore
 from app.services.customer_notices import NoticeLog
 from app.services.documents import DocumentStore, load_forms
-from app.services.inbox import InboxStore
+from app.services.inbox import DbInboxStore, InboxStore
 from app.services.mail_accounts import GmailAccountResolver
 from app.services.uploads import UploadStore
 from core.tools.arithmetic import arithmetic_tools
@@ -47,6 +47,7 @@ async def build_tools(
     loan_as_of: date | None = None,
     expose_wrap: Callable[[Callable[[Tool], Tool]], None] | None = None,
     documents: DocumentStore | None = None,
+    inbox: InboxStore | DbInboxStore | None = None,
 ) -> dict[str, BaseTool]:
     """Build once at app startup. Business datasets are supplied by the caller.
     expose_wrap: 서버가 도는 중에 붙이는 툴(관리자가 등록한 MCP)도 같은 감싸기를 쓰도록 넘겨받는다."""
@@ -70,7 +71,8 @@ async def build_tools(
     loans = LoanStore(fixtures / "loans_demo.json", as_of=loan_as_of, follow_today=True)
     reviews = ReviewStore(fixtures / "review_cases.json", data_dir / "review_requests.sqlite3")
     notices = NoticeLog(data_dir / "customer_notices.sqlite3")
-    inbox = InboxStore(data_dir / "inbox.sqlite3")
+    if inbox is None:
+        inbox = InboxStore(data_dir / "inbox.sqlite3")
     if documents is None:
         documents = DocumentStore(data_dir / "documents.sqlite3", load_forms(config_dir / "document_forms"))
     bundles = RecordBundleStore(documents)
