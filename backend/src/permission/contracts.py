@@ -129,7 +129,8 @@ class AuditLogger(Protocol):
 #     principal.user_id, principal.roles, principal.<attributes 의 키>
 #     args.<툴 인자 키>  (점으로 중첩 dict 를 따라간다: args.target.dept_id)
 #   ToolCall.context 의 키도 경로로 쓴다: tool.effect, agent.role, agent.effects,
-#     envelope.label, envelope.held, recipient.external, recipient.clearance, env.business_hours
+#     envelope.label, envelope.held, recipient.external, recipient.clearance, env.business_hours,
+#     content.risk (보낼 글의 위험 분류 코드 목록, Kanana Siren: I1~I4), content.checked (모든 조각을 판정했는지)
 # - 비교 대상은 value_from 이 있으면 그 경로의 값, 없으면 value.
 # - attr 또는 value_from 경로에 값이 없으면 그 조건은 거짓이다.
 #   (그래서 DENY 규칙이 속성 누락으로 빠져나갈 수 있다. 위험한 툴은 default 를 deny/ask 로 둘 것)

@@ -16,6 +16,7 @@ from langchain_core.messages import ToolMessage
 from langgraph.types import Command, interrupt
 
 from core.run_context import RunContext
+from core.safeguard import ContentCheck
 from permission.contracts import (
     ApprovalOutcome,
     AuditLogger,
@@ -51,13 +52,15 @@ class PermissionMiddleware(AgentMiddleware):
     name = "permission"
 
     def __init__(self, checker: PermissionChecker, audit: AuditLogger, guarded_tools: Iterable[str],
-                 destinations: Mapping[str, Any] | None = None, actor: Mapping[str, Any] | None = None) -> None:
+                 destinations: Mapping[str, Any] | None = None, actor: Mapping[str, Any] | None = None,
+                 content_check: ContentCheck | None = None) -> None:
         super().__init__()
         self.checker = checker
         self.audit = audit
         self.guarded_tools = frozenset(guarded_tools)
         self.destinations = destinations if destinations is not None else {}  # 툴 → MCP 서버 (egress.Destination)
         self.actor = dict(actor) if actor else None  # 실행 주체 (메인·서브에이전트·참조 에이전트)
+        self.content_check = content_check  # 발송 전 검사 (Kanana Siren). 결과는 context["content"]
 
     async def awrap_tool_call(
         self,
@@ -73,10 +76,12 @@ class PermissionMiddleware(AgentMiddleware):
             raise RuntimeError("RunContext 없이 우리 툴을 실행할 수 없습니다 (권한 검사 주체를 알 수 없음)")
 
         tool_meta = (request.tool.metadata or {}) if request.tool else {}
+        args = dict(request.tool_call["args"])
+        content = await self.content_check.context(tool_meta.get("effect"), args) if self.content_check else None
         call = ToolCall(
             call_id=request.tool_call["id"],
             tool_name=name,
-            arguments=dict(request.tool_call["args"]),
+            arguments=args,
             principal=ctx.principal,
             session_id=ctx.session_id,
             agent_id=ctx.agent_id,
@@ -90,6 +95,7 @@ class PermissionMiddleware(AgentMiddleware):
                 "agent": {"role": ctx.workflow_role, "effects": ROLE_EFFECTS.get(ctx.workflow_role)},
                 **({"destination": asdict(dest)} if (dest := self.destinations.get(name)) is not None else {}),
                 **({"actor": self.actor} if self.actor else {}),
+                **({"content": content} if content is not None else {}),  # 보낼 글의 위험 분류 (content.risk)
             },
         )
         result = await self.checker.check(call)
@@ -136,6 +142,7 @@ class PermissionMiddleware(AgentMiddleware):
             "reason": result.reason,
             "approver": result.approver,
             "actor": call.context.get("actor"),  # 서브에이전트가 요청했으면 승인 카드에 누가 요청했는지 보인다
+            "content": call.context.get("content"),  # 보낼 글의 위험 분류 (Kanana Siren). 승인 카드에 경고로 보인다
         }
 
     @staticmethod

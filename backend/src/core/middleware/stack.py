@@ -33,6 +33,7 @@ from core.middleware.permission import PermissionMiddleware
 from core.middleware.tool_timeout import ToolTimeoutMiddleware
 from core.config import load_yaml
 from core.models import ModelCatalog, ModelSpec
+from core.safeguard import ContentCheck
 from permission.contracts import AuditLogger, PermissionChecker
 
 @dataclass(frozen=True)
@@ -66,6 +67,7 @@ class GuardDeps:
     doc_grades: DocGrades | None = None  # doc_id → 등급 조회. None 이면 모든 문서를 unknown_grade 로 본다
     memory: UserMemoryBackend | None = None  # 사용자 기억 저장소. None 이면 user_memory 를 고를 수 없다
     egress: EgressPolicy | None = None  # 외부 모델 권한·외부 MCP 반출 검사. None 이면 붙이지 않는다 (시험용)
+    content_check: ContentCheck | None = None  # 발송 전 글 검사 (Kanana Siren). None 이면 검사하지 않는다
 
 
 def _pii(cfg: Mapping[str, Any], model: ModelSpec) -> list[AgentMiddleware]:
@@ -114,7 +116,8 @@ def tool_middleware(config: MiddlewareConfig, deps: GuardDeps, model: ModelSpec 
     if deps.injection_guard is not None:
         stack.append(InjectionGuardMiddleware(deps.injection_guard, guarded_tools=deps.tools))
     stack.append(PermissionMiddleware(deps.checker, deps.audit, guarded_tools=deps.tools,
-                                      destinations=deps.egress.destinations if deps.egress else None, actor=actor))
+                                      destinations=deps.egress.destinations if deps.egress else None, actor=actor,
+                                      content_check=deps.content_check))
     retry = a["tool_retry"]
     if retry_tools := _tools_with_effect(deps.tools, retry["effects"]):
         stack.append(ToolRetryMiddleware(max_retries=retry["max_retries"], tools=retry_tools))

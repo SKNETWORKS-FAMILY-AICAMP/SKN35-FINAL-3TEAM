@@ -28,8 +28,9 @@ from sqlalchemy import and_, or_, select, update
 from app.services.attachments import expire, now
 from app.services.doc_intake import ATTACHMENT_PRIORITY
 from app.services.share_check import check_pending
+from core.safeguard import Judge, judge_for, screen_chunks
 from db.engine import dispose_engine, session_scope
-from db.models import Doc, DocFile, DocVersion, IngestJob
+from db.models import AuditLog, Chunk, Doc, DocFile, DocVersion, IngestJob
 from knowledge.ingestion.indexer import build_chunks, replace_chunks
 from knowledge.ingestion.parser_process import ParserCrashed, ParserProcess
 
@@ -126,7 +127,8 @@ async def _heartbeat(sessions, job: Job):
             await task
 
 
-async def run_job(sessions, job: Job, parser, embedder) -> None:
+async def run_job(sessions, job: Job, parser, embedder, judge: Judge | None = None) -> None:
+    """judge: 청크마다 지시문 판정 (config/safeguard.yaml 의 ingest_check). None 이면 하지 않는다."""
     async with _heartbeat(sessions, job):
         try:
             async with sessions() as session:
@@ -141,7 +143,8 @@ async def run_job(sessions, job: Job, parser, embedder) -> None:
             chunks = await asyncio.to_thread(build_chunks, parsed, embedder)
             if not chunks:
                 return await _fail(sessions, job, "문서에서 글자를 찾지 못했습니다.")
-            await _save(sessions, job, result, parsed, chunks)
+            flags, screened = await screen_chunks(judge, [c["content"] for c in chunks])
+            await _save(sessions, job, result, parsed, chunks, flags, screened)
         except ParserCrashed as error:
             log.error("파서가 멈춤: 작업 %s (%d번째)", job.id, job.attempts)
             await _retry_or_fail(sessions, job, str(error))
@@ -150,7 +153,8 @@ async def run_job(sessions, job: Job, parser, embedder) -> None:
             await _retry_or_fail(sessions, job, "문서를 저장하는 중 문제가 생겼습니다.")
 
 
-async def _save(sessions, job: Job, result, parsed: dict, chunks: list[dict]) -> None:
+async def _save(sessions, job: Job, result, parsed: dict, chunks: list[dict],
+                flags: list[str | None] | None = None, screened: dict | None = None) -> None:
     body = json.dumps(parsed, ensure_ascii=False).encode("utf-8")
     async with sessions() as session:
         row = await _mine(session, job)
@@ -159,6 +163,13 @@ async def _save(sessions, job: Job, result, parsed: dict, chunks: list[dict]) ->
         version = await session.get(DocVersion, job.version_id)
         doc = await session.get(Doc, version.doc_id)
         await replace_chunks(session, doc, version, chunks)
+        for code in {f for f in flags or () if f}:  # 지시문 판정에 걸린 청크 표시 (검색에서 뺀다, core/safeguard.hide_flagged)
+            await session.execute(update(Chunk).where(Chunk.doc_version_id == version.id, Chunk.chunk_index.in_(
+                [c["chunk_index"] for c, f in zip(chunks, flags) if f == code])).values(flagged=code))
+        version.safeguard = screened
+        if screened and screened["flagged"]:
+            session.add(AuditLog(event_type="prompt_risk", user_id=doc.owner_user_id, target_type="doc", target_id=doc.id,
+                                 context={"doc_version_id": version.id, **screened}))
         await session.merge(DocFile(
             doc_version_id=version.id, kind="parsed", file_name=f"{version.file_name}.json"[:255],
             mime_type="application/json", size_bytes=len(body), sha256=hashlib.sha256(body).hexdigest(), content=body))
@@ -187,12 +198,13 @@ async def serve(only: str | None = None, sessions=session_scope) -> None:
 
     parser = ParserProcess()
     embedder = await asyncio.to_thread(KureEmbedder)
+    judge = judge_for("ingest_check")
 
     async def ingest() -> bool:
         job = await claim(sessions, only)
         if job is None:
             return False
-        await run_job(sessions, job, parser, embedder)
+        await run_job(sessions, job, parser, embedder, judge)
         return True
 
     async def clean() -> bool:

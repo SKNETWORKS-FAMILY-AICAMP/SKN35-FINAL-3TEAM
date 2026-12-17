@@ -1,11 +1,14 @@
 """Server-side permissions and decisions for sharing published agents."""
 
+import asyncio
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Literal
 
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.safeguard import Judge, load_config
 from db.models import Agent, AgentAssignment, AgentShareRequest, AgentVersion, Dept, User, UserRole
 from permission.contracts import ADMIN, DEPT_HEAD
 
@@ -178,9 +181,13 @@ async def request_share(
     if version_no is None:
         raise ShareError("게시된 버전이 필요합니다.")
     await _require_refs_shared(session, agent_id, version_no, scope, requester.dept_id)
+    screened = await session.scalar(select(AgentVersion.safeguard).where(
+        AgentVersion.agent_id == agent_id, AgentVersion.version_no == version_no))
+    if (screened or {}).get("flagged") and load_config()["points"]["publish_check"]["block_share"]:
+        raise ShareError("게시한 지시문에 모델에 대한 지시로 의심되는 문장이 있어 공유할 수 없습니다. 고쳐서 다시 게시해 주세요.")
     request = AgentShareRequest(
         agent_id=agent.id, requester_id=requester.id, approver_id=head.id,
-        requested_scope=scope, version_no=version_no, comment=comment,
+        requested_scope=scope, version_no=version_no, comment=comment, safeguard=screened,
     )
     session.add(request)
     await session.flush()
@@ -238,3 +245,19 @@ async def decide_share(
                 session.add(AgentAssignment(agent_id=agent.id, dept_id=requester.dept_id, assigned_by=actor.id))
     await session.flush()
     return request
+
+
+async def screen_spec(judge: Judge | None, spec: Mapping) -> dict | None:
+    """게시할 설정 중 사람이 쓴 글(지시문, 직접 만든 서브에이전트의 지시문·설명, 참조 설명)을 판정한다.
+    판정기가 꺼져 있으면 None. 플랫폼 서브에이전트(문자열 id)는 검증된 것이라 보지 않는다."""
+    if judge is None:
+        return None
+    parts = [("지시문", spec.get("system_prompt") or "")]
+    for item in spec.get("subagents") or []:
+        if isinstance(item, Mapping):
+            name = item.get("name") or f"agent_{item.get('agent_id')}"
+            parts += [(f"서브에이전트 {name} 설명", item.get("description") or ""),
+                      (f"서브에이전트 {name} 지시문", item.get("system_prompt") or "")]
+    verdicts = await asyncio.gather(*(judge.judge([text]) for _, text in parts))
+    return {"checked": sum(v.checked for v in verdicts), "unchecked": sum(v.unchecked for v in verdicts),
+            "flagged": [f for (where, _), v in zip(parts, verdicts) for f in v.summary(where=where)["flagged"]]}

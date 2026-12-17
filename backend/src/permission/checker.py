@@ -17,7 +17,7 @@ from permission.contracts import MODEL_RULE_PREFIX, Condition, Decision, Permiss
 _MISSING = object()
 _ROOTS = ("principal", "args")
 # ToolCall.context 에서 읽는 경로 (contracts.ToolCall.context 참고)
-CONTEXT_ROOTS = ("tool", "agent", "envelope", "recipient", "env", "model", "destination")
+CONTEXT_ROOTS = ("tool", "agent", "envelope", "recipient", "env", "model", "destination", "content")
 
 
 def _compare(op: Callable[[Any, Any], bool]) -> Callable[[Any, Any], bool]:

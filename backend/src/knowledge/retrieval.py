@@ -27,6 +27,7 @@ from typing import NamedTuple
 from sqlalchemy import and_, case, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.safeguard import hide_flagged
 from db.models import JOBS, Chunk, Doc, DocVersion
 from knowledge.keyword import KeywordIndex, rrf
 
@@ -65,7 +66,8 @@ def readable_conditions(*, dept_id: int | None, security_grade: int, job: str | 
                         doc_ids: Iterable[int] | None = None) -> list:
     """사용자가 볼 수 있는 청크 조건 (권한 + 문서 상태). 검색과 원문 열람이 같은 조건을 쓴다."""
     return [*doc_conditions(dept_id=dept_id, security_grade=security_grade, job=job, doc_ids=doc_ids),
-            Chunk.security_grade <= security_grade, _scope(Chunk, dept_id=dept_id, job=job)]
+            Chunk.security_grade <= security_grade, _scope(Chunk, dept_id=dept_id, job=job),
+            *([Chunk.flagged.is_(None)] if hide_flagged() else [])]  # 적재 때 지시문 판정에 걸린 청크 (core/safeguard.py)
 
 
 def _base_select(*extra):

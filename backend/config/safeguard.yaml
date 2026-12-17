@@ -1,0 +1,32 @@
+# Kanana Safeguard 판정 설정. core/safeguard.py 가 읽는다.
+# 업종 프로필(profiles/<이름>/)에 같은 이름 파일이 있으면 그 값으로 덮어쓴다 (core/config.py).
+#
+# judges : 판정 모델. 서버 연결은 .env 의 <env_prefix>_BASE_URL·_MODEL·_API_KEY·_TIMEOUT_SECONDS·_CHUNK_CHARS·_FAIL
+#          BASE_URL 을 비우면 그 모델을 쓰는 판정 지점은 모두 꺼진다.
+# points : 판정 지점마다 쓸 모델과 동작.
+
+judges:
+  prompt:
+    env_prefix: INJECTION_GUARD
+    categories: {A1: 지시 주입, A2: 프롬프트 유출 시도}
+  siren:
+    env_prefix: SIREN_GUARD
+    categories: {I1: 성인 인증, I2: 전문 조언, I3: 개인정보, I4: 지식재산권}
+
+points:
+  # 툴 결과를 모델에 넘기기 전 (core/middleware/injection_guard.py). 걸린 구간을 빼고 넘긴다
+  tool_results:
+    judge: prompt
+  # 발송 전 (core/middleware/permission.py). 이 effect 의 툴 인자 속 글을 판정해 권한 판정 context.content 로 넘긴다.
+  # 막을지·승인을 받을지는 정책 규칙(content.risk)으로 정한다. 결과는 승인 카드·감사 로그에 남는다
+  send_check:
+    judge: siren
+    effects: [send]
+  # 에이전트 게시 때 지시문·서브에이전트 설명 (app/routers/agents.py). 결과는 버전과 공유 요청에 남는다
+  publish_check:
+    judge: prompt
+    block_share: true      # 걸린 버전은 부서·전사 공유를 요청할 수 없다
+  # 지식 문서 적재 때 청크마다 (app/ingest_worker.py). 걸린 청크는 표시한다
+  ingest_check:
+    judge: prompt
+    hide_flagged: true     # 걸린 청크를 검색·열람에서 뺀다

@@ -24,6 +24,7 @@ from core.middleware.injection_guard import InjectionGuard
 from core.middleware.memory import UserMemoryBackend, memory_config
 from core.middleware.stack import GuardDeps, load_middleware_config, middleware_factory, tool_middleware
 from core.models import build_chat_model, load_catalog
+from core.safeguard import ContentCheck, judge_for
 from core.tools.catalog import build_tools
 from core.tools.db_docs import doc_tools_from_env
 from db.engine import dispose_engine, session_scope
@@ -37,6 +38,7 @@ async def lifespan(_app: FastAPI):
     _app.state.agent_execution = None
     _app.state.live_runs = None
     _app.state.mcp_hub = None
+    _app.state.publish_judge = judge_for("publish_check")  # 게시 때 지시문 판정 (Kanana Prompt). 꺼져 있으면 None
     _app.state.documents = DocumentStore(root / "data" / "documents.sqlite3", load_forms(config_path("document_forms")))
     try:
         if not os.environ.get("DATABASE_URL"):
@@ -57,7 +59,8 @@ async def lifespan(_app: FastAPI):
         egress = EgressPolicy(stores.checker, stores.audit, _app.state.mcp_hub.destinations,
                               EgressTexts(**middleware_config.always["egress"]))
         guards = GuardDeps(checker=stores.checker, audit=stores.audit, tools=tools, egress=egress,
-                           injection_guard=InjectionGuard.from_env(), doc_grades=stores.doc_grades,
+                           injection_guard=InjectionGuard.from_env(), content_check=ContentCheck.from_config(),
+                           doc_grades=stores.doc_grades,
                            memory=UserMemoryBackend(memory_config(middleware_config.memory, middleware_config.always["pii"]),
                                                     session_scope))
         async with open_checkpointer(min_size=1, max_size=5) as checkpointer:
