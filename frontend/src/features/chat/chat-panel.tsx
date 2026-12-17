@@ -57,15 +57,35 @@ function Steps({ steps }: { steps: RunStep[] }) {
 const NO_MESSAGES: ChatMessage[] = []
 
 // 대화 기록의 사용자 메시지에는 붙인 파일 목록이 같이 온다 (서버 live_runs.py 의 attachments)
-type Shown = ChatMessage & { attachments?: MessageAttachment[] }
+// seconds: 이 화면에서 보낸 질문에 답이 오기까지 걸린 시간 (보낸 순간 → 답 도착). 지난 대화 기록에는 없다.
+type Shown = ChatMessage & { attachments?: MessageAttachment[]; seconds?: number }
 
-export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESSAGES, send, placeholder, disabled, agentId, attachments = false }: {
+const clock = (iso: string) => {
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })
+}
+const formatSeconds = (s: number) =>
+  s < 60 ? `${s < 10 ? s.toFixed(1) : Math.round(s)}초` : `${Math.floor(s / 60)}분 ${Math.round(s % 60)}초`
+
+// 답을 기다리는 동안 흐른 시간 (1초마다 갱신)
+function Elapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  const s = Math.max(0, Math.floor((now - since) / 1000))
+  return <span className="tabular-nums">{s < 60 ? `${s}초` : formatSeconds(s)} 지남</span>
+}
+
+export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESSAGES, send, placeholder, disabled, agentId, agentName, attachments = false }: {
   threadId?: string | null // 없으면 첫 send 가 돌려준 thread_id 를 쓴다 (테스트 채팅)
   initialMessages?: ChatMessage[] // 처음 한 번만 읽는다. 대화가 바뀌면 key 로 새로 그린다
   send: (text: string, threadId: string | null, attachmentIds: number[]) => Promise<RunStarted> // attachmentIds: 다 읽은 첨부 (attachments 를 켤 때만 찬다)
   placeholder?: string
   disabled?: boolean
   agentId?: number | null // 답 옆 아이콘 색 (채팅 목록과 같은 색)
+  agentName?: string | null // 답 말풍선 위에 붙는 이름
   attachments?: boolean // 파일 붙이기 (작업 채팅만. 빌더 시험 대화는 서버가 첨부를 안 받는다)
 }) {
   const qc = useQueryClient()
@@ -76,16 +96,18 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
   const [running, setRunning] = useState(false)
   const [failure, setFailure] = useState<string | null>(null) // 마지막 실행이 실패했으면 그 이유
   const [text, setText] = useState('')
+  const [sentAt, setSentAt] = useState<number | null>(null) // 이 화면에서 질문을 보낸 시각 (답 시간 재기)
+  const sentAtRef = useRef<number | null>(null)
   const bottom = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     bottom.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages, approvals])
 
-  const updateAssistant = (id: string, fn: (m: ChatMessage) => ChatMessage) =>
+  const updateAssistant = (id: string, fn: (m: Shown) => Shown) =>
     setMessages((ms) => {
       const found = ms.some((m) => m.id === id)
-      const base: ChatMessage = { id, role: 'assistant', content: '', steps: [], created_at: new Date().toISOString() }
+      const base: Shown = { id, role: 'assistant', content: '', steps: [], created_at: new Date().toISOString() }
       return found ? ms.map((m) => (m.id === id ? fn(m) : m)) : [...ms, fn(base)]
     })
 
@@ -96,10 +118,13 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
         return setRunning(true)
       case 'run_finished':
         setRunning(false)
+        sentAtRef.current = null
+        setSentAt(null)
         if (e.status === 'failed') setFailure(e.error ?? '실행이 실패했어요.')
         return
       case 'message_delta':
-        return updateAssistant(e.message_id, (m) => ({ ...m, content: m.content + e.text }))
+        return updateAssistant(e.message_id, (m) => ({ ...m, content: m.content + e.text,
+          seconds: m.seconds ?? (sentAtRef.current ? (Date.now() - sentAtRef.current) / 1000 : undefined) }))
       case 'step':
         return updateAssistant(e.message_id, (m) => {
           const steps = m.steps ?? []
@@ -127,6 +152,9 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
       attachments: files.map((f) => ({ file_id: String(f.id), filename: f.filename })) }])
     setRunning(true)
     setFailure(null)
+    const now = Date.now()
+    sentAtRef.current = now
+    setSentAt(now)
     try {
       const r = await send(t, threadId, files.map((f) => f.id))
       tray.clear()
@@ -140,28 +168,39 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex-1 overflow-auto">
-       <div className="mx-auto grid w-full max-w-[860px] gap-6 px-6 pt-7 pb-4">
+       <div className="mx-auto grid w-full max-w-[860px] gap-5 px-6 pt-7 pb-4">
         {!messages.length && <p className="pt-10 text-center text-sm text-muted-foreground">메시지를 보내 대화를 시작하세요.</p>}
         {messages.map((m) => m.role === 'user' ? (
-          <div key={m.id} className="grid max-w-[min(640px,82%)] justify-items-end gap-1.5 justify-self-end">
+          // 내 메시지: 오른쪽 파란 말풍선 (메신저처럼)
+          <div key={m.id} className="grid max-w-[min(640px,80%)] justify-items-end gap-1 justify-self-end">
             {!!m.attachments?.length && <SentAttachments files={m.attachments} />}
-            <div className="rounded-2xl bg-surface-2 px-4 py-3 leading-relaxed whitespace-pre-wrap">{m.content}</div>
+            <div className="rounded-2xl rounded-br-md bg-primary px-4 py-2.5 leading-relaxed whitespace-pre-wrap text-primary-foreground shadow-xs">{m.content}</div>
+            <span className="px-1 text-[11px] text-muted-foreground">{clock(m.created_at)}</span>
           </div>
         ) : (
-          <div key={m.id} className="grid grid-cols-[32px_minmax(0,1fr)] items-start gap-3">
+          // 에이전트 답: 왼쪽 아이콘 + 이름 + 흰 말풍선
+          <div key={m.id} className="grid grid-cols-[32px_minmax(0,1fr)] items-start gap-3 pr-[6%]">
             <AgentIcon agentId={agentId} />
-            <div className="grid min-w-0 gap-3">
+            <div className="grid min-w-0 justify-items-start gap-1.5">
+              <span className="text-xs font-semibold text-strong">{agentName ?? '에이전트'}</span>
               {!!m.steps?.length && <Steps steps={m.steps} />}
               {m.approval_ids?.map((id) =>
-                <div key={id}>
+                <div key={id} className="w-full">
                   {approvals[id] ? <ApprovalCard approval={approvals[id]} compact /> : <ApprovalCardById id={id} compact />}
                 </div>)}
-              {m.content && <Markdown text={m.content} />}
+              {m.content && (
+                <div className="max-w-full rounded-2xl rounded-tl-md border bg-card px-4 py-3 shadow-xs">
+                  <Markdown text={m.content} />
+                </div>
+              )}
               {m.memory_updated && (
                 <Link to="/memories" className="inline-flex w-fit items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground">
                   <Brain className="size-3.5" /> 기억했어요 · 보기
                 </Link>
               )}
+              <span className="px-1 text-[11px] text-muted-foreground" title={m.seconds != null ? '질문을 보낸 뒤 답이 올 때까지 걸린 시간' : undefined}>
+                {clock(m.created_at)}{m.seconds != null && ` · ${formatSeconds(m.seconds)} 걸림`}
+              </span>
             </div>
           </div>
         ))}
@@ -171,8 +210,14 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
           </div>
         )}
         {running && (
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <CircleDashed className="size-3.5 animate-spin" /> 실행 중…
+          <div className="grid grid-cols-[32px_minmax(0,1fr)] items-start gap-3">
+            <AgentIcon agentId={agentId} />
+            <div className="grid justify-items-start gap-1.5">
+              <span className="text-xs font-semibold text-strong">{agentName ?? '에이전트'}</span>
+              <div role="status" className="flex items-center gap-2 rounded-2xl rounded-tl-md border bg-card px-4 py-2.5 text-xs text-muted-foreground">
+                <CircleDashed className="size-3.5 animate-spin" /> 답을 만드는 중…{sentAt && <> · <Elapsed since={sentAt} /></>}
+              </div>
+            </div>
           </div>
         )}
         <div ref={bottom} />

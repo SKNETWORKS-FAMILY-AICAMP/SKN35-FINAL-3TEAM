@@ -227,13 +227,13 @@ function Recents() {
   if (!sessions.length) return null
   const dots = ['bg-tile-violet', 'bg-tile-green', 'bg-tile-orange']
   return (
-    <div className="grid gap-0.5">
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-0.5">
       <p className="px-2.5 pt-2 pb-1 text-xs text-muted-foreground">최근</p>
       {sessions.slice(0, 3).map((s, i) => (
         <NavLink key={s.id} to={`/chat/${s.id}`}
           className={({ isActive }) => cn('flex h-[34px] items-center gap-2.5 rounded-lg px-2.5 text-[13px] text-sidebar-foreground hover:bg-sidebar-accent/60 hover:text-foreground', isActive && 'bg-sidebar-accent text-foreground')}>
           <i aria-hidden className={cn('size-2 shrink-0 rounded-full', dots[i])} />
-          <span className="truncate">{s.title ?? s.agent_name ?? '새 대화'}</span>
+          <span className="min-w-0 truncate" title={s.title ?? undefined}>{s.title ?? s.agent_name ?? '새 대화'}</span>
         </NavLink>
       ))}
     </div>

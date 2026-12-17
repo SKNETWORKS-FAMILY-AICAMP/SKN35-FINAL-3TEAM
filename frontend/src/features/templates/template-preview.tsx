@@ -20,7 +20,7 @@ export function TemplatePreviewDialog({ template, canStart, onClose }: { templat
             <DialogDescription>보낼 때마다 새로 시작해서 앞 질문은 기억하지 않아요. 여기서 쓴 내용은 대화 목록에 남지 않아요.</DialogDescription>
           </DialogHeader>
           <div className="min-h-0 flex-1">
-            <ChatPanel key={template.id} placeholder={template.example || undefined}
+            <ChatPanel key={template.id} agentName={template.name} placeholder={template.example || undefined}
               send={(text) => userApi.templates.preview(template.id, text)} />
           </div>
           {canStart && (

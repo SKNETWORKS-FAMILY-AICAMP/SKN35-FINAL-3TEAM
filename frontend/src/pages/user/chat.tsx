@@ -86,23 +86,23 @@ export default function ChatPage() {
           <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="대화 검색" aria-label="대화 검색"
             className="h-9 w-full rounded-[10px] border bg-surface-2 pr-3 pl-9 text-[13px] outline-none placeholder:text-muted-foreground focus:border-ring" />
         </div>
-        <div className="flex-1 overflow-auto px-3.5 pb-4">
+        <div className="flex-1 overflow-x-hidden overflow-y-auto px-3.5 pb-4">
           {sessionsQuery.isSuccess && !shown.length && (
             <p className="px-1 pt-6 text-center text-[13px] text-muted-foreground">{q ? '맞는 대화가 없어요.' : '아직 대화가 없어요.'}</p>
           )}
           {groupSessions(shown, now).map((g) => (
             <section key={g.title}>
               <h2 className="px-2 pt-3 pb-1.5 text-xs text-muted-foreground">{g.title}</h2>
-              <ul className="grid gap-1">
+              <ul className="grid grid-cols-[minmax(0,1fr)] gap-1">
                 {g.items.map((s) => (
                   <li key={s.id}>
                     <Link to={`/chat/${s.id}`}
                       className={cn('flex items-start gap-2.5 rounded-[10px] border border-transparent px-2.5 py-2.5 hover:bg-surface-2',
                         s.id === sessionId && 'border-border bg-card shadow-xs hover:bg-card')}>
                       <AgentIcon agentId={s.agent_id} />
-                      <span className="grid min-w-0 flex-1 gap-0.5">
-                        <span className="flex items-baseline gap-2">
-                          <strong className="min-w-0 flex-1 truncate text-sm font-semibold">{s.title ?? '새 대화'}</strong>
+                      <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] gap-0.5">
+                        <span className="flex min-w-0 items-baseline gap-2">
+                          <strong className="min-w-0 flex-1 truncate text-sm font-semibold" title={s.title ?? undefined}>{s.title ?? '새 대화'}</strong>
                           <small className="shrink-0 text-xs text-muted-foreground tabular-nums">{shortTime(s.updated_at, now)}</small>
                         </span>
                         <span className="truncate text-xs text-muted-foreground">
@@ -122,7 +122,7 @@ export default function ChatPage() {
         <div className="flex min-h-0 flex-col">
           <div className="flex min-h-14 items-center gap-3 border-b px-6 py-2">
             <AgentIcon agentId={session.agent_id} />
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="truncate text-[15px] font-semibold">{session.title ?? '새 대화'}</div>
               <div className="truncate text-xs text-muted-foreground">
                 {session.agent_name}{session.agent_version_no ? ` v${session.agent_version_no}` : ''}
@@ -136,6 +136,7 @@ export default function ChatPage() {
               threadId={session.id}
               initialMessages={messages.data}
               agentId={session.agent_id}
+              agentName={session.agent_name}
               disabled={session.agent_removed || !can('chat.send')}
               placeholder={can('chat.send')
                 ? (session.agent_name ? `${session.agent_name}에게 이어서 요청하기…` : undefined)
