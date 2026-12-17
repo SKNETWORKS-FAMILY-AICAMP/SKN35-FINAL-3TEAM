@@ -16,14 +16,12 @@
 from __future__ import annotations
 
 import asyncio
-import os
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import yaml
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
@@ -32,9 +30,9 @@ from langgraph.types import Send
 from pydantic import BaseModel, ValidationError
 
 from agents.workflow import nodes as n
+from core.config import load_yaml
 from core.run_context import RunContext
 
-DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[3] / "config" / "workflow.yaml"
 RESERVED_IDS = frozenset(n.WorkflowState.__annotations__) | {"input", "item"}
 
 
@@ -52,8 +50,7 @@ class WorkflowConfig:
 
 
 def load_workflow_config(path: str | Path | None = None) -> WorkflowConfig:
-    path = Path(path or os.environ.get("WORKFLOW_CONFIG") or DEFAULT_CONFIG_PATH)
-    return WorkflowConfig(**yaml.safe_load(path.read_text(encoding="utf-8")))
+    return WorkflowConfig(**load_yaml("workflow.yaml", path))
 
 
 # ── 편집기 그래프 읽기 ───────────────────────────────────

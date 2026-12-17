@@ -120,3 +120,57 @@ async def test_company_share_removes_creators_edit_permission(db_sessions, alrea
             assert saved.dept_approved_at is not None and saved.decided_at >= saved.dept_approved_at
     finally:
         app.dependency_overrides.pop(get_session)
+
+
+# ── 게시 에이전트를 서브에이전트로: 참조 확인 · 지식 합치기 · 공유 범위 ─────────────
+
+@needs_db
+async def test_agent_refs_resolve_check_permission_and_share_scope(db_sessions):
+    from app.services.agent_drafts import resolve_agent_refs
+    from app.services.agent_sharing import ShareDenied, ShareError, ShareNotFound, request_share
+    from db.models import AgentVersion
+
+    async with db_sessions() as session:
+        await seed_demo_org(session)
+        users = dict((await session.execute(select(User.login_id, User.id).where(
+            User.login_id.in_(("G1002", "G1001"))))).all())
+
+        async def published(owner: str, name: str, spec: dict, scope: str = "personal") -> int:
+            agent = Agent(owner_user_id=users[owner], name=name, description=f"{name} 설명", draft_spec=spec, scope=scope)
+            session.add(agent)
+            await session.flush()
+            session.add(AgentVersion(agent_id=agent.id, version_no=1, spec=spec, published_by=users[owner]))
+            await session.flush()
+            return agent.id
+
+        child = await published("G1002", "메일 담당", {"name": "mail", "system_prompt": "메일", "knowledge": [2]})
+        others = await published("G1001", "남의 것", {"name": "other", "system_prompt": "x"})
+        nested = await published("G1002", "참조 가진 것", {"name": "nest", "system_prompt": "x",
+                                                         "subagents": [{"agent_id": child, "version_no": 1}]})
+
+        def parent(ref_id: int, version: int = 1, knowledge=(1,)) -> dict:
+            return {"name": "p", "system_prompt": "", "knowledge": list(knowledge),
+                    "subagents": [{"agent_id": ref_id, "version_no": version}]}
+
+        resolved = await resolve_agent_refs(session, parent(child), "G1002")
+        [ref] = resolved["subagents"]
+        assert (ref["name"], ref["description"], ref["spec"]["name"]) == (f"agent_{child}", "메일 담당 설명", "mail")
+        assert resolved["knowledge"] == [1, 2]  # 둘 다 고정했으면 합친다
+        everything = await resolve_agent_refs(session, parent(child, knowledge=()), "G1002")
+        assert not everything["knowledge"]  # 상위가 고정하지 않았으면(전체) 그대로 전체
+        stored = await resolve_agent_refs(session, parent(child), "G1002", attach=False)
+        assert "spec" not in stored["subagents"][0] and stored["knowledge"] == [1]  # 저장할 때는 참조 모양만
+
+        with pytest.raises(ShareDenied):
+            await resolve_agent_refs(session, parent(others), "G1002")
+        with pytest.raises(ShareNotFound):
+            await resolve_agent_refs(session, parent(child, version=9), "G1002")
+        with pytest.raises(ShareError, match="한 단계"):
+            await resolve_agent_refs(session, parent(nested), "G1002")
+
+        # 상위 에이전트를 부서에 공유하려면 참조한 에이전트도 그 부서에서 쓸 수 있어야 한다
+        top = await published("G1002", "상위", parent(child))
+        with pytest.raises(ShareError, match="공유되지 않았습니다"):
+            await request_share(session, top, "G1002", "dept")
+        await session.execute(update(Agent).where(Agent.id == child).values(scope="company"))
+        assert (await request_share(session, top, "G1002", "dept")).requested_scope == "dept"

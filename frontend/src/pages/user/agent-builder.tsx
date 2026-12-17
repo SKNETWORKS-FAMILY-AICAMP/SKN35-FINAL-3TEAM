@@ -392,7 +392,7 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
               <Button variant="ghost" size="sm" className="ml-auto" onClick={() => setTestRound((n) => n + 1)}><RotateCcw /> 새로</Button>
             </div>
             <div className="min-h-0 flex-1">
-              <ChatPanel key={testRound} disabled={!canEdit}
+              <ChatPanel key={testRound} disabled={!canEdit} agentId={agentId} agentName={draft.name}
                 placeholder="테스트 메시지 입력…"
                 send={async (text, threadId) => {
                   await saveIfDirty()

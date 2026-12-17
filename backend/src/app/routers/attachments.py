@@ -1,15 +1,19 @@
 """채팅 첨부: 올리기(바로 적재 시작) · 상태 보기 · 공유와 취소. 읽는 일은 app/ingest_worker.py 가 한다."""
 
-from fastapi import APIRouter, UploadFile
+from typing import Annotated
+from urllib.parse import quote
+
+from fastapi import APIRouter, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
 
 from app.routers.auth import CurrentUser, Database
 from app.services import attachments as service
 from app.services.doc_intake import PERSONAL, UNKNOWN_GRADE, read_upload, register
-from db.models import Dept, User
+from db.models import Dept, Doc, DocFile, DocVersion, User
 
 router = APIRouter(prefix="/api/attachments", tags=["attachments"])
+library_router = APIRouter(prefix="/api/document-uploads", tags=["personal documents"])
 
 
 class ShareIn(BaseModel):
@@ -23,9 +27,60 @@ class RevokeIn(BaseModel):
 
 @router.post("", status_code=202)
 async def upload(file: UploadFile, user: CurrentUser, session: Database):
+    return await _upload(file, user, session, "첨부")
+
+
+async def _upload(file: UploadFile, user: CurrentUser, session: Database, category: str):
     filename, data = await read_upload(file)
-    doc = await register(session, user, filename, data, scope=PERSONAL, category="첨부", security_grade=UNKNOWN_GRADE)
+    doc = await register(session, user, filename, data, scope=PERSONAL, category=category, security_grade=UNKNOWN_GRADE)
     result = await service.get_attachment(session, doc.id, user)
+    await session.commit()
+    return result
+
+
+@library_router.post("", status_code=202)
+async def upload_library_document(file: UploadFile, user: CurrentUser, session: Database):
+    return await _upload(file, user, session, service.LIBRARY_CATEGORY)
+
+
+@library_router.get("")
+async def list_library_documents(user: CurrentUser, session: Database, q: Annotated[str, Query(max_length=200)] = ""):
+    return await service.list_library_uploads(session, user, q.strip())
+
+
+async def _library_version(doc_id: int, user: CurrentUser, session: Database):
+    version_id = await session.scalar(select(DocVersion.id).join(Doc, Doc.id == DocVersion.doc_id).where(
+        Doc.id == doc_id, DocVersion.is_current, *service.library_conditions(user),
+    ))
+    if version_id is None:
+        raise HTTPException(404, "내 문서를 찾을 수 없습니다.")
+    return version_id
+
+
+@library_router.get("/{doc_id}/download")
+async def download_library_document(doc_id: int, user: CurrentUser, session: Database):
+    version_id = await _library_version(doc_id, user, session)
+    file = await session.get(DocFile, (version_id, "original"))
+    if file is None:
+        raise HTTPException(404, "원본 파일을 찾을 수 없습니다.")
+    return Response(file.content, media_type="application/octet-stream", headers={
+        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(file.file_name, safe='')}",
+    })
+
+
+@library_router.delete("/{doc_id}", status_code=204)
+async def delete_library_document(doc_id: int, user: CurrentUser, session: Database):
+    await _library_version(doc_id, user, session)
+    await service.remove(session, doc_id, user)
+    await session.commit()
+
+
+@library_router.post("/{doc_id}/accept-partial")
+async def accept_partial_library_document(doc_id: int, user: CurrentUser, session: Database):
+    await _library_version(doc_id, user, session)
+    await service.accept_partial(session, doc_id, user)
+    result = await service.get_attachment(session, doc_id, user)
     await session.commit()
     return result
 

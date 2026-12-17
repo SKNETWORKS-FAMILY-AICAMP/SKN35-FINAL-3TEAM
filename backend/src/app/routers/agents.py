@@ -12,8 +12,8 @@ from app.routers.knowledge import readable_documents
 from app.routers.runs import Live
 from app.routers.templates import template_visible
 from app.services.agent_drafts import (
-    DraftError, draft_edit, draft_from_published, draft_model, draft_model_id, expand_subagents, new_spec,
-    spec_ready,
+    DraftError, admit_draft_model, draft_edit, draft_from_published, draft_model, draft_model_id, new_spec,
+    is_agent_ref, resolve_agent_refs, spec_ready,
 )
 from app.services.agent_execution import AgentExecution
 from app.services.agent_sharing import (
@@ -27,7 +27,7 @@ from core.middleware.stack import load_middleware_config
 from core.models import load_catalog, model_ready
 from core.run_context import RunContext, knowledge_of
 from db.models import Agent, AgentShareRequest, AgentTemplate, AgentVersion, AuditLog, ChatSession, Dept, User
-from permission.contracts import ADMIN, DEPT_HEAD
+from permission.contracts import ADMIN, DEPT_HEAD, Decision
 
 router = APIRouter(prefix="/api", tags=["agent sharing"])
 
@@ -177,9 +177,13 @@ async def list_agents(
 
 
 @router.get("/catalog")
-async def get_catalog(_user: CurrentUser, request: Request):
+async def get_catalog(user: CurrentUser, session: Database, request: Request):
     models = load_catalog()
     execution = getattr(request.app.state, "agent_execution", None)
+    egress = execution.egress if execution else None
+    principal = await principal_for(session, user) if egress else None
+    # 외부 모델 사용 권한 (egress.py): 막힌 모델은 allowed=false 와 이유를 같이 준다
+    decisions = {m.id: await egress.model_decision(principal, m) for m in models.models.values()} if egress else {}
     tools = execution.tools if execution else {}
     hub = getattr(request.app.state, "mcp_hub", None)
     servers = await hub.options() if hub else []
@@ -188,7 +192,11 @@ async def get_catalog(_user: CurrentUser, request: Request):
         "default_model": models.default,
         "models": [{"id": m.id, "label": m.label, "external": m.external,
                     "max_doc_grade": m.max_doc_grade, "small": m.small,
-                    "available": model_ready(m)} for m in models.models.values()],
+                    "available": model_ready(m),
+                    "allowed": m.id not in decisions or decisions[m.id].decision is Decision.ALLOW,
+                    "denied_reason": decisions[m.id].reason if m.id in decisions
+                    and decisions[m.id].decision is not Decision.ALLOW else None}
+                   for m in models.models.values()],
         "tools": [{"id": name, "display_name": (tool.metadata or {}).get("display_name", name),
                    "effect": (tool.metadata or {}).get("effect", "write"),
                    "needs_approval": (tool.metadata or {}).get("effect") == "send",
@@ -200,6 +208,13 @@ async def get_catalog(_user: CurrentUser, request: Request):
         "middleware": [{"key": key, "label": value["label"], "params": value.get("params", [])}
                        for key, value in load_middleware_config().selectable.items()],
         "mcp_servers": servers,
+        # 서브에이전트로 쓸 수 있는 게시 에이전트. 초안 subagents 에 {agent_id, version_no, name?, description?} 로 넣는다.
+        # 다른 게시 에이전트를 쓰는 에이전트는 서브에이전트로 쓸 수 없다 (한 단계만) — subagent_ok=false
+        "published_agents": [{"id": row.id, "name": row.name, "description": row.description, "scope": row.scope,
+                              "latest_version_no": row.latest_version_no,
+                              "subagent_ok": not any(is_agent_ref(item)
+                                                     for item in (row.published_spec or {}).get("subagents") or [])}
+                             for row in await visible_agents(session, user) if row.latest_version_no is not None],
     }
 
 
@@ -247,6 +262,10 @@ async def draft_edit_agent(body: DraftEditIn, user: CurrentUser, session: Databa
         model_id = draft_model(models, body.model_id, draft_model_id())
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
+    try:
+        await admit_draft_model(execution.egress, await principal_for(session, user), models, model_id)
+    except PermissionError as error:
+        raise HTTPException(403, str(error)) from error
     documents = await readable_documents(session, user, limit=50)  # 지식으로 고를 후보
     try:
         spec, summary = await draft_edit(execution.resolve_model(model_id), body.spec, body.instruction,
@@ -299,8 +318,8 @@ async def publish_agent(agent_id: int, user: CurrentUser, session: Database, bod
     agent = await require_agent_edit(session, agent_id, user.login_id)
     latest = await session.scalar(select(func.max(AgentVersion.version_no)).where(AgentVersion.agent_id == agent_id))
     version = (latest or 0) + 1
-    try:
-        spec = expand_subagents(agent.draft_spec)
+    try:  # 게시 에이전트 참조는 확인만 하고 참조 모양으로 저장한다 (버전 spec 은 실행할 때마다 다시 읽고 권한 확인)
+        spec = await resolve_agent_refs(session, agent.draft_spec, user.login_id, attach=False)
     except KeyError as error:
         raise HTTPException(422, "등록되지 않은 서브에이전트입니다.") from error
     session.add(AgentVersion(agent_id=agent_id, version_no=version, spec=spec, published_by=user.id,
@@ -322,7 +341,11 @@ async def test_run_agent(
     """저장한 초안으로 시험 대화. 배포 전에도 되고 대화 목록에는 남지 않는다. 진행은 /api/threads/:id/events."""
     agent = await require_agent_edit(session, agent_id, user.login_id)
     try:
-        graph = execution.build(expand_subagents(agent.draft_spec))
+        spec = await resolve_agent_refs(session, agent.draft_spec, user.login_id)
+    except KeyError as error:
+        raise HTTPException(422, "초안의 모델·도구·서브에이전트를 확인해 주세요.") from error
+    try:
+        graph = execution.build(spec)
     except (KeyError, ValueError) as error:
         raise HTTPException(422, "초안의 모델·도구·서브에이전트를 확인해 주세요.") from error
     except RuntimeError as error:
@@ -332,7 +355,7 @@ async def test_run_agent(
     if not (thread_id and test_agent_id(thread_id) == agent_id and live.test_owner(thread_id) == user.id):
         thread_id = new_test_thread(agent_id)
     ctx = RunContext(await principal_for(session, user), session_id=thread_id, agent_id=str(agent_id), run_id=thread_id,
-                     memory="read", knowledge=knowledge_of(agent.draft_spec))  # 시험에선 기억을 읽기만
+                     memory="read", knowledge=knowledge_of(spec))  # 시험에선 기억을 읽기만
     live.start_test(thread_id, TestThread(user.id, agent_id, ctx), graph, body.message)
     return {"thread_id": thread_id}
 
@@ -348,8 +371,9 @@ async def run_agent(
                                    .order_by(AgentVersion.version_no.desc()).limit(1))
     if version is None:
         raise HTTPException(409, "게시된 버전이 필요합니다.")
+    spec = await resolve_agent_refs(session, version.spec, user.login_id)
     try:
-        graph = execution.build(version.spec)
+        graph = execution.build(spec)
     except (KeyError, ValueError) as error:
         raise HTTPException(422, "게시된 에이전트의 모델·도구·설정을 확인해 주세요.") from error
     except RuntimeError as error:
@@ -364,7 +388,7 @@ async def run_agent(
     session_id = str(chat.id)
     await session.commit()
     context = RunContext(principal, session_id=session_id, agent_id=str(agent_id), run_id=session_id, memory="write",
-                         knowledge=knowledge_of(version.spec))
+                         knowledge=knowledge_of(spec))
     try:
         outcome = await execution.runner.start(
             graph, thread_id=session_id, ctx=context, inputs={"messages": [("user", body.message)]},

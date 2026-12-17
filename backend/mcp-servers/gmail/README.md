@@ -7,7 +7,7 @@
 |---|---|---|
 | **MCP 툴** (에이전트가 사용) | `search_mail` · `read_mail` · `send_mail` | `uv run --package gmail-mcp gmail-mcp` |
 | **동기화** (선택 · 스케줄러가 실행, LLM 툴 아님) | 보관용: 직원별 메일함 → `mail_message` 테이블, 삭제 감지. 툴 검색 · 읽기는 이 표를 쓰지 않음 | `uv run --package gmail-mcp gmail-sync --user <사번>` / `--all` |
-| **계정 연결** (직원별 1회) | 직원이 자기 Google 계정으로 로그인 | `uv run --package gmail-mcp gmail-mcp-auth --user <사번>` |
+| **계정 연결** (직원별 1회) | 직원이 자기 Google 계정으로 로그인. Gmail·Drive 를 한 번에 연결 | `uv run --package gmail-mcp google-auth --user <사번>` (Gmail 만: `gmail-mcp-auth`) |
 
 > ⚠ 기획서 NFR-01("문서·대화를 외부 API로 보내지 않음") 기준으로 Gmail 은 외부 서비스입니다 (팀에서 임시 사용으로 수용).
 > `client.py` 의 `GmailClient` 인터페이스만 맞추면 사내 메일 시스템 어댑터로 교체할 수 있습니다.
@@ -127,6 +127,17 @@ uv run --all-packages python -X utf8 -m pytest tests mcp-servers/gmail/tests -q
    → 토큰은 `.secrets/tokens/<사번>.json`, 사번 ↔ 메일 주소는 DB `mail_account` 에 기록
 
 > 테스트 상태 OAuth 앱의 리프레시 토큰은 7일 뒤 만료됩니다. 만료되면 `--force` 로 다시 연결합니다.
+> 앱을 프로덕션으로 게시하면 7일 만료가 없어집니다 (검증 전에는 로그인 때 경고 화면, 사용자 100명 제한).
+
+### Gmail·Drive 한 번에 연결 (`google-auth`)
+```powershell
+uv run --env-file ../.env --package gmail-mcp google-auth --user E1001 [--email 본인@gmail.com] [--force]
+```
+- 동의 화면 한 번으로 `gmail.readonly` · `gmail.send` · `drive.readonly` 를 함께 받습니다. **모든 항목을 선택**해야 저장됩니다.
+- 같은 토큰을 `GMAIL_TOKENS_DIR/<사번>.json` 과 `GDRIVE_TOKENS_DIR/<사번>.json` 에 저장하고, 메일 주소를 `mail_account` 와 Drive `<사번>.account` 에 기록합니다. 두 서버는 자기 권한 범위로만 토큰을 씁니다.
+- OAuth 클라이언트는 `GMAIL_CREDENTIALS_FILE` 을 씁니다. 같은 Google Cloud 프로젝트에서 Drive API 도 사용 설정돼 있어야 합니다.
+- 로그인한 계정이 `--email` 과 다르거나 다른 사번에 이미 연결된 계정이면 아무것도 저장하지 않습니다 (공용 계정은 `--allow-shared`).
+- drive-mcp 패키지가 함께 설치돼 있어야 합니다 (`uv sync --all-packages`).
 > 웹 화면이 생기면 같은 흐름을 웹 OAuth(로그인 후 리디렉트)로 바꾸고, 토큰은 암호화해 DB 에 보관합니다.
 
 환경변수 (`.env`)

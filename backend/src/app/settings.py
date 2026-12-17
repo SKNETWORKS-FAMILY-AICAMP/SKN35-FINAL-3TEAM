@@ -1,15 +1,12 @@
-"""서버 공통 설정 (config/app.yaml). 위치는 APP_CONFIG 로 바꾼다. 처음 읽은 값을 계속 쓴다."""
+"""서버 공통 설정 (config/app.yaml, core/config.py 가 찾는다). 처음 읽은 값을 계속 쓴다."""
 
-import os
 from dataclasses import dataclass
 from datetime import timedelta
 from functools import cache
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
-import yaml
+from core.config import load_yaml
 
-DEFAULT_CONFIG = Path(__file__).resolve().parents[2] / "config" / "app.yaml"
 
 
 @dataclass(frozen=True)
@@ -33,7 +30,7 @@ class AppSettings:
 
 @cache
 def settings(path: str | None = None) -> AppSettings:
-    raw = yaml.safe_load(Path(path or os.environ.get("APP_CONFIG") or DEFAULT_CONFIG).read_text(encoding="utf-8"))
+    raw = load_yaml("app.yaml", path)
     auth, csv = raw["auth"], raw["audit_csv"]
     return AppSettings(
         timezone=ZoneInfo(raw["timezone"]),

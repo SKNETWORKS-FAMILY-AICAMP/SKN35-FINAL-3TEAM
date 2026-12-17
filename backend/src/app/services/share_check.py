@@ -4,25 +4,23 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-import yaml
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 from sqlalchemy import and_, select
 
 from app.services.attachments import decide_share
 from app.services.doc_intake import UNKNOWN_GRADE
+from core.config import load_yaml
 from core.models import ModelCatalog, build_chat_model, load_catalog
 from db.models import Chunk, DocShare, DocVersion
 from permission.store import load_permission_config
 
 log = logging.getLogger(__name__)
-DEFAULT_CONFIG = Path(__file__).resolve().parents[3] / "config" / "share_check.yaml"
 FAILED_REASON = "AI 가 판단하지 못해 가장 높은 등급으로 봤습니다."
 
 
@@ -34,7 +32,7 @@ class Verdict:
 
 
 def load_config(path: str | Path | None = None) -> dict:
-    return yaml.safe_load(Path(path or os.environ.get("SHARE_CHECK_CONFIG") or DEFAULT_CONFIG).read_text(encoding="utf-8"))
+    return load_yaml("share_check.yaml", path)
 
 
 def check_model(config: dict, models: ModelCatalog | None = None) -> BaseChatModel:

@@ -7,6 +7,8 @@
 - 기본 서버는 켜기와 도구별 켜기만 바꾼다. 효과(read/write/send)는 코드가 정하므로 바꾸지 않는다 (발송 툴을 조회로 바꿔 승인을 건너뛰지 못하게).
 - 범용 서버의 도구 이름은 '서버id__도구', 효과는 서버가 알려 준 값이나 이름으로 짐작하고 관리자가 고친다.
 - 연결해 볼 때마다 mcp_probe 에 상태·응답 시간을 남긴다.
+- 서버마다 외부 여부(external)·보낼 수 있는 최고 문서 등급(max_doc_grade)을 두고, 툴 이름 → 서버(destinations)를
+  반출 검사(core/middleware/egress.py)에 넘긴다. 기본 서버는 tools.yaml 값을 뜰 때마다 옮겨 적고 화면에서 바꾸지 않는다.
 - 툴 목록은 서버 전체가 같이 쓰는 dict 하나를 그 자리에서 고친다. 새로 조립하는 에이전트부터 바뀐 목록을 쓴다
   (이미 도는 실행은 처음 조립한 툴로 끝까지 간다).
 """
@@ -25,11 +27,12 @@ from time import perf_counter
 from pathlib import Path
 from typing import Any, Literal
 
-import yaml
 from langchain_core.tools import BaseTool
 from sqlalchemy import select
 
 from app.services.runs import SessionFactory, _default_sessions
+from core.config import load_yaml
+from core.middleware.egress import Destination
 from core.tools.extra_mcp import ExtraMCPTool
 from core.tools.mcp_client import McpServer
 from core.tools.registry import tool_registry
@@ -37,7 +40,6 @@ from db.models import McpProbe, McpServerRow, User
 
 log = logging.getLogger(__name__)
 
-TOOLS_CONFIG = Path(__file__).resolve().parents[3] / "config" / "tools.yaml"
 ID_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 EXTRA_DOMAIN = "외부 MCP"
 HIDDEN_TOOLS = {"account_connection_status"}  # 서버가 내놓아도 에이전트에 주지 않는 도구
@@ -75,14 +77,14 @@ class McpHub:
                  timeout: float = 30) -> None:
         self.live = tools  # 서버 전체가 같이 쓰는 툴 목록 (그 자리에서 고친다)
         self.wrap = wrap  # 조회 툴은 근거 묶음을 남기도록 감싼다 (build_tools 와 같은 감싸기)
-        config = yaml.safe_load(Path(tools_config or os.environ.get("TOOLS_CONFIG") or TOOLS_CONFIG)
-                                .read_text(encoding="utf-8"))
+        config = load_yaml("tools.yaml", tools_config)
         self.builtin = {sid: cfg for sid, cfg in config["mcp_servers"].items() if sid != "extra"}
         # 기본 서버의 툴: 서버가 뜰 때 만들어진 것 (tools.yaml 에서 꺼져 있으면 없다)
         self.builtin_tools = {sid: {name: tools[name] for name, entry in config["tools"].items()
                                     if entry.get("mcp_server") == sid and name in tools} for sid in self.builtin}
         self.sessions, self.lister, self.timeout = sessions or _default_sessions, lister, timeout
         self.generic: dict[str, list[str]] = {}  # 범용 서버 id → 지금 등록한 툴 이름
+        self.destinations: dict[str, Destination] = {}  # 툴 이름 → 서버 (반출 검사가 그 자리에서 읽는다)
         self.lock = asyncio.Lock()
 
     # ── 시작 ──
@@ -98,6 +100,9 @@ class McpHub:
                     session.add(McpServerRow(id=sid, label=cfg.get("label") or sid, builtin=True,
                                              enabled=bool(cfg.get("enabled"))))
             await session.flush()
+            for row in (await session.scalars(select(McpServerRow).where(McpServerRow.builtin))).all():
+                cfg = self.builtin.get(row.id, {})  # 반출 설정은 tools.yaml 이 기준 (없으면 외부·문서 못 보냄)
+                row.external, row.max_doc_grade = bool(cfg.get("external", True)), cfg.get("max_doc_grade")
             for row in (await session.scalars(select(McpServerRow).order_by(McpServerRow.id))).all():
                 await self._apply(row, session)
             await session.commit()
@@ -131,7 +136,7 @@ class McpHub:
         settings = row.tool_settings or {}
         return {
             "id": row.id, "label": row.label, "builtin": row.builtin, "profile": row.profile,
-            "enabled": row.enabled, "status": row.status, "error": row.error,
+            "enabled": row.enabled, "external": row.external, "max_doc_grade": row.max_doc_grade, "status": row.status, "error": row.error,
             "latency_ms": row.latency_ms, "checked_at": row.checked_at,
             "tools": [{**tool, **{k: v for k, v in (settings.get(tool["id"]) or {}).items() if k in ("effect", "enabled")}}
                       for tool in row.tools or []],
@@ -147,6 +152,7 @@ class McpHub:
                 raise McpError("같은 id 의 서버가 있어요.", 409)
             row = McpServerRow(id=sid, label=body["label"], profile=body["profile"],
                                enabled=body.get("enabled", True), tool_settings=_settings({}, body.get("tools")),
+                               external=body.get("external", True), max_doc_grade=body.get("max_doc_grade"),
                                updated_by=admin.id)
             session.add(row)
             await self._apply(row, session)
@@ -164,13 +170,19 @@ class McpHub:
                 shown = self.out(row)
                 if body.get("profile"):
                     raise McpError("기본 서버는 프로필을 고르지 않아요 (주소·토큰은 서버 환경변수).")
+                if any(key in body and body[key] != getattr(row, key) for key in ("external", "max_doc_grade")):
+                    raise McpError("기본 서버의 외부 여부·문서 등급 상한은 바꿀 수 없어요 (배포 설정 tools.yaml).")
                 for change in body.get("tools") or []:
                     current = next((t for t in shown["tools"] if t["id"] == change["id"]), None)
                     if current is not None and change.get("effect", current["effect"]) != current["effect"]:
                         raise McpError(f"{current['display_name']}: 기본 서버 도구의 효과는 바꿀 수 없어요.")
-            elif body.get("profile"):
-                _profile(body["profile"])
-                row.profile = body["profile"]
+            else:
+                if body.get("profile"):
+                    _profile(body["profile"])
+                    row.profile = body["profile"]
+                row.external = body.get("external", row.external)
+                if "max_doc_grade" in body:
+                    row.max_doc_grade = body["max_doc_grade"]
             row.label, row.enabled = body.get("label") or row.label, body.get("enabled", row.enabled)
             row.tool_settings = _settings(row.tool_settings or {}, body.get("tools"))
             row.updated_by, row.updated_at = admin.id, _now()
@@ -218,6 +230,7 @@ class McpHub:
         row.tools = [_tool_out(name, name, tool) for name, tool in tools.items()]
         for name in tools:
             self.live.pop(name, None)
+            self.destinations[name] = _destination(row)
         if not row.enabled:
             row.status, row.error = "disabled", None
             return
@@ -262,6 +275,7 @@ class McpHub:
         enabled = [t for t in made if (settings.get(t.spec.name) or {}).get("enabled", True)]
         self.live.update(tool_registry(self.wrap(t) for t in enabled))
         self.generic[row.id] = [t.spec.name for t in enabled]
+        self.destinations.update({t.spec.name: _destination(row) for t in enabled})
 
     async def _check(self, row: McpServerRow, server: McpServer | None) -> list | None:
         """연결해서 도구 목록을 받아 본다. 안 되면 status=error 로 남기고 None."""
@@ -281,6 +295,11 @@ class McpHub:
     def _unregister(self, sid: str) -> None:
         for name in self.generic.pop(sid, []):
             self.live.pop(name, None)
+            self.destinations.pop(name, None)
+
+
+def _destination(row: McpServerRow) -> Destination:
+    return Destination(row.id, row.external, row.max_doc_grade)
 
 
 def _profile(name: str | None) -> str:

@@ -1,5 +1,5 @@
 # 에이전트에 붙는 미들웨어 설정. core/middleware/stack.py 가 읽는다.
-# 위치는 MIDDLEWARE_CONFIG 환경변수로 바꿀 수 있다.
+# 업종 프로필(profiles/<이름>/)에 같은 이름 파일이 있으면 그 값으로 덮어쓴다 (core/config.py).
 #
 # always    : 서버가 모든 에이전트·서브에이전트에 항상 거는 가드. 사용자가 뺄 수 없다.
 #             권한(permission)과 주입 거르기(injection_guard)도 항상 붙는다 (주입 거르기 연결은 .env 의 INJECTION_GUARD_*).
@@ -31,6 +31,11 @@ always:
   doc_label:
     unknown_grade: 5          # 등급을 모르는 문서는 이 등급으로 본다 (가장 높은 등급)
     withheld_text: 외부 모델에는 이 등급의 사내 문서를 보낼 수 없어 결과를 넘기지 않았습니다. 사내 모델로 바꿔 실행해 주세요.
+
+  # 외부 모델 사용 권한·외부 MCP 반출 검사 (core/middleware/egress.py). 권한 규칙은 관리자 정책 화면에서 tool 을 'model:<모델 id>' 로 적는다
+  egress:
+    model_denied: '{model}(외부 모델)을 쓸 권한이 없어 실행하지 않았습니다. {reason} 사내 모델로 바꾸거나 관리자에게 사용 허가를 요청해 주세요.'
+    tool_blocked: "이번 실행이 읽은 사내 문서(등급 {grade})는 외부 서버 '{server}' 로 보낼 수 없어 실행하지 않았습니다."
 
   # 개인정보 가리기. apply_when: external = 외부 모델(models.yaml 의 external: true)일 때만, always = 항상
   pii:

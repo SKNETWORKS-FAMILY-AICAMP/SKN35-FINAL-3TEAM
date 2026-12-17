@@ -14,6 +14,7 @@
 //
 // 묶음집처럼 서버에 아직 없는 주소(404·405)는 ready=false 로 돌려준다. 화면은 그 안내를 띄운다.
 import { apiUrl, ApiRequestError } from './client'
+import { userApi, type Attachment } from './user-extra'
 
 // ── 타입 (서버 응답 그대로) ──
 
@@ -64,7 +65,7 @@ export interface DocUpload { file: File; title?: string; category: string; secur
 export type LibraryScope = 'mine' | 'dept' | 'job' | 'company'
 export interface LibraryItem {
   key: string // `${source}:${id}` — 묶음집이 이 값으로 문서를 가리킨다 (백엔드 services/bundles.py 의 '데이터 묶음'과는 다른 것)
-  source: 'generated' | 'knowledge'
+  source: 'generated' | 'knowledge' | 'upload'
   id: string | number
   title: string
   scope: LibraryScope | null // null = 개인 문서
@@ -72,6 +73,7 @@ export interface LibraryItem {
   owner: string | null
   updated_at: string
   has_customer_info?: boolean
+  upload?: Attachment
 }
 
 export interface DocCollection { id: string; name: string; description: string | null; item_keys: string[]; updated_at: string }
@@ -144,13 +146,16 @@ export const hmApi = {
   // 내 문서함: 내 문서(/api/documents) + 읽을 수 있는 사내 문서(/api/knowledge/documents)를 합친다
   library: {
     list: async (q: string): Promise<{ items: LibraryItem[] }> => {
-      const [mine, shared] = await Promise.all([
+      const [mine, shared, uploads] = await Promise.all([
         req<{ items: GeneratedRow[] }>('GET', `/documents${qs({ q, limit: 100 })}`),
         req<KnowledgeRow[]>('GET', `/knowledge/documents${qs({ q })}`),
+        userApi.documentUploads.list(q),
       ])
       const visible = shared.filter((d) => d.scope !== 'personal')
       return {
         items: [
+          ...uploads.map((d): LibraryItem => ({ key: `upload:${d.id}`, source: 'upload', id: d.id, title: d.filename,
+            scope: 'mine', kind: '올린 문서', owner: null, updated_at: d.uploaded_at, upload: d })),
           ...mine.items.map((d): LibraryItem => ({ key: `generated:${d.document_id}`, source: 'generated', id: d.document_id, title: d.title,
             scope: 'mine', kind: d.kind, owner: null, updated_at: d.created_at, has_customer_info: d.has_customer_info })),
           ...visible.map((d): LibraryItem => ({ key: `knowledge:${d.id}`, source: 'knowledge', id: d.id, title: d.title,

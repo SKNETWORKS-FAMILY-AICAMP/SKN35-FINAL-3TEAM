@@ -22,7 +22,7 @@
 
 에이전트 도구 목록에는 `market_snapshot` 만 들어간다. 직원 '금리·환율' 화면과 `GET /api/market/history` 는 2026-12-08 에 뺐다.
 양식 검색·읽기(`search_report_templates`, `get_report_template`)와 저장(`save_morning_report`)은 플랫폼 안에서 돈다
-(`apps/api/src/tools/market.py`, 작성 코드는 이 패키지의 `MarketService`·`report_templates.py`·`report_documents.py`).
+(`backend/src/core/tools/market.py`, 작성 코드는 `backend/src/app/services/market_reports/`).
 
 플랫폼이 로그인 사용자 ID 를 `requester_id` 로 넣는다. 모델 입력에는 없다. 다른 사용자의 조회 결과로 저장할 수 없다.
 
@@ -74,7 +74,7 @@ ECOS 의 제공·갱신 시각은 확인하지 않았다(미확인). 해당 날�
 - 플랫폼 `.env`: `MARKET_MCP_URL`(기본 `http://127.0.0.1:8002/mcp`, 비우면 시장 도구 끔), `MARKET_MCP_TOKEN`, `SCHEDULER_ENABLED`.
 - MCP `.env`: `DATABASE_URL`(필수), `ECOS_API_KEY`, `MARKET_COLLECT_MODE`(`live` 기본 / `replay`), `MARKET_REPLAY_FILE`,
   `MARKET_MCP_HOST`·`MARKET_MCP_PORT`, `MARKET_MCP_TOKEN`(플랫폼과 같은 값).
-- 양식: `REPORT_TEMPLATES_DIR`(기본 `config/report_templates`), `REPORT_DEFAULT_TEMPLATE`(기본 `market-daily`).
+- 양식: 플랫폼은 업종 프로필(`CONFIG_PROFILE`)의 `report_templates` 폴더를 쓴다 (`backend/src/core/config.py`). 기본 양식 이름은 `REPORT_DEFAULT_TEMPLATE`(기본 `market-daily`).
 - 리포트 저장 위치: 플랫폼 문서 저장소 (`DOC_STORE`). MCP 는 리포트를 저장하지 않는다.
 
 ## 보호·검증
@@ -94,13 +94,9 @@ ECOS 의 제공·갱신 시각은 확인하지 않았다(미확인). 해당 날�
 
 ## 회사 양식으로 교체하기
 
-양식은 `config/report_templates` 의 JSON 이다 (`sections` 로 제목·문단·필드·표 배치). 고치면 다음 검색부터 반영되고,
-기존 리포트는 당시 양식 버전과 본문을 보관하므로 바뀌지 않는다. 자세한 내용은 `config/report_templates/README.md`.
+양식은 `config/profiles/bank/report_templates` 의 JSON 이다 (`sections` 로 제목·문단·필드·표 배치). 고치면 다음 검색부터 반영되고,
+기존 리포트는 당시 양식 버전과 본문을 보관하므로 바뀌지 않는다.
 
 ## 테스트
 
-```cmd
-uv run --no-sync pytest -q tests/mcp/test_market_collect.py tests/tools/test_market_tools.py tests/tools/test_report_templates.py tests/api/test_scheduler.py
-```
-
-실제 ECOS 대신 모의 응답과 기록 파일을 메모리 시장 DB 에 적재해 쓴다. `tests/db/test_db_market.py` 는 실제 DB 가 있을 때만 돈다.
+시장 MCP 전용 시험 파일은 지금 없다 (예전 `tests/mcp`·`tests/tools` 시험은 `[Reset]` 커밋 때 지워졌다).

@@ -127,7 +127,7 @@ class MarketService:
     def __init__(self, provider, *, store=None, today=None, templates_dir: Path | None = None) -> None:
         self.provider, self.store = provider, store
         self.today = today or (lambda: datetime.now(ZoneInfo("Asia/Seoul")).date())
-        self.templates = ReportTemplateCatalog(templates_dir or Path(os.environ.get("REPORT_TEMPLATES_DIR", "config/report_templates")))
+        self.templates = ReportTemplateCatalog(templates_dir or Path(os.environ.get("REPORT_TEMPLATES_DIR", "config/profiles/bank/report_templates")))
         self.default_template = os.environ.get("REPORT_DEFAULT_TEMPLATE", "market-daily")
 
     async def search_report_templates(self, requester_id: str, query: str = "") -> dict:

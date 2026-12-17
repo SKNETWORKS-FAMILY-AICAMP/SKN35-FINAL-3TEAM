@@ -116,6 +116,27 @@ async def test_upload_ingest_and_read(world):
         assert doc_id not in {r["doc_id"] for r in rows}
 
 
+async def test_library_upload_keeps_original_private_and_survives_attachment_expiry(world):
+    original = b"%PDF-1.4 library test"
+    uploaded = await world.call("owner", "POST", "/document-uploads", files={"file": ("library.pdf", original)})
+    assert uploaded.status_code == 202
+    item = uploaded.json()
+    assert item["expires_at"] is None
+    doc_id = item["id"]
+    path = f"/document-uploads/{doc_id}/download"
+    assert (await world.call("peer", "GET", path)).status_code == 404
+
+    await run_job(world.sessions, await claim(world.sessions, "attachment"), FakeParser(parsed()), FakeEmbedder())
+    async with world.sessions() as session:
+        await session.execute(update(Doc).where(Doc.id == doc_id).values(last_used_at=now() - timedelta(days=31)))
+        await expire(session)
+        await session.commit()
+
+    listing = await world.call("owner", "GET", "/document-uploads", params={"q": "library"})
+    assert [(row["id"], row["status"]) for row in listing.json()] == [(doc_id, "ready")]
+    assert (await world.call("owner", "GET", path)).content == original
+
+
 async def test_missing_pages_wait_for_owner(world):
     doc_id = await world.upload(result=parsed("partial", [3]))
     state = (await world.call("owner", "GET", f"/attachments/{doc_id}")).json()

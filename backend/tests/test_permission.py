@@ -98,3 +98,12 @@ def test_clipper_masks_and_shortens():
     assert "900101" not in out["body"] and config.mask_text in out["body"]
     assert out["list"] == [config.mask_text] and out["n"] == 3
     assert clip("가" * 30).endswith("(+10자)")
+
+
+async def test_model_checks_ignore_wildcard_tool_rules():
+    """외부 모델 사용은 'model:<id>' 규칙만 본다. 툴용 '*' 허용 규칙이 모델 허용으로 새지 않는다."""
+    rules = [rule("allow-all"), rule("ext-for-heads", tool="model:openai", roles=("dept_head",))]
+    assert (await check(rules, call(tool="model:openai"), Decision.DENY)).decision is Decision.DENY
+    head = Principal(user_id="bob", roles=("dept_head",))
+    assert (await check(rules, call(tool="model:openai", principal=head), Decision.DENY)).rule_id == "ext-for-heads"
+    assert (await check(rules, call(tool="search_doc"), Decision.DENY)).rule_id == "allow-all"

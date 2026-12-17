@@ -7,7 +7,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from dataclasses import asdict
 from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware, ToolCallRequest
@@ -49,11 +50,14 @@ def _outcome(resume: Any) -> ApprovalOutcome:
 class PermissionMiddleware(AgentMiddleware):
     name = "permission"
 
-    def __init__(self, checker: PermissionChecker, audit: AuditLogger, guarded_tools: Iterable[str]) -> None:
+    def __init__(self, checker: PermissionChecker, audit: AuditLogger, guarded_tools: Iterable[str],
+                 destinations: Mapping[str, Any] | None = None, actor: Mapping[str, Any] | None = None) -> None:
         super().__init__()
         self.checker = checker
         self.audit = audit
         self.guarded_tools = frozenset(guarded_tools)
+        self.destinations = destinations if destinations is not None else {}  # 툴 → MCP 서버 (egress.Destination)
+        self.actor = dict(actor) if actor else None  # 실행 주체 (메인·서브에이전트·참조 에이전트)
 
     async def awrap_tool_call(
         self,
@@ -84,6 +88,8 @@ class PermissionMiddleware(AgentMiddleware):
                              "sources": request.state.get("doc_sources") or [],
                              "held": ctx.verification_held},
                 "agent": {"role": ctx.workflow_role, "effects": ROLE_EFFECTS.get(ctx.workflow_role)},
+                **({"destination": asdict(dest)} if (dest := self.destinations.get(name)) is not None else {}),
+                **({"actor": self.actor} if self.actor else {}),
             },
         )
         result = await self.checker.check(call)
@@ -129,6 +135,7 @@ class PermissionMiddleware(AgentMiddleware):
             "arguments": call.arguments,
             "reason": result.reason,
             "approver": result.approver,
+            "actor": call.context.get("actor"),  # 서브에이전트가 요청했으면 승인 카드에 누가 요청했는지 보인다
         }
 
     @staticmethod

@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import os
 import re
 import uuid
 from collections.abc import Callable, Mapping
@@ -16,15 +15,14 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-import yaml
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.config import load_yaml
 from db.models import AuditLog, Doc, PolicyRule as PolicyRuleRow
 from permission.checker import CachedPolicyChecker, rule_matches
 from permission.contracts import AuditRecord, Condition, Decision, PermissionResult, PolicyRule, ToolCall
 
-DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "permission.yaml"
 SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
 
 
@@ -44,8 +42,7 @@ class PermissionConfig:
 
 
 def load_permission_config(path: str | Path | None = None) -> PermissionConfig:
-    path = Path(path or os.environ.get("PERMISSION_CONFIG") or DEFAULT_CONFIG_PATH)
-    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    raw = load_yaml("permission.yaml", path)
     audit = raw["audit"]
     return PermissionConfig(
         default_decision=Decision(raw["default_decision"]),
