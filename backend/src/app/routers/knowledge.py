@@ -39,7 +39,10 @@ async def readable_documents(session, user, q: str = "", category: str | None = 
                     knowledge_docs(principal.user_id, access.dept_id, access.security_grade))
     query = (select(Doc, Dept.name, DocVersion.registered_at).join(DocVersion, DocVersion.doc_id == Doc.id)
              .join(Dept, Dept.id == Doc.owner_dept_id)
-             .where(or_(company, personal), Doc.title.contains(q.strip(), autoescape=True)))
+             .where(or_(company, personal)))
+    if q.strip():  # 화면의 '문서 제목·분류·부서로 검색' 과 같게 세 칸에서 찾는다
+        words = [column.contains(q.strip(), autoescape=True) for column in (Doc.title, Doc.category, Dept.name)]
+        query = query.where(or_(*words))
     if category:
         query = query.where(Doc.category == category)
     return [{"id": doc.id, "title": doc.title, "category": doc.category, "scope": doc.scope,
