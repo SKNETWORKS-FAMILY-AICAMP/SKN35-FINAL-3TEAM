@@ -36,10 +36,6 @@ _READ_NAMES = {"add_business_days"}  # 이름은 add 로 시작하지만 날짜 
 # 화면·LLM 에 보일 한글 이름과 설명 ("서버__도구" 기준). 없는 도구는 MCP 서버가 준 영어 설명을 그대로 쓴다
 KO_LABELS: dict[str, tuple[str, str]] = {
     "fetch__fetch": ("웹 페이지 읽기", "인터넷 주소(URL)의 웹 페이지를 읽어 본문을 마크다운 텍스트로 가져옵니다."),
-    "memory__create_entities": ("기억 항목 만들기", "고객·업무 같은 항목을 새로 만들고 메모를 붙여 저장합니다."),
-    "memory__add_observations": ("기억에 메모 추가", "이미 저장한 항목에 새 메모를 덧붙입니다."),
-    "memory__search_nodes": ("기억 검색", "저장한 항목을 이름·종류·메모 내용으로 검색합니다."),
-    "memory__open_nodes": ("기억 항목 열기", "이름으로 항목을 찾아 메모와 연결 관계를 모두 읽습니다."),
     "excel__create_workbook": ("엑셀 파일 만들기", "빈 엑셀 파일(xlsx)을 새로 만듭니다."),
     "excel__list_workbooks": ("엑셀 파일 목록", "엑셀 작업 폴더에 있는 파일 목록과 크기를 봅니다."),
     "excel__write_range": ("엑셀에 값 쓰기", "지정한 시트·칸부터 표 형태의 값을 씁니다. 기존 값은 덮어씁니다."),

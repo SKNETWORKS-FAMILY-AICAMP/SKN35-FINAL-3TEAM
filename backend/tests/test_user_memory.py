@@ -4,14 +4,19 @@ from secrets import token_urlsafe
 from httpx import ASGITransport, AsyncClient
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from agents.deep.builder import AgentSpec, build_agent
 from app.main import app
 from app.services.auth import hash_password, principal_for
 from app.services.runs import DbApprovalStore, Runner
 from core.middleware.memory import UserMemoryBackend, memory_config, memory_problem
-from core.middleware.stack import GuardDeps, MiddlewareChoice, load_middleware_config, middleware_factory
+from core.middleware.stack import (
+    GuardDeps,
+    MiddlewareChoice,
+    load_middleware_config,
+    middleware_factory,
+)
 from core.models import load_catalog
 from core.run_context import RunContext
 from db.engine import get_session
@@ -50,6 +55,8 @@ async def test_agent_writes_reads_and_user_manages_memory(db_sessions):
         session.add(agent)
         await session.commit()
         principal = await principal_for(session, user)
+        # 감사 로그는 지우지 않는 표라 공용 DB 에 예전 실행의 기록이 남아 있을 수 있다: 이번 시험 뒤의 기록만 본다
+        audit_start = await session.scalar(select(func.coalesce(func.max(AuditLog.id), 0)))
 
     @asynccontextmanager
     async def sessions():
@@ -79,7 +86,7 @@ async def test_agent_writes_reads_and_user_manages_memory(db_sessions):
     async with db_sessions() as session:
         rows = {r.agent_id: r for r in (await session.scalars(select(UserMemory).where(UserMemory.user_id == user.id))).all()}
         audits = (await session.scalars(select(AuditLog).where(
-            AuditLog.event_type == "memory_write", AuditLog.user_id == user.id).order_by(AuditLog.id))).all()
+            AuditLog.event_type == "memory_write", AuditLog.user_id == user.id, AuditLog.id > audit_start).order_by(AuditLog.id))).all()
     assert (rows[None].content, rows[agent.id].content, rows[None].updated_via) == ("- 보고서는 표로", "- 금액은 원 단위", "agent")
     assert [a.executed for a in audits] == [True, True, False] and audits[-1].reason == MEMORY.blocked_text
 
@@ -115,13 +122,48 @@ async def test_agent_writes_reads_and_user_manages_memory(db_sessions):
 def test_memory_written_reads_only_this_turn_and_successes():
     from langchain_core.messages import HumanMessage, ToolMessage
 
-    from app.services.live_runs import memory_written
+    from core.middleware.memory import memory_written
 
     ok = [HumanMessage("기억해"), write_call("/memories/me.md", "x", "c1"), ToolMessage("Updated", tool_call_id="c1"),
           AIMessage(content="기억했어요")]
     failed = [HumanMessage("기억해"), write_call("/memories/me.md", "x", "c1"),
               ToolMessage("개인정보", tool_call_id="c1", status="error"), AIMessage(content="못 했어요")]
     other_file = [HumanMessage("x"), write_call("/notes.md", "x", "c1"), ToolMessage("ok", tool_call_id="c1")]
-    assert memory_written({"messages": ok})
-    assert not memory_written({"messages": failed}) and not memory_written({"messages": other_file})
-    assert not memory_written({"messages": [*ok, HumanMessage("다음"), AIMessage(content="네")]})
+    assert memory_written(ok)
+    assert not memory_written(failed) and not memory_written(other_file)
+    assert not memory_written([*ok, HumanMessage("다음"), AIMessage(content="네")])
+
+
+class NoMemos(UserMemoryBackend):
+    """DB 없이: 저장된 메모가 없는 기억 저장소."""
+
+    async def adownload_files(self, paths):
+        from deepagents.backends.protocol import FileDownloadResponse
+
+        return [FileDownloadResponse(path=p, content=None, error="file_not_found") for p in paths]
+
+
+def test_claims_tell_saving_from_not_saving():
+    assert MEMORY.claims_saved("선호하신다는 점 메모해 둘게요.") and MEMORY.claims_saved("기억했어요")
+    assert not MEMORY.claims_saved("따로 기억해 두지 않을게요.") and not MEMORY.claims_saved("기억할 필요는 없어요")
+
+
+async def test_reply_that_claims_memory_without_saving_is_asked_again():
+    from langchain.agents import create_agent
+
+    from core.middleware.memory import UserMemoryMiddleware
+    from permission.contracts import Principal
+
+    async def reply(memory: str, *answers: str) -> tuple[str, int]:
+        model = scripted(*(AIMessage(content=a) for a in answers))
+        agent = create_agent(model=model, tools=[], middleware=[UserMemoryMiddleware(NoMemos(MEMORY, sessions=None))],
+                             context_schema=RunContext)
+        ctx = RunContext(Principal(user_id="G1002"), session_id="t", agent_id="1", run_id="t", memory=memory)
+        state = await agent.ainvoke({"messages": [("user", "표로 받는 걸 좋아해. 기억해 줘")]}, context=ctx)
+        return state["messages"][-1].text, len(list(model.messages))
+
+    # 저장 없이 '메모해 둘게요' → 한 번 더 불러 그 답을 쓴다
+    assert await reply("write", "메모해 둘게요.", "알겠어요. 다음부터 표로 정리할게요.", "남는 답") == ("알겠어요. 다음부터 표로 정리할게요.", 1)
+    # 기억을 못 고치는 실행(시험 대화)이나 기억했다는 말이 없으면 다시 부르지 않는다
+    assert await reply("read", "메모해 둘게요.", "남는 답") == ("메모해 둘게요.", 1)
+    assert await reply("write", "따로 기억해 두지 않을게요.", "남는 답") == ("따로 기억해 두지 않을게요.", 1)

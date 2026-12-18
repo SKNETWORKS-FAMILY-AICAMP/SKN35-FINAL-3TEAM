@@ -38,6 +38,7 @@ from app.services.run_steps import StepLabels, StepTracker, steps_from_messages,
 from app.services.runs import OnUpdate, Runner, RunOutcome, SessionFactory
 from app.services.uploads import split_attachment_context
 from app.services.workflow_execution import PreparedRun, finish_workflow_run, reopen_workflow_run
+from core.middleware.memory import memory_written
 from core.tools.scheduled_actions import complete_scheduled_notifications
 from core.run_context import RunContext, knowledge_of
 from db.engine import session_scope
@@ -56,7 +57,6 @@ async def record_agent_run(sessions, user_id: int | None, agent_id: int | None, 
         await session.commit()
 
 TEST_PREFIX = "test-"
-MEMORY_WRITE_TOOLS = ("write_file", "edit_file")  # deepagents 파일 도구 중 /memories/ 를 고치는 것
 
 
 def new_test_thread(agent_id: int) -> str:
@@ -178,19 +178,6 @@ async def approvals_out(session: AsyncSession, approvals: Sequence[ApprovalReque
     } for a in approvals]
 
 
-def memory_written(state: Mapping[str, Any]) -> bool:
-    """이번 말(마지막 사람 메시지 뒤)에서 에이전트가 /memories/ 파일을 고치는 데 성공했는지."""
-    turn = []
-    for message in reversed(state.get("messages") or []):
-        if isinstance(message, HumanMessage):
-            break
-        turn.append(message)
-    paths = {call["id"]: str(call["args"].get("file_path", "")) for m in turn if isinstance(m, AIMessage)
-             for call in m.tool_calls if call["name"] in MEMORY_WRITE_TOOLS}
-    return any(isinstance(m, ToolMessage) and m.status != "error" and paths.get(m.tool_call_id, "").startswith("/memories/")
-               for m in turn)
-
-
 async def chat_history(graph: CompiledStateGraph, session_id: str, labels: StepLabels | None = None) -> list[dict]:
     """대화 그래프 상태(체크포인터) → 프론트 ChatMessage (사람 말과 도구 호출이 없는 AI 답만).
 
@@ -272,8 +259,14 @@ class LiveRuns:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
-        await complete_scheduled_notifications(thread_id, "실행이 중지되었습니다.", "cancelled", sessions=self.sessions)
+        await self._complete_scheduled_notifications(thread_id, "실행이 중지되었습니다.", "cancelled")
         self.events.publish(thread_id, {"type": "run_finished", "status": "cancelled"})
+
+    async def _complete_scheduled_notifications(self, thread_id: str, result_text: str, status: str) -> None:
+        try:
+            await complete_scheduled_notifications(thread_id, result_text, status, sessions=self.sessions)
+        except Exception:
+            logger.exception("예약 알림 완료 처리를 저장하지 못했습니다: %s", thread_id)
 
     def start_chat(self, session_id: str, graph, ctx: RunContext, text: str) -> None:
         go = lambda on_update: self.execution.runner.start(graph, thread_id=session_id, ctx=ctx,  # noqa: E731
@@ -376,8 +369,8 @@ class LiveRuns:
                 await finish_workflow_run(uuid.UUID(thread_id), None, sessions=self.sessions)
             elif ctx is not None:
                 await self._audit_chat(thread_id, ctx, False)
-            await complete_scheduled_notifications(thread_id, "실행에 실패했습니다. 대화에서 상태를 확인해 주세요.",
-                                                   "failed", sessions=self.sessions)
+            await self._complete_scheduled_notifications(thread_id, "실행에 실패했습니다. 대화에서 상태를 확인해 주세요.",
+                                                         "failed")
             publish({"type": "run_finished", "status": "failed", "error": "실행에 실패했습니다."})
             return
 
@@ -397,7 +390,7 @@ class LiveRuns:
                          "approval": approval})
             if kind == "workflow":
                 await notify_approvers(session, approvals)
-            if ctx is not None and ctx.memory == "write" and memory_written(outcome.state):
+            if ctx is not None and ctx.memory == "write" and memory_written(outcome.state.get("messages") or []):
                 publish({"type": "memory_updated", "message_id": message_id})
             if kind == "chat" and (key := as_uuid(thread_id)) and (chat := await session.get(ChatSession, key)):
                 chat.updated_at = datetime.now(timezone.utc)
@@ -406,15 +399,14 @@ class LiveRuns:
         if kind == "workflow":
             await finish_workflow_run(uuid.UUID(thread_id), outcome, sessions=self.sessions)
             if (stopped := outcome.state.get("stopped")) and status == "completed":
-                await complete_scheduled_notifications(thread_id, stopped.get("reason") or "실행이 중지되었습니다.",
-                                                       "cancelled", sessions=self.sessions)
+                await self._complete_scheduled_notifications(thread_id, stopped.get("reason") or "실행이 중지되었습니다.",
+                                                             "cancelled")
                 publish({"type": "run_finished", "status": "cancelled", "error": stopped.get("reason")})
                 return
         elif status == "completed" and ctx is not None:
             await self._audit_chat(thread_id, ctx, True)
         if status in ("completed", "failed", "cancelled"):
-            await complete_scheduled_notifications(thread_id, outcome.reply or "실행 결과가 없습니다.", status,
-                                                   sessions=self.sessions)
+            await self._complete_scheduled_notifications(thread_id, outcome.reply or "실행 결과가 없습니다.", status)
         publish({"type": "run_finished", "status": status})
 
     async def _audit_chat(self, thread_id: str, ctx: RunContext, ok: bool):

@@ -82,24 +82,33 @@ async def load_delivery(delivery: dict, store) -> dict:
             counts = {"status": item["status"], "accepted": 0, "jump": 0, "corrected": 0, "unchanged": 0}
             if item["status"] == "error":
                 counts["message"] = item.get("message", "")
-            for when, value in _parse(item["rows"]) if item["status"] == "ok" else []:
-                current = await store.accepted(spec.code, when)
-                if current is not None and current == value:
-                    counts["unchanged"] += 1
-                    continue
-                previous = await store.previous(spec.code, when)
-                notes = []
-                if current is not None:
-                    notes.append(f"정정: 이전 값 {current}")
-                if previous is not None and excessive(spec, previous, value):
-                    notes.append(f"직전 관측값 {previous} 대비 급변")
-                    counts["jump"] += 1
-                if current is not None:
-                    await store.supersede(spec.code, when)
-                    counts["corrected"] += 1
-                else:
-                    counts["accepted"] += 1
-                await store.insert(spec.code, when, value, "accepted", fetch_id, " · ".join(notes) or None)
+            rows = _parse(item["rows"]) if item["status"] == "ok" else []
+            if rows:
+                # 계열마다 DB 를 한 번 읽고 한 번에 쓴다 (원격 DB 에서 행마다 오가면 첫 채우기가 몇 분 걸린다)
+                known = await store.accepted_between(spec.code, rows[0][0], rows[-1][0])
+                before = await store.previous(spec.code, rows[0][0])
+                changes = []
+                for when, value in rows:
+                    current = known.get(when)
+                    if current is not None and current == value:
+                        counts["unchanged"] += 1
+                        continue
+                    earlier = [d for d in known if d < when]
+                    previous = known[max(earlier)] if earlier else before
+                    notes = []
+                    if current is not None:
+                        notes.append(f"정정: 이전 값 {current}")
+                        counts["corrected"] += 1
+                    else:
+                        counts["accepted"] += 1
+                    if previous is not None and excessive(spec, previous, value):
+                        notes.append(f"직전 관측값 {previous} 대비 급변")
+                        counts["jump"] += 1
+                    changes.append({"when": when, "value": value, "note": " · ".join(notes) or None,
+                                    "corrects": current is not None})
+                    known[when] = value
+                if changes:
+                    await store.write(spec.code, changes, fetch_id)
             detail[spec.code] = counts
     except Exception as error:
         await store.finish_fetch(fetch_id, "error", detail, type(error).__name__)
@@ -150,21 +159,28 @@ class PgMarketStore:
         await self._execute("""UPDATE market_fetch SET status = :s, detail = CAST(:d AS JSONB), error = :e, loaded_at = now()
             WHERE id = :i""", {"s": status, "d": json.dumps(detail, ensure_ascii=False), "e": error, "i": fetch_id})
 
-    async def accepted(self, code, when) -> Decimal | None:
-        return await self._scalar("""SELECT value FROM market_value WHERE series_code = :c AND obs_date = :d
-            AND status = 'accepted'""", {"c": code, "d": when})
+    async def accepted_between(self, code, start, end) -> dict[date, Decimal]:
+        rows = await self._all("""SELECT obs_date, value FROM market_value WHERE series_code = :c
+            AND obs_date BETWEEN :a AND :b AND status = 'accepted'""", {"c": code, "a": start, "b": end})
+        return {r["obs_date"]: r["value"] for r in rows}
 
     async def previous(self, code, when) -> Decimal | None:
         return await self._scalar("""SELECT value FROM market_value WHERE series_code = :c AND obs_date < :d
             AND status = 'accepted' ORDER BY obs_date DESC LIMIT 1""", {"c": code, "d": when})
 
-    async def insert(self, code, when, value, status, fetch_id, note) -> None:
-        await self._execute("""INSERT INTO market_value (series_code, obs_date, value, status, fetch_id, note)
-            VALUES (:c, :d, :v, :s, :f, :n)""", {"c": code, "d": when, "v": value, "s": status, "f": fetch_id, "n": note})
+    async def write(self, code, changes: list[dict], fetch_id) -> None:
+        """정정할 날짜는 이전 값을 superseded 로 돌리고, 새 값을 한 트랜잭션으로 넣는다."""
+        from sqlalchemy import text
 
-    async def supersede(self, code, when) -> None:
-        await self._execute("""UPDATE market_value SET status = 'superseded', superseded_at = now()
-            WHERE series_code = :c AND obs_date = :d AND status = 'accepted'""", {"c": code, "d": when})
+        corrected = [c["when"] for c in changes if c["corrects"]]
+        async with self._sessions() as s:
+            if corrected:
+                await s.execute(text("""UPDATE market_value SET status = 'superseded', superseded_at = now()
+                    WHERE series_code = :c AND obs_date = ANY(:ds) AND status = 'accepted'"""), {"c": code, "ds": corrected})
+            await s.execute(text("""INSERT INTO market_value (series_code, obs_date, value, status, fetch_id, note)
+                VALUES (:c, :d, :v, 'accepted', :f, :n)"""),
+                [{"c": code, "d": c["when"], "v": c["value"], "f": fetch_id, "n": c["note"]} for c in changes])
+            await s.commit()
 
     async def rows(self, code, start, end) -> list:
         result = await self._all("""SELECT obs_date, value FROM market_value WHERE series_code = :c
@@ -185,6 +201,48 @@ class DbProvider:
 
     async def notes(self, start: date, end: date) -> list[str]:
         return ["사내 시장 DB에 수집된 값입니다 (매일 아침 수집·검사를 통과한 값만)."]
+
+
+class FillingProvider(DbProvider):
+    """시장 DB 를 먼저 읽고, 요청한 끝 날짜까지 값이 비어 있으면 빈 구간만 ECOS 에서 받아 적재한 뒤 다시 읽는다.
+    아침 예약 수집이 없어도 처음 찾는 사람이 한 번 채우고, 그 뒤로는 모두 같은 저장 값을 쓴다.
+    주말·휴일이나 아직 고시 전이라 끝 날짜 값이 없는 건 정상이라, 같은 끝 날짜는 cooldown 안에 다시 받지 않는다.
+    ECOS 가 실패해도 조회는 막지 않고 DB 에 있는 값으로 답하며, 실패 사유를 notes 에 남긴다."""
+
+    def __init__(self, store, source, *, cooldown: timedelta = timedelta(minutes=30), now=None) -> None:
+        super().__init__(store)
+        self.source = source
+        self.cooldown = cooldown
+        self.now = now or (lambda: datetime.now(timezone.utc))
+        self._lock = asyncio.Lock()
+        self._tried: dict[date, datetime] = {}  # 끝 날짜 → 마지막으로 받아 본 때
+        self.error: str | None = None  # 마지막으로 받아 오다 실패한 이유 (화면에 보여도 되는 문장)
+
+    async def fetch(self, series: Series, start: date, end: date) -> list:
+        rows = await self.store.rows(series.code, start, end)
+        latest = datetime.strptime(rows[-1][0], "%Y%m%d").date() if rows else None
+        if latest is None or latest < end:
+            await self._fill(latest + timedelta(days=1) if latest else start, end)
+            rows = await self.store.rows(series.code, start, end)
+        return rows
+
+    async def _fill(self, start: date, end: date) -> None:
+        async with self._lock:  # 계열 다섯 개가 동시에 와도 ECOS 는 한 번만 부른다
+            tried = self._tried.get(end)
+            if tried is not None and self.now() - tried < self.cooldown:
+                return
+            self._tried[end] = self.now()
+            try:
+                result = await load_delivery(await fetch_delivery(self.source, start, end), self.store)
+                failed = {code: (d.get("message") or "조회 실패").rstrip(".") for code, d in result["detail"].items() if d.get("status") == "error"}
+                self.error = (f"ECOS에서 {', '.join(failed)} 값을 받지 못했습니다 ({next(iter(failed.values()))})"
+                              if failed else None)
+            except Exception as error:  # noqa: BLE001 — 받아 오기 실패로 조회까지 막지 않는다
+                self.error = str(error).rstrip(".") if isinstance(error, MarketError) else "ECOS 값을 받아 저장하지 못했습니다"
+
+    async def notes(self, start: date, end: date) -> list[str]:
+        base = ["사내 시장 DB에 저장된 값입니다 (없는 날짜는 조회할 때 한국은행 ECOS에서 받아 저장)."]
+        return base + ([f"{self.error}. DB에 있는 값으로 답했습니다."] if self.error else [])
 
 
 def pg_store_from_env() -> PgMarketStore:

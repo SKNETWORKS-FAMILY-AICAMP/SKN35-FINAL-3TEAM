@@ -165,7 +165,7 @@ function StatsRow({ s }: { s: WorkflowStats }) {
   return (
     <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
       <Stat icon={Play} tile="bg-tile-violet" label={t('최근 {n}일 실행', { n: days })} value={t('{n}회', { n: s.total })}
-        hint={diff === 0 ? t('직전 {n}일과 같음', { n: days }) : diff > 0 ? t('직전 {n}일보다 {c}회 많음', { n: days, c: Math.abs(diff) }) : t('직전 {n}일보다 {c}회 적음', { n: days, c: Math.abs(diff) })} />
+        hint={t('시험 실행 제외') + ' · ' + (diff === 0 ? t('직전 {n}일과 같음', { n: days }) : diff > 0 ? t('직전 {n}일보다 {c}회 많음', { n: days, c: Math.abs(diff) }) : t('직전 {n}일보다 {c}회 적음', { n: days, c: Math.abs(diff) }))} />
       <Stat icon={CheckCircle2} tile="bg-tile-green" label={t('성공률')} value={s.success_rate === null ? '-' : `${Math.round(s.success_rate * 100)}%`}
         hint={t('완료 {ok} · 실패 {fail}', { ok: s.by_status.completed ?? 0, fail: s.by_status.failed ?? 0 })} />
       <Stat icon={Clock} tile="bg-tile-blue" label={t('평균 걸린 시간')} value={formatSeconds(s.average_seconds, t)} hint={t('가장 오래 {time}', { time: formatSeconds(s.maximum_seconds, t) })} />
