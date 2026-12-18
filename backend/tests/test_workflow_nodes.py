@@ -6,7 +6,9 @@ import uuid
 
 import pytest
 from langchain_core.messages import AIMessage
+from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.prebuilt import ToolRuntime
 from langgraph.types import Command
 
 from agents.deep.builder import AgentSpec, build_agent
@@ -144,6 +146,20 @@ async def test_switch_picks_first_matching_case_or_default():
         assert {k for k in state.values["values"] if k in "LCD"} == {expected}
 
 
+async def test_switch_cases_can_compare_different_values():
+    env = Env()
+    raw = wf(node("sw", "switch", cases=[{"id": "big", "attr": "input.amount", "op": "gte", "value": 1000000},
+                                         {"id": "vip", "attr": "input.grade", "op": "eq", "value": "VIP"}]),
+             *(node(i, "transform", assignments=[{"key": "v", "value": i}]) for i in ("B", "V", "D")),
+             edges=[("s", "sw"), ("sw", "B", "big"), ("sw", "V", "vip"), ("sw", "D", "default")], inputs=("amount", "grade"))
+    for inputs, expected in (({"amount": 2000000, "grade": "VIP"}, "B"), ({"amount": 10, "grade": "VIP"}, "V"),
+                             ({"amount": 10, "grade": "일반"}, "D")):
+        state = await run(env.compile(raw), inputs, thread=expected)
+        assert {k for k in state.values["values"] if k in "BVD"} == {expected}
+    with pytest.raises(GraphError, match="비교할 값"):
+        env.compile(wf(node("sw", "switch", cases=[{"id": "c1", "op": "eq", "value": 1}]), edges=[("s", "sw")]))
+
+
 async def test_agent_task_template_and_structured_output_flow_to_next_step():
     env = Env()
     first = env.agent(call_tool("output_a1", {"risk": 8.0, "summary": "위험"}, "o1"),
@@ -262,6 +278,49 @@ async def test_tool_node_goes_through_permission_approval_and_audit():
     assert [(r.call.tool_name, r.executed) for r in env.audit.records] == [("search_doc", True), ("send_mail", True)]
 
 
+def test_tool_params_reads_the_tool_schema():
+    @tool
+    def pick(base: str, count: int, tags: list[str], note: str | None = None) -> str:
+        """고른다."""
+        return base
+
+    assert [(p["name"], p["type"], p["required"]) for p in n.tool_params(pick)] == [
+        ("base", "string", True), ("count", "integer", True), ("tags", "array", True), ("note", "string", False)]
+
+
+async def test_tool_node_converts_typed_args_and_skips_empty_ones():
+    seen: list[dict] = []
+
+    @tool
+    def pick(base: str, count: int, tags: list[str], note: str | None = None) -> str:
+        """고른다."""
+        seen.append({"base": base, "count": count, "tags": tags, "note": note})
+        return "ok"
+
+    env = Env({"pick": Decision.ALLOW})
+    raw = wf(node("p", "tool", tool_id="pick", args=[
+        {"key": "base", "value": "123"}, {"key": "count", "value": "{{input.n}}"},
+        {"key": "tags", "value": '["a", "b"]'}, {"key": "note", "value": " "}]), edges=[("s", "p")], inputs=("n",))
+    await run(env.compile(raw, tools={"p": pick}), {"n": "3"})
+    assert seen == [{"base": "123", "count": 3, "tags": ["a", "b"], "note": None}]  # 글 칸은 숫자처럼 보여도 그대로
+    assert n._typed("a@bank, b@bank\nc@bank", "array") == ["a@bank", "b@bank", "c@bank"]  # 목록은 쉼표·줄바꿈으로도
+
+
+async def test_tool_node_hands_platform_tools_their_runtime():
+    seen: list[tuple] = []
+
+    @tool
+    def whoami(runtime: ToolRuntime) -> str:
+        """실행한 사람을 본다."""
+        seen.append((runtime.context.principal.user_id, runtime.tool_call_id))
+        return "ok"
+
+    env = Env({"whoami": Decision.ALLOW})
+    raw = wf(node("w", "tool", tool_id="whoami", args=[]), edges=[("s", "w")])
+    await run(env.compile(raw, tools={"w": whoami}))
+    assert seen == [(CTX.principal.user_id, "wf-w")]
+
+
 async def test_denied_tool_fails_or_continues_by_policy():
     env = Env({"send_mail": Decision.DENY})
     stop = wf(node("m", "tool", tool_id="send_mail", args=[{"key": "to", "value": "x"}]), edges=[("s", "m")])
@@ -303,6 +362,28 @@ async def test_notify_inbox_and_mail():
     state = await run(graph, resume={state.interrupts[0].id: {"outcome": "rejected"}})
     assert env.executed == [] and "거절" in state.values["values"]["ml"]["error"]  # 반려돼서 안 나감, 실행은 끝까지
     assert len(env.notified) == 1  # 이어 갈 때 알림함 칸은 다시 돌지 않는다
+
+
+async def test_progress_reports_each_step_as_it_starts_and_ends():
+    from agents.workflow.compiler import loop_ids
+    from app.services.run_steps import workflow_progress
+
+    env = Env()
+    raw = wf(node("t", "transform", assignments=[{"key": "names", "value": "{{input.names}}"}]),
+             node("L", "loop", items="input.names", agent_id=1, version_no=1, task="{{item}}", outputs=[]),
+             edges=[("s", "t"), ("t", "L")], inputs=("names",))
+    graph = env.compile(raw, agents={"L": env.agent(answer("가 끝"), answer("나 끝"))})
+    events: list[dict] = []
+    feed = workflow_progress(events.append, loop_ids(graph))
+    async for namespace, mode, data in graph.astream({"inputs": {"names": ["가", "나"]}}, config={"configurable": {"thread_id": "p"}},
+                                                     context=CTX, stream_mode=["tasks", "updates"], subgraphs=True):
+        feed(tuple(namespace), mode, data)
+    seen = [(e["node_id"], e["status"]) for e in events]
+    assert seen[:4] == [("s", "running"), ("s", "done"), ("t", "running"), ("t", "done")]
+    # 반복 칸은 항목을 도는 동안 끝났다고 하지 않고, 결과를 모은 뒤에 한 번 끝난다
+    loop = [status for node_id, status in seen if node_id == "L"]
+    assert loop[-1] == "done" and loop.count("done") == 1 and set(loop[:-1]) == {"running"}
+    assert events[-1]["output"]["count"] == 2
 
 
 async def test_loop_back_edge_reruns_until_condition_passes():

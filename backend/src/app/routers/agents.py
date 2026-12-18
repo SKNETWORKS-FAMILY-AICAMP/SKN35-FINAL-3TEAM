@@ -7,6 +7,7 @@ from sqlalchemy import cast, func, or_, select, update
 from sqlalchemy.dialects.postgresql import JSONPATH
 
 from agents.deep.subagents import load_subagents
+from agents.workflow.nodes import tool_params
 from app.routers.admin import require_admin
 from app.routers.auth import CurrentUser, Database
 from app.routers.knowledge import readable_documents
@@ -206,7 +207,7 @@ async def get_catalog(user: CurrentUser, session: Database, request: Request):
                    "effect": (tool.metadata or {}).get("effect", "write"),
                    "needs_approval": (tool.metadata or {}).get("effect") == "send",
                    "category": (tool.metadata or {}).get("domain"), "description": tool.description,
-                   "mcp_server": owner.get(name)}
+                   "mcp_server": owner.get(name), "params": tool_params(tool)}
                   for name, tool in tools.items()],
         "subagents": [{"id": key, "label": entry.label, "description": entry.spec.description, "tools": entry.spec.tools}
                       for key, entry in load_subagents().items() if all(name in tools for name in entry.spec.tools)],

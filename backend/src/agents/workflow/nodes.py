@@ -21,9 +21,10 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import BaseTool
 from langgraph.errors import GraphBubbleUp
 from langgraph.graph.state import CompiledStateGraph
+from langgraph.prebuilt import ToolRuntime
 from langgraph.runtime import Runtime
 from langgraph.types import Command, interrupt
-from pydantic import BaseModel, ConfigDict, Field, create_model
+from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
 
 from core.run_context import RunContext
 from permission.checker import OPS
@@ -94,13 +95,21 @@ class ConditionData(_Data):
 class Case(BaseModel):
     model_config = ConfigDict(extra="ignore")
     id: str = Field(min_length=1)
+    attr: str = ""  # 이 갈래가 비교할 값. 비면 칸의 attr (갈래마다 다른 값을 비교할 수 있다)
     op: Op
     value: Scalar
 
 
 class SwitchData(_Data):
-    attr: str = Field(min_length=1)
+    """분기: 위에서부터 처음 맞는 갈래로, 아무것도 안 맞으면 default. 갈래 하나면 맞으면/아니면."""
+    attr: str = ""  # 갈래의 기본 비교 값 (예전 다중 분기는 모든 갈래가 이 값 하나를 비교했다)
     cases: list[Case] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _every_case_compares_something(self) -> SwitchData:
+        if any(not (c.attr or self.attr) for c in self.cases):
+            raise ValueError("갈래마다 비교할 값을 골라 주세요.")
+        return self
 
 
 class ParallelData(_Data):
@@ -402,7 +411,7 @@ def condition_node(node_id: str, data: ConditionData) -> Node:
 
 def switch_node(node_id: str, data: SwitchData) -> Node:
     async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
-        case = next((c.id for c in data.cases if holds(data.attr, c.op, c.value, state)), "default")
+        case = next((c.id for c in data.cases if holds(c.attr or data.attr, c.op, c.value, state)), "default")
         return {"values": {node_id: {"branch": case}}}
 
     return run
@@ -483,7 +492,12 @@ async def call_tool(tool: BaseTool, args: Mapping[str, Any], call_id: str, guard
     )
 
     async def execute(req: ToolCallRequest) -> ToolMessage | Command:
-        return await req.tool.ainvoke(req.tool_call)
+        call = req.tool_call
+        if "runtime" in req.tool._injected_args_keys:  # 플랫폼 툴은 누가·어느 실행인지를 ToolRuntime 으로 받는다
+            call = {**call, "args": {**call["args"], "runtime": ToolRuntime(
+                state=req.state, context=runtime.context, config={}, stream_writer=runtime.stream_writer,
+                tool_call_id=call["id"], store=runtime.store)}}
+        return await req.tool.ainvoke(call)
 
     handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command]] = execute
     for middleware in reversed(guards()):
@@ -503,9 +517,49 @@ async def call_tool(tool: BaseTool, args: Mapping[str, Any], call_id: str, guard
     return value, update
 
 
+_JSON_TYPES = {"number": (int, float), "integer": int, "boolean": bool, "array": list, "object": dict}
+
+
+def _schema_type(prop: Mapping[str, Any]) -> str:
+    """JSON 스키마 칸의 타입. Optional(anyOf [..., null]) 이면 null 이 아닌 쪽."""
+    if prop.get("type"):
+        return prop["type"]
+    kinds = [p.get("type") for p in prop.get("anyOf", []) if p.get("type") not in (None, "null")]
+    return kinds[0] if kinds else "string"
+
+
+def tool_params(tool: BaseTool) -> list[dict]:
+    """도구가 받는 인자 (모델에 보이는 스키마 그대로). 워크플로 도구 노드가 인자 칸을 만들 때 쓴다."""
+    schema = tool.tool_call_schema
+    found = schema if isinstance(schema, dict) else schema.model_json_schema() if schema is not None else {}
+    required = set(found.get("required", []))
+    return [{"name": name, "type": _schema_type(prop), "description": prop.get("description") or None,
+             "required": name in required, "enum": prop.get("enum")}
+            for name, prop in found.get("properties", {}).items()]
+
+
+def _typed(value: Any, kind: str | None) -> Any:
+    """화면에 글로 적은 값(\"3\", \"true\", \"[...]\")을 도구가 받는 타입으로 바꾼다. 안 바뀌면 그대로.
+    목록은 JSON 이 아니면 쉼표·줄바꿈으로 나눈다 (예: \"a@bank, b@bank\")."""
+    if not isinstance(value, str) or kind not in _JSON_TYPES:
+        return value
+    try:
+        parsed = json.loads(value)
+    except ValueError:
+        parsed = None
+    ok = isinstance(parsed, _JSON_TYPES[kind]) and not (kind in ("number", "integer") and isinstance(parsed, bool))
+    if ok:
+        return parsed
+    if kind == "array":
+        return [part.strip() for part in re.split(r"[,\n]", value) if part.strip()]
+    return value
+
+
 def tool_node(node_id: str, data: ToolData, tool: BaseTool, guards: ToolGuards) -> Node:
+    kinds = {p["name"]: p["type"] for p in tool_params(tool)}
+
     async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
-        args = {kv.key: render(kv.value, state) for kv in data.args}
+        args = {kv.key: _typed(render(kv.value, state), kinds.get(kv.key)) for kv in data.args if kv.value.strip()}
         value, update = await call_tool(tool, args, f"wf-{node_id}", guards, state, runtime)
         return {"values": {node_id: {"result": value}}, **update}
 

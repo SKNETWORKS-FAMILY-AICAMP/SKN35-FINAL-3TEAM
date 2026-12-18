@@ -22,6 +22,8 @@ from typing import Any
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langchain_core.tools import BaseTool
 
+from agents.workflow.compiler import LOOP_DONE
+
 logger = logging.getLogger(__name__)
 
 Step = dict[str, Any]
@@ -201,3 +203,36 @@ def steps_from_messages(messages: Sequence[BaseMessage], labels: StepLabels, *, 
         tracker.feed((), "updates", {"history": {"messages": [message]}})
     tracker.finish("completed" if completed else "stopped")
     return list(tracker.steps.values())
+
+
+def workflow_progress(publish: Callable[[dict], None], loops: frozenset[str] = frozenset()) -> Callable[[Sequence[str], str, Any], None]:
+    """워크플로 stream 조각(tasks)으로 바깥 그래프의 칸이 시작·끝날 때마다 node 이벤트를 낸다 (실행 중 지금 단계 표시).
+
+    에이전트 안쪽(서브그래프) 조각은 보지 않는다. 반복 칸(loops)은 항목 처리 중에는 실행 중이고 결과를 모은 뒤에 끝난다.
+    실행이 끝나면 live_runs 가 모든 칸 값을 한 번 더 보낸다.
+    """
+    def feed(namespace: Sequence[str], mode: str, data: Any) -> None:
+        if namespace or mode != "tasks" or not isinstance(data, Mapping):
+            return
+        name = str(data.get("name") or "")
+        node_id, _, part = name.partition("__")  # 반복 칸의 칸id__item · 칸id__done 도 칸id 로 본다
+        if not node_id:  # __start__ 같은 그래프 안쪽 노드
+            return
+        if "result" not in data:
+            publish({"type": "node", "node_id": node_id, "status": "running"})
+            return
+        if data.get("interrupts"):
+            publish({"type": "node", "node_id": node_id, "status": "waiting"})
+            return
+        if data.get("error") is not None:
+            publish({"type": "node", "node_id": node_id, "status": "failed", "output": {"error": str(data["error"])}})
+            return
+        if node_id in loops and f"__{part}" != LOOP_DONE:
+            return
+        values = (data.get("result") or {}).get("values")
+        if isinstance(values, Mapping) and node_id in values:
+            value = values[node_id]
+            failed = isinstance(value, Mapping) and "error" in value
+            publish({"type": "node", "node_id": node_id, "status": "failed" if failed else "done", "output": value})
+
+    return feed
