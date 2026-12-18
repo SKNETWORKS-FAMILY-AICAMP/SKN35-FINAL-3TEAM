@@ -1,6 +1,7 @@
 // 트리거 설정 (GET·PUT /api/workflows/:id/triggers). 예약·메일·문서 세 가지를 따로 켜고 저장한다.
 // 서버 규칙: 예약은 시각(HH:MM) 필수, 메일·문서는 출처 필수, 요일과 매월 말일은 같이 못 고른다. 요일 0=월 … 6=일, 비우면 매일.
-// 트리거는 최신 배포 버전으로 돈다 (배포 전이면 돌지 않는다). 메일·문서 이벤트는 event_id 가 입력에 자동으로 붙는다.
+// 트리거는 최신 게시 버전으로 돈다 (게시 전이면 돌지 않는다). 메일·문서 이벤트는 event_id 가 입력에 자동으로 붙는다.
+// 켠 트리거만 설정 칸을 펼친다 (시작 단계 설정 패널 안이라 좁다).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CalendarClock, FileText, Mail, type LucideIcon } from 'lucide-react'
 import { useState } from 'react'
@@ -30,7 +31,7 @@ export function TriggerSettings({ workflowId, fields, released, canEdit }: { wor
   const q = useQuery({ queryKey: ['workflow', workflowId, 'triggers'], queryFn: () => workflowApi.triggers(workflowId) })
   return (
     <div className="space-y-3">
-      {!released && <p className="rounded-lg bg-warning/12 px-3 py-2 text-xs text-warning">{t('트리거는 최신 배포 버전으로 돌아요. 아직 배포 전이라 켜 두어도 실행되지 않아요.')}</p>}
+      {!released && <p className="rounded-lg bg-warning/12 px-3 py-2 text-xs text-warning">{t('트리거는 게시한 버전으로 돌아요. 아직 게시 전이라 켜 두어도 실행되지 않아요.')}</p>}
       <QueryStatus query={q} />
       {q.isSuccess && KINDS.map((k) => (
         <TriggerCard key={k.kind} meta={k} workflowId={workflowId} fields={fields} canEdit={canEdit} row={q.data.find((t) => t.kind === k.kind)} />
@@ -70,7 +71,7 @@ function TriggerCard({ meta, workflowId, fields, row, canEdit }: {
   const toggleDay = (d: number) => setWeekdays((w) => (w.includes(d) ? w.filter((x) => x !== d) : [...w, d].sort()))
 
   return (
-    <section className="rounded-xl border bg-card p-4">
+    <section className="rounded-xl border bg-background p-3">
       <div className="flex items-center gap-3">
         <span aria-hidden className={cn('grid size-8 shrink-0 place-items-center rounded-lg text-white [&_svg]:size-4', meta.tile)}><meta.icon /></span>
         <div className="grid min-w-0 flex-1 leading-tight">
@@ -82,7 +83,13 @@ function TriggerCard({ meta, workflowId, fields, row, canEdit }: {
         <Switch aria-label={t('{name} 트리거 켜기', { name: t(meta.label) })} checked={enabled} disabled={!canEdit} onCheckedChange={setEnabled} />
       </div>
 
-      <div className="mt-3 space-y-3 border-t pt-3">
+      {!enabled && row?.enabled && canEdit && (
+        <div className="mt-3 flex items-center justify-between gap-2 border-t pt-3 text-xs text-muted-foreground">
+          {t('끈 상태로 저장해야 멈춰요.')}
+          <Button size="sm" variant="outline" disabled={save.isPending} onClick={() => save.mutate()}>{t('끄고 저장')}</Button>
+        </div>
+      )}
+      {enabled && <div className="mt-3 space-y-3 border-t pt-3">
         {schedule ? (
           <>
             <div className="space-y-1">
@@ -123,7 +130,7 @@ function TriggerCard({ meta, workflowId, fields, row, canEdit }: {
             <Button size="sm" disabled={!ready || save.isPending} onClick={() => save.mutate()}>{save.isPending ? t('저장 중…') : t('저장')}</Button>
           </div>
         )}
-      </div>
+      </div>}
     </section>
   )
 }

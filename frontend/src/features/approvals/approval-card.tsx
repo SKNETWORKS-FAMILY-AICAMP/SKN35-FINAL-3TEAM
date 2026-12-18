@@ -2,7 +2,7 @@
 // 승인함의 왼쪽 목록은 ApprovalListItem, 오른쪽 자세히 보기는 ApprovalDetail.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { FlaskConical, MessageSquare, ShieldCheck, Workflow } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { api } from '@/api/client'
 import { useCatalog, useMe } from '@/api/hooks'
@@ -57,6 +57,9 @@ export function SourceIcon({ approval, size = 'md' }: { approval: Approval; size
 const meta = (a: Approval, t: T, lang: Lang) => `${t(SOURCE[a.source.type].label)} · ${a.source.name} · ${a.requester.name} · ${formatTime(a.created_at, lang)}`
 
 // 도구 인자: 항목 이름 · 값. 긴 값은 접어 둔다. table 이면 시안 U04 의 '실행할 내용' 표 모양.
+// 워크플로 승인 단계의 payload 는 제목·설명을 되풀이한 내부 값이라 보이지 않는다. 도구 승인만 넘길 인자를 보인다
+const argsOf = (a: Approval) => (a.kind === 'tool' ? a.payload : {})
+
 function ArgList({ args, toolRow, table }: { args: Record<string, unknown>; toolRow?: ReactNode; table?: boolean }) {
   const t = useT()
   const [open, setOpen] = useState<string[]>([])
@@ -87,16 +90,20 @@ function ArgList({ args, toolRow, table }: { args: Record<string, unknown>; tool
 // 결정하기: 결정하면 바로 바꿔 보여 주고 목록·카드를 새로 받는다
 function useDecision(initial: Approval) {
   const t = useT()
-  const [approval, setApproval] = useState(initial)
-  const me = useMe().data
+  // 같은 승인을 여러 곳(팝업·실행 패널·알림함)에서 보여도 한쪽에서 결정하면 모두 바뀌게 캐시 하나를 같이 본다
   const qc = useQueryClient()
+  const approval = useQuery({ queryKey: ['approval', initial.id], queryFn: () => api.approvals.get(initial.id), initialData: initial, staleTime: Infinity }).data
+  useEffect(() => { // 목록을 다시 받아 이미 결정된 걸 알았으면 캐시도 맞춘다
+    const cur = qc.getQueryData<Approval>(['approval', initial.id])
+    if (cur?.status === 'pending' && initial.status !== 'pending') qc.setQueryData(['approval', initial.id], initial)
+  }, [initial, qc])
+  const me = useMe().data
   const decider = approval.approver ?? approval.requester
   const canDecide = approval.status === 'pending' && me?.id === decider.id
   const decide = useMutation({
     mutationFn: ({ outcome, comment }: { outcome: ApprovalOutcome; comment?: string }) =>
       api.approvals.decide(approval.id, { outcome, comment: comment || undefined }),
     onSuccess: ({ approval: a, resumed }) => {
-      setApproval(a)
       qc.setQueryData(['approval', a.id], a)
       qc.invalidateQueries({ queryKey: ['approvals'] })
       toast.success(`${a.status === 'approved' ? t('승인했어요.') : t('거절했어요.')}${resumed ? ` ${t('실행을 이어 가요.')}` : ''}`)
@@ -143,7 +150,7 @@ export function ApprovalCard({ approval: initial, compact }: { approval: Approva
         <StatusPill status={approval.status} />
       </div>
       {approval.reason && <p className="text-[13px] text-strong">{approval.reason}</p>}
-      <ArgList args={approval.payload} />
+      <ArgList args={argsOf(approval)} />
       <DecidedLine approval={approval} />
       {(canDecide || pending) && (
         <div className="flex flex-wrap items-center gap-2">
@@ -235,8 +242,8 @@ export function ApprovalDetail({ approval: initial }: { approval: Approval }) {
         )}
         <div className="grid gap-2.5">
           <h3 className="text-xs text-muted-foreground">{t('실행할 내용')}</h3>
-          <ArgList table args={approval.payload} toolRow={approval.tool_name ? <ToolName name={approval.tool_name} /> : undefined} />
-          {!approval.tool_name && !Object.keys(approval.payload).length && <p className="text-[13px] text-muted-foreground">{t('따로 넘길 값이 없어요.')}</p>}
+          <ArgList table args={argsOf(approval)} toolRow={approval.tool_name ? <ToolName name={approval.tool_name} /> : undefined} />
+          {!approval.tool_name && !Object.keys(argsOf(approval)).length && <p className="text-[13px] text-muted-foreground">{t('따로 넘길 값이 없어요.')}</p>}
         </div>
         <p className="text-xs text-muted-foreground">{t(approval.approver ? '결정할 사람: {name}' : '결정할 사람: {name} (요청자 본인)', { name: decider.name })}</p>
         <DecidedLine approval={approval} />

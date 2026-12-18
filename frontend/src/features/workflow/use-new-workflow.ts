@@ -14,7 +14,7 @@ export function useNewWorkflow() {
     mutationFn: () => api.workflows.create(DEFAULT_NAME),
     onSuccess: (w) => {
       qc.invalidateQueries({ queryKey: ['workflows'] })
-      navigate(`/workflows/${w.id}?view=canvas`)
+      navigate(`/workflows/${w.id}`, { state: { fresh: true } }) // 편집기가 이름 칸을 골라 둔다
     },
     onError: (e) => toast.error(errorMessage(e)),
   })
