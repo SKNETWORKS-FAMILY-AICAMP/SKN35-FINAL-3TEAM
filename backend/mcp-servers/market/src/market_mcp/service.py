@@ -12,14 +12,14 @@ import asyncio
 import os
 import re
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from .ecos import SERIES, MarketError
+from .report_documents import document_text, fill_document, report_values
 from .report_templates import ReportTemplateCatalog
-from .report_documents import fill_document, report_values, document_text
 
 SOURCE = "한국은행 경제통계시스템(ECOS)"
 FOOTER = "시장 기준 통계이며 개별 은행이 고시하는 고객 환율·금리와 다릅니다."
@@ -208,7 +208,8 @@ class MarketService:
         if all(isinstance(result, Exception) for result in results):
             raise MarketError("시장 DB를 조회하지 못했습니다. 잠시 후 다시 시도하거나 관리자에게 문의해 주세요.")
         if all(row.get("missing") for row in fx + rates):
-            raise MarketError("시장 DB에 수집된 값이 없습니다. 관리자에게 아침 수집 상태를 확인해 달라고 요청해 주세요.")
+            reason = getattr(self.provider, "error", None)
+            raise MarketError("시장 DB에 값이 없습니다." + (f" {reason}." if reason else "") + " 잠시 뒤 다시 시도하거나 관리자에게 문의해 주세요.")
         snapshot = {"id": uuid4().hex, "owner_user_id": requester_id, "base_date": end.isoformat(),
                     "mode": self.provider.mode, "fetched_at": datetime.now(timezone.utc).isoformat(),
                     "fx": fx, "rates": rates, "warnings": warnings}

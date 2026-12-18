@@ -187,6 +187,48 @@ class DbProvider:
         return ["사내 시장 DB에 수집된 값입니다 (매일 아침 수집·검사를 통과한 값만)."]
 
 
+class FillingProvider(DbProvider):
+    """시장 DB 를 먼저 읽고, 요청한 끝 날짜까지 값이 비어 있으면 빈 구간만 ECOS 에서 받아 적재한 뒤 다시 읽는다.
+    아침 예약 수집이 없어도 처음 찾는 사람이 한 번 채우고, 그 뒤로는 모두 같은 저장 값을 쓴다.
+    주말·휴일이나 아직 고시 전이라 끝 날짜 값이 없는 건 정상이라, 같은 끝 날짜는 cooldown 안에 다시 받지 않는다.
+    ECOS 가 실패해도 조회는 막지 않고 DB 에 있는 값으로 답하며, 실패 사유를 notes 에 남긴다."""
+
+    def __init__(self, store, source, *, cooldown: timedelta = timedelta(minutes=30), now=None) -> None:
+        super().__init__(store)
+        self.source = source
+        self.cooldown = cooldown
+        self.now = now or (lambda: datetime.now(timezone.utc))
+        self._lock = asyncio.Lock()
+        self._tried: dict[date, datetime] = {}  # 끝 날짜 → 마지막으로 받아 본 때
+        self.error: str | None = None  # 마지막으로 받아 오다 실패한 이유 (화면에 보여도 되는 문장)
+
+    async def fetch(self, series: Series, start: date, end: date) -> list:
+        rows = await self.store.rows(series.code, start, end)
+        latest = datetime.strptime(rows[-1][0], "%Y%m%d").date() if rows else None
+        if latest is None or latest < end:
+            await self._fill(latest + timedelta(days=1) if latest else start, end)
+            rows = await self.store.rows(series.code, start, end)
+        return rows
+
+    async def _fill(self, start: date, end: date) -> None:
+        async with self._lock:  # 계열 다섯 개가 동시에 와도 ECOS 는 한 번만 부른다
+            tried = self._tried.get(end)
+            if tried is not None and self.now() - tried < self.cooldown:
+                return
+            self._tried[end] = self.now()
+            try:
+                result = await load_delivery(await fetch_delivery(self.source, start, end), self.store)
+                failed = {code: (d.get("message") or "조회 실패").rstrip(".") for code, d in result["detail"].items() if d.get("status") == "error"}
+                self.error = (f"ECOS에서 {', '.join(failed)} 값을 받지 못했습니다 ({next(iter(failed.values()))})"
+                              if failed else None)
+            except Exception as error:  # noqa: BLE001 — 받아 오기 실패로 조회까지 막지 않는다
+                self.error = str(error).rstrip(".") if isinstance(error, MarketError) else "ECOS 값을 받아 저장하지 못했습니다"
+
+    async def notes(self, start: date, end: date) -> list[str]:
+        base = ["사내 시장 DB에 저장된 값입니다 (없는 날짜는 조회할 때 한국은행 ECOS에서 받아 저장)."]
+        return base + ([f"{self.error}. DB에 있는 값으로 답했습니다."] if self.error else [])
+
+
 def pg_store_from_env() -> PgMarketStore:
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
