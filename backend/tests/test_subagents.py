@@ -14,7 +14,9 @@ from core.run_context import RunContext
 from permission.contracts import Decision, Principal
 from tests.fakes import ListAudit, TableChecker, call_tool, scripted, test_catalog
 
-EXPECTED = {"doc-researcher", "mail-drive-reader", "market-analyst", "calculator", "form-writer"}
+EXPECTED = {"doc-researcher", "mail-drive-reader", "market-analyst", "calculator", "form-writer",
+            "schedule-manager", "evidence-checker", "compliance-reviewer", "attachment-reader",
+            "regulation-comparer", "report-template-picker"}
 
 
 def test_default_subagents_load():
