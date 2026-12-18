@@ -4,13 +4,14 @@
 // 메뉴 묶음은 app.tsx 가 정해서 넘긴다.
 import { useQuery } from '@tanstack/react-query'
 import type { LucideIcon } from 'lucide-react'
-import { ArrowLeftRight, Bell, Bot, ChevronRight, CircleCheck, LogOut, MessageSquare, Moon, PanelLeft, Plus, Search, ShieldCheck, Sun } from 'lucide-react'
+import { ArrowLeftRight, Bell, Bot, ChevronRight, LogOut, MessageSquare, Moon, PanelLeft, Plus, Search, ShieldCheck, Sun } from 'lucide-react'
 import { createContext, Fragment, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Link, NavLink, useNavigate } from 'react-router'
 import { api } from '@/api/client'
 import type { Me } from '@/api/types'
 import { LangButton } from '@/components/lang-toggle'
 import { Button } from '@/components/ui/button'
+import { InboxPanel } from '@/features/inbox/inbox-panel'
 import { useT } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
 import { setTheme, useTheme } from '@/lib/theme'
@@ -79,13 +80,13 @@ export function Shell({ admin, home, groups, counts, switchTo, crumbs, me, onLog
   children: ReactNode
 }) {
   const [folded, setCollapsed] = useState(readCollapsed)
+  const [inboxOpen, setInboxOpen] = useState(false)
   const [detail, setDetail] = useState<string>()
   const trail = detail ? [...crumbs, detail] : crumbs
   const narrow = useNarrow()
   const collapsed = folded || narrow
   const dark = useTheme() === 'dark'
   const t = useT()
-  const approvals = counts['/approvals'] ?? 0
   const unread = counts['/inbox'] ?? 0
 
   function toggle() {
@@ -209,20 +210,11 @@ export function Shell({ admin, home, groups, counts, switchTo, crumbs, me, onLog
             </nav>
             <div className="flex items-center gap-2">
               <GlobalSearch />
-              {'/approvals' in counts && (
-                <Button asChild variant="ghost" size="icon" className="relative" title={t('승인함')}>
-                  <Link to="/approvals" aria-label={approvals ? t('승인함, 기다리는 승인 {n}개', { n: approvals }) : t('승인함')}>
-                    <CircleCheck className="size-[18px]" />
-                    {approvals > 0 && <span aria-hidden className="absolute top-2 right-2 size-[7px] rounded-full bg-destructive ring-2 ring-background" />}
-                  </Link>
-                </Button>
-              )}
               {'/inbox' in counts && (
-                <Button asChild variant="ghost" size="icon" className="relative" title={t('알림함')}>
-                  <Link to="/inbox" aria-label={unread ? t('알림함, 읽지 않은 알림 {n}개', { n: unread }) : t('알림함')}>
-                    <Bell className="size-[18px]" />
-                    {unread > 0 && <span aria-hidden className="absolute top-2 right-2 size-[7px] rounded-full bg-destructive ring-2 ring-background" />}
-                  </Link>
+                <Button type="button" variant="ghost" size="icon" className="relative" title={t('알림')} aria-label={unread ? t('알림, 읽지 않은 알림 {n}개', { n: unread }) : t('알림')}
+                  aria-expanded={inboxOpen} onClick={() => setInboxOpen(true)}>
+                  <Bell className="size-[18px]" />
+                  {unread > 0 && <span aria-hidden className="absolute -top-1 -right-1 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-destructive px-1 text-[10px] font-semibold leading-none text-white ring-2 ring-background">{unread > 99 ? '99+' : unread}</span>}
                 </Button>
               )}
             </div>
@@ -230,6 +222,7 @@ export function Shell({ admin, home, groups, counts, switchTo, crumbs, me, onLog
         )}
         <main className="min-h-0 flex-1 overflow-y-auto"><CrumbContext.Provider value={setDetail}>{children}</CrumbContext.Provider></main>
       </div>
+      {!admin && '/inbox' in counts && <InboxPanel open={inboxOpen} onOpenChange={setInboxOpen} />}
     </div>
   )
 }
