@@ -6,7 +6,7 @@ import type { ISODate, PolicyRule, ScreenPermissions, ScreenRole } from '@/api/t
 const enc = encodeURIComponent
 
 // 정책 규칙 적용 방식 (policy_rule.mode). enforce = 실제로 막음·승인, observe = 막지 않고 감사 로그에만 남김, mask = 실행 뒤 응답을 가림
-export type PolicyMode = 'enforce' | 'observe' | 'mask'
+export type PolicyMode = 'enforce' | 'observe' | 'mask' | 'escalate'
 export type PolicyRuleWithMode = PolicyRule & { mode?: PolicyMode }
 
 // GET /api/admin/roles: 역할별 활성 사용자 수 (기본 역할 + 직접 만든 화면 역할)

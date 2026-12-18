@@ -11,7 +11,7 @@ from sqlalchemy import text
 from agents.deep.builder import AgentSpec, build_agent
 from core.middleware.stack import GuardDeps, load_middleware_config, middleware_factory
 from core.run_context import RunContext
-from permission.contracts import Decision, Principal
+from permission.contracts import Decision, Principal, ToolCall
 from permission.store import build_permission_stores, load_permission_config
 from tests.conftest import needs_db
 from tests.fakes import call_tool, make_tools, scripted, test_catalog
@@ -94,3 +94,31 @@ async def test_audit_needs_known_user(sessions):
                                        session_id="s"), result=PermissionResult(Decision.ALLOW))
     with pytest.raises(LookupError):
         await stores.audit.log(record)
+
+
+async def test_escalate_rule_only_makes_decisions_stricter(sessions):
+    """올리기 규칙(보낼 글의 Siren 위험 분류): 허용 → 상급자 승인, 거부는 그대로, 걸린 게 없으면 그대로."""
+    async with sessions() as s:
+        dept = await s.scalar(text("SELECT dept_id FROM users WHERE login_id = 't-alice'"))
+        head = await s.scalar(text("INSERT INTO users (login_id, name, dept_id, security_grade) "
+                                   "VALUES ('t-head', '부서장', :d, 3) RETURNING id"), {"d": dept})
+        await s.execute(text("INSERT INTO user_role (user_id, role) VALUES (:u, 'dept_head')"), {"u": head})
+        await s.execute(text("UPDATE dept SET head_user_id = :u WHERE id = :d"), {"u": head, "d": dept})
+        await s.execute(text("""INSERT INTO policy_rule (policy_rule_id, priority, tool, decision, roles, conditions, reason, mode)
+            VALUES ('t-risk', 5, '*', 'ask', '{}', '[{"attr": "content.risk", "op": "ne", "value": []}]', '위험 분류', 'escalate'),
+                   ('t-review', 6, 'review', 'ask', '{}', NULL, '검토 필요', 'enforce')"""))
+        await s.commit()
+    checker = build_permission_stores(load_permission_config(), sessions).checker
+    alice = Principal(user_id="t-alice", roles=("member",), attributes={"security_grade": 2})
+
+    def send(tool, risk, **context):
+        return ToolCall("c", tool, {}, alice, "s", context={"tool": {"effect": "send"}, "content": {"risk": risk}, **context})
+
+    raised = await checker.check(send("notify", ["I3"]))
+    assert (raised.decision, raised.rule_id, raised.approver) == (Decision.ASK, "t-risk", "t-head")
+    assert (await checker.check(send("notify", []))).decision is Decision.ALLOW
+    kept = await checker.check(send("review", ["I3"]))  # 원래 승인인 규칙: 그 흐름 그대로, 사유만 덧붙인다
+    assert (kept.decision, kept.rule_id, kept.approver) == (Decision.ASK, "t-review", None)
+    assert kept.reason.startswith("검토 필요 위험 분류")  # 공용 DB 의 org-content-risk 도 맞으면 그 사유가 뒤에 붙는다
+    denied = await checker.check(send("send_mail", ["I3"], envelope={"label": 4}))
+    assert (denied.decision, denied.rule_id) == (Decision.DENY, "deny-send-high-label")

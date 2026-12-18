@@ -24,10 +24,12 @@ const ANY_TOOL = '*'
 const TONE = { allow: 'bg-success/10 text-success', ask: 'bg-warning/10 text-warning', deny: 'bg-destructive/10 text-destructive' } as const
 const MEANING = { ask: '실행 전에 승인함으로 보내 승인을 받아요', deny: '실행하지 않고 사유를 알려요', allow: '그대로 실행해요' } as const
 // 적용 방식 (policy_rule.mode). 관찰·가림 규칙은 결정을 바꾸지 않고, 맞으면 감사 로그에 남긴다 (core/middleware/permission.py)
+// 올리기 규칙은 적용 규칙으로 정한 결정을 더 엄하게만 바꾼다 (permission/store.py)
 const MODES: { value: PolicyMode; label: string; meaning: string; tone: string }[] = [
   { value: 'enforce', label: '적용', meaning: '결정대로 실제로 허용·거부·승인 요청을 해요', tone: 'bg-accent text-accent-foreground' },
   { value: 'observe', label: '관찰', meaning: '막지 않고, 맞으면 감사 로그에만 남겨요', tone: 'bg-tile-cyan/15 text-tile-cyan' },
   { value: 'mask', label: '가림', meaning: '실행은 하되 도구 응답을 가리고 감사 로그에 남겨요', tone: 'bg-tile-violet/15 text-tile-violet' },
+  { value: 'escalate', label: '올리기', meaning: '다른 규칙의 결정을 더 엄하게만 바꿔요 (허용 → 상급자 승인, 거부는 그대로)', tone: 'bg-warning/10 text-warning' },
 ]
 const modeOf = (r: PolicyRuleWithMode) => MODES.find((m) => m.value === (r.mode ?? 'enforce')) ?? MODES[0]
 

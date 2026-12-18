@@ -77,6 +77,10 @@ def db_rule_source(sessions: SessionFactory = _default_sessions):
     return load
 
 
+STRICTNESS = {Decision.ALLOW: 0, Decision.ASK: 1, Decision.DENY: 2}
+SUPERVISED_RULES = {"org-internal-mail", "org-credit-submit"}  # 이 규칙의 승인은 상급 승인자가 본다
+
+
 class DepartmentPolicyChecker(CachedPolicyChecker):
     """Resolve department-policy approvals using current staff and mail records."""
 
@@ -84,17 +88,33 @@ class DepartmentPolicyChecker(CachedPolicyChecker):
         super().__init__(db_rule_source(sessions), config.default_decision, config.policy_cache_seconds)
         self.sessions = sessions
 
-    async def supplemental_rules(self, call: ToolCall) -> list[tuple[str, PolicyRule]]:
+    async def _matching(self, call: ToolCall, modes: tuple[str, ...]) -> list[tuple[str, PolicyRule]]:
         async with self.sessions() as session:
             rows = await session.scalars(select(PolicyRuleRow).where(
-                PolicyRuleRow.enabled, PolicyRuleRow.mode.in_(("observe", "mask")),
+                PolicyRuleRow.enabled, PolicyRuleRow.mode.in_(modes),
             ).order_by(PolicyRuleRow.priority, PolicyRuleRow.policy_rule_id))
             matches = [(row.mode, rule_from_row(row)) for row in rows]
         return [(mode, rule) for mode, rule in matches if rule_matches(rule, call)]
 
+    async def supplemental_rules(self, call: ToolCall) -> list[tuple[str, PolicyRule]]:
+        return await self._matching(call, ("observe", "mask"))
+
+    async def _escalate(self, call: ToolCall, result: PermissionResult) -> tuple[PermissionResult, bool]:
+        """올리기(escalate) 규칙: 적용 규칙으로 정한 결정을 더 엄하게만 바꾼다 (예: 보낼 글의 Siren 위험 분류).
+        거부는 그대로, 허용은 그 규칙의 결정으로, 승인은 승인 흐름(수신자 확인·상급 승인자)을 그대로 두고 사유만 덧붙인다.
+        돌려주는 bool: 올리기 규칙이 결정을 바꿨는지 (바꾼 승인은 상급 승인자가 본다)."""
+        raised = False
+        for _, rule in await self._matching(call, ("escalate",)):
+            if STRICTNESS[rule.decision] <= STRICTNESS[result.decision]:
+                if rule.decision is Decision.ASK and result.decision is Decision.ASK and rule.reason not in result.reason:
+                    result = replace(result, reason=f"{result.reason} {rule.reason}".strip())
+                continue
+            result, raised = PermissionResult(rule.decision, rule.reason, rule.id), True
+        return result, raised
+
     async def check(self, call: ToolCall) -> PermissionResult:
-        result = await super().check(call)
-        if result.decision is not Decision.ASK or result.rule_id not in {"org-internal-mail", "org-credit-submit"}:
+        result, raised = await self._escalate(call, await super().check(call))
+        if result.decision is not Decision.ASK or not (raised or result.rule_id in SUPERVISED_RULES):
             return result
         async with self.sessions() as session:
             if result.rule_id == "org-internal-mail":
