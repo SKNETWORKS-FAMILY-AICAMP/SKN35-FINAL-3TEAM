@@ -21,6 +21,16 @@ class BusinessTool(StructuredTool):
     )
 
 
+def same_turn_tools(state: Any, call_id: str) -> list[str]:
+    """이 호출과 같은 모델 답에서 함께 부른 다른 도구 이름. 같은 차례의 도구는 동시에 돌아 순서가 정해지지 않는다."""
+    messages = (state.get("messages") if isinstance(state, dict) else getattr(state, "messages", None)) or []
+    for message in reversed(messages):
+        calls = getattr(message, "tool_calls", None) or []
+        if any(c.get("id") == call_id for c in calls):
+            return [c["name"] for c in calls if c.get("id") != call_id]
+    return []
+
+
 def as_langchain_tool(tool: Tool) -> BaseTool:
     spec = tool.spec
     properties = spec.parameters.get("properties", {})
@@ -40,6 +50,7 @@ def as_langchain_tool(tool: Tool) -> BaseTool:
             agent_id=context.agent_id,
             run_id=context.run_id,
             context={"tool": {"effect": spec.effect},
+                     "turn_tools": same_turn_tools(runtime.state, runtime.tool_call_id),
                      **({"knowledge": list(context.knowledge)} if context.knowledge is not None else {})},
         )
         result = await tool.run(call)

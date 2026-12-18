@@ -2,6 +2,7 @@
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from langchain.messages import AIMessage
 
 from app.main import app
 from app.routers.auth import current_user
@@ -10,6 +11,7 @@ from app.routers.screen_roles import enforce_screen
 from app.services.documents import DocumentStore
 from app.services.mcp_servers import EXTRA_DOMAIN
 from core.tools.contracts import ToolResult, ToolSpec
+from core.tools.registry import same_turn_tools
 from core.tools.user_files import (
     SaveFileTool,
     UserFolder,
@@ -92,6 +94,10 @@ async def test_saved_file_downloads_as_is_only_for_its_owner(tmp_path, monkeypat
     assert not (await save.run(call("save_file_to_documents", {"source": "excel", "path": "../J2000/남.xlsx"}))).ok
     assert not (await save.run(call("save_file_to_documents", {"source": "excel", "path": "남.xlsx"}))).ok  # 내 폴더엔 없다
     assert not (await save.run(call("save_file_to_documents", {"source": "excel", "path": "메모.txt"}))).ok
+    racing = ToolCall("c2", "save_file_to_documents", {"source": "excel", "path": "표.xlsx"}, Principal(user_id="J1003"),
+                      "s1", context={"turn_tools": ["excel__format_range"]})
+    refused = await save.run(racing)  # 같은 차례의 서식이 저장 뒤에 끝날 수 있다 → 다음 차례에 다시
+    assert not refused.ok and "excel__format_range" in refused.content
     saved = await save.run(call("save_file_to_documents", {"source": "excel", "path": "표.xlsx", "title": "월말 표"}))
     assert saved.ok
     document_id = saved.data["document_id"]
@@ -108,3 +114,12 @@ async def test_saved_file_downloads_as_is_only_for_its_owner(tmp_path, monkeypat
         assert "filename*=UTF-8''%EC%9B%94%EB%A7%90%20%ED%91%9C.xlsx" in download.headers["content-disposition"]
         monkeypatch.setitem(app.dependency_overrides, current_user, lambda: User(id=2, login_id="J2000"))
         assert (await client.get(f"/api/documents/{document_id}/download")).status_code == 404
+
+
+def test_same_turn_tools_are_the_other_calls_of_that_answer():
+    answer = AIMessage("", tool_calls=[{"name": "excel__format_range", "args": {}, "id": "a"},
+                                       {"name": "save_file_to_documents", "args": {}, "id": "b"}])
+    state = {"messages": [AIMessage("", tool_calls=[{"name": "excel__write_range", "args": {}, "id": "z"}]), answer]}
+    assert same_turn_tools(state, "b") == ["excel__format_range"]
+    assert same_turn_tools(state, "z") == []
+    assert same_turn_tools({}, "b") == []
