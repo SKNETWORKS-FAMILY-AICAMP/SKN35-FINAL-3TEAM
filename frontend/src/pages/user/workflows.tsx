@@ -1,9 +1,11 @@
 // 워크플로 목록 (피그마 시안 U08: 실행 통계 + 검색·상태·트리거 거르기 + 표). 새로 만들기는 빈 워크플로를 바로 만들어 캔버스 편집기로 간다.
-// 목록은 GET /api/workflows (상태·단계 수·켠 트리거·마지막 실행·소유자), 통계는 GET /api/workflows/stats (시험 실행 제외).
-import { useQuery } from '@tanstack/react-query'
-import { CheckCircle2, Clock, Hourglass, Play, Plus, Search, Workflow, type LucideIcon } from 'lucide-react'
+// 목록은 GET /api/workflows (상태·단계 수·켠 트리거·마지막 실행·소유자), 통계는 GET /api/workflows/stats (시험 실행 제외). 줄 끝 휴지통으로 지운다.
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { CheckCircle2, Clock, Hourglass, Play, Plus, Search, Trash2, Workflow, type LucideIcon } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router'
+import { toast } from 'sonner'
+import { api } from '@/api/client'
 import { useCan } from '@/api/hooks'
 import {
   formatSeconds, RUN_STATUS_DOT, RUN_STATUS_LABEL, TRIGGER_LABEL, workflowApi, type TriggerKind, type WorkflowListItem, type WorkflowStats,
@@ -14,10 +16,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { StatusPill } from '@/features/agents/agent-tile'
 import { useNewWorkflow } from '@/features/workflow/use-new-workflow'
 import { useT } from '@/lib/i18n'
-import { cn, formatTime } from '@/lib/utils'
+import { cn, errorMessage, formatTime } from '@/lib/utils'
 
 type StatusFilter = 'all' | WorkflowListItem['status']
-const STATUS_LABEL: Record<StatusFilter, string> = { all: '상태: 전체', published: '배포됨', draft: '초안' }
+const STATUS_LABEL: Record<StatusFilter, string> = { all: '상태: 전체', published: '게시됨', draft: '초안' }
 type TriggerFilter = 'all' | 'manual' | TriggerKind
 const TRIGGER_FILTER: Record<TriggerFilter, string> = { all: '트리거: 전체', manual: '수동만', schedule: '예약', mail: '메일', document: '문서' }
 
@@ -28,6 +30,18 @@ export default function WorkflowsPage() {
   const stats = useQuery({ queryKey: ['workflows', 'stats'], queryFn: workflowApi.stats })
   const { can } = useCan()
   const newWorkflow = useNewWorkflow()
+  const qc = useQueryClient()
+  const canDelete = can('workflows.delete')
+  const remove = useMutation({
+    mutationFn: (w: WorkflowListItem) => api.workflows.remove(w.id),
+    onSuccess: (_, w) => {
+      qc.removeQueries({ queryKey: ['workflow', w.id] })
+      void qc.invalidateQueries({ queryKey: ['workflows'] })
+      void qc.invalidateQueries({ queryKey: ['approvals'] })
+      toast.success(t("'{name}' 워크플로를 삭제했어요.", { name: w.name }))
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  })
   const [text, setText] = useState('')
   const [status, setStatus] = useState<StatusFilter>('all')
   const [trigger, setTrigger] = useState<TriggerFilter>('all')
@@ -83,6 +97,7 @@ export default function WorkflowsPage() {
                   <th className="w-48 px-4 py-3 text-left font-normal">{t('마지막 실행')}</th>
                   <th className="w-28 px-4 py-3 text-left font-normal">{t('소유자')}</th>
                   <th className="w-40 px-4 py-3 text-left font-normal">{t('수정')}</th>
+                  {canDelete && <th className="w-12 px-2 py-3"><span className="sr-only">{t('삭제')}</span></th>}
                 </tr>
               </thead>
               <tbody>
@@ -95,7 +110,7 @@ export default function WorkflowsPage() {
                       </Link>
                     </td>
                     <td className="px-4 py-3">
-                      {w.status === 'published' ? <StatusPill tone="success">{t('배포됨 v{n}', { n: w.latest_release_no ?? '' })}</StatusPill> : <StatusPill tone="muted">{t('초안')}</StatusPill>}
+                      {w.status === 'published' ? <StatusPill tone="success">{t('게시됨 v{n}', { n: w.latest_release_no ?? '' })}</StatusPill> : <StatusPill tone="muted">{t('초안')}</StatusPill>}
                     </td>
                     <td className="px-4 py-3 text-right text-strong tabular-nums">{w.node_count}</td>
                     <td className="px-4 py-3">
@@ -119,10 +134,18 @@ export default function WorkflowsPage() {
                     </td>
                     <td className="truncate px-4 py-3 text-strong">{w.owner_name}</td>
                     <td className="px-4 py-3 text-strong">{formatTime(w.updated_at)}</td>
+                    {canDelete && (
+                      <td className="px-2 py-3 text-right">
+                        <Button variant="ghost" size="icon-sm" title={t('워크플로 삭제')} aria-label={t("'{name}' 삭제", { name: w.name })}
+                          disabled={remove.isPending} onClick={() => {
+                            if (window.confirm(t('‘{name}’ 워크플로와 실행 기록을 삭제할까요?', { name: w.name }))) remove.mutate(w)
+                          }}><Trash2 className="text-muted-foreground" /></Button>
+                      </td>
+                    )}
                   </tr>
                 ))}
                 {!rows.length && (
-                  <tr><td colSpan={7} className="py-12 text-center text-muted-foreground">{all.length ? t('맞는 워크플로가 없어요.') : t('아직 워크플로가 없어요.')}</td></tr>
+                  <tr><td colSpan={canDelete ? 8 : 7} className="py-12 text-center text-muted-foreground">{all.length ? t('맞는 워크플로가 없어요.') : t('아직 워크플로가 없어요.')}</td></tr>
                 )}
               </tbody>
             </table>

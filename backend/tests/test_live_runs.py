@@ -2,7 +2,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from secrets import token_urlsafe
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -14,13 +14,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.main import app
 from app.services.agent_execution import AgentExecution
 from app.services.auth import hash_password
-from app.services.live_runs import LiveRuns, ThreadEvents
+from app.services.live_runs import LiveRuns, ThreadEvents, notify_approvers
 from app.services.runs import DbApprovalStore, Runner
 from core.middleware.stack import GuardDeps, load_middleware_config, middleware_factory
 from core.models import load_catalog
 from core.tools.registry import tool_registry
 from db.engine import get_session
-from db.models import Agent, AgentVersion, User, WorkflowRun
+from db.models import Agent, AgentVersion, ApprovalRequest, Notification, User, WorkflowRun
 from db.seed_org import seed_org
 from db.seed_department_policy import seed_department_policy
 from permission.store import build_permission_stores, load_permission_config
@@ -169,7 +169,10 @@ async def test_workflow_and_chat_run_in_background_and_stream_events(db_sessions
             thread = started.json()["thread_id"]
             events = await events_until_finished(live, thread)
             assert events[0]["type"] == "run_started" and events[-1] == {"type": "run_finished", "status": "completed"}
-            assert [e["node_id"] for e in events if e["type"] == "node"] == ["start", "n1", "n2", "end"]
+            nodes = [(e["node_id"], e["status"]) for e in events if e["type"] == "node"]
+            # 도는 동안 칸마다 시작·끝을 차례로 알리고, 끝나면 모든 칸 값을 한 번 더 보낸다
+            assert [node_id for node_id, status in nodes if status == "running"] == ["start", "n1", "n2", "end"]
+            assert nodes[-4:] == [("start", "done"), ("n1", "done"), ("n2", "done"), ("end", "done")]
 
             bad = editor_graph(agent_node("n1", agents[0].id), {"id": "w", "type": "wait", "position": {"x": 0, "y": 0},
                                "data": {"label": "대기", "mode": "duration", "minutes": 1}}, edges=[("start", "n1")])
@@ -326,3 +329,20 @@ async def test_draft_test_run_before_publish_with_approval(db_sessions):
     finally:
         app.dependency_overrides.pop(get_session)
         app.state.live_runs = app.state.agent_execution = None
+
+
+@needs_db
+async def test_workflow_approval_lands_once_in_the_deciders_inbox(db_sessions):
+    async with db_sessions() as session:
+        requester, approver = (await session.scalars(select(User.id).order_by(User.id).limit(2))).all()
+        asks = [ApprovalRequest(kind="workflow_step", thread_id=str(uuid4()), interrupt_id=f"i{n}",
+                                requester_user_id=requester, approver_user_id=who, title="큰 금액 승인",
+                                reason="진행할까요?", status="pending") for n, who in enumerate((approver, None))]
+        session.add_all(asks)
+        await session.flush()
+        await notify_approvers(session, asks)
+        await notify_approvers(session, asks)  # 같은 승인을 다시 받아도 한 번만 알린다
+        sent = (await session.execute(select(Notification.user_id, Notification.title, Notification.payload).where(
+            Notification.payload["approval_id"].as_integer().in_([a.id for a in asks])))).all()
+    assert sorted(sent) == sorted([(approver, "승인 요청 · 큰 금액 승인", {"approval_id": asks[0].id}),
+                                   (requester, "승인 요청 · 큰 금액 승인", {"approval_id": asks[1].id})])

@@ -84,8 +84,10 @@ async def test_company_share_removes_creators_edit_permission(db_sessions, alrea
             assert started.status_code == 201
             # 전사 공유는 부서장을 거치지 않고 관리자에게 바로 간다
             assert started.json()["approver"] == admin and started.json()["stage"] == "admin"
-            assert (await platform.get("/api/share-requests")).json()[0]["can_decide"] is True
-            assert all(not s["can_decide"] for s in (await manager.get("/api/share-requests")).json())
+            # 공용 DB 에 다른 요청이 있어도 이 시험이 만든 요청만 본다
+            mine = lambda rows: [s for s in rows if s["id"] == started.json()["id"]]  # noqa: E731
+            assert [s["can_decide"] for s in mine((await platform.get("/api/share-requests")).json())] == [True]
+            assert not any(s["can_decide"] for s in mine((await manager.get("/api/share-requests")).json()))
             approval = f"/api/share-requests/{started.json()['id']}/decision"
             assert (await owner.patch(url, json={"name": "승인 대기 중 수정"})).status_code == owner_status_while_pending
             if already_shared:

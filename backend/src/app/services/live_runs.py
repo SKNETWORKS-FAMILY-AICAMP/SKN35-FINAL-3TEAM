@@ -33,14 +33,16 @@ from app.services.agent_drafts import resolve_agent_refs
 from app.services.agent_execution import AgentExecution
 from app.services.agent_sharing import ShareNotFound
 from app.services.auth import principal_for
-from app.services.run_steps import StepLabels, StepTracker, steps_from_messages
+from agents.workflow.compiler import loop_ids
+from app.services.run_steps import StepLabels, StepTracker, steps_from_messages, workflow_progress
 from app.services.runs import OnUpdate, Runner, RunOutcome, SessionFactory
 from app.services.uploads import split_attachment_context
 from app.services.workflow_execution import PreparedRun, finish_workflow_run, reopen_workflow_run
 from core.tools.scheduled_actions import complete_scheduled_notifications
 from core.run_context import RunContext, knowledge_of
 from db.engine import session_scope
-from db.models import Agent, AgentVersion, ApprovalRequest, AuditLog, ChatSession, Dept, User, Workflow, WorkflowRun
+from db.models import (Agent, AgentVersion, ApprovalRequest, AuditLog, ChatSession, Dept, Notification, User, Workflow,
+                       WorkflowRun)
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +129,21 @@ def as_uuid(value: str) -> uuid.UUID | None:
         return uuid.UUID(value)
     except ValueError:
         return None
+
+
+async def notify_approvers(session: AsyncSession, approvals: Sequence[ApprovalRequest]) -> None:
+    """워크플로 승인 단계가 열리면 결정할 사람 알림함에 남긴다. 알림을 열면 바로 승인·거절할 수 있다 (payload.approval_id).
+    같은 승인으로 두 번 알리지 않는다."""
+    asks = [a for a in approvals if a.kind != "wait" and a.status == "pending"]
+    if not asks:
+        return
+    sent = set((await session.scalars(select(Notification.payload["approval_id"].as_integer()).where(
+        Notification.kind == "workflow", Notification.payload["approval_id"].as_integer().in_([a.id for a in asks])))).all())
+    session.add_all([Notification(
+        user_id=a.approver_user_id or a.requester_user_id, kind="workflow", title=f"승인 요청 · {a.title}"[:200],
+        body=a.reason or "", payload={"approval_id": a.id}, run_id=as_uuid(a.thread_id),
+    ) for a in asks if a.id not in sent])
+    await session.commit()
 
 
 async def approvals_out(session: AsyncSession, approvals: Sequence[ApprovalRequest]) -> list[dict]:
@@ -275,8 +292,9 @@ class LiveRuns:
     def start_workflow(self, prepared: PreparedRun, inputs: Mapping[str, Any]) -> None:
         thread_id = str(prepared.run_id)
         go = lambda on_update: self.execution.runner.start(prepared.graph, thread_id=thread_id,  # noqa: E731
-                                                           ctx=prepared.ctx, inputs={"inputs": dict(inputs)})
-        self._spawn(thread_id, self._drive(thread_id, "workflow", go, reset=True))
+                                                           ctx=prepared.ctx, inputs={"inputs": dict(inputs)},
+                                                           on_update=on_update)
+        self._spawn(thread_id, self._drive(thread_id, "workflow", go, reset=True, loops=loop_ids(prepared.graph)))
 
     def resume(self, thread_id: str, decisions: dict) -> None:
         # An approval may be decided while the initial task publishes its final waiting event.
@@ -308,7 +326,7 @@ class LiveRuns:
             return
         go = lambda on_update: self.execution.runner.resume(graph, thread_id=thread_id, ctx=ctx,  # noqa: E731
                                                             decisions=decisions, on_update=on_update)
-        await self._drive(thread_id, kind, go, ctx=ctx)
+        await self._drive(thread_id, kind, go, ctx=ctx, loops=loop_ids(graph) if kind == "workflow" else frozenset())
 
     async def _reopen(self, thread_id: str) -> tuple[Kind, Any, RunContext]:
         if (test := self.tests.get(thread_id)) is not None:
@@ -334,7 +352,8 @@ class LiveRuns:
 
     async def _drive(self, thread_id: str, kind: Kind, go: Callable[[OnUpdate | None], Awaitable[RunOutcome]], *,
                      reset: bool = False,
-                     ctx: RunContext | None = None) -> None:
+                     ctx: RunContext | None = None,
+                     loops: frozenset[str] = frozenset()) -> None:
         if kind == "workflow":
             async with self.sessions() as session:
                 run = await session.get(WorkflowRun, uuid.UUID(thread_id))
@@ -345,8 +364,10 @@ class LiveRuns:
         message_id = uuid.uuid4().hex  # 진행 단계와 답이 같은 말풍선에 붙도록 먼저 정한다
         steps = StepTracker(lambda step: publish({"type": "step", "message_id": message_id, "step": step}),
                             self.step_labels()) if kind == "chat" else None
+        # 워크플로는 칸이 시작·끝날 때마다 node 이벤트를 내서 지금 어느 단계인지 보인다
+        on_update = workflow_progress(publish, loops) if kind == "workflow" else steps.feed if steps else None
         try:
-            outcome = await go(steps.feed if steps else None)
+            outcome = await go(on_update)
         except Exception:
             logger.exception("실행 실패: %s", thread_id)
             if steps:
@@ -374,6 +395,8 @@ class LiveRuns:
             for approval in await approvals_out(session, approvals):
                 publish({"type": "approval_required", "message_id": message_id if kind == "chat" else None,
                          "approval": approval})
+            if kind == "workflow":
+                await notify_approvers(session, approvals)
             if ctx is not None and ctx.memory == "write" and memory_written(outcome.state):
                 publish({"type": "memory_updated", "message_id": message_id})
             if kind == "chat" and (key := as_uuid(thread_id)) and (chat := await session.get(ChatSession, key)):

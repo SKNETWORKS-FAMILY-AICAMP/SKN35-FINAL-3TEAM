@@ -16,7 +16,6 @@ export type FlowNode = { [T in WorkflowNodeType]: Node<Extract<DataOf<T> & Live,
 export type Branch = { id?: string; label: string } // 나가는 갈래 (id 가 없으면 하나뿐인 출구)
 
 export const OPS = { eq: '=', ne: '≠', gt: '>', gte: '≥', lt: '<', lte: '≤', in: '목록에 있음', not_in: '목록에 없음', contains: '포함' } as const
-export const TRIGGER = { manual: '수동 실행', chat: '채팅에서 실행', schedule: '예약 실행' } as const
 
 type Kind<T extends WorkflowNodeType> = {
   label: string
@@ -35,13 +34,16 @@ type Kind<T extends WorkflowNodeType> = {
 export const KO: TFn = (ko, vars) => translate('ko', ko, vars) // t 를 안 넘긴 호출은 한국어
 const ONE: Branch[] = [{ label: '' }]
 const rule = (attr: string, op: keyof typeof OPS, value: unknown, t: TFn) => `${attr} ${t(OPS[op])} ${String(value)}`
+// 분기 갈래 이름: 값 경로의 마지막 이름만 (예: input.amount ≥ 100)
+const caseText = (attr: string, op: keyof typeof OPS, value: unknown, t: TFn) =>
+  `${attr ? attr.split('.').pop() : '…'} ${t(OPS[op])} ${value === '' ? '…' : String(value)}`
 
 export const KINDS: { [T in WorkflowNodeType]: Kind<T> } = {
   start: {
     label: '시작', icon: Play, tone: 'bg-success/12 text-success', accent: 'border-t-success', group: '시작·끝', target: false,
-    hint: '실행 방식과 입력 변수를 정해요. 워크플로마다 하나예요.',
+    hint: '실행할 때 받을 값과 언제 실행할지(트리거)를 정해요. 워크플로마다 하나예요.',
     branches: () => ONE,
-    summary: (d, t) => (d.trigger.type === 'schedule' ? t('{trigger} · {cron}', { trigger: t(TRIGGER.schedule), cron: d.trigger.cron }) : t(TRIGGER[d.trigger.type])),
+    summary: (d, t) => d.caption ?? t('직접 실행'), // caption = 켠 트리거 이름 (편집기가 넣는다)
   },
   end: {
     label: '종료', icon: CircleStop, tone: 'bg-muted-foreground/15 text-foreground', accent: 'border-t-foreground/40', group: '시작·끝', target: true,
@@ -52,10 +54,10 @@ export const KINDS: { [T in WorkflowNodeType]: Kind<T> } = {
   },
   agent: {
     label: '에이전트', icon: Bot, tone: 'bg-primary/12 text-primary', accent: 'border-t-primary', group: '에이전트', target: true,
-    hint: '배포된 딥에이전트를 버전 고정으로 실행해요.',
+    hint: '게시된 딥에이전트를 버전 고정으로 실행해요.',
     branches: () => ONE,
     summary: (d, t) => t('{name} · v{v} 고정', { name: d.caption ?? t('에이전트 #{id}', { id: d.agent_id }), v: d.version_no }),
-    outputs: (d) => d.outputs,
+    outputs: (d) => [{ key: 'reply', type: 'string' }, ...d.outputs], // reply = 에이전트 답 전체 (서버가 늘 넣는다)
   },
   approval: {
     label: '사람 승인', icon: ShieldCheck, tone: 'bg-warning/12 text-warning', accent: 'border-t-warning', group: '흐름 제어', target: true,
@@ -65,7 +67,7 @@ export const KINDS: { [T in WorkflowNodeType]: Kind<T> } = {
       ? t('승인자 · {name} · {h}시간 기한', { name: d.caption ?? t('실행한 사람'), h: d.timeout_hours })
       : t('승인자 · {name}', { name: d.caption ?? t('실행한 사람') })),
     create: () => ({ label: '승인', approver_user_id: null, message: '', timeout_hours: null }),
-    outputs: () => [{ key: 'decision', type: 'string' }, { key: 'comment', type: 'string' }],
+    outputs: () => [{ key: 'outcome', type: 'string' }], // approved · rejected · timeout (서버 approval_node 가 쓰는 값)
   },
   condition: {
     label: '조건 분기', icon: GitFork, tone: 'bg-flow/12 text-flow', accent: 'border-t-flow', group: '흐름 제어', target: true,
@@ -75,11 +77,13 @@ export const KINDS: { [T in WorkflowNodeType]: Kind<T> } = {
     create: () => ({ label: '조건', match: 'all', rules: [] }),
   },
   switch: {
-    label: '다중 분기', icon: Split, tone: 'bg-flow/12 text-flow', accent: 'border-t-flow', group: '흐름 제어', target: true,
-    hint: '한 값을 위에서부터 비교해 처음 맞는 갈래로 가요. 안 맞으면 그 외.',
-    branches: (d, t) => [...d.cases.map((c) => ({ id: c.id, label: `${t(OPS[c.op])} ${c.value === '' ? '…' : String(c.value)}` })), { id: 'default', label: t('그 외') }],
-    summary: (d, t) => (d.attr ? t('{attr} 값으로 {n}갈래', { attr: d.attr, n: d.cases.length + 1 }) : t('비교할 값 없음')),
-    create: () => ({ label: '다중 분기', attr: '', cases: [{ id: 'c1', op: 'eq', value: '' }] }),
+    label: '분기', icon: Split, tone: 'bg-flow/12 text-flow', accent: 'border-t-flow', group: '흐름 제어', target: true,
+    hint: '조건에 맞으면/아니면, 또는 여러 갈래로 나눠요. 위에서부터 처음 맞는 갈래로 가요.',
+    branches: (d, t) => (d.cases.length === 1
+      ? [{ id: d.cases[0].id, label: t('맞으면') }, { id: 'default', label: t('아니면') }]
+      : [...d.cases.map((c) => ({ id: c.id, label: caseText(c.attr || d.attr, c.op, c.value, t) })), { id: 'default', label: t('그 외') }]),
+    summary: (d, t) => (d.cases.length === 1 ? caseText(d.cases[0].attr || d.attr, d.cases[0].op, d.cases[0].value, t) : t('{n}갈래로 나누기', { n: d.cases.length + 1 })),
+    create: () => ({ label: '분기', attr: '', cases: [{ id: 'c1', attr: '', op: 'eq', value: '' }] }),
   },
   parallel: {
     label: '병렬 실행', icon: SplitSquareHorizontal, tone: 'bg-chart-4/15 text-chart-4', accent: 'border-t-chart-4', group: '흐름 제어', target: true,
@@ -95,8 +99,8 @@ export const KINDS: { [T in WorkflowNodeType]: Kind<T> } = {
     summary: (d, t) => (d.wait === 'all' ? t('모든 갈래를 기다림') : t('먼저 끝난 갈래로 진행')),
     create: () => ({ label: '합치기', wait: 'all' }),
   },
-  loop: {
-    label: '반복', icon: Repeat, tone: 'bg-primary/12 text-primary', accent: 'border-t-primary', group: '흐름 제어', target: true,
+  loop: { // 에이전트 단계에서 '목록 항목마다 반복'을 켠 모양 (팔레트에는 따로 없다)
+    label: '에이전트 · 반복', icon: Repeat, tone: 'bg-primary/12 text-primary', accent: 'border-t-primary', group: '에이전트', target: true,
     hint: '목록의 항목마다 에이전트를 실행하고 결과를 목록으로 모아요.',
     branches: () => ONE,
     summary: (d, t) => t('{items} 항목마다 · {name} · {n}개씩', { items: d.items || t('목록 없음'), name: d.caption ?? t('에이전트 #{id}', { id: d.agent_id }), n: d.concurrency }),
@@ -127,7 +131,7 @@ export const KINDS: { [T in WorkflowNodeType]: Kind<T> } = {
   },
   subworkflow: {
     label: '하위 워크플로', icon: Workflow, tone: 'bg-chart-4/15 text-chart-4', accent: 'border-t-chart-4', group: '도구·데이터', target: true,
-    hint: '배포된 다른 워크플로를 버전 고정으로 불러요.',
+    hint: '게시된 다른 워크플로를 버전 고정으로 불러요.',
     branches: () => ONE,
     summary: (d, t) => (d.workflow_id ? t('{name} · v{v} 고정', { name: d.caption ?? d.workflow_id, v: d.release_no }) : t('워크플로 없음')),
     create: () => ({ label: '하위 워크플로', workflow_id: '', release_no: 0, inputs: [] }),
@@ -164,10 +168,11 @@ const STATUS_RING: Record<RunStatus, string> = {
 export const STATUS_LABEL: Record<RunStatus, string> = { running: '실행 중', done: '완료', waiting: '승인 대기', failed: '실패', skipped: '건너뜀' }
 
 // 피그마 시안: 노드·단계·팔레트의 아이콘 칸은 종류마다 진한 타일 색 + 흰 아이콘
+// 종류마다 다른 색 (반복은 에이전트 단계의 한 모양, 조건 분기는 분기의 예전 모양이라 같은 색)
 export const TILE: Record<WorkflowNodeType, string> = {
-  start: 'bg-tile-cyan', end: 'bg-muted-foreground', agent: 'bg-tile-violet', loop: 'bg-tile-violet',
+  start: 'bg-tile-cyan', end: 'bg-tile-slate', agent: 'bg-tile-violet', loop: 'bg-tile-violet',
   approval: 'bg-tile-yellow', condition: 'bg-tile-pink', switch: 'bg-tile-pink', parallel: 'bg-tile-blue', merge: 'bg-tile-blue',
-  wait: 'bg-muted-foreground', tool: 'bg-tile-green', transform: 'bg-tile-green', subworkflow: 'bg-tile-blue', notify: 'bg-tile-orange', note: 'bg-tile-yellow',
+  wait: 'bg-tile-stone', tool: 'bg-tile-green', transform: 'bg-tile-teal', subworkflow: 'bg-tile-indigo', notify: 'bg-tile-orange', note: 'bg-tile-yellow',
 }
 const HANDLE = 'size-2! border-muted-foreground! bg-card!'
 
@@ -189,8 +194,9 @@ function FlowNodeView({ type, data, selected }: NodeProps<FlowNode>) {
   return (
     <>
       {k.target && <Handle type="target" position={Position.Left} className={HANDLE} />}
-      <div className={cn('w-[200px] overflow-hidden rounded-xl border bg-card text-xs shadow-xs', noTask && 'border-destructive/60',
+      <div className={cn('w-[200px] overflow-hidden rounded-xl border bg-card text-xs shadow-sm', noTask && 'border-destructive/60',
         selected && 'border-2 border-primary ring-3 ring-ring/20', selected && noTask && 'border-destructive ring-destructive/20', data.status && STATUS_RING[data.status])}>
+        <div aria-hidden className={cn('h-1', TILE[type])} />
         <div className="flex items-center gap-2.5 px-3 py-2.5">
           <span className={cn('grid size-7 shrink-0 place-items-center rounded-lg text-white [&_svg]:size-4', TILE[type])}><Icon /></span>
           <span className="grid min-w-0 flex-1 leading-tight">
@@ -276,12 +282,29 @@ export function upstreamOf(id: string, edges: Pick<Edge, 'source' | 'target'>[])
 }
 
 // 노드에서 {{…}} 로 쓸 수 있는 값: 실행 입력과 앞 노드 출력
-export function fieldPaths(nodes: FlowNode[], inputs: WorkflowGraph['inputs'], t: TFn = KO): { path: string; label: string; type: FieldDef['type'] }[] {
+// seen: 지난 실행에서 본 단계별 결과 값. 그 안쪽 칸(예: 도구 result.date)도 고를 수 있게 펼친다
+export function fieldPaths(nodes: FlowNode[], inputs: WorkflowGraph['inputs'], t: TFn = KO, seen: Record<string, unknown> = {}): { path: string; label: string; type: FieldDef['type'] }[] {
   return [
     ...inputs.filter((f) => f.key).map((f) => ({ path: `input.${f.key}`, label: t('입력 · {key}', { key: f.key }), type: f.type })),
-    ...nodes.flatMap((n) => (kindOf(n.type).outputs?.(n.data) ?? []).filter((f) => f.key)
-      .map((f) => ({ path: `${n.id}.${f.key}`, label: `${n.data.label} · ${f.key}`, type: f.type }))),
+    ...nodes.flatMap((n) => {
+      const declared = (kindOf(n.type).outputs?.(n.data) ?? []).filter((f) => f.key)
+        .map((f) => ({ path: `${n.id}.${f.key}`, label: `${n.data.label} · ${f.key}`, type: f.type }))
+      const known = new Set(declared.map((f) => f.path))
+      const inner = innerKeys(seen[n.id]).filter((k) => !known.has(`${n.id}.${k.key}`))
+        .map((k) => ({ path: `${n.id}.${k.key}`, label: `${n.data.label} · ${k.key}`, type: k.type }))
+      return [...declared, ...inner]
+    }),
   ]
+}
+
+const MAX_DEPTH = 3
+function innerKeys(value: unknown, base = '', depth = 0): { key: string; type: FieldDef['type'] }[] {
+  if (depth >= MAX_DEPTH || !value || typeof value !== 'object' || Array.isArray(value)) return []
+  return Object.entries(value).flatMap(([k, v]) => {
+    const key = base ? `${base}.${k}` : k
+    const type: FieldDef['type'] = typeof v === 'number' ? 'number' : typeof v === 'boolean' ? 'boolean' : 'string'
+    return [{ key, type }, ...innerKeys(v, key, depth + 1)]
+  })
 }
 
 // ── 자동 정렬: 시작에서 가장 먼 거리로 열을 나누고, 열 안에서는 위에서부터 ──

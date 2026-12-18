@@ -53,6 +53,15 @@ export interface ModelParams {
   reasoning_effort?: string
 }
 
+// 도구가 받는 인자 한 칸 (도구의 입력 스키마 그대로). 워크플로 도구 노드가 이름이 채워진 인자 칸을 만든다
+export interface ToolParam {
+  name: string
+  type: string // string | number | integer | boolean | array | object
+  description: string | null
+  required: boolean
+  enum: (string | number)[] | null
+}
+
 export interface ToolOption {
   id: string // tools.yaml 의 키 (AgentSpec.tools 에 저장)
   display_name: string
@@ -62,6 +71,7 @@ export interface ToolOption {
   description?: string | null // 한 줄 설명. 빌더에서 도구 이름 아래 보인다
   mcp_server?: string | null // 이 도구를 주는 MCP 서버 id. 사내 내장 도구면 null
   uses_knowledge?: boolean // 지식(고정 문서) 안에서 찾는 문서 검색 도구
+  params?: ToolParam[]
 }
 
 // 빌더에서 보는 MCP 서버 (관리자가 등록·켠 것). 주소·토큰은 내려 주지 않는다
@@ -211,6 +221,7 @@ export interface InboxItem {
 export interface InboxDetail extends InboxItem {
   summary: string
   summary_dropped: boolean
+  payload?: { approval_id?: number } // 워크플로 승인 요청 알림이면 그 자리에서 승인·거절한다
 }
 export type ScreenAccess = 'read' | 'write' | 'none'
 export type ScreenPermissions = Partial<Record<Screen, ScreenAccess>>
@@ -418,9 +429,11 @@ export type ConditionNodeData = {
   rules: ConditionRule[]
 }
 
-// 다중 분기: 위에서부터 처음 맞는 case 로. 아무것도 안 맞으면 default. 나가는 갈래 = case id 또는 'default'
+// 분기: 위에서부터 처음 맞는 case 로. 아무것도 안 맞으면 default. 나가는 갈래 = case id 또는 'default'
+// case 가 하나면 맞으면/아니면. case 마다 비교할 값(attr)을 따로 정할 수 있고, 비면 노드의 attr
 export interface SwitchCase {
   id: string
+  attr?: string
   op: ConditionOp
   value: string | number | boolean
 }

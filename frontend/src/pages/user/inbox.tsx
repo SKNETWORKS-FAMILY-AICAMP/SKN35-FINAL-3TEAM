@@ -6,6 +6,7 @@ import { api } from '@/api/client'
 import { useCan } from '@/api/hooks'
 import type { InboxDetail, InboxItem } from '@/api/types'
 import { PageHeader, Panel, QueryStatus } from '@/components/layout'
+import { ApprovalCardById } from '@/features/approvals/approval-card'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useT, type T } from '@/lib/i18n'
@@ -71,9 +72,11 @@ export default function InboxPage() {
             <DialogTitle>{detail.title}</DialogTitle>
             <DialogDescription>{kindLabel(detail.kind, t)} · {formatTime(detail.created_at)}</DialogDescription>
           </DialogHeader>
-          <div className="max-h-80 overflow-auto whitespace-pre-wrap break-words text-sm">
-            {detail.summary || (detail.summary_dropped ? t('알림 본문이 가려졌어요.') : t('표시할 본문이 없어요.'))}
-          </div>
+          {detail.payload?.approval_id
+            ? <ApprovalCardById id={detail.payload.approval_id} compact />
+            : <div className="max-h-80 overflow-auto whitespace-pre-wrap break-words text-sm">
+              {detail.summary || (detail.summary_dropped ? t('알림 본문이 가려졌어요.') : t('표시할 본문이 없어요.'))}
+            </div>}
           <DialogFooter>
             {can('inbox.delete') && <Button variant="outline" disabled={remove.isPending} onClick={() => {
               if (window.confirm(t('이 알림을 삭제할까요?'))) remove.mutate(detail.alert_id)

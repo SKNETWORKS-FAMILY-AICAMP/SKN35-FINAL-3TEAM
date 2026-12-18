@@ -200,9 +200,19 @@ class Parts:
     notifier: n.Notifier | None = None
 
 
+# 반복 칸은 그래프 노드 셋으로 돈다: 칸 id(목록 확인) → 칸id__item(항목마다) → 칸id__done(결과 모으기)
+LOOP_ITEM = "__item"
+LOOP_DONE = "__done"
+
+
+def loop_ids(graph: CompiledStateGraph) -> frozenset[str]:
+    """컴파일된 그래프에서 반복 칸 id 들 (진행 표시가 항목 처리 중에 칸을 끝났다고 보지 않게)."""
+    return frozenset(name.removesuffix(LOOP_ITEM) for name in graph.nodes if name.endswith(LOOP_ITEM))
+
+
 def _exit(node: EditorNode) -> str:
     """그 칸을 다 돈 뒤 다음으로 넘어가는 그래프 노드 이름 (반복 칸은 결과를 모으는 노드)."""
-    return f"{node.id}__done" if node.type == "loop" else node.id
+    return f"{node.id}{LOOP_DONE}" if node.type == "loop" else node.id
 
 
 def _node(node: EditorNode, graph: EditorGraph, parts: Parts, config: WorkflowConfig) -> n.Node:
@@ -275,9 +285,9 @@ def _fan_out(node: EditorNode):
     def route(state: n.WorkflowState) -> list[Send] | str:
         items = n.lookup(node.data.items, state)
         if not items:
-            return f"{node.id}__done"
+            return f"{node.id}{LOOP_DONE}"
         shared = {key: state.get(key) for key in ("inputs", "values", "files", "doc_label", "doc_sources")}
-        return [Send(f"{node.id}__item", {**shared, "loop": {"index": index, "item": item}})
+        return [Send(f"{node.id}{LOOP_ITEM}", {**shared, "loop": {"index": index, "item": item}})
                 for index, item in enumerate(items)]
 
     return route
@@ -291,10 +301,10 @@ def compile_workflow(graph: EditorGraph, parts: Parts, *, config: WorkflowConfig
         builder.add_node(node.id, _node(node, graph, parts, config))
         if node.type == "loop":
             limit = asyncio.Semaphore(node.data.concurrency)
-            builder.add_node(f"{node.id}__item", n.loop_item(node.id, node.data, parts.agents[node.id], limit))
-            builder.add_node(f"{node.id}__done", n.loop_done(node.id))
+            builder.add_node(f"{node.id}{LOOP_ITEM}", n.loop_item(node.id, node.data, parts.agents[node.id], limit))
+            builder.add_node(f"{node.id}{LOOP_DONE}", n.loop_done(node.id))
             builder.add_conditional_edges(node.id, _fan_out(node))
-            builder.add_edge(f"{node.id}__item", f"{node.id}__done")
+            builder.add_edge(f"{node.id}{LOOP_ITEM}", f"{node.id}{LOOP_DONE}")
     builder.add_edge(START, graph.start)
 
     def waits_for_all(target: str) -> bool:

@@ -28,6 +28,10 @@ html:not(.dark) .react-flow {
     --color-tile-blue: var(--tile-blue);
     --color-tile-cyan: var(--tile-cyan);
     --color-tile-yellow: var(--tile-yellow);
+    --color-tile-teal: var(--tile-teal);
+    --color-tile-indigo: var(--tile-indigo);
+    --color-tile-slate: var(--tile-slate);
+    --color-tile-stone: var(--tile-stone);
     --font-heading: var(--font-sans);
     --font-sans: 'Pretendard Variable', Pretendard, -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif;
     --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
@@ -108,6 +112,7 @@ html:not(.dark) .react-flow {
     --chart-5: #ec4899;
     --tile-violet: #8b5cf6; --tile-green: #10b981; --tile-orange: #f97316; --tile-pink: #ec4899;
     --tile-blue: #3b82f6; --tile-cyan: #06b6d4; --tile-yellow: #eab308;
+    --tile-teal: #0d9488; --tile-indigo: #4f46e5; --tile-slate: #475569; --tile-stone: #a8a29e; /* 워크플로 단계 종류가 서로 구분되게 더한 색 */
     --radius: 0.625rem;
     --sidebar: #fbfbfc;         /* bg/sidebar */
     --sidebar-foreground: #4a515e;
