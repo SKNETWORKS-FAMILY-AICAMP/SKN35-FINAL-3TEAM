@@ -2,7 +2,7 @@
 
 순서 (앞이 바깥쪽):
   A. 서버가 항상 거는 가드 — 모델 재시도 · 모델 호출 제한 · 개인정보 가리기 · 반출 검사(외부 모델 권한·외부 MCP)
-     · 문서 등급 라벨(외부 전송 검사) · 주입 거르기 · 권한 · 읽기 툴 재시도 · 툴 시간 제한
+     · 문서 등급 라벨(외부 전송 검사) · 주입 거르기 · URL 검사(사내망·허용 도메인) · 권한 · 읽기 툴 재시도 · 툴 시간 제한
   B. 사용자가 빌더에서 고른 미들웨어 (config/middleware.yaml 의 selectable 안에서만).
      kind: memory 는 사용자 기억(core/middleware/memory.py) — GuardDeps.memory 가 있어야 붙는다.
   C. 답 언어 지시 (always.reply_language) — 맨 안쪽이라 시스템 지시의 맨 끝에 붙는다.
@@ -33,6 +33,7 @@ from core.middleware.memory import UserMemoryBackend, UserMemoryMiddleware
 from core.middleware.permission import PermissionMiddleware
 from core.middleware.reply_language import ReplyLanguageMiddleware
 from core.middleware.tool_timeout import ToolTimeoutMiddleware
+from core.middleware.url_guard import UrlGuardMiddleware, UrlPolicy
 from core.config import load_yaml
 from core.models import ModelCatalog, ModelSpec
 from core.safeguard import ContentCheck
@@ -103,7 +104,7 @@ def always_middleware(config: MiddlewareConfig, deps: GuardDeps, model: ModelSpe
 
 def tool_middleware(config: MiddlewareConfig, deps: GuardDeps, model: ModelSpec | None, *,
                     pii_masked: bool = False, actor: Mapping[str, Any] | None = None) -> list[AgentMiddleware]:
-    """툴 호출에 거는 가드 (반출 검사 · 라벨 · 주입 거르기 · 권한 · 재시도 · 시간 제한). 반출 검사는 모델 호출에도 건다.
+    """툴 호출에 거는 가드 (반출 검사 · 라벨 · 주입 거르기 · URL 검사 · 권한 · 재시도 · 시간 제한). 반출 검사는 모델 호출에도 건다.
     model=None 은 모델 없이 툴을 바로 부르는 워크플로 툴·알림 칸이 쓴다.
     actor: 이 가드를 단 실행 주체 (메인·서브에이전트·참조 에이전트). 감사 기록·승인 카드에 남는다."""
     a = config.always
@@ -117,6 +118,9 @@ def tool_middleware(config: MiddlewareConfig, deps: GuardDeps, model: ModelSpec 
                                     on_withheld=egress.withheld if egress else None))
     if deps.injection_guard is not None:
         stack.append(InjectionGuardMiddleware(deps.injection_guard, guarded_tools=deps.tools))
+    # 권한보다 바깥: 막을 주소면 승인 카드를 띄우지 않고 바로 거절한다
+    stack.append(UrlGuardMiddleware(UrlPolicy.from_config(a["url_guard"]), deps.tools,
+                                    record=deps.egress.record_block if deps.egress else None, actor=actor))
     stack.append(PermissionMiddleware(deps.checker, deps.audit, guarded_tools=deps.tools,
                                       destinations=deps.egress.destinations if deps.egress else None, actor=actor,
                                       content_check=deps.content_check))
