@@ -41,12 +41,12 @@ def rule(name, priority, domains, effect, department_ids, decision="allow", reas
 
 
 def extra_mcp_rules(department_ids):
-    """외부 MCP: 조회는 허용, 엑셀 쓰기는 직원 확인 후 (직원 폴더만 씀, core/tools/user_files.py),
-    만든 파일을 내 문서에 저장하는 것은 허용. 나머지 외부 MCP 쓰기는 규칙이 없어 기본값(거절)."""
+    """외부 MCP: 조회와 엑셀 쓰기는 허용 (엑셀은 직원 폴더만 씀, core/tools/user_files.py),
+    만든 파일을 내 문서에 저장하는 것도 허용. 나머지 외부 MCP 쓰기는 규칙이 없어 기본값(거절)."""
     return [
         {**rule("own-files", 205, ["문서"], "write", department_ids), "tool": "save_file_to_documents"},
         rule("extra-read", 270, ["외부 MCP"], "read", department_ids),
-        rule("excel-write", 280, ["외부 MCP"], "write", department_ids, "ask", "엑셀 파일 쓰기는 확인 후 실행합니다.",
+        rule("excel-write", 280, ["외부 MCP"], "write", department_ids,
              extra=[condition("destination.server", "eq", "excel")]),
     ]
 
