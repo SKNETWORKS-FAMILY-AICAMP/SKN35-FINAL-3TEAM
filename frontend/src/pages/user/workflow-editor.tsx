@@ -507,10 +507,10 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
           <div className="space-y-4 overflow-auto border-r bg-sidebar p-3">
             {GROUPS.map((g) => (
               <div key={g} className="space-y-1.5">
-                <div className="px-0.5 text-xs text-muted-foreground">{t(g === '에이전트' ? '에이전트 (게시된 버전)' : g)}</div>
+                <div className="px-0.5 text-xs text-muted-foreground">{t(g)}</div>
                 {g === '에이전트' && agents.map((a) => (
                   <PaletteItem key={a.id} item={{ type: 'agent', agent: { agent_id: a.id, version_no: a.latest_version_no!, label: a.name } }}>
-                    {a.name} <span className="text-xs text-muted-foreground">v{a.latest_version_no}</span>
+                    {a.name}
                   </PaletteItem>
                 ))}
                 {g === '에이전트' && editable && can('new') && (
@@ -558,8 +558,8 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
                     const a = agents.find((x) => x.id === Number(v))
                     if (a) insertStep({ type: 'agent', agent: { agent_id: a.id, version_no: a.latest_version_no!, label: a.name } })
                   }}>
-                    <SelectTrigger className="mb-2 h-auto w-full rounded-xl bg-card py-2.5"><Bot className="text-primary" /><SelectValue placeholder={t('에이전트 단계 (게시된 버전)')} /></SelectTrigger>
-                    <SelectContent>{agents.map((a) => <SelectItem key={a.id} value={String(a.id)}>{a.name} v{a.latest_version_no}</SelectItem>)}</SelectContent>
+                    <SelectTrigger className="mb-2 h-auto w-full rounded-xl bg-card py-2.5"><Bot className="text-primary" /><SelectValue placeholder={t('에이전트 단계')} /></SelectTrigger>
+                    <SelectContent>{agents.map((a) => <SelectItem key={a.id} value={String(a.id)}>{a.name}</SelectItem>)}</SelectContent>
                   </Select>
                   {can('new') && (
                     <button type="button" className="mb-3 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-primary hover:underline" onClick={() => setDialog('agent')}>

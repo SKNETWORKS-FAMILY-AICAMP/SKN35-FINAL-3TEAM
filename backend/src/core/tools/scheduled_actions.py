@@ -7,7 +7,8 @@ import json
 import logging
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
+from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
@@ -17,7 +18,9 @@ from sqlalchemy import or_, select, update
 from app.services.inbox import DbInboxStore
 from app.services.mail_accounts import GmailAccountResolver
 from app.settings import settings
+from core.config import config_dir
 from core.tools.contracts import ToolResult, ToolSpec
+from core.tools.today import calculate_business_date, load_holidays
 from core.tools.gmail import resolve_gmail_requester_id
 from core.tools.mcp_client import McpServer, user_map_from_env
 from db.engine import session_scope
@@ -41,8 +44,16 @@ class NotificationArgs(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
     title: str = Field(min_length=1, max_length=200, description="알림함에 표시할 제목")
     message: str = Field(min_length=1, max_length=4000, description="알림 내용 또는 완료 뒤 함께 전달할 메모")
-    trigger: Literal["after_minutes", "run_complete"] = Field(
-        description="after_minutes는 지정한 시간 뒤, run_complete는 현재 에이전트 실행이 끝났을 때 알림")
+    trigger: Literal["before_deadline", "at_time", "after_minutes", "run_complete"] = Field(
+        description="before_deadline은 기한 N영업일 전, at_time은 notify_at 시각에, after_minutes는 지정한 시간 뒤, "
+                    "run_complete는 현재 에이전트 실행이 끝났을 때 알림")
+    deadline: date | None = Field(default=None, strict=False, description="trigger가 before_deadline일 때 기한 날짜 YYYY-MM-DD")
+    business_days_before: int | None = Field(default=None, ge=0, le=60,
+                                             description="trigger가 before_deadline일 때 기한 며칠(영업일) 전에 알릴지. 0이면 기한 당일")
+    notify_time: str = Field(default="09:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$",
+                             description="before_deadline 알림 시각 HH:MM (서울 시간). 기본 09:00")
+    notify_at: datetime | None = Field(default=None, strict=False,
+                                       description="trigger가 at_time일 때 알림 시각 ISO 8601. 예: 2027-01-10T09:00:00+09:00. 시간대 없는 값은 서울 시간")
     delay_minutes: int | None = Field(default=None, ge=1, le=525600,
                                       description="trigger가 after_minutes일 때 지연 분. 1분부터 1년")
 
@@ -81,10 +92,11 @@ async def _owned_thread(session, call: ToolCall, user_id: int) -> str | None:
 
 
 class ScheduleNotificationTool:
-    def __init__(self, *, sessions: SessionFactory = session_scope):
+    def __init__(self, *, sessions: SessionFactory = session_scope, holiday_path: Path | None = None):
+        self.holiday_path = holiday_path or config_dir() / "holidays.json"  # 영업일 계산용 공휴일 (today 도구와 같은 파일)
         self.spec = ToolSpec(
             name="schedule_notification", display_name="알림 예약", effect="write", domain="예약",
-            description="사용자 알림함에 알림을 예약합니다. trigger=after_minutes면 delay_minutes 뒤에 알립니다. trigger=run_complete면 현재 에이전트 또는 워크플로 실행이 끝난 뒤 결과와 함께 알립니다. 현재 실행이 5분 안에 끝나지 않으면 결과가 준비될 때 알려줍니다.",
+            description="사용자 알림함에 알림을 예약합니다. '기한 N영업일 전'이면 trigger=before_deadline, deadline, business_days_before 를 넘깁니다 (주말·공휴일은 도구가 뺍니다). 정해진 날짜·시각에 알리려면 trigger=at_time과 notify_at을 씁니다 (분을 직접 계산하지 않습니다). trigger=after_minutes면 delay_minutes 뒤에 알립니다. trigger=run_complete면 현재 에이전트 또는 워크플로 실행이 끝난 뒤 결과와 함께 알립니다. 현재 실행이 5분 안에 끝나지 않으면 결과가 준비될 때 알려줍니다.",
             parameters=NotificationArgs.model_json_schema(),
         )
         self.sessions = sessions
@@ -92,12 +104,40 @@ class ScheduleNotificationTool:
     async def run(self, call: ToolCall) -> ToolResult:
         try:
             args = NotificationArgs.model_validate(call.arguments)
-        except ValidationError:
-            return ToolResult(call.call_id, False, "알림 예약 입력 형식을 확인해 주세요.")
+        except ValidationError as error:
+            fields = ", ".join(sorted({str(e["loc"][0]) for e in error.errors() if e["loc"]}))
+            return ToolResult(call.call_id, False, f"알림 예약 입력 형식을 확인해 주세요 ({fields}). "
+                                                   "날짜는 YYYY-MM-DD, 시각은 YYYY-MM-DDTHH:MM:00+09:00 형식입니다.")
         if args.trigger == "after_minutes" and args.delay_minutes is None:
             return ToolResult(call.call_id, False, "몇 분 뒤 알릴지 delay_minutes를 지정해 주세요.")
-        if args.trigger == "run_complete" and args.delay_minutes is not None:
-            return ToolResult(call.call_id, False, "실행 완료 알림에는 delay_minutes를 넣지 않습니다.")
+        if args.trigger == "at_time" and args.notify_at is None:
+            return ToolResult(call.call_id, False, "언제 알릴지 notify_at을 지정해 주세요.")
+        if args.trigger == "before_deadline" and (args.deadline is None or args.business_days_before is None):
+            return ToolResult(call.call_id, False, "기한(deadline)과 며칠 전(business_days_before)을 지정해 주세요.")
+        if args.trigger != "before_deadline" and (args.deadline is not None or args.business_days_before is not None):
+            return ToolResult(call.call_id, False, "deadline·business_days_before는 trigger=before_deadline일 때만 넣습니다.")
+        if args.trigger != "after_minutes" and args.delay_minutes is not None:
+            return ToolResult(call.call_id, False, "delay_minutes는 trigger=after_minutes일 때만 넣습니다.")
+        if args.trigger != "at_time" and args.notify_at is not None:
+            return ToolResult(call.call_id, False, "notify_at은 trigger=at_time일 때만 넣습니다.")
+        notify_at = None
+        if args.trigger == "before_deadline":
+            # 모델이 날짜를 세지 않게 도구가 계산한다: 기한에서 영업일(주말·공휴일 제외)을 거꾸로 센다
+            try:
+                holidays = await asyncio.to_thread(load_holidays, self.holiday_path)
+            except (OSError, UnicodeError, ValueError):
+                return ToolResult(call.call_id, False, "공휴일 데이터를 읽을 수 없어 영업일을 계산하지 못했습니다.")
+            day = date.fromisoformat(calculate_business_date(args.deadline.isoformat(), -args.business_days_before, holidays))
+            hour, minute = map(int, args.notify_time.split(":"))
+            try:
+                notify_at = _future_time(datetime.combine(day, time(hour, minute)))
+            except ValueError as error:
+                return ToolResult(call.call_id, False, f"{day} {args.notify_time} 알림: {error}")
+        if args.trigger == "at_time":
+            try:
+                notify_at = _future_time(args.notify_at)  # 시간대 없으면 서울 시간, 1분 뒤~1년 이내
+            except ValueError as error:
+                return ToolResult(call.call_id, False, str(error))
 
         async with self.sessions() as session:
             user = await session.scalar(select(User).where(User.login_id == call.principal.user_id, User.is_active))
@@ -108,6 +148,8 @@ class ScheduleNotificationTool:
                 return ToolResult(call.call_id, False, "저장된 대화나 워크플로에서만 알림을 예약할 수 있습니다.")
             if args.trigger == "run_complete":
                 status, due_at, db_trigger = "awaiting_run", None, "run_complete"
+            elif args.trigger in ("at_time", "before_deadline"):
+                status, due_at, db_trigger = "scheduled", notify_at, "time"
             else:
                 status, due_at, db_trigger = "scheduled", datetime.now(timezone.utc) + timedelta(minutes=args.delay_minutes), "time"
             row = ScheduledAction(user_id=user.id, kind="notification", trigger=db_trigger, thread_id=thread_id,
@@ -120,6 +162,8 @@ class ScheduleNotificationTool:
             await session.commit()
         if args.trigger == "run_complete":
             summary = "현재 실행이 끝나면 결과를 알림함으로 보내겠습니다."
+        elif args.trigger in ("at_time", "before_deadline"):
+            summary = f"{notify_at.astimezone(settings().timezone):%Y-%m-%d %H:%M}에 알림함에 알려드리겠습니다."
         else:
             summary = f"{args.delay_minutes}분 뒤 알림함에 알려드리겠습니다."
         return ToolResult(call.call_id, True, f"{summary} 예약 ID: {result['scheduled_action_id']}", data=result)

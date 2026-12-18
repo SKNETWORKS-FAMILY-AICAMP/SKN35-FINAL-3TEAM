@@ -119,7 +119,7 @@ export default function ChatPage() {
                           <small className="shrink-0 text-xs text-muted-foreground tabular-nums">{shortTime(s.updated_at, now)}</small>
                         </span>
                         <span className="truncate text-xs text-muted-foreground">
-                          {s.agent_name ?? '삭제된 에이전트'}{s.agent_version_no ? ` v${s.agent_version_no}` : ''}
+                          {s.agent_name ?? '삭제된 에이전트'}
                         </span>
                       </span>
                     </Link>
@@ -140,7 +140,7 @@ export default function ChatPage() {
               <div className="truncate text-xs text-muted-foreground">
                 {session.agent_removed
                   ? '삭제된 에이전트 · 기록만 볼 수 있어요'
-                  : <>{session.agent_name}{session.agent_version_no ? ` v${session.agent_version_no}` : ''}</>}
+                  : session.agent_name}
               </div>
             </div>
             {can('chat.delete') && <Button type="button" variant="ghost" size="icon" aria-label="대화 삭제"
@@ -187,7 +187,7 @@ export default function ChatPage() {
                   onClick={() => create.mutate(a.id)} disabled={create.isPending}>
                   <AgentIcon agentId={a.id} />
                   <span className="grid min-w-0 gap-0.5">
-                    <span className="font-semibold">{a.name} <span className="text-xs font-normal text-muted-foreground">v{a.latest_version_no}</span></span>
+                    <span className="font-semibold">{a.name}</span>
                     {a.description && <span className="text-xs text-muted-foreground">{a.description}</span>}
                   </span>
                 </button>

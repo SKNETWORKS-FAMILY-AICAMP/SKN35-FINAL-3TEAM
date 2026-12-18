@@ -1,17 +1,21 @@
 // 에이전트 목록 (피그마 U05): 탭(내·부서·전사) + 검색·상태·정렬 + 카드.
 // 새로 만들기는 만들기 시작 화면(/new)으로.
-import { Clock, Plus, Search, UserRound } from 'lucide-react'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { Clock, Plus, Search, Trash2, UserRound } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router'
+import { toast } from 'sonner'
+import { api } from '@/api/client'
 import { useCan, useStartChat } from '@/api/hooks'
 import { PageHeader, QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { AGENT_TABS as TABS, useAgentLists, type AgentItem as Item, type AgentView as View } from '@/features/agents/agent-lists'
-import { CountTabs, Tile, VersionPill } from '@/features/agents/agent-tile'
+import { CountTabs, SavedStatusPill, Tile } from '@/features/agents/agent-tile'
 import { useT } from '@/lib/i18n'
-import { formatTime, SCOPE } from '@/lib/utils'
+import { errorMessage, formatTime, SCOPE } from '@/lib/utils'
 
 type Status = 'all' | 'published' | 'draft'
 type Sort = 'recent' | 'name'
@@ -87,12 +91,24 @@ function AgentCard({ agent: a, view }: { agent: Item; view: View }) {
   const t = useT()
   const { can } = useCan()
   const startChat = useStartChat()
+  const qc = useQueryClient()
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const remove = useMutation({
+    mutationFn: () => api.agents.remove(a.id),
+    onSuccess: () => {
+      setConfirmDelete(false)
+      qc.removeQueries({ queryKey: ['agent', a.id] })
+      qc.invalidateQueries({ queryKey: ['agents'] })
+      toast.success(t('에이전트를 삭제했어요.'))
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+  })
   const editLabel = view === 'personal' ? t('편집') : t('상세') // 상세에서 권한(can_edit)에 따라 편집 또는 보기
   return (
     <article className="flex flex-col rounded-[14px] border bg-card p-[18px] transition hover:border-input hover:shadow-sm">
       <div className="flex items-start justify-between gap-2">
         <Tile id={a.id} />
-        <VersionPill version={a.version} disabled={a.disabled} />
+        <SavedStatusPill saved={!!a.version} disabled={a.disabled} />
       </div>
       <h2 className="mt-4 truncate text-[17px] font-bold tracking-tight">{a.name}</h2>
       <p className="mt-1 line-clamp-1 min-h-5 text-[13px] text-muted-foreground">{a.description}</p>
@@ -111,7 +127,26 @@ function AgentCard({ agent: a, view }: { agent: Item; view: View }) {
           <Button className="h-9 flex-1" disabled={!a.version || startChat.isPending} title={a.version ? undefined : t("'저장하기'를 누른 뒤에 대화할 수 있어요")}
             onClick={() => startChat.mutate(a.id)}>{t('대화하기')}</Button>
         )}
+        {view === 'personal' && can('agents.edit') && (
+          <Button variant="outline" size="icon" className="h-9 w-9 shrink-0" aria-label={t('에이전트 삭제')} title={t('에이전트 삭제')} onClick={() => setConfirmDelete(true)}>
+            <Trash2 />
+          </Button>
+        )}
       </div>
+      <Dialog open={confirmDelete} onOpenChange={(open) => !remove.isPending && setConfirmDelete(open)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t('‘{name}’ 에이전트를 삭제할까요?', { name: a.name })}</DialogTitle>
+            <DialogDescription>{t('에이전트와 공유 설정이 삭제되고 되돌릴 수 없어요. 대화 기록은 남지만 이어서 사용할 수 없어요. 워크플로나 다른 에이전트에서 사용 중이면 삭제할 수 없어요.')}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirmDelete(false)} disabled={remove.isPending}>{t('취소')}</Button>
+            <Button variant="destructive" onClick={() => remove.mutate()} disabled={remove.isPending}>
+              {remove.isPending ? t('삭제하는 중…') : t('삭제')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </article>
   )
 }

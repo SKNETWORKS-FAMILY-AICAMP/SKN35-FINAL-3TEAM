@@ -1,10 +1,10 @@
 // 에이전트 편집 (피그마 U06): 왼쪽 에이전트 목록 · 가운데 설정 카드(시스템 프롬프트·서브에이전트·모델·도구·미들웨어·지식) · 오른쪽 AI 수정/테스트/설정.
-// 도구 '+ 추가'는 도구 추가 창(U07). 저장은 초안(PUT), 배포는 버전(POST versions). 고른 값은 모두 카탈로그(GET /api/catalog)에서 온다.
+// 도구 '+ 추가'는 도구 추가 창(U07). 설정 저장과 사용 가능 저장을 각각 지원한다. 고른 값은 카탈로그(GET /api/catalog)에서 온다.
 // 오른쪽은 테스트 탭부터 연다 (새로 만든 직후 ?step=test 로 와도 같다).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { LucideIcon } from 'lucide-react'
 import {
-  BookOpen, ChevronRight, Cpu, History, LayoutTemplate, Layers, Play, Plug, Plus, RotateCcw, Search, Share2, ShieldCheck, SlidersHorizontal, Sparkles, Trash2, UsersRound, Wrench, X,
+  BookOpen, ChevronRight, Cpu, LayoutTemplate, Layers, Play, Plug, Plus, RotateCcw, Search, Share2, ShieldCheck, SlidersHorizontal, Sparkles, Trash2, UsersRound, Wrench, X,
 } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { Link, NavLink, useNavigate, useParams } from 'react-router'
@@ -21,7 +21,7 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { AGENT_TABS, useAgentLists, type AgentView } from '@/features/agents/agent-lists'
-import { StatusPill, Tile, VersionPill } from '@/features/agents/agent-tile'
+import { StatusPill, Tile } from '@/features/agents/agent-tile'
 import { NlEdit } from '@/features/agents/nl-edit'
 import { ApprovalPanel, KnowledgeStep, ModelParamsPanel, SafetyStep, TeamStep, ToolBrowser } from '@/features/agents/spec-steps'
 import { ChatPanel } from '@/features/chat/chat-panel'
@@ -106,7 +106,7 @@ function AgentRail({ currentId }: { currentId: number }) {
             <Tile id={a.id} size="sm" />
             <span className="grid min-w-0 leading-tight">
               <span className="truncate text-sm font-medium">{a.name}</span>
-              <span className="truncate text-xs text-muted-foreground">{a.version ? t('v{n} 저장됨', { n: a.version }) : t('초안')} · {formatTime(a.updated_at)}</span>
+              <span className="truncate text-xs text-muted-foreground">{a.version ? t('저장됨') : t('초안')} · {formatTime(a.updated_at)}</span>
             </span>
           </NavLink>
         ))}
@@ -127,6 +127,20 @@ function AgentRail({ currentId }: { currentId: number }) {
 function ReadOnlyAgent({ agent }: { agent: AgentDetail }) {
   const t = useT()
   const qc = useQueryClient()
+  const { can } = useCan()
+  const navigate = useNavigate()
+  const [copyOpen, setCopyOpen] = useState(false)
+  const [copyName, setCopyName] = useState(`${agent.name} 사본`)
+  const copy = useMutation({
+    mutationFn: () => api.agents.create({ name: copyName.trim(), description: agent.description ?? undefined, from_agent_id: agent.id }),
+    onSuccess: (created) => {
+      qc.invalidateQueries({ queryKey: ['agents'] })
+      setCopyOpen(false)
+      toast.success(t('내 에이전트로 복사했어요.'))
+      navigate(`/agents/${created.id}`)
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  })
   const promotion = useMutation({
     mutationFn: () => api.agents.requestShare(agent.id, { requested_scope: 'company' }),
     onSuccess: () => {
@@ -144,7 +158,6 @@ function ReadOnlyAgent({ agent }: { agent: AgentDetail }) {
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-[22px] font-bold tracking-tight">{agent.name}</h1>
-              <VersionPill version={agent.latest_version_no} />
               <span className="rounded-full border bg-surface-2 px-2.5 py-0.5 text-xs">{t(SCOPE[agent.scope])}</span>
             </div>
             <p className="mt-1 text-[13px] text-muted-foreground">{t('만든 사람 {name}', { name: agent.owner.name })} · {formatTime(agent.updated_at)}</p>
@@ -153,10 +166,24 @@ function ReadOnlyAgent({ agent }: { agent: AgentDetail }) {
         {agent.description && <p className="mt-4 text-sm text-strong">{agent.description}</p>}
         <div className="mt-5 flex gap-2">
           {agent.latest_version_no && <ChatButton agentId={agent.id}>{t('대화하기')}</ChatButton>}
+          {agent.latest_version_no && can('new') && <Button variant="outline" onClick={() => setCopyOpen(true)}>{t('내 에이전트로 복사해 수정')}</Button>}
           {agent.scope === 'dept' && agent.can_request_share &&
             <Button variant="outline" disabled={promotion.isPending} onClick={() => promotion.mutate()}>{t('전사 공유 요청')}</Button>}
         </div>
       </section>
+      <Dialog open={copyOpen} onOpenChange={setCopyOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t('내 에이전트로 복사')}</DialogTitle>
+            <DialogDescription>{t('공유된 원본은 그대로 유지되고, 복사본을 수정할 수 있어요.')}</DialogDescription>
+          </DialogHeader>
+          <Input aria-label={t('에이전트 이름')} value={copyName} onChange={(e) => setCopyName(e.target.value)} maxLength={120} />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCopyOpen(false)}>{t('취소')}</Button>
+            <Button disabled={!copyName.trim() || copy.isPending} onClick={() => copy.mutate()}>{copy.isPending ? t('복사하는 중…') : t('복사 후 수정')}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }
@@ -170,7 +197,7 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
   const [picker, setPicker] = useState<Picker>(null)
   const [draft, setDraft] = useState<Draft>(() => toDraft(agent)) // 화면에서 고치는 초안 (저장 전까지 서버 값과 따로)
   const [dirty, setDirty] = useState(false)
-  const [dialog, setDialog] = useState<'publish' | 'share' | 'versions' | 'template' | 'delete' | null>(null)
+  const [dialog, setDialog] = useState<'publish' | 'share' | 'template' | 'delete' | null>(null)
   const navigate = useNavigate()
   const [note, setNote] = useState('')
   const [shareScope, setShareScope] = useState<'dept' | 'company'>('dept')
@@ -199,13 +226,13 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
     if (dirty) onSaved(await saveDraft())
   }
   const publish = useMutation({
-    mutationFn: async () => { await saveIfDirty(); return api.agents.publish(agentId, { note: note || undefined }) },
-    onSuccess: (v) => {
+    mutationFn: async () => { await saveIfDirty(); return api.agents.publish(agentId, {}) },
+    onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['agent', agentId] })
       qc.invalidateQueries({ queryKey: ['agents'] })
       setDialog(null)
       setNote('')
-      toast.success(t('v{n} 로 저장했어요. 이제 대화에서 쓸 수 있어요.', { n: v.version_no }))
+      toast.success(t('저장했어요. 이제 대화에서 쓸 수 있어요.'))
     },
     onError: (e) => toast.error(errorMessage(e)),
   })
@@ -264,7 +291,6 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
           <span className="mr-auto inline-flex items-center gap-1.5 text-xs text-muted-foreground">
             <i aria-hidden className={cn('size-1.5 rounded-full', dirty ? 'bg-warning' : 'bg-success')} />{status}
           </span>
-          <Button variant="ghost" size="sm" onClick={() => setDialog('versions')}><History /> {t('버전 기록')} {agent.versions.length}</Button>
           {can('agents.share') && agent.can_request_share &&
             <Button variant="ghost" size="icon-sm" title={t('공유 요청', undefined, '단추')} aria-label={t('공유 요청', undefined, '단추')} disabled={!agent.latest_version_no} onClick={() => setDialog('share')}><Share2 /></Button>}
           {canTemplate &&
@@ -282,7 +308,7 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
               <div className="flex flex-wrap items-center gap-2">
                 <Input aria-label={t('에이전트 이름')} className="h-9 w-auto min-w-40 max-w-md flex-1 border-transparent bg-transparent px-1.5 text-[22px] font-bold tracking-tight shadow-none hover:border-input focus-visible:bg-card md:text-[22px]"
                   value={draft.name} onChange={(e) => edit({ name: e.target.value })} disabled={!canEdit} />
-                <VersionPill version={agent.latest_version_no} />
+                {agent.status === 'disabled' && <StatusPill tone="muted">{t('꺼짐')}</StatusPill>}
                 <span className="rounded-full border bg-surface-2 px-2.5 py-0.5 text-xs">{t(SCOPE[agent.scope])}</span>
               </div>
               <Input aria-label={t('한 줄 설명')} placeholder={t('한 줄 설명 (목록에 보여요)')} disabled={!canEdit}
@@ -438,7 +464,7 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
           <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
             {model?.params ? <ModelParamsPanel spec={spec} model={model} onChange={setSpec} /> : <p className="text-[13px] text-muted-foreground">{t('이 모델은 조정할 파라미터가 없어요.')}</p>}
             <ApprovalPanel spec={spec} catalog={catalog} onChange={setSpec} />
-            {agent.latest_version_no && <ChatButton agentId={agent.id}>{t('저장한 v{n} 로 대화', { n: agent.latest_version_no })}</ChatButton>}
+            {agent.latest_version_no && <ChatButton agentId={agent.id}>{t('대화하기')}</ChatButton>}
           </div>
         )}
       </aside>
@@ -458,10 +484,9 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
       <Dialog open={dialog === 'publish'} onOpenChange={(o) => setDialog(o ? 'publish' : null)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{t('v{n} 로 저장할까요?', { n: (agent.latest_version_no ?? 0) + 1 })}</DialogTitle>
-            <DialogDescription>{t('지금 설정을 새 버전으로 저장해요. 저장한 버전이 있어야 채팅과 워크플로에서 쓸 수 있어요.')}</DialogDescription>
+            <DialogTitle>{t('에이전트를 저장할까요?')}</DialogTitle>
+            <DialogDescription>{t('지금 설정을 저장하면 대화와 워크플로에서 사용할 수 있어요.')}</DialogDescription>
           </DialogHeader>
-          <Input placeholder={t('버전 메모 (선택)')} value={note} onChange={(e) => setNote(e.target.value)} />
           <DialogFooter><Button onClick={() => publish.mutate()} disabled={publish.isPending}>{t('저장하기')}</Button></DialogFooter>
         </DialogContent>
       </Dialog>
@@ -494,7 +519,7 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
           <DialogHeader>
             <DialogTitle>{t('템플릿으로 등록할까요?')}</DialogTitle>
             <DialogDescription>
-              {t('마지막으로 저장한 v{n} 그대로 우리 부서 템플릿이 만들어져요. 임시 저장만 한 변경은 들어가지 않아요. 처음엔 꺼진 상태라, 관리자가 켜면 템플릿 목록에 나와요.', { n: agent.latest_version_no ?? '' })}
+              {t('마지막으로 저장한 설정으로 우리 부서 템플릿이 만들어져요. 임시 저장만 한 변경은 반영되지 않아요. 처음엔 꺼진 상태라, 관리자가 켜면 템플릿 목록에 나와요.')}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter><Button onClick={() => toTemplate.mutate()} disabled={toTemplate.isPending}>{t('등록')}</Button></DialogFooter>
@@ -506,7 +531,7 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
           <DialogHeader>
             <DialogTitle>{t('‘{name}’ 에이전트를 삭제할까요?', { name: agent.name })}</DialogTitle>
             <DialogDescription>
-              {t('저장한 버전과 공유 기록까지 모두 지워지고 되돌릴 수 없어요. 이 에이전트와 나눈 대화는 목록에 ‘삭제됨’으로 남고 더 이어서 쓸 수 없어요. 워크플로나 다른 에이전트에서 쓰고 있으면 지울 수 없어요.')}
+              {t('게시된 설정과 공유 기록까지 모두 지워지고 되돌릴 수 없어요. 이 에이전트와 나눈 대화는 목록에 ‘삭제됨’으로 남고 더 이어서 쓸 수 없어요. 워크플로나 다른 에이전트에서 쓰고 있으면 지울 수 없어요.')}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -516,20 +541,6 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={dialog === 'versions'} onOpenChange={(o) => setDialog(o ? 'versions' : null)}>
-        <DialogContent>
-          <DialogHeader><DialogTitle>{t('버전 기록')}</DialogTitle></DialogHeader>
-          <ul className="space-y-2 text-sm">
-            {agent.versions.map((v) => (
-              <li key={v.version_no} className="flex justify-between gap-3 rounded-[10px] border bg-surface-2 px-3 py-2.5">
-                <span><b>v{v.version_no}</b> {v.note}</span>
-                <span className="shrink-0 text-muted-foreground">{v.published_by?.name} · {formatTime(v.published_at)}</span>
-              </li>
-            ))}
-            {!agent.versions.length && <li className="text-muted-foreground">{t('아직 저장한 버전이 없어요.')}</li>}
-          </ul>
-        </DialogContent>
-      </Dialog>
     </div>
   )
 }

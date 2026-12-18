@@ -197,7 +197,7 @@ function AgentPicker() {
             <Tile id={a.id} size="sm" className="mb-3" />
             <div className="font-bold">{a.name}</div>
             <div className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{a.description}</div>
-            <div className="mt-2 text-xs text-muted-foreground">{t(SCOPE[a.scope])} · {a.owner.name} · v{a.latest_version_no}</div>
+            <div className="mt-2 text-xs text-muted-foreground">{t(SCOPE[a.scope])} · {a.owner.name}</div>
           </button>
         ))}
         {q.isSuccess && !q.data.length && <p className="text-sm text-muted-foreground">{t('아직 쓸 수 있는 에이전트가 없어요.')}</p>}
