@@ -29,6 +29,12 @@ tools:
     effect: write
     enabled: true
     implementation: core.tools.fill_document:FillDocumentTool
+  save_file_to_documents:
+    display_name: 만든 파일 내 문서에 저장
+    effect: write
+    enabled: true
+    implementation: core.tools.user_files:SaveFileTool
+    mcp_server: extra
 
   # 메일·드라이브
   search_mail:
@@ -149,3 +155,15 @@ mcp_servers:
     enabled: true
     discovery_env: EXTRA_MCP_URLS
     implementation: core.tools.extra_mcp:build_extra_mcp_tools
+
+# 직원별 폴더를 쓰는 외부 MCP (core/tools/user_files.py). 키는 EXTRA_MCP_URLS·관리자 등록의 서버 이름.
+# 그 서버 도구의 파일 경로 인자를 <dir_env 폴더>/<사번>/ 안으로 고정한다. 백엔드와 MCP 서버가 같은 폴더를 봐야 한다.
+user_folders:
+  excel:
+    dir_env: EXCEL_MCP_DIR
+    path_args: [path, csv_path, image_path]  # 있으면 직원 폴더 안으로
+    folder_args: [directory]  # 비어 있어도 직원 폴더로 (목록이 남의 파일을 보지 않게)
+    file_types:  # save_file_to_documents 로 내 문서에 저장할 수 있는 파일
+      .xlsx: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+      .csv: text/csv
+saved_file_max_mb: 20

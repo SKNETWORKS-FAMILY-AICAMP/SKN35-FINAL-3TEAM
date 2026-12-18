@@ -129,6 +129,8 @@ export const EN_ADMIN_A: Record<string, string> = {
   '결정대로 실제로 허용·거부·승인 요청을 해요': 'Actually allows, denies, or requests approval as decided',
   '막지 않고, 맞으면 감사 로그에만 남겨요': "Doesn't block; matches are only recorded in the audit log",
   '실행은 하되 도구 응답을 가리고 감사 로그에 남겨요': 'Runs, but masks the tool response and records it in the audit log',
+  '올리기': 'Escalate',
+  '다른 규칙의 결정을 더 엄하게만 바꿔요 (허용 → 상급자 승인, 거부는 그대로)': 'Only makes the decision from other rules stricter (allow → supervisor approval; deny stays deny)',
   '조건이 여러 개면 모두 맞아야 그 규칙이 맞아요. 거부·승인 필요 규칙의 사유는 사용자와 승인자에게 보여요.': 'With several conditions, all must match. The reason on Deny and Needs approval rules is shown to users and approvers.',
 
   // 화면 권한 (pages/admin/permissions.tsx)

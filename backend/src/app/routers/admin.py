@@ -164,7 +164,7 @@ class PolicyIn(BaseModel):
     priority: int = Field(ge=0, le=100000)
     tool: str = Field(min_length=1, max_length=100)
     decision: Literal["allow", "deny", "ask"]
-    mode: Literal["enforce", "observe", "mask"] = "enforce"
+    mode: Literal["enforce", "observe", "mask", "escalate"] = "enforce"
     roles: list[Annotated[str, Field(min_length=1, max_length=50)]] = Field(default_factory=list, max_length=30)
     conditions: list[PolicyConditionIn] = Field(default_factory=list, max_length=30)
     reason: str | None = Field(default=None, max_length=2000)

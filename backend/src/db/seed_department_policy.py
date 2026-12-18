@@ -40,6 +40,26 @@ def rule(name, priority, domains, effect, department_ids, decision="allow", reas
     }
 
 
+def content_risk_rule():
+    """보낼 글에 Kanana Siren 위험 분류(I1~I4)가 걸리면 승인을 받게 한다. 올리기(escalate) 규칙이라 적용 규칙의 결정을
+    더 엄하게만 바꾼다 (거부는 그대로, 허용은 상급 승인으로, 승인은 사유를 덧붙여서. permission/store.py).
+    content.risk 는 발송 전 검사(config/safeguard.yaml send_check)가 채운다. 검사하지 않은 툴은 값이 없어 맞지 않는다."""
+    return {"policy_rule_id": "org-content-risk", "priority": 50, "tool": "*", "roles": [], "mode": "escalate",
+            "conditions": [condition("content.risk", "ne", [])], "decision": "ask",
+            "reason": "보낼 글에 위험 분류(개인정보·전문 조언 등)가 있어 승인이 필요합니다.", "enabled": True}
+
+
+def extra_mcp_rules(department_ids):
+    """외부 MCP: 조회와 엑셀 쓰기는 허용 (엑셀은 직원 폴더만 씀, core/tools/user_files.py),
+    만든 파일을 내 문서에 저장하는 것도 허용. 나머지 외부 MCP 쓰기는 규칙이 없어 기본값(거절)."""
+    return [
+        {**rule("own-files", 205, ["문서"], "write", department_ids), "tool": "save_file_to_documents"},
+        rule("extra-read", 270, ["외부 MCP"], "read", department_ids),
+        rule("excel-write", 280, ["외부 MCP"], "write", department_ids,
+             extra=[condition("destination.server", "eq", "excel")]),
+    ]
+
+
 async def seed_department_policy(session):
     names = {name: code for code, name, _ in ROSTER}
     departments = (await session.execute(select(Dept.name, Dept.id).where(Dept.name.in_(names)))).all()
@@ -61,6 +81,7 @@ async def seed_department_policy(session):
         {"policy_rule_id": "org-workflow-held", "priority": 2, "tool": "*", "roles": [],
          "conditions": [condition("agent.role", "eq", "executor"), condition("envelope.held", "eq", True)],
          "decision": "deny", "reason": "검증이 보류되어 실행할 수 없습니다.", "enabled": True},
+        content_risk_rule(),
         rule("internal-mail", 100, ["메일"], "send", all_departments, "ask", "내부 발송은 상급자 승인이 필요합니다."),
         rule("credit-submit", 110, ["심사"], "send", selected(LENDING), "ask", "심사 제출은 상급자 승인이 필요합니다."),
         rule("common-read", 200, ["문서", "계산", "날짜", "메일", "드라이브"], "read", all_departments),
@@ -70,9 +91,10 @@ async def seed_department_policy(session):
         rule("credit-read", 240, ["심사"], "read", selected(CREDIT)),
         rule("market-read", 250, ["시장"], "read", selected(MARKET)),
         rule("market-write", 260, ["시장"], "write", selected(MARKET_WRITE)),
+        *extra_mcp_rules(all_departments),
     ]
-    statement = insert(PolicyRule).values(rules)
-    columns = ("priority", "tool", "roles", "conditions", "decision", "reason", "enabled")
+    statement = insert(PolicyRule).values([{"mode": "enforce", **r} for r in rules])
+    columns = ("priority", "tool", "roles", "conditions", "decision", "reason", "enabled", "mode")
     await session.execute(statement.on_conflict_do_update(
         index_elements=[PolicyRule.policy_rule_id],
         set_={key: getattr(statement.excluded, key) for key in columns},

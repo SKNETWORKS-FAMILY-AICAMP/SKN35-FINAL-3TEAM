@@ -1,6 +1,7 @@
 """Authenticated access to generated documents saved by the agent tools."""
 
 import asyncio
+import base64
 import re
 from typing import Annotated, Literal
 from urllib.parse import quote
@@ -74,19 +75,32 @@ async def document_detail(document: Annotated[DocumentDetail, Depends(get_owned)
 
 
 @router.get("/{document_id}/download")
-async def download(document: Annotated[DocumentDetail, Depends(get_owned)], user: CurrentUser, store: Store,
+async def download(document_id: DocumentId, user: CurrentUser, store: Store,
                    format: Literal["pdf", "docx"] = "pdf"):
-    try:
-        content = await asyncio.to_thread(render_pdf if format == "pdf" else render_docx, document.document)
-    except FileNotFoundError as error:
-        raise HTTPException(503, "PDF 변환에 필요한 서버 글꼴을 찾을 수 없습니다.") from error
-    await store.log_download(user.login_id, document.document_id, format)
-    filename = re.sub(r'[\x00-\x1f\x7f<>:"/\\|?*]', "_", document.title)[:120].strip(" .") or "document"
-    mime = ("application/pdf" if format == "pdf"
-            else "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    """양식 문서·리포트는 고른 형식(PDF·DOCX)으로 만들어 주고, 에이전트가 만든 파일(엑셀 등, kind=file)은 받은 그대로 준다."""
+    record = await store.get(user.login_id, document_id)
+    if record is None:
+        raise HTTPException(404, "문서를 찾을 수 없습니다.")
+    file = record.get("file")
+    if file:
+        content, mime = base64.b64decode(file["base64"]), file["mime"]
+        stem, ext = (file["name"].rsplit(".", 1) + [""])[:2]
+        title, fmt = record.get("title") or stem, ext
+    else:
+        try:
+            content = await asyncio.to_thread(render_pdf if format == "pdf" else render_docx, record["document"])
+        except FileNotFoundError as error:
+            raise HTTPException(503, "PDF 변환에 필요한 서버 글꼴을 찾을 수 없습니다.") from error
+        mime = ("application/pdf" if format == "pdf"
+                else "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        title, fmt = record["document"].get("title") or record.get("title") or "document", format
+    await store.log_download(user.login_id, document_id, fmt)
+    filename = re.sub(r'[\x00-\x1f\x7f<>:"/\\|?*]', "_", title)[:120].strip(" .") or "document"
+    if filename.lower().endswith(f".{fmt}"):
+        filename = filename[: -len(fmt) - 1]
     return Response(content, media_type=mime, headers={
         "Cache-Control": "no-store",
-        "Content-Disposition": f"attachment; filename=document.{format}; filename*=UTF-8''{quote(filename, safe='')}.{format}",
+        "Content-Disposition": f"attachment; filename=document.{fmt}; filename*=UTF-8''{quote(filename, safe='')}.{fmt}",
     })
 
 
