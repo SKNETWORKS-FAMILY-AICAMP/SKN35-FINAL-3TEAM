@@ -17,6 +17,14 @@ export const EN_AGENTS: Record<string, string> = {
   '상세': 'Details',
   '배포한 뒤에 대화할 수 있어요': 'You can chat after publishing',
   '대화하기': 'Chat',
+  '내 에이전트로 복사해 수정': 'Copy to my agents and edit',
+  '내 에이전트로 복사': 'Copy to my agents',
+  '공유된 원본은 그대로 유지되고, 복사본을 수정할 수 있어요.': 'The shared original stays unchanged. You can edit your copy.',
+  '복사 후 수정': 'Copy and edit',
+  '복사하는 중…': 'Copying…',
+  '내 에이전트로 복사했어요.': 'Copied to your agents.',
+  '에이전트를 저장할까요?': 'Save this agent?',
+  '지금 설정을 저장하면 대화와 워크플로에서 사용할 수 있어요.': 'Save these settings to use the agent in chats and workflows.',
 
   // 새 에이전트 (pages/user/new.tsx)
   '무엇을, 어떻게 만들까요? 어떤 방법이든 만든 뒤에 얼마든지 바꿀 수 있어요.': 'What do you want to build, and how? You can change anything after you create it.',
@@ -205,6 +213,7 @@ export const EN_AGENTS: Record<string, string> = {
   // 에이전트 삭제 (pages/user/agent-builder.tsx)
   '에이전트 삭제': 'Delete agent',
   '‘{name}’ 에이전트를 삭제할까요?': 'Delete the agent ‘{name}’?',
+  '에이전트와 공유 설정이 삭제되고 되돌릴 수 없어요. 대화 기록은 남지만 이어서 사용할 수 없어요. 워크플로나 다른 에이전트에서 사용 중이면 삭제할 수 없어요.': 'The agent and its sharing settings will be deleted and cannot be restored. Chat history remains, but cannot be continued. Agents used by a workflow or another agent cannot be deleted.',
   '저장한 버전과 공유 기록까지 모두 지워지고 되돌릴 수 없어요. 이 에이전트와 나눈 대화는 목록에 ‘삭제됨’으로 남고 더 이어서 쓸 수 없어요. 워크플로나 다른 에이전트에서 쓰고 있으면 지울 수 없어요.': 'Its published versions and sharing history are deleted too, and this cannot be undone. Chats with this agent stay in the list marked as deleted and cannot be continued. It cannot be deleted while a workflow or another agent uses it.',
   '삭제하는 중…': 'Deleting…',
   '에이전트를 삭제했어요.': 'Agent deleted.',
