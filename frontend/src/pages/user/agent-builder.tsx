@@ -247,7 +247,8 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
   const model = catalog.models.find((m) => m.id === modelId)
   const tools = spec.tools.map((id) => catalog.tools.find((tl) => tl.id === id) ?? { id, display_name: id, description: t('카탈로그에 없는 도구'), effect: 'read' as const, needs_approval: false })
   const mates = spec.subagents.map((id) => catalog.subagents.find((s) => s.id === id) ?? { id, label: id, description: '', tools: [] })
-  const middleware = spec.middleware.map((m) => ({ ...m, label: catalog.middleware.find((x) => x.key === m.key)?.label ?? m.key }))
+  // 목록에 없는 키(예전에 고르던 사용자 기억처럼 이제 항상 켜지는 것)는 보이지 않는다. 서버도 건너뛴다
+  const middleware = spec.middleware.flatMap((m) => { const o = catalog.middleware.find((x) => x.key === m.key); return o ? [{ ...m, label: o.label }] : [] })
   const knowledgeTool = catalog.tools.some((tl) => tl.uses_knowledge && spec.tools.includes(tl.id))
   // 공유 안내: 고정한 개인 문서는 공유받은 사람이 실행하면 그 사람에게 보이는 것만 검색된다 (서버가 실행자 기준으로 거른다)
   const knowledgeDocs = useQuery({ queryKey: ['documents', ''], queryFn: () => api.documents(''), enabled: dialog === 'share' && !!spec.knowledge?.length })

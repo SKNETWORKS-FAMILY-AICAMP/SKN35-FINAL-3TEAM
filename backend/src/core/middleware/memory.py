@@ -1,10 +1,10 @@
 """사용자 기억: 에이전트가 대화를 넘어 기억하는 메모 (user_memory 표).
 
 에이전트에게는 파일 두 개로 보인다.
-  /memories/me.md     사용자 공통 메모 (켠 에이전트 모두가 읽는다)
+  /memories/me.md     사용자 공통 메모 (모든 에이전트가 읽는다)
   /memories/agent.md  이 에이전트 전용 메모
-빌더에서 '사용자 기억'(middleware.yaml selectable 의 kind: memory)을 고른 에이전트만 붙는다.
-조립 함수(agents/deep/builder.py)가 /memories/ 경로를 이 저장소로 잇고, 메인 에이전트에만 붙인다.
+모든 에이전트의 메인에 항상 붙는다 (서브에이전트·참조 에이전트·워크플로 칸은 빼고).
+조립 함수(agents/deep/builder.py)가 /memories/ 경로를 이 저장소로 잇는다.
 
 지키는 것:
 - 누구의 메모인지는 실행 컨텍스트(RunContext)의 사용자·에이전트로만 정한다. 모델이 고를 수 없다.
