@@ -19,7 +19,7 @@ import { cn, errorMessage } from '@/lib/utils'
 
 const SECTIONS: { title: string; tone: string; screens: [Screen, string][] }[] = [
   { title: '업무 화면 (사용자 앱)', tone: 'bg-accent text-accent-foreground', screens: [
-    ['chat', '작업 채팅'], ['documents', '내 문서함'], ['approvals', '승인함'], ['inbox', '알림함'], ['agents', '에이전트 만들기·편집'],
+    ['chat', '작업 채팅'], ['documents', '내 문서함'], ['approvals', '승인함'], ['inbox', '알림 표시'], ['agents', '에이전트 만들기·편집'],
     ['workflows', '워크플로'], ['templates', '템플릿 사용'], ['sharing', '부서·전사 공유 요청'],
   ] },
   { title: '관리자 콘솔', tone: 'bg-warning/10 text-warning', screens: [
