@@ -272,8 +272,14 @@ class LiveRuns:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
-        await complete_scheduled_notifications(thread_id, "실행이 중지되었습니다.", "cancelled", sessions=self.sessions)
+        await self._complete_scheduled_notifications(thread_id, "실행이 중지되었습니다.", "cancelled")
         self.events.publish(thread_id, {"type": "run_finished", "status": "cancelled"})
+
+    async def _complete_scheduled_notifications(self, thread_id: str, result_text: str, status: str) -> None:
+        try:
+            await complete_scheduled_notifications(thread_id, result_text, status, sessions=self.sessions)
+        except Exception:
+            logger.exception("예약 알림 완료 처리를 저장하지 못했습니다: %s", thread_id)
 
     def start_chat(self, session_id: str, graph, ctx: RunContext, text: str) -> None:
         go = lambda on_update: self.execution.runner.start(graph, thread_id=session_id, ctx=ctx,  # noqa: E731
@@ -376,8 +382,8 @@ class LiveRuns:
                 await finish_workflow_run(uuid.UUID(thread_id), None, sessions=self.sessions)
             elif ctx is not None:
                 await self._audit_chat(thread_id, ctx, False)
-            await complete_scheduled_notifications(thread_id, "실행에 실패했습니다. 대화에서 상태를 확인해 주세요.",
-                                                   "failed", sessions=self.sessions)
+            await self._complete_scheduled_notifications(thread_id, "실행에 실패했습니다. 대화에서 상태를 확인해 주세요.",
+                                                         "failed")
             publish({"type": "run_finished", "status": "failed", "error": "실행에 실패했습니다."})
             return
 
@@ -406,15 +412,14 @@ class LiveRuns:
         if kind == "workflow":
             await finish_workflow_run(uuid.UUID(thread_id), outcome, sessions=self.sessions)
             if (stopped := outcome.state.get("stopped")) and status == "completed":
-                await complete_scheduled_notifications(thread_id, stopped.get("reason") or "실행이 중지되었습니다.",
-                                                       "cancelled", sessions=self.sessions)
+                await self._complete_scheduled_notifications(thread_id, stopped.get("reason") or "실행이 중지되었습니다.",
+                                                             "cancelled")
                 publish({"type": "run_finished", "status": "cancelled", "error": stopped.get("reason")})
                 return
         elif status == "completed" and ctx is not None:
             await self._audit_chat(thread_id, ctx, True)
         if status in ("completed", "failed", "cancelled"):
-            await complete_scheduled_notifications(thread_id, outcome.reply or "실행 결과가 없습니다.", status,
-                                                   sessions=self.sessions)
+            await self._complete_scheduled_notifications(thread_id, outcome.reply or "실행 결과가 없습니다.", status)
         publish({"type": "run_finished", "status": status})
 
     async def _audit_chat(self, thread_id: str, ctx: RunContext, ok: bool):

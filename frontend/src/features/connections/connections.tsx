@@ -1,5 +1,5 @@
 // 계정 연결 화면 조각: 홈 상단 안내 띠, 내 기억 화면의 '연결된 계정' 목록
-import { CheckCircle2, CircleAlert, HardDrive, Link2, Mail } from 'lucide-react'
+import { CheckCircle2, CircleAlert, HardDrive, Link2, Mail, RefreshCw } from 'lucide-react'
 import type { ConnectionProvider } from '@/api/me'
 import { QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
@@ -38,6 +38,7 @@ export function ConnectionList() {
   const connect = useConnect()
   if (!q.data) return <QueryStatus query={q} />
   return (
+    <div className="grid gap-2">
     <ul className="grid gap-2">
       {q.data.map((c) => {
         const Icon = ICON[c.provider]
@@ -61,5 +62,11 @@ export function ConnectionList() {
         )
       })}
     </ul>
+    <div className="flex justify-end">
+      <Button size="sm" variant="ghost" disabled={q.isFetching} onClick={() => void q.refetch()}>
+        <RefreshCw className={cn('size-3.5', q.isFetching && 'animate-spin')} /> {t('상태 새로고침')}
+      </Button>
+    </div>
+    </div>
   )
 }

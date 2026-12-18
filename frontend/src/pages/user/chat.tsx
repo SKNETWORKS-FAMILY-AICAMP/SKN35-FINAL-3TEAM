@@ -9,6 +9,7 @@ import { useCan } from '@/api/hooks'
 import type { ChatSession } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { QueryStatus } from '@/components/layout'
 import { useCrumb } from '@/components/shell'
 import { AgentIcon } from '@/features/chat/agent-icon'
 import { ChatPanel } from '@/features/chat/chat-panel'
@@ -148,6 +149,8 @@ export default function ChatPage() {
               }}><Trash2 /></Button>}
           </div>
           <div className="min-h-0 flex-1">
+            {messages.isPending && <div className="p-6"><QueryStatus query={messages} kind="page" /></div>}
+            {messages.isError && <div className="p-6"><QueryStatus query={messages} /></div>}
             {messages.data && <ChatPanel
               key={session.id}
               threadId={session.id}
