@@ -27,7 +27,7 @@ export const STEPS: { key: StepKey; title: string; sub?: string; question: strin
   { key: 'knowledge', title: '지식', sub: 'RAG', question: '어떤 문서를 참고할까요?', hint: '고른 문서 안에서만 찾아 답해요. 비워 두면 권한 안의 전체 사내 문서를 찾아요.', filled: (s) => !!s.knowledge?.length },
   { key: 'team', title: '서브에이전트', sub: 'Subagents', question: '어떤 서브에이전트에게 일을 나눌까요?', hint: '메인 에이전트가 맡길 일이 있는 서브에이전트만 골라요.', filled: (s) => s.subagents.length > 0 },
   { key: 'safety', title: '미들웨어', sub: 'Guardrails', question: '미들웨어를 더할까요?', hint: '권한 검사·문서 등급·개인정보 가리기·쓰기 전 승인은 늘 켜져 있어요. 여기서는 더할 것만 골라요.', filled: (s) => s.middleware.length > 0 },
-  { key: 'test', title: '배포', question: '배포할까요?', hint: '오른쪽 시험 대화로 확인했으면 배포해요. 배포하면 채팅과 워크플로에서 쓸 수 있고, 배포한 버전은 고정돼요.' },
+  { key: 'test', title: '저장', question: '저장할까요?', hint: '오른쪽 시험 대화로 확인했으면 저장해요. 저장하면 채팅과 워크플로에서 쓸 수 있어요.' },
 ]
 
 const EFFECT: Record<ToolEffect, string> = { read: '읽기', write: '쓰기', send: '발송' }

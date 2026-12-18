@@ -25,7 +25,7 @@ export function Tile({ id, icon: Icon = Bot, size = 'md', className }: { id: num
   )
 }
 
-// 점 + 글자 알약 (배포됨 v3 · 초안 · 꺼짐 · 승인 등)
+// 점 + 글자 알약 (저장됨 · 초안 · 꺼짐 · 승인 등)
 export function StatusPill({ tone, children, className }: { tone: 'success' | 'warning' | 'muted' | 'primary'; children: ReactNode; className?: string }) {
   return (
     <span className={cn('inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border bg-surface-2 px-2.5 text-xs font-medium whitespace-nowrap text-foreground', className)}>
@@ -36,10 +36,10 @@ export function StatusPill({ tone, children, className }: { tone: 'success' | 'w
   )
 }
 
-export function VersionPill({ version, disabled }: { version: number | null; disabled?: boolean }) {
+export function SavedStatusPill({ saved, disabled }: { saved: boolean; disabled?: boolean }) {
   const t = useT()
   if (disabled) return <StatusPill tone="muted">{t('꺼짐')}</StatusPill>
-  return version ? <StatusPill tone="success">{t('저장됨 v{n}', { n: version })}</StatusPill> : <StatusPill tone="warning">{t('초안')}</StatusPill>
+  return saved ? <StatusPill tone="success">{t('저장됨')}</StatusPill> : <StatusPill tone="warning">{t('초안')}</StatusPill>
 }
 
 // 밑줄 탭 + 개수 (에이전트 목록 탭, 편집 화면 왼쪽 목록 탭 등)
