@@ -1,6 +1,7 @@
 """Account connections delegated to the configured organization provisioner."""
 
 import asyncio
+import json
 import os
 from typing import Literal
 from urllib.parse import urlsplit
@@ -15,6 +16,17 @@ Provider = Literal["gmail", "drive"]
 PREFIXES = {"gmail": "GMAIL_MCP", "drive": "GDRIVE_MCP"}
 
 
+def reply_data(reply) -> dict | None:
+    """서버가 구조화 결과 없이 JSON 글로만 답하는 경우(gmail·drive MCP)도 읽는다."""
+    if isinstance(reply.data, dict):
+        return reply.data
+    try:
+        data = json.loads(reply.text)
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
 @router.get("")
 async def connections(user: CurrentUser):
     async def status(provider: str, prefix: str):
@@ -24,9 +36,10 @@ async def connections(user: CurrentUser):
                 return {"provider": provider, "status": "unconfigured"}
             owner = user_map_from_env(f"{prefix}_USER_MAP").get(user.login_id, user.login_id)
             reply = await asyncio.wait_for(server.call("account_connection_status", {"requester_id": owner}), timeout=5)
-            if not reply.ok or not isinstance(reply.data, dict):
+            data = reply_data(reply) if reply.ok else None
+            if data is None:
                 return {"provider": provider, "status": "unknown"}
-            return {"provider": provider, "status": "connected" if reply.data.get("connected") else "disconnected"}
+            return {"provider": provider, "status": "connected" if data.get("connected") else "disconnected"}
         except Exception:
             return {"provider": provider, "status": "unreachable"}
 

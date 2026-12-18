@@ -82,24 +82,33 @@ async def load_delivery(delivery: dict, store) -> dict:
             counts = {"status": item["status"], "accepted": 0, "jump": 0, "corrected": 0, "unchanged": 0}
             if item["status"] == "error":
                 counts["message"] = item.get("message", "")
-            for when, value in _parse(item["rows"]) if item["status"] == "ok" else []:
-                current = await store.accepted(spec.code, when)
-                if current is not None and current == value:
-                    counts["unchanged"] += 1
-                    continue
-                previous = await store.previous(spec.code, when)
-                notes = []
-                if current is not None:
-                    notes.append(f"정정: 이전 값 {current}")
-                if previous is not None and excessive(spec, previous, value):
-                    notes.append(f"직전 관측값 {previous} 대비 급변")
-                    counts["jump"] += 1
-                if current is not None:
-                    await store.supersede(spec.code, when)
-                    counts["corrected"] += 1
-                else:
-                    counts["accepted"] += 1
-                await store.insert(spec.code, when, value, "accepted", fetch_id, " · ".join(notes) or None)
+            rows = _parse(item["rows"]) if item["status"] == "ok" else []
+            if rows:
+                # 계열마다 DB 를 한 번 읽고 한 번에 쓴다 (원격 DB 에서 행마다 오가면 첫 채우기가 몇 분 걸린다)
+                known = await store.accepted_between(spec.code, rows[0][0], rows[-1][0])
+                before = await store.previous(spec.code, rows[0][0])
+                changes = []
+                for when, value in rows:
+                    current = known.get(when)
+                    if current is not None and current == value:
+                        counts["unchanged"] += 1
+                        continue
+                    earlier = [d for d in known if d < when]
+                    previous = known[max(earlier)] if earlier else before
+                    notes = []
+                    if current is not None:
+                        notes.append(f"정정: 이전 값 {current}")
+                        counts["corrected"] += 1
+                    else:
+                        counts["accepted"] += 1
+                    if previous is not None and excessive(spec, previous, value):
+                        notes.append(f"직전 관측값 {previous} 대비 급변")
+                        counts["jump"] += 1
+                    changes.append({"when": when, "value": value, "note": " · ".join(notes) or None,
+                                    "corrects": current is not None})
+                    known[when] = value
+                if changes:
+                    await store.write(spec.code, changes, fetch_id)
             detail[spec.code] = counts
     except Exception as error:
         await store.finish_fetch(fetch_id, "error", detail, type(error).__name__)
@@ -150,21 +159,28 @@ class PgMarketStore:
         await self._execute("""UPDATE market_fetch SET status = :s, detail = CAST(:d AS JSONB), error = :e, loaded_at = now()
             WHERE id = :i""", {"s": status, "d": json.dumps(detail, ensure_ascii=False), "e": error, "i": fetch_id})
 
-    async def accepted(self, code, when) -> Decimal | None:
-        return await self._scalar("""SELECT value FROM market_value WHERE series_code = :c AND obs_date = :d
-            AND status = 'accepted'""", {"c": code, "d": when})
+    async def accepted_between(self, code, start, end) -> dict[date, Decimal]:
+        rows = await self._all("""SELECT obs_date, value FROM market_value WHERE series_code = :c
+            AND obs_date BETWEEN :a AND :b AND status = 'accepted'""", {"c": code, "a": start, "b": end})
+        return {r["obs_date"]: r["value"] for r in rows}
 
     async def previous(self, code, when) -> Decimal | None:
         return await self._scalar("""SELECT value FROM market_value WHERE series_code = :c AND obs_date < :d
             AND status = 'accepted' ORDER BY obs_date DESC LIMIT 1""", {"c": code, "d": when})
 
-    async def insert(self, code, when, value, status, fetch_id, note) -> None:
-        await self._execute("""INSERT INTO market_value (series_code, obs_date, value, status, fetch_id, note)
-            VALUES (:c, :d, :v, :s, :f, :n)""", {"c": code, "d": when, "v": value, "s": status, "f": fetch_id, "n": note})
+    async def write(self, code, changes: list[dict], fetch_id) -> None:
+        """정정할 날짜는 이전 값을 superseded 로 돌리고, 새 값을 한 트랜잭션으로 넣는다."""
+        from sqlalchemy import text
 
-    async def supersede(self, code, when) -> None:
-        await self._execute("""UPDATE market_value SET status = 'superseded', superseded_at = now()
-            WHERE series_code = :c AND obs_date = :d AND status = 'accepted'""", {"c": code, "d": when})
+        corrected = [c["when"] for c in changes if c["corrects"]]
+        async with self._sessions() as s:
+            if corrected:
+                await s.execute(text("""UPDATE market_value SET status = 'superseded', superseded_at = now()
+                    WHERE series_code = :c AND obs_date = ANY(:ds) AND status = 'accepted'"""), {"c": code, "ds": corrected})
+            await s.execute(text("""INSERT INTO market_value (series_code, obs_date, value, status, fetch_id, note)
+                VALUES (:c, :d, :v, 'accepted', :f, :n)"""),
+                [{"c": code, "d": c["when"], "v": c["value"], "f": fetch_id, "n": c["note"]} for c in changes])
+            await s.commit()
 
     async def rows(self, code, start, end) -> list:
         result = await self._all("""SELECT obs_date, value FROM market_value WHERE series_code = :c
