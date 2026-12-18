@@ -41,8 +41,10 @@ class NotificationArgs(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
     title: str = Field(min_length=1, max_length=200, description="알림함에 표시할 제목")
     message: str = Field(min_length=1, max_length=4000, description="알림 내용 또는 완료 뒤 함께 전달할 메모")
-    trigger: Literal["after_minutes", "run_complete"] = Field(
-        description="after_minutes는 지정한 시간 뒤, run_complete는 현재 에이전트 실행이 끝났을 때 알림")
+    trigger: Literal["at_time", "after_minutes", "run_complete"] = Field(
+        description="at_time은 notify_at 시각에, after_minutes는 지정한 시간 뒤, run_complete는 현재 에이전트 실행이 끝났을 때 알림")
+    notify_at: datetime | None = Field(default=None, strict=False,
+                                       description="trigger가 at_time일 때 알림 시각 ISO 8601. 예: 2027-01-10T09:00:00+09:00. 시간대 없는 값은 서울 시간")
     delay_minutes: int | None = Field(default=None, ge=1, le=525600,
                                       description="trigger가 after_minutes일 때 지연 분. 1분부터 1년")
 
@@ -84,7 +86,7 @@ class ScheduleNotificationTool:
     def __init__(self, *, sessions: SessionFactory = session_scope):
         self.spec = ToolSpec(
             name="schedule_notification", display_name="알림 예약", effect="write", domain="예약",
-            description="사용자 알림함에 알림을 예약합니다. trigger=after_minutes면 delay_minutes 뒤에 알립니다. trigger=run_complete면 현재 에이전트 또는 워크플로 실행이 끝난 뒤 결과와 함께 알립니다. 현재 실행이 5분 안에 끝나지 않으면 결과가 준비될 때 알려줍니다.",
+            description="사용자 알림함에 알림을 예약합니다. 정해진 날짜·시각에 알리려면 trigger=at_time과 notify_at을 씁니다 (분을 직접 계산하지 않습니다). trigger=after_minutes면 delay_minutes 뒤에 알립니다. trigger=run_complete면 현재 에이전트 또는 워크플로 실행이 끝난 뒤 결과와 함께 알립니다. 현재 실행이 5분 안에 끝나지 않으면 결과가 준비될 때 알려줍니다.",
             parameters=NotificationArgs.model_json_schema(),
         )
         self.sessions = sessions
@@ -96,8 +98,18 @@ class ScheduleNotificationTool:
             return ToolResult(call.call_id, False, "알림 예약 입력 형식을 확인해 주세요.")
         if args.trigger == "after_minutes" and args.delay_minutes is None:
             return ToolResult(call.call_id, False, "몇 분 뒤 알릴지 delay_minutes를 지정해 주세요.")
-        if args.trigger == "run_complete" and args.delay_minutes is not None:
-            return ToolResult(call.call_id, False, "실행 완료 알림에는 delay_minutes를 넣지 않습니다.")
+        if args.trigger == "at_time" and args.notify_at is None:
+            return ToolResult(call.call_id, False, "언제 알릴지 notify_at을 지정해 주세요.")
+        if args.trigger != "after_minutes" and args.delay_minutes is not None:
+            return ToolResult(call.call_id, False, "delay_minutes는 trigger=after_minutes일 때만 넣습니다.")
+        if args.trigger != "at_time" and args.notify_at is not None:
+            return ToolResult(call.call_id, False, "notify_at은 trigger=at_time일 때만 넣습니다.")
+        notify_at = None
+        if args.trigger == "at_time":
+            try:
+                notify_at = _future_time(args.notify_at)  # 시간대 없으면 서울 시간, 1분 뒤~1년 이내
+            except ValueError as error:
+                return ToolResult(call.call_id, False, str(error))
 
         async with self.sessions() as session:
             user = await session.scalar(select(User).where(User.login_id == call.principal.user_id, User.is_active))
@@ -108,6 +120,8 @@ class ScheduleNotificationTool:
                 return ToolResult(call.call_id, False, "저장된 대화나 워크플로에서만 알림을 예약할 수 있습니다.")
             if args.trigger == "run_complete":
                 status, due_at, db_trigger = "awaiting_run", None, "run_complete"
+            elif args.trigger == "at_time":
+                status, due_at, db_trigger = "scheduled", notify_at, "time"
             else:
                 status, due_at, db_trigger = "scheduled", datetime.now(timezone.utc) + timedelta(minutes=args.delay_minutes), "time"
             row = ScheduledAction(user_id=user.id, kind="notification", trigger=db_trigger, thread_id=thread_id,
@@ -120,6 +134,8 @@ class ScheduleNotificationTool:
             await session.commit()
         if args.trigger == "run_complete":
             summary = "현재 실행이 끝나면 결과를 알림함으로 보내겠습니다."
+        elif args.trigger == "at_time":
+            summary = f"{notify_at.astimezone(settings().timezone):%Y-%m-%d %H:%M}에 알림함에 알려드리겠습니다."
         else:
             summary = f"{args.delay_minutes}분 뒤 알림함에 알려드리겠습니다."
         return ToolResult(call.call_id, True, f"{summary} 예약 ID: {result['scheduled_action_id']}", data=result)

@@ -79,6 +79,47 @@ async def test_notification_tool_persists_delayed_user_alert():
     assert session.added.due_at > datetime.now(timezone.utc)
 
 
+
+@pytest.mark.asyncio
+async def test_notification_tool_schedules_at_given_time():
+    """모델이 분을 계산하지 않고 알림 시각을 바로 넘긴다. 시간대 없는 값은 서울 시간."""
+    session = _ScheduleSession()
+
+    @asynccontextmanager
+    async def sessions():
+        yield session
+
+    tool = ScheduleNotificationTool(sessions=sessions)
+    when = (datetime.now(timezone.utc) + timedelta(days=3)).astimezone(timezone(timedelta(hours=9)))
+    call = ToolCall("c3", tool.spec.name, {"title": "서류 기한", "message": "제출 2영업일 전",
+                                            "trigger": "at_time", "notify_at": when.strftime("%Y-%m-%dT09:00:00")},
+                    Principal("employee"), "session", run_id=str(uuid4()))
+    result = await tool.run(call)
+    assert result.ok and session.committed
+    assert session.added.trigger == "time" and session.added.payload["notification_trigger"] == "at_time"
+    assert session.added.due_at == when.replace(hour=9, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arguments", [
+    {"trigger": "at_time"},                                              # 시각 없음
+    {"trigger": "at_time", "notify_at": "2000-01-01T09:00:00"},          # 지난 시각
+    {"trigger": "after_minutes", "delay_minutes": 5, "notify_at": "2099-01-01T09:00:00"},  # 섞어 씀
+    {"trigger": "at_time", "notify_at": "2099-01-01T09:00:00", "delay_minutes": 5},
+])
+async def test_notification_tool_rejects_bad_time_arguments(arguments):
+    session = _ScheduleSession()
+
+    @asynccontextmanager
+    async def sessions():
+        yield session
+
+    tool = ScheduleNotificationTool(sessions=sessions)
+    call = ToolCall("c4", tool.spec.name, {"title": "t", "message": "m", **arguments},
+                    Principal("employee"), "session", run_id=str(uuid4()))
+    result = await tool.run(call)
+    assert not result.ok and session.added is None
+
 @pytest.mark.asyncio
 async def test_notification_tool_waits_for_current_run_completion():
     session = _ScheduleSession()
