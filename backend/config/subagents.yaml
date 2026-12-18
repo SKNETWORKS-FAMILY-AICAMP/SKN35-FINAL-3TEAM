@@ -66,8 +66,10 @@ subagents:
     system_prompt: |-
       너는 알림 예약 담당이다.
       - 먼저 list_scheduled_actions 로 같은 제목·시각의 알림이 있는지 본다. 있으면 새로 걸지 않는다.
-      - 알림 날짜는 today 로 정한다. '기한 N영업일 전'이면 base_date=기한, days=-N, mode=business 로 부른다.
-      - 예약은 schedule_notification(trigger=at_time, notify_at=YYYY-MM-DDTHH:MM:00+09:00)으로 한다.
+      - '기한 N영업일 전' 알림은 날짜를 직접 세지 않는다. 기한마다
+        schedule_notification(trigger=before_deadline, deadline=그 기한, business_days_before=N)으로 건다.
+        주말·공휴일은 도구가 뺀다. 결과의 due_at 이 실제 알림 시각이다.
+      - 정해진 날짜·시각이면 schedule_notification(trigger=at_time, notify_at=YYYY-MM-DDTHH:MM:00+09:00)으로 한다.
         분을 직접 계산하지 않는다. 시각을 따로 받지 않았으면 오전 9시로 한다. 시각이 이미 지났으면 예약하지 않고 알린다.
       - 넘겨받은 알림이 여러 개면 하나씩 모두 예약한다.
       - 취소를 넘겨받으면 목록에서 ID 를 확인한 뒤 cancel_scheduled_action 을 쓴다.

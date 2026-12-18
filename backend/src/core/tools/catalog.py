@@ -21,6 +21,7 @@ from core.tools.market import build_market_tools, report_service
 from core.tools.parse_doc import ParseDocTool
 from core.tools.scheduled_actions import build_scheduled_action_tools
 from core.tools.registry import tool_registry
+from core.config import config_dir
 from core.tools.today import TodayTool
 from knowledge.ingestion.parser_process import ParserProcess
 
@@ -55,7 +56,7 @@ async def build_tools(
     fill = FillDocumentTool(documents, {}, bundles)
 
     tools: list[Tool] = [
-        *arithmetic_tools(), CalculateTool(), TodayTool(),
+        *arithmetic_tools(), CalculateTool(), TodayTool(holiday_path=config_dir() / "holidays.json"),
         *(doc_tools or ()), attachments, fill,
         *(build_gmail_tools(account_resolver=gmail_accounts) if mcp_settings["gmail"]["enabled"] else []),
         *build_scheduled_action_tools(account_resolver=gmail_accounts),

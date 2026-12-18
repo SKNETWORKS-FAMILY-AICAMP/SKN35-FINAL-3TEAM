@@ -100,12 +100,38 @@ async def test_notification_tool_schedules_at_given_time():
     assert session.added.due_at == when.replace(hour=9, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
 
 
+
+@pytest.mark.asyncio
+async def test_notification_tool_counts_business_days_before_deadline(tmp_path):
+    """기한(수요일) 2영업일 전: 바로 앞 월요일이 휴일이면 빼고 그 전 금요일 09:00 (서울)."""
+    today = datetime.now(timezone.utc).date()
+    deadline = today + timedelta(days=(2 - today.weekday()) % 7 + 14)   # 2주 이상 뒤 수요일
+    monday, friday = deadline - timedelta(days=2), deadline - timedelta(days=5)
+    holidays = tmp_path / "holidays.json"
+    holidays.write_text(f'{{"dates": ["{monday}"]}}', encoding="utf-8")
+    session = _ScheduleSession()
+
+    @asynccontextmanager
+    async def sessions():
+        yield session
+
+    tool = ScheduleNotificationTool(sessions=sessions, holiday_path=holidays)
+    call = ToolCall("c5", tool.spec.name, {"title": "약정서 기한", "message": "2영업일 전", "trigger": "before_deadline",
+                                            "deadline": deadline.isoformat(), "business_days_before": 2},
+                    Principal("employee"), "session", run_id=str(uuid4()))
+    result = await tool.run(call)
+    assert result.ok, result.content
+    assert session.added.due_at == datetime(friday.year, friday.month, friday.day, 0, tzinfo=timezone.utc)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("arguments", [
     {"trigger": "at_time"},                                              # 시각 없음
     {"trigger": "at_time", "notify_at": "2000-01-01T09:00:00"},          # 지난 시각
     {"trigger": "after_minutes", "delay_minutes": 5, "notify_at": "2099-01-01T09:00:00"},  # 섞어 씀
     {"trigger": "at_time", "notify_at": "2099-01-01T09:00:00", "delay_minutes": 5},
+    {"trigger": "before_deadline", "deadline": "2027-01-11"},                       # 며칠 전 없음
+    {"trigger": "at_time", "notify_at": "2099-01-01T09:00:00", "deadline": "2027-01-11"},
 ])
 async def test_notification_tool_rejects_bad_time_arguments(arguments):
     session = _ScheduleSession()
