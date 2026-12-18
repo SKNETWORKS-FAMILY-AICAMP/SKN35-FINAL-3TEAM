@@ -1,5 +1,5 @@
-// 계정 연결 화면 조각: 홈 상단 안내 띠, 내 기억 화면의 '연결된 계정' 목록
-import { CheckCircle2, CircleAlert, HardDrive, Link2, Mail, RefreshCw } from 'lucide-react'
+// 계정 연결 화면 조각: 내 기억 화면의 '연결된 계정' 목록
+import { CheckCircle2, CircleAlert, HardDrive, Mail, RefreshCw } from 'lucide-react'
 import type { ConnectionProvider } from '@/api/me'
 import { QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
@@ -8,28 +8,6 @@ import { useT } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
 
 const ICON: Record<ConnectionProvider, typeof Mail> = { gmail: Mail, drive: HardDrive }
-
-// 홈 맨 위: 연결할 수 있는데 아직 안 한 계정이 있을 때만 보인다
-export function ConnectionBanner() {
-  const t = useT()
-  const q = useConnections()
-  const connect = useConnect()
-  const todo = (q.data ?? []).filter((c) => c.status === 'disconnected')
-  if (!todo.length) return null
-  return (
-    <div className="flex flex-wrap items-center gap-3 rounded-xl border bg-accent px-4 py-3 text-sm text-accent-foreground">
-      <Link2 className="size-4 shrink-0" aria-hidden />
-      <span className="min-w-0 flex-1">
-        {t('{names} 계정을 연결하면 에이전트가 메일과 파일을 읽고 초안을 만들 수 있어요.', { names: todo.map((c) => t(PROVIDER_NAME[c.provider])).join('·') })}
-      </span>
-      {todo.map((c) => (
-        <Button key={c.provider} size="sm" disabled={connect.isPending} onClick={() => connect.mutate(c.provider)}>
-          {todo.length > 1 ? t('{name} 연결하기', { name: t(PROVIDER_NAME[c.provider]) }) : t('연결하기')}
-        </Button>
-      ))}
-    </div>
-  )
-}
 
 // 내 기억 화면: 계정마다 상태와 연결 단추
 export function ConnectionList() {

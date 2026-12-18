@@ -121,8 +121,6 @@ export const EN_DOCS: Record<string, string> = {
   '따로 넘길 값이 없어요.': 'No values to pass.',
 
   // 계정 연결 (features/connections/connections.tsx)
-  '{names} 계정을 연결하면 에이전트가 메일과 파일을 읽고 초안을 만들 수 있어요.': 'Connect {names} so agents can read mail and files and draft for you.',
-  '{name} 연결하기': 'Connect {name}',
   '연결하기': 'Connect',
   '다시 연결': 'Reconnect',
   '담을 문서 (선택)': 'Documents to add (optional)',
