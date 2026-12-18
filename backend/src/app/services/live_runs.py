@@ -38,6 +38,7 @@ from app.services.run_steps import StepLabels, StepTracker, steps_from_messages,
 from app.services.runs import OnUpdate, Runner, RunOutcome, SessionFactory
 from app.services.uploads import split_attachment_context
 from app.services.workflow_execution import PreparedRun, finish_workflow_run, reopen_workflow_run
+from core.middleware.memory import memory_written
 from core.tools.scheduled_actions import complete_scheduled_notifications
 from core.run_context import RunContext, knowledge_of
 from db.engine import session_scope
@@ -56,7 +57,6 @@ async def record_agent_run(sessions, user_id: int | None, agent_id: int | None, 
         await session.commit()
 
 TEST_PREFIX = "test-"
-MEMORY_WRITE_TOOLS = ("write_file", "edit_file")  # deepagents 파일 도구 중 /memories/ 를 고치는 것
 
 
 def new_test_thread(agent_id: int) -> str:
@@ -176,19 +176,6 @@ async def approvals_out(session: AsyncSession, approvals: Sequence[ApprovalReque
         "tool_name": a.tool_name, "title": a.title, "payload": a.payload, "reason": a.reason, "status": a.status,
         "created_at": a.created_at, "decided_at": a.decided_at, "decided_by": users.get(a.decided_by),
     } for a in approvals]
-
-
-def memory_written(state: Mapping[str, Any]) -> bool:
-    """이번 말(마지막 사람 메시지 뒤)에서 에이전트가 /memories/ 파일을 고치는 데 성공했는지."""
-    turn = []
-    for message in reversed(state.get("messages") or []):
-        if isinstance(message, HumanMessage):
-            break
-        turn.append(message)
-    paths = {call["id"]: str(call["args"].get("file_path", "")) for m in turn if isinstance(m, AIMessage)
-             for call in m.tool_calls if call["name"] in MEMORY_WRITE_TOOLS}
-    return any(isinstance(m, ToolMessage) and m.status != "error" and paths.get(m.tool_call_id, "").startswith("/memories/")
-               for m in turn)
 
 
 async def chat_history(graph: CompiledStateGraph, session_id: str, labels: StepLabels | None = None) -> list[dict]:
@@ -397,7 +384,7 @@ class LiveRuns:
                          "approval": approval})
             if kind == "workflow":
                 await notify_approvers(session, approvals)
-            if ctx is not None and ctx.memory == "write" and memory_written(outcome.state):
+            if ctx is not None and ctx.memory == "write" and memory_written(outcome.state.get("messages") or []):
                 publish({"type": "memory_updated", "message_id": message_id})
             if kind == "chat" and (key := as_uuid(thread_id)) and (chat := await session.get(ChatSession, key)):
                 chat.updated_at = datetime.now(timezone.utc)
