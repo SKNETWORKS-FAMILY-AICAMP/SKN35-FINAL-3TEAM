@@ -70,6 +70,7 @@ export interface LibraryItem {
   owner: string | null
   updated_at: string
   has_customer_info?: boolean
+  file?: boolean // 에이전트가 만든 파일(엑셀 등): PDF 로 바꾸지 않고 받은 그대로 내려받는다
   upload?: Attachment
 }
 
@@ -78,6 +79,8 @@ export type CollectionSave = Pick<DocCollection, 'name' | 'description' | 'item_
 
 type KnowledgeRow = { id: number; title: string; category: string; security_grade: number; owner_dept: string; updated_at: string; scope: DocScope }
 type GeneratedRow = { document_id: string; kind: string; title: string; created_at: string; has_customer_info: boolean }
+// 에이전트가 만든 문서의 종류 (백엔드 output_file.kind) → 화면 이름
+const GENERATED_KIND: Record<string, string> = { form: '업무서식', market_report: '시장 리포트', file: '만든 파일' }
 const LIBRARY_SCOPE: Record<DocScope, LibraryScope | null> = { company: 'company', dept: 'dept', personal: null }
 const ADMIN_DOCS = '/admin/knowledge/documents'
 
@@ -123,7 +126,8 @@ export const documentsApi = {
           ...uploads.map((d): LibraryItem => ({ key: `upload:${d.id}`, source: 'upload', id: d.id, title: d.filename,
             scope: 'mine', kind: '올린 문서', owner: null, updated_at: d.uploaded_at, upload: d })),
           ...mine.items.map((d): LibraryItem => ({ key: `generated:${d.document_id}`, source: 'generated', id: d.document_id, title: d.title,
-            scope: 'mine', kind: d.kind, owner: null, updated_at: d.created_at, has_customer_info: d.has_customer_info })),
+            scope: 'mine', kind: GENERATED_KIND[d.kind] ?? d.kind, owner: null, updated_at: d.created_at, has_customer_info: d.has_customer_info,
+            file: d.kind === 'file' })),
           ...visible.map((d): LibraryItem => ({ key: `knowledge:${d.id}`, source: 'knowledge', id: d.id, title: d.title,
             scope: LIBRARY_SCOPE[d.scope], kind: d.category, owner: d.owner_dept, updated_at: d.updated_at })),
         ],
