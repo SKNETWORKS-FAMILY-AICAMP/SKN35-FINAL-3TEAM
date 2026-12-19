@@ -10,7 +10,7 @@ from sqlalchemy import select
 
 from app.routers.auth import CurrentUser, Database
 from app.routers.documents import Store
-from app.services.attachments import library_conditions
+from app.services.attachments import knowledge_docs, library_conditions
 from app.services.auth import principal_for
 from db.models import Doc, DocVersion, DocumentCollection
 from knowledge.retrieval import doc_conditions, principal_access
@@ -38,10 +38,12 @@ async def _readable_keys(session: Database, user: CurrentUser, store: Store, key
     knowledge_ids = {int(key.split(":", 1)[1]) for key in keys if key.startswith("knowledge:")}
     knowledge_ids = {doc_id for doc_id in knowledge_ids if doc_id <= 2**63 - 1}
     if knowledge_ids:
-        access = principal_access(await principal_for(session, user))
-        if access is not None:
+        principal = await principal_for(session, user)
+        access = principal_access(principal)
+        if access is not None:  # 나에게 공유된 개인 문서도 담을 수 있다 (내 문서함의 '공유받은 문서')
+            personal = knowledge_docs(principal.user_id, access.dept_id, access.security_grade)
             ids = await session.scalars(select(Doc.id).join(DocVersion, DocVersion.doc_id == Doc.id).where(
-                *doc_conditions(**access._asdict(), doc_ids=knowledge_ids), Doc.deleted_at.is_(None),
+                *doc_conditions(**access._asdict(), doc_ids=knowledge_ids, personal=personal), Doc.deleted_at.is_(None),
             ))
             visible.update(f"knowledge:{doc_id}" for doc_id in ids)
     upload_ids = {int(key.removeprefix("upload:")) for key in keys if key.startswith("upload:")}

@@ -6,7 +6,8 @@
   (보안등급 사용자 ≥ 청크, scope 'company' 는 누구나, 'dept' 는 같은 dept_id 만)
 - 에이전트 고정 문서: 에이전트에 문서를 고정했으면 그 문서 안에서만 찾고 읽는다 (고정 ∩ 볼 수 있는 문서).
   고정 목록은 서버에서 연결한 pinned_docs(agent_id)로 받는다.
-  고정한 개인 문서(내가 올린 것·나에게 공유된 것)는 실행자가 볼 수 있을 때만 찾는다 (attachments.knowledge_docs).
+- 개인 문서(내가 '내 문서'에 올린 것·나에게 공유된 것)는 실행자가 볼 수 있을 때만 찾는다 (attachments.knowledge_docs).
+  고정했으면 고정한 것 안에서, 고정하지 않았으면 사내 문서와 함께 찾는다. 결과의 source 로 둘을 구분한다.
 - 서버가 뜰 때 doc_tools_from_env() 로 만들어 build_tools(doc_tools=...) 에 넘긴다.
 """
 from __future__ import annotations
@@ -28,7 +29,8 @@ SEARCH_DOC_SPEC = ToolSpec(
     effect="read",
     domain="문서",
     description=(
-        "검색어와 관련된 내규·지침 조문을 찾아 문단 앞부분(preview, 최대 500자)을 반환합니다. "
+        "검색어와 관련된 내규·지침 조문과 사용자의 내 문서함 문서(직접 올린 것·공유받은 것)를 찾아 "
+        "문단 앞부분(preview, 최대 500자)을 반환합니다. source 가 '개인 문서'이면 사내 규정이 아니라 사용자 문서입니다. "
         "환율·금리 같은 시장 수치나 고객·대출 데이터는 없고, 문서와 내규 문장만 찾습니다. "
         "is_truncated가 false이면 preview는 해당 문단 전체입니다. "
         "미리보기로 답할 수 있으면 제목과 위치를 근거로 바로 답하세요. "
@@ -105,6 +107,11 @@ def _location(row: dict) -> str:
     return f"{row['chunk_index'] + 1}번째 문단" if row.get("chunk_index") is not None else ""
 
 
+def _source(row: dict) -> str:
+    """검색 결과가 사내 문서인지 개인 문서인지 (모델이 사내 규정과 개인 문서를 섞어 말하지 않게)."""
+    return "개인 문서" if row.get("scope") == "personal" else "사내 문서"
+
+
 def _session_factory():
     from db.engine import session_scope
     return session_scope()
@@ -125,10 +132,8 @@ class _PinnedScope:
         return await self.pinned_docs(call.agent_id)
 
     @staticmethod
-    def _personal(call: ToolCall, doc_ids: list[int] | None, access):
-        """고정한 문서 중 실행자가 볼 수 있는 개인 문서 조건. 고정하지 않았으면 None (전체 검색에는 개인 문서를 넣지 않는다)."""
-        if doc_ids is None:
-            return None
+    def _personal(call: ToolCall, access):
+        """실행자가 볼 수 있는 개인 문서 조건 (내 문서 + 나에게 공유된 것. 내 채팅 첨부는 빼고 parse_doc 으로만 읽는다)."""
         from app.services.attachments import knowledge_docs
         return knowledge_docs(call.principal.user_id, access.dept_id, access.security_grade)
 
@@ -165,7 +170,7 @@ class DbSearchDocsTool(_PinnedScope):
         if access is not None:
             try:
                 doc_ids = await self._scope(call)
-                personal = self._personal(call, doc_ids, access)
+                personal = self._personal(call, access)
                 qvec = await asyncio.to_thread(self.embedder.embed_query, query)
                 k = self.candidates if self.reranker is not None else self.top_k
                 async with self.session_factory() as session:
@@ -184,6 +189,7 @@ class DbSearchDocsTool(_PinnedScope):
             "doc_id": str(r["doc_id"]),
             "chunk_id": str(r["chunk_id"]),
             "title": r["title"],
+            "source": _source(r),
             "location": _location(r),
             "preview": r["content"][:PREVIEW_LENGTH],
             "is_truncated": len(r["content"]) > PREVIEW_LENGTH,
@@ -219,7 +225,7 @@ class DbReadDocTool(_PinnedScope):
                 doc_ids = await self._scope(call)
                 async with self.session_factory() as session:
                     row = await get_chunk(session, int(chunk_id), **access._asdict(), doc_ids=doc_ids,
-                                          personal=self._personal(call, doc_ids, access))
+                                          personal=self._personal(call, access))
             except Exception:
                 return ToolResult(call.call_id, False, "문서를 열 수 없습니다. 잠시 뒤 다시 시도해 주세요.")
         if row is None:  # 없는 문단과 권한 없는 문단을 같은 문구로 (존재 여부를 숨김)

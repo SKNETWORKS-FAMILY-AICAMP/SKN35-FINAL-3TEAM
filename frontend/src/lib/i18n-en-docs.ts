@@ -15,6 +15,7 @@ export const EN_DOCS: Record<string, string> = {
   '분류별 → 이름 순': 'By category, then name',
   '부서 미상': 'Unknown department',
   '올린 문서': 'Uploaded document',
+  '공유받은 문서': 'Shared with me',
   '위에서 범위를 고르면 아래 규칙대로 정리돼요.': 'Pick a scope above to sort by these rules.',
   '모두 고르기': 'Select all',
   '이름': 'Name',

@@ -85,8 +85,16 @@ async def create_session(body: SessionIn, user: CurrentUser, session: Database):
     version = await session.scalar(select(func.max(AgentVersion.version_no)).where(AgentVersion.agent_id == body.agent_id))
     if version is None:
         raise HTTPException(409, "배포된 버전이 필요합니다.")
-    chat = ChatSession(user_id=user.id, agent_id=body.agent_id, agent_version_no=version)
-    session.add(chat)
+    # 아직 한 마디도 보내지 않은(제목 없는) 같은 에이전트 대화가 있으면 그것을 다시 쓴다.
+    # 새 대화를 열었다가 보내지 않고 떠날 때마다 빈 대화가 목록에 쌓이던 것. 보낼 때 제목이 붙는다 (send).
+    chat = await session.scalar(select(ChatSession).where(
+        ChatSession.user_id == user.id, ChatSession.agent_id == body.agent_id, ChatSession.title.is_(None),
+        ChatSession.agent_removed.is_(False)).order_by(ChatSession.created_at.desc()).limit(1).with_for_update())
+    if chat is None:
+        chat = ChatSession(user_id=user.id, agent_id=body.agent_id, agent_version_no=version)
+        session.add(chat)
+    else:  # 메시지가 없으니 최신 게시 버전으로 다시 고정하고 목록 맨 위로 올린다
+        chat.agent_version_no, chat.updated_at = version, datetime.now(timezone.utc)
     await session.flush()
     await session.refresh(chat)
     result = session_out(chat, await session.scalar(select(Agent.name).where(Agent.id == body.agent_id)))
@@ -106,10 +114,11 @@ async def chat_graph(chat: ChatSession, live: Live):
 
 @router.get("/sessions/{session_id}/messages")
 async def messages(chat: Owned, live: Live):
+    running = live.running(str(chat.id))
     if chat.agent_removed or chat.agent_id is None:  # 에이전트가 지워진 대화는 저장된 기록만 보여 준다 (보내기는 send 가 막는다)
-        return await chat_history(removed_agent_graph(live.execution), str(chat.id), live.step_labels())
+        return await chat_history(removed_agent_graph(live.execution), str(chat.id), live.step_labels(), running=running)
     graph, _ = await chat_graph(chat, live)
-    return await chat_history(graph, str(chat.id), live.step_labels())
+    return await chat_history(graph, str(chat.id), live.step_labels(), running=running)
 
 
 @router.post("/sessions/{session_id}/messages", status_code=202)

@@ -8,8 +8,8 @@
   - 보안등급: 사용자 security_grade ≥ 청크 security_grade
   - 공개 범위: scope = 'company' 이면 누구나, 'dept' 이면 owner_dept_id = 사용자 dept_id (하네스 can_read_chunk 와 같은 값)
   - 에이전트 고정 문서: doc_ids 를 주면 그 문서 안에서만 (검색 범위 = 고정 문서 ∩ 볼 수 있는 문서)
-  - 개인 문서(scope 'personal'): 에이전트에 고정했을 때만, 실행자가 볼 수 있는 것만 (personal = 그 조건 SQL,
-    app/services/attachments.knowledge_docs). 고정하지 않은 전체 검색에는 넣지 않는다.
+  - 개인 문서(scope 'personal'): 실행자가 볼 수 있는 것만 (personal = 그 조건 SQL, app/services/attachments.knowledge_docs:
+    내가 '내 문서'에 올린 것 + 나에게 공유가 열린 것). 고정했으면 고정한 것 안에서, 고정하지 않았으면 사내 문서와 함께 찾는다.
 문서 상태: 현재 버전(doc_version.is_current) · 처리 끝남(status = 'ready') · 문서 사용 중(doc.status = 'active')만.
 
 pgvector HNSW 는 거리 순으로 후보를 뽑은 뒤 WHERE 조건을 거르므로, 권한 조건이 많이 걸러내면 결과가 k개보다 적을 수 있다.
@@ -63,9 +63,9 @@ def _personal(personal):
 def doc_conditions(*, dept_id: int | None, security_grade: int,
                    doc_ids: Iterable[int] | None = None, personal=None) -> list:
     """사용자가 볼 수 있는 문서 조건 (권한 + 문서 상태). doc_ids 를 주면 그 문서 안에서만.
-    personal(개인 문서 조건)은 doc_ids 와 같이 줄 때만 쓴다."""
+    personal(개인 문서 조건)을 주면 그 개인 문서도 넣는다."""
     allowed = _company(dept_id=dept_id, security_grade=security_grade)
-    if personal is not None and doc_ids is not None:
+    if personal is not None:
         allowed = or_(allowed, _personal(personal))
     return [allowed, *([Doc.id.in_(list(doc_ids))] if doc_ids is not None else [])]
 
@@ -75,7 +75,7 @@ def readable_conditions(*, dept_id: int | None, security_grade: int,
     """사용자가 볼 수 있는 청크 조건 (권한 + 문서 상태). 검색과 원문 열람이 같은 조건을 쓴다."""
     allowed = and_(_company(dept_id=dept_id, security_grade=security_grade),
                    Chunk.security_grade <= security_grade, _scope(Chunk, dept_id=dept_id))
-    if personal is not None and doc_ids is not None:
+    if personal is not None:
         allowed = or_(allowed, _personal(personal))
     return [allowed, *([Doc.id.in_(list(doc_ids))] if doc_ids is not None else []),
             *([Chunk.flagged.is_(None)] if hide_flagged() else [])]  # 적재 때 지시문 판정에 걸린 청크 (core/safeguard.py)
@@ -83,7 +83,7 @@ def readable_conditions(*, dept_id: int | None, security_grade: int,
 
 def _base_select(*extra):
     return (select(Chunk.id, Chunk.doc_version_id, Chunk.chunk_index, Chunk.page, Chunk.content, Chunk.heading_path,
-                   Doc.id.label("doc_id"), Doc.title, DocVersion.file_name, *extra)
+                   Doc.id.label("doc_id"), Doc.title, Doc.scope, DocVersion.file_name, *extra)
             .join(DocVersion, Chunk.doc_version_id == DocVersion.id)
             .join(Doc, DocVersion.doc_id == Doc.id))
 
@@ -102,7 +102,7 @@ def build_query(qvec: list[float], *, dept_id: int | None, security_grade: int, 
 
 def _row(r, score: float | None = None) -> dict:
     out = {"chunk_id": r["id"], "doc_id": r["doc_id"], "doc_version_id": r["doc_version_id"], "title": r["title"],
-           "file_name": r["file_name"], "chunk_index": r["chunk_index"], "page": r["page"],
+           "file_name": r["file_name"], "scope": r["scope"], "chunk_index": r["chunk_index"], "page": r["page"],
            "heading_path": list(r["heading_path"] or []), "content": r["content"]}
     if score is not None:
         out["score"] = score
@@ -113,7 +113,7 @@ async def search_chunks(session: AsyncSession, query: str | list[float], *, dept
                         k: int = 5, embedder=None, iterative_scan: bool = True,
                         doc_ids: Iterable[int] | None = None, personal=None) -> list[dict]:
     """질문(글 또는 이미 만든 벡터) → 볼 수 있는 청크 상위 k개. score = 1 - 코사인 거리.
-    doc_ids: 에이전트에 고정한 문서 (None 이면 볼 수 있는 문서 전체). personal: 고정한 개인 문서 중 볼 수 있는 것."""
+    doc_ids: 에이전트에 고정한 문서 (None 이면 볼 수 있는 문서 전체). personal: 실행자가 볼 수 있는 개인 문서 조건."""
     if isinstance(query, str):
         if embedder is None:
             raise ValueError("질문이 글이면 embedder 가 필요함 (KureEmbedder)")

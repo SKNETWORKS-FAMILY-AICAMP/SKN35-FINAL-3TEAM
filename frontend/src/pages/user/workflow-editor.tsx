@@ -40,6 +40,7 @@ import { useT } from '@/lib/i18n'
 import { cn, errorMessage } from '@/lib/utils'
 import { useThreadEvents } from '@/providers/stream'
 import { DraftModelSelect } from '@/features/agents/nl-edit'
+import { useConfirm } from '@/components/confirm-dialog'
 
 const DND_TYPE = 'application/x-workflow-node'
 type Palette = { type: WorkflowNodeType; agent?: AgentRef } // 에이전트는 고른 에이전트로 만든다
@@ -107,6 +108,7 @@ function MenuItem({ onClick, disabled, shortcut, children }: { onClick: () => vo
 }
 
 function Editor({ workflow }: { workflow: WorkflowDetail }) {
+  const [ask, askDialog] = useConfirm()
   const t = useT()
   const qc = useQueryClient()
   const navigate = useNavigate()
@@ -489,9 +491,9 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
                 <div className="absolute top-full right-0 z-30 mt-1 min-w-40 rounded-lg border bg-popover p-1 text-sm shadow-md">
                   <button type="button" disabled={remove.isPending || activeRun || runBusy}
                     className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-destructive hover:bg-destructive/10 disabled:opacity-40"
-                    onClick={() => {
+                    onClick={async () => {
                       setMore(false)
-                      if (window.confirm(t('‘{name}’ 워크플로와 실행 기록을 삭제할까요?', { name: workflow.name }))) remove.mutate()
+                      if (await ask({ title: t('‘{name}’ 워크플로와 실행 기록을 삭제할까요?', { name: workflow.name }) })) remove.mutate()
                     }}><Trash2 className="size-4" /> {t('워크플로 삭제')}</button>
                 </div>
               )}
@@ -750,6 +752,7 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
       </Dialog>
 
       {run && <ApprovalPrompt approvals={run.approvals} />}
+      {askDialog}
       <NewAgentDialog open={dialog === 'agent'} onOpenChange={(o) => setDialog(o ? 'agent' : null)} onCreated={addAgent} />
     </div>
   )

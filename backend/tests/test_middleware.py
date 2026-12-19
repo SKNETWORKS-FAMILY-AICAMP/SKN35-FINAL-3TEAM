@@ -24,6 +24,7 @@ from core.middleware.injection_guard import (
 )
 from core.middleware.label import result_doc_ids
 from core.middleware.permission import PermissionMiddleware
+from core.middleware.call_limit import hit_call_limit
 from core.middleware.stack import (
     GuardDeps,
     MiddlewareChoice,
@@ -264,8 +265,10 @@ async def test_model_call_limit_stops_loop():
 
     ping.metadata = {"effect": "read"}
     loop = scripted(*[call_tool("ping", {}, f"c{i}") for i in range(5)], AIMessage(content="끝"))
-    await run_once({"ping": ping}, None, config=limited, model=loop)
+    state = await run_once({"ping": ping}, None, config=limited, model=loop)
     assert len(executed) == 2
+    last = state["messages"][-1]  # 영어 문장 대신 한국어 안내, 워크플로가 알아보게 표시를 남긴다
+    assert hit_call_limit(last) and "멈췄어요" in last.text and "limit" not in last.text
 
 
 # ── 문서 등급 라벨 · 외부 전송 검사 ─────────────────────────

@@ -315,7 +315,11 @@ async def edit_agent(agent_id: int, body: AgentPatch, user: CurrentUser, session
     for key, value in body.model_dump(exclude_unset=True).items():
         if value is not None or key == "description":
             setattr(agent, key, value)
-    agent.updated_at = datetime.now(timezone.utc)
+    # DB 시각으로 남긴다: 게시 시각(published_at)도 DB now() 라, 앱 서버 시계가 DB 와 몇 초 어긋나도
+    # '대화에 반영 안 한 변경'(updated_at > published_at) 비교가 틀리지 않는다
+    agent.updated_at = func.now()
+    await session.flush()
+    await session.refresh(agent, ["updated_at"])
     result = await agent_out(session, agent)
     await session.commit()
     return result

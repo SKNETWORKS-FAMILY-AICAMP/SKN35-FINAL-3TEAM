@@ -14,6 +14,7 @@ import { useCrumb } from '@/components/shell'
 import { AgentIcon } from '@/features/chat/agent-icon'
 import { ChatPanel } from '@/features/chat/chat-panel'
 import { cn, errorMessage } from '@/lib/utils'
+import { useConfirm } from '@/components/confirm-dialog'
 
 const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
 
@@ -48,6 +49,7 @@ function groupSessions(list: ChatSession[], now: Date) {
 }
 
 export default function ChatPage() {
+  const [ask, askDialog] = useConfirm()
   const { sessionId } = useParams()
   const navigate = useNavigate()
   const qc = useQueryClient()
@@ -144,8 +146,8 @@ export default function ChatPage() {
               </div>
             </div>
             {can('chat.delete') && <Button type="button" variant="ghost" size="icon" aria-label="대화 삭제"
-              title="대화 삭제" disabled={remove.isPending} onClick={() => {
-                if (window.confirm(`‘${session.title ?? '새 대화'}’의 대화 기록을 삭제할까요?`)) remove.mutate(session.id)
+              title="대화 삭제" disabled={remove.isPending} onClick={async () => {
+                if (await ask({ title: `‘${session.title ?? '새 대화'}’의 대화 기록을 삭제할까요?` })) remove.mutate(session.id)
               }}><Trash2 /></Button>}
           </div>
           <div className="min-h-0 flex-1">
@@ -196,6 +198,7 @@ export default function ChatPage() {
           </ul>
         </DialogContent>
       </Dialog>
+      {askDialog}
     </div>
   )
 }

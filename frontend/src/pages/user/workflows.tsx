@@ -17,6 +17,7 @@ import { StatusPill } from '@/features/agents/agent-tile'
 import { useNewWorkflow } from '@/features/workflow/use-new-workflow'
 import { useT } from '@/lib/i18n'
 import { cn, errorMessage, formatTime } from '@/lib/utils'
+import { useConfirm } from '@/components/confirm-dialog'
 
 type StatusFilter = 'all' | WorkflowListItem['status']
 const STATUS_LABEL: Record<StatusFilter, string> = { all: '상태: 전체', published: '게시됨', draft: '초안' }
@@ -24,6 +25,7 @@ type TriggerFilter = 'all' | 'manual' | TriggerKind
 const TRIGGER_FILTER: Record<TriggerFilter, string> = { all: '트리거: 전체', manual: '수동만', schedule: '예약', mail: '메일', document: '문서' }
 
 export default function WorkflowsPage() {
+  const [ask, askDialog] = useConfirm()
   const t = useT()
   // 편집기도 같은 키로 목록을 읽는다 (같은 API라 모양이 같다)
   const q = useQuery({ queryKey: ['workflows'], queryFn: workflowApi.list })
@@ -137,8 +139,8 @@ export default function WorkflowsPage() {
                     {canDelete && (
                       <td className="px-2 py-3 text-right">
                         <Button variant="ghost" size="icon-sm" title={t('워크플로 삭제')} aria-label={t("'{name}' 삭제", { name: w.name })}
-                          disabled={remove.isPending} onClick={() => {
-                            if (window.confirm(t('‘{name}’ 워크플로와 실행 기록을 삭제할까요?', { name: w.name }))) remove.mutate(w)
+                          disabled={remove.isPending} onClick={async () => {
+                            if (await ask({ title: t('‘{name}’ 워크플로와 실행 기록을 삭제할까요?', { name: w.name }) })) remove.mutate(w)
                           }}><Trash2 className="text-muted-foreground" /></Button>
                       </td>
                     )}
@@ -152,6 +154,7 @@ export default function WorkflowsPage() {
           </div>
         )}
       </div>
+      {askDialog}
     </div>
   )
 }

@@ -77,7 +77,7 @@ export interface LibraryItem {
 export interface DocCollection { id: string; name: string; description: string | null; item_keys: string[]; updated_at: string }
 export type CollectionSave = Pick<DocCollection, 'name' | 'description' | 'item_keys'>
 
-type KnowledgeRow = { id: number; title: string; category: string; security_grade: number; owner_dept: string; updated_at: string; scope: DocScope }
+type KnowledgeRow = { id: number; title: string; category: string; security_grade: number; owner_dept: string; updated_at: string; scope: DocScope; owner_name?: string | null }
 type GeneratedRow = { document_id: string; kind: string; title: string; created_at: string; has_customer_info: boolean }
 // 에이전트가 만든 문서의 종류 (백엔드 output_file.kind) → 화면 이름
 const GENERATED_KIND: Record<string, string> = { form: '업무서식', market_report: '시장 리포트', file: '만든 파일' }
@@ -121,6 +121,9 @@ export const documentsApi = {
         meApi.documentUploads.list(q),
       ])
       const visible = shared.filter((d) => d.scope !== 'personal')
+      // 개인 문서 중 내가 올린 것이 아니면 나에게 공유된 것이다 (서버 knowledge_docs: 내 문서 + 공유받은 것, 내 채팅 첨부는 빠짐)
+      const myUploads = new Set(uploads.map((d) => d.id))
+      const sharedToMe = shared.filter((d) => d.scope === 'personal' && !myUploads.has(d.id))
       return {
         items: [
           ...uploads.map((d): LibraryItem => ({ key: `upload:${d.id}`, source: 'upload', id: d.id, title: d.filename,
@@ -128,6 +131,8 @@ export const documentsApi = {
           ...mine.items.map((d): LibraryItem => ({ key: `generated:${d.document_id}`, source: 'generated', id: d.document_id, title: d.title,
             scope: 'mine', kind: GENERATED_KIND[d.kind] ?? d.kind, owner: null, updated_at: d.created_at, has_customer_info: d.has_customer_info,
             file: d.kind === 'file' })),
+          ...sharedToMe.map((d): LibraryItem => ({ key: `knowledge:${d.id}`, source: 'knowledge', id: d.id, title: d.title,
+            scope: 'mine', kind: '공유받은 문서', owner: d.owner_name ?? d.owner_dept, updated_at: d.updated_at })),
           ...visible.map((d): LibraryItem => ({ key: `knowledge:${d.id}`, source: 'knowledge', id: d.id, title: d.title,
             scope: LIBRARY_SCOPE[d.scope], kind: d.category, owner: d.owner_dept, updated_at: d.updated_at })),
         ],

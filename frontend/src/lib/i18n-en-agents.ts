@@ -95,6 +95,7 @@ export const EN_AGENTS: Record<string, string> = {
   '시스템 프롬프트': 'System prompt',
   'AI로 다듬기': 'Refine with AI',
   '에이전트가 할 일과 꼭 지킬 규칙을 적어요.': 'Describe what the agent does and the rules it must follow.',
+  '시스템 프롬프트를 적어 주세요. 비어 있으면 저장할 수 없어요.': 'Write the system prompt. You can\'t save while it\'s empty.',
   '{n}자': '{n} characters',
   '서브에이전트': 'Subagents',
   '일을 나눠 맡을 에이전트': 'Agents that take on delegated work',

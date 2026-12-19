@@ -26,6 +26,7 @@ from langgraph.runtime import Runtime
 from langgraph.types import Command, interrupt
 from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
 
+from core.middleware.call_limit import hit_call_limit
 from core.run_context import RunContext
 from permission.checker import OPS
 
@@ -361,6 +362,8 @@ async def _invoke_agent(agent: PublishedAgent, node_id: str, task: str, state: M
     )
     reply = next((m for m in reversed(result.get("messages") or [])
                   if isinstance(m, AIMessage) and not m.tool_calls and m.text), None)
+    if hit_call_limit(reply):  # 한도에 걸려 멈춘 안내 문장은 답이 아니다 → 이 단계 실패 (on_error 가 정한다)
+        raise ValueError(f"{node_id}: {reply.text}")
     structured = result.get("structured_response")
     value = {"reply": reply.text if reply else ""}
     if structured is not None:

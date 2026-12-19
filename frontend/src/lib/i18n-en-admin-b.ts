@@ -146,7 +146,7 @@ export const EN_ADMIN_B: Record<string, string> = {
   '적은 사유가 없어요.': 'No reason given.',
   '관리자 승인을 기다리고 있어요.': 'Waiting for admin approval.',
   '팀장 승인을 기다리고 있어요.': 'Waiting for team lead approval.',
-  '승인하면 {scope} 사용자가 이 에이전트의 배포 버전을 쓸 수 있어요.': 'If approved, {scope} users can use the deployed version of this agent.',
+  '승인하면 {scope} 사용자가 이 에이전트의 저장된 버전을 쓸 수 있어요.': 'If approved, {scope} users can use the saved version of this agent.',
   '검토할 공유 요청이 없어요.': 'No share requests to review.',
   '승인한 요청이 없어요.': 'No approved requests.',
   '거절한 요청이 없어요.': 'No rejected requests.',
@@ -156,7 +156,7 @@ export const EN_ADMIN_B: Record<string, string> = {
   '아직 처리한 요청이 없어요.': 'No requests handled yet.',
   '{name} 공유를 승인할까요?': 'Approve sharing {name}?',
   '{name} 공유를 거절할까요?': 'Reject sharing {name}?',
-  '{scope} 사용자가 이 에이전트의 배포 버전을 쓸 수 있게 돼요.': '{scope} users will be able to use the deployed version of this agent.',
+  '{scope} 사용자가 이 에이전트의 저장된 버전을 쓸 수 있게 돼요.': '{scope} users will be able to use the saved version of this agent.',
   '요청자에게 사유가 전달돼요.': 'The requester will receive the reason.',
   '메모 (선택)': 'Note (optional)',
 

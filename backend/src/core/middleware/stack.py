@@ -19,13 +19,13 @@ from typing import Any, Protocol
 from langchain.agents import middleware as lc_middleware
 from langchain.agents.middleware import (
     AgentMiddleware,
-    ModelCallLimitMiddleware,
     ModelRetryMiddleware,
     PIIMiddleware,
     ToolRetryMiddleware,
 )
 from langchain_core.tools import BaseTool
 
+from core.middleware.call_limit import CallLimitMiddleware
 from core.middleware.egress import EgressMiddleware, EgressPolicy
 from core.middleware.hidden_tools import hidden_tools
 from core.middleware.injection_guard import InjectionGuard, InjectionGuardMiddleware
@@ -97,7 +97,7 @@ def always_middleware(config: MiddlewareConfig, deps: GuardDeps, model: ModelSpe
     pii = _pii(a["pii"], model)
     return [
         ModelRetryMiddleware(**a["model_retry"]),
-        ModelCallLimitMiddleware(**a["model_call_limit"]),
+        CallLimitMiddleware(**a["model_call_limit"]),
         *hidden_tools(a),
         *pii,
         *tool_middleware(config, deps, model, pii_masked=bool(pii), actor=actor),

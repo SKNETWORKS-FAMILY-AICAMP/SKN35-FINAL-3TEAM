@@ -18,6 +18,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Textarea } from '@/components/ui/textarea'
 import { useT } from '@/lib/i18n'
 import { cn, DECISION, errorMessage } from '@/lib/utils'
+import { useConfirm } from '@/components/confirm-dialog'
 
 const OPS: ConditionOp[] = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in', 'not_in', 'contains']
 const ANY_TOOL = '*'
@@ -122,6 +123,7 @@ function RuleDialog({ rule, isNew, onClose }: { rule: PolicyRuleWithMode; isNew:
 }
 
 export default function PoliciesPage() {
+  const [ask, askDialog] = useConfirm()
   const t = useT()
   const qc = useQueryClient()
   const q = useQuery({ queryKey: ['policy-rules'], queryFn: api.admin.rules })
@@ -190,7 +192,7 @@ export default function PoliciesPage() {
                     <TableCell><Switch aria-label={t('{id} 켜기', { id: r.policy_rule_id })} checked={r.enabled} onCheckedChange={(on) => update.mutate({ id: r.policy_rule_id, on })} /></TableCell>
                     <TableCell className="pr-4 text-right whitespace-nowrap">
                       <Button size="sm" variant="outline" onClick={() => setEditing({ rule: r, isNew: false })}>{t('편집')}</Button>{' '}
-                      <Button size="sm" variant="ghost" onClick={() => confirm(t('{id} 규칙을 지울까요?', { id: r.policy_rule_id })) && remove.mutate(r.policy_rule_id)}>{t('지우기')}</Button>
+                      <Button size="sm" variant="ghost" onClick={async () => { if (await ask({ title: t('{id} 규칙을 지울까요?', { id: r.policy_rule_id }) })) remove.mutate(r.policy_rule_id) }}>{t('지우기')}</Button>
                     </TableCell>
                   </TableRow>
                 ))}
@@ -226,6 +228,7 @@ export default function PoliciesPage() {
           <p className="mt-4 border-t pt-3 text-xs leading-relaxed text-muted-foreground">{t('조건이 여러 개면 모두 맞아야 그 규칙이 맞아요. 거부·승인 필요 규칙의 사유는 사용자와 승인자에게 보여요.')}</p>
         </aside>
       </div>
+      {askDialog}
       {editing && <RuleDialog rule={editing.rule} isNew={editing.isNew} onClose={() => setEditing(null)} />}
     </div>
   )

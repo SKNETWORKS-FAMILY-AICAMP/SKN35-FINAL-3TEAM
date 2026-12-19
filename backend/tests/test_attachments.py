@@ -139,7 +139,7 @@ async def test_library_upload_keeps_original_private_and_survives_attachment_exp
 
 
 async def test_personal_docs_as_agent_knowledge(world):
-    """'내 문서'에 올린 문서·공유받은 문서를 지식으로 고르고, 검색은 고정했을 때만 실행자 기준으로 한다."""
+    """'내 문서'에 올린 문서·공유받은 문서를 지식으로 고르고, 검색은 실행자 기준으로 한다 (고정하지 않아도 찾는다)."""
     uploaded = await world.call("owner", "POST", "/document-uploads", files={"file": ("지식.pdf", b"%PDF-1.4 k")})
     lib = uploaded.json()["id"]
     await run_job(world.sessions, await claim(world.sessions, "attachment"), FakeParser(parsed()), FakeEmbedder())
@@ -162,11 +162,13 @@ async def test_personal_docs_as_agent_knowledge(world):
     mine = await listed("owner")
     assert mine.get(lib) == "personal" and chat not in mine
     assert lib not in await listed("peer")
-    # 검색: 고정했을 때만, 볼 수 있는 사람만
+    # 검색: 볼 수 있는 사람만. 고정하지 않은 전체 검색에도 내 문서는 들어가고, 내 채팅 첨부는 빠진다
     hits = await found("owner", [lib])
     assert set(hits) == {lib}
-    assert lib not in await found("owner", None)  # 고정하지 않은 전체 검색에는 넣지 않는다
+    unpinned = await found("owner", None)
+    assert lib in unpinned and chat not in unpinned
     assert await found("peer", [lib]) == {}  # 에이전트를 공유받아도 내 문서는 못 찾는다
+    assert lib not in await found("peer", None)
     assert not (await call("peer", DbReadDocTool(session_factory=world.sessions), {"chunk_id": hits[lib]}, [lib])).ok
 
     # 공유가 열리면 그 사람도 고르고 찾는다 (같은 부서의 다른 사람은 여전히 못 찾는다)
@@ -176,8 +178,9 @@ async def test_personal_docs_as_agent_knowledge(world):
         await s.commit()
     assert (await listed("peer")).get(lib) == "personal"
     assert set(await found("peer", [lib])) == {lib}
+    assert lib in await found("peer", None)
     assert (await call("peer", DbReadDocTool(session_factory=world.sessions), {"chunk_id": hits[lib]}, [lib])).ok
-    assert await found("junior", [lib]) == {}
+    assert await found("junior", [lib]) == {} and lib not in await found("junior", None)
 
 
 async def test_missing_pages_wait_for_owner(world):

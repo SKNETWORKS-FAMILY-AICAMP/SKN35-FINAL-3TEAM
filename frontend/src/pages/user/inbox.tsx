@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useT, type T } from '@/lib/i18n'
 import { errorMessage, formatTime } from '@/lib/utils'
+import { useConfirm } from '@/components/confirm-dialog'
 
 const KIND_LABEL: Record<string, string> = {
   maturity_alert: '만기 알림', notice_result: '안내 발송 결과', workflow: '워크플로', agent_reminder: '에이전트 알림',
@@ -18,6 +19,7 @@ const KIND_LABEL: Record<string, string> = {
 const kindLabel = (kind: string, t: T) => KIND_LABEL[kind] ? t(KIND_LABEL[kind], undefined, '하나') : kind
 
 export default function InboxPage() {
+  const [ask, askDialog] = useConfirm()
   const qc = useQueryClient()
   const t = useT()
   const { can } = useCan()
@@ -78,13 +80,14 @@ export default function InboxPage() {
               {detail.summary || (detail.summary_dropped ? t('알림 본문이 가려졌어요.') : t('표시할 본문이 없어요.'))}
             </div>}
           <DialogFooter>
-            {can('inbox.delete') && <Button variant="outline" disabled={remove.isPending} onClick={() => {
-              if (window.confirm(t('이 알림을 삭제할까요?'))) remove.mutate(detail.alert_id)
+            {can('inbox.delete') && <Button variant="outline" disabled={remove.isPending} onClick={async () => {
+              if (await ask({ title: t('이 알림을 삭제할까요?') })) remove.mutate(detail.alert_id)
             }}><Trash2 /> {t('삭제')}</Button>}
             <Button disabled={remove.isPending} onClick={() => setDetail(null)}>{t('닫기')}</Button>
           </DialogFooter>
         </DialogContent>}
       </Dialog>
+      {askDialog}
     </div>
   )
 }

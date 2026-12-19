@@ -8,6 +8,7 @@ from typing import Literal
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agents.deep.subagents import load_subagents
 from core.safeguard import Judge, load_config
 from db.models import Agent, AgentAssignment, AgentShareRequest, AgentVersion, Dept, User, UserRole
 from permission.contracts import ADMIN, DEPT_HEAD
@@ -252,14 +253,23 @@ async def decide_share(
     return request
 
 
+def _platform_preset(item: Mapping) -> bool:
+    """게시 때 풀어 둔 플랫폼 서브에이전트를 그대로 둔 것이면 True (이름이 같고 설명·지시문이 config 와 같다).
+    사용자가 설명·지시문을 고쳤으면 직접 쓴 글이라 False."""
+    preset = load_subagents().get(item.get("name") or "")
+    return preset is not None and all((item.get(key) or "") == getattr(preset.spec, key)
+                                      for key in ("description", "system_prompt"))
+
+
 async def screen_spec(judge: Judge | None, spec: Mapping) -> dict | None:
     """게시할 설정 중 사람이 쓴 글(지시문, 직접 만든 서브에이전트의 지시문·설명, 참조 설명)을 판정한다.
-    판정기가 꺼져 있으면 None. 플랫폼 서브에이전트(문자열 id)는 검증된 것이라 보지 않는다."""
+    판정기가 꺼져 있으면 None. 플랫폼 서브에이전트는 검증된 것이라 보지 않는다: 문자열 id 든,
+    게시 때 설정으로 풀어 둔 것이든 (고치지 않았으면) 같다."""
     if judge is None:
         return None
     parts = [("지시문", spec.get("system_prompt") or "")]
     for item in spec.get("subagents") or []:
-        if isinstance(item, Mapping):
+        if isinstance(item, Mapping) and not _platform_preset(item):
             name = item.get("name") or f"agent_{item.get('agent_id')}"
             parts += [(f"서브에이전트 {name} 설명", item.get("description") or ""),
                       (f"서브에이전트 {name} 지시문", item.get("system_prompt") or "")]

@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { useT, type T } from '@/lib/i18n'
 import { errorMessage, formatTime } from '@/lib/utils'
+import { useConfirm } from '@/components/confirm-dialog'
 
 const KIND_LABEL: Record<string, string> = {
   maturity_alert: '만기 알림', notice_result: '안내 발송 결과', workflow: '워크플로', agent_reminder: '에이전트 알림',
@@ -17,6 +18,7 @@ const KIND_LABEL: Record<string, string> = {
 const kindLabel = (kind: string, t: T) => KIND_LABEL[kind] ? t(KIND_LABEL[kind], undefined, '하나') : kind
 
 export function InboxPanel({ open: shown, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  const [ask, askDialog] = useConfirm()
   const t = useT()
   const navigate = useNavigate()
   const qc = useQueryClient()
@@ -99,8 +101,8 @@ export function InboxPanel({ open: shown, onOpenChange }: { open: boolean; onOpe
                       {!item.read_at && <span className="mt-1.5 size-2 shrink-0 rounded-full bg-primary" aria-label={t('읽지 않음')} />}
                     </button>
                     {can('inbox.delete') && <Button type="button" variant="ghost" size="icon-sm" className="m-2 self-center opacity-70 hover:opacity-100" aria-label={t('알림 삭제')}
-                      disabled={remove.isPending || openAlert.isPending} onClick={() => {
-                        if (window.confirm(t('이 알림을 삭제할까요?'))) remove.mutate(item.alert_id)
+                      disabled={remove.isPending || openAlert.isPending} onClick={async () => {
+                        if (await ask({ title: t('이 알림을 삭제할까요?') })) remove.mutate(item.alert_id)
                       }}><Trash2 /></Button>}
                   </li>
                 ))}
@@ -108,6 +110,7 @@ export function InboxPanel({ open: shown, onOpenChange }: { open: boolean; onOpe
             </div>
           </>
         )}
+        {askDialog}
       </SheetContent>
     </Sheet>
   )

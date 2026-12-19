@@ -16,6 +16,7 @@ import { Switch } from '@/components/ui/switch'
 import { McpHistoryDialog } from '@/features/admin/mcp-history-dialog'
 import { useT } from '@/lib/i18n'
 import { cn, errorMessage, formatTime } from '@/lib/utils'
+import { useConfirm } from '@/components/confirm-dialog'
 
 const STATUS: Record<McpStatus, { label: string }> = {
   connected: { label: '연결됨' },
@@ -147,6 +148,7 @@ function ServerSheet({ server, onClose }: { server: McpServer | null; onClose: (
 }
 
 export default function McpServersPage() {
+  const [ask, askDialog] = useConfirm()
   const t = useT()
   const invalidate = useInvalidate()
   const q = useQuery({ queryKey: ['admin-mcp-servers'], queryFn: api.admin.mcpServers })
@@ -235,7 +237,7 @@ export default function McpServersPage() {
                 <Button size="icon-sm" variant="ghost" title={t('설정')} aria-label={t('{name} 설정', { name: s.label })} onClick={() => setEditing({ server: s })}><Settings2 /></Button>
                 {!s.builtin && (
                   <Button size="icon-sm" variant="ghost" title={t('지우기')} aria-label={t('{name} 지우기', { name: s.label })}
-                    onClick={() => confirm(t("'{label}' 서버를 지울까요? 이 서버 도구를 넣은 에이전트는 실행되지 않아요.", { label: s.label })) && remove.mutate(s.id)}><Trash2 /></Button>
+                    onClick={async () => { if (await ask({ title: t("'{label}' 서버를 지울까요? 이 서버 도구를 넣은 에이전트는 실행되지 않아요.", { label: s.label }) })) remove.mutate(s.id) }}><Trash2 /></Button>
                 )}
               </div>
             </article>
@@ -244,6 +246,7 @@ export default function McpServersPage() {
         {q.isSuccess && !servers.length && <p className="rounded-xl border bg-card py-12 text-center text-muted-foreground">{t('등록한 MCP 서버가 없어요.')}</p>}
       </div>
       {editing && <ServerSheet server={editing.server} onClose={() => setEditing(null)} />}
+      {askDialog}
       {history && <McpHistoryDialog server={history} onClose={() => setHistory(null)} />}
     </div>
   )
