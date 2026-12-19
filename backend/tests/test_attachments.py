@@ -304,3 +304,21 @@ async def test_message_is_refused_until_attachment_is_ready(world):
         await s.commit()
     content, shown = split_attachment_context(attachment_context("요약해 줘", files))
     assert content == "요약해 줘" and shown == files and json.dumps(files)
+
+
+async def test_first_read_without_query_starts_near_the_question(world, monkeypatch):
+    """긴 서류를 query 없이 처음 부르면 이번 사용자 말과 가까운 문단부터, offset=0 이면 앞에서부터 차례로."""
+    monkeypatch.setattr("core.tools.attachment.PAGE_SIZE", 1)
+    doc_id = await world.upload(result=parsed())
+
+    async def read(**context_and_args):
+        context = {"question": context_and_args.pop("question")} if "question" in context_and_args else {}
+        tool = DbAttachmentTool(FakeEmbedder(), session_factory=world.sessions)
+        return (await tool.run(ToolCall("c", "parse_doc", {"file_id": str(doc_id), **context_and_args},
+                                        Principal("t-owner"), "s", context=context))).data
+
+    near = await read(question="한도가 얼마야?")
+    assert "한도" in near["passages"][0]["text"] and near["next_offset"] == 0 and "offset=0" in near["hint"]
+    first = await read(question="한도가 얼마야?", offset=0)
+    assert "시험용" in first["passages"][0]["text"] and first["next_offset"] == 1
+    assert "시험용" in (await read())["passages"][0]["text"]  # 사용자 말을 모르면 예전처럼 앞에서부터

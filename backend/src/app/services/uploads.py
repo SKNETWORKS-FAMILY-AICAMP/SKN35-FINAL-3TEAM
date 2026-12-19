@@ -409,12 +409,20 @@ _DB_FILE_ID = re.compile(r"(\d{1,18})(\.[a-z0-9]{1,10})")
 ATTACHMENT_MARKER = "\n\n[사용자 첨부 파일 목록]\n"
 
 
+def _attachment_note() -> str:
+    """첨부는 DB 에 적재된 문서라 deepagents 기본 파일 도구(ls·read_file·grep 등)의 가상 파일 칸에는 없다.
+    모르면 없는 경로를 뒤지다 모델 호출 한도를 쓴다 → 목록과 함께 읽는 도구를 알려 준다 (도구 이름은 도구 정의에서)."""
+    from core.tools.attachment import ATTACHMENT_SPEC
+    return (f"(첨부 파일은 파일 도구(ls·read_file·glob·grep)로는 보이지 않습니다. "
+            f"{ATTACHMENT_SPEC.display_name}({ATTACHMENT_SPEC.name})에 file_id를 넘겨 읽으세요.)\n")
+
+
 def attachment_context(content: str, attachments: list[dict]) -> str:
     if not attachments:
         return content
     prompt = content.strip() or "첨부한 문서를 읽고 핵심 내용을 정리해 주세요."
     metadata = [{"file_id": item["file_id"], "filename": item["filename"]} for item in attachments]
-    return prompt + ATTACHMENT_MARKER + json.dumps(metadata, ensure_ascii=False)
+    return prompt + ATTACHMENT_MARKER + _attachment_note() + json.dumps(metadata, ensure_ascii=False)
 
 
 def split_attachment_context(content: str) -> tuple[str, list[dict]]:
@@ -423,7 +431,7 @@ def split_attachment_context(content: str) -> tuple[str, list[dict]]:
     if not marker:
         return content, []
     try:
-        files = json.loads(listing)
+        files = json.loads(listing.removeprefix(_attachment_note()))  # 안내 줄이 없던 예전 대화도 그대로 읽힌다
     except ValueError:
         return content, []
     if not isinstance(files, list):

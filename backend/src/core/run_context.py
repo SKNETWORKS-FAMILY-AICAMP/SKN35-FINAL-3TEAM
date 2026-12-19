@@ -24,6 +24,8 @@ class RunContext:
     memory: Literal["off", "read", "write"] = "off"
     # 에이전트에 고정한 지식 문서(spec.knowledge). 문서 검색·열람 툴이 이 안에서만 찾는다. None = 볼 수 있는 문서 전체
     knowledge: tuple[int, ...] | None = None
+    # 이번 차례 사용자 말(첨부 목록 뺀 글). 첨부 읽기(core/tools/attachment.py)가 query 없이 불리면 이 말과 가까운 문단부터 준다
+    question: str | None = None
 
 
 def knowledge_of(spec: Mapping[str, Any]) -> tuple[int, ...] | None:

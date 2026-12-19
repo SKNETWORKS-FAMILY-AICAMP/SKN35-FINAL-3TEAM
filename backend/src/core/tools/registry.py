@@ -51,7 +51,8 @@ def as_langchain_tool(tool: Tool) -> BaseTool:
             run_id=context.run_id,
             context={"tool": {"effect": spec.effect},
                      "turn_tools": same_turn_tools(runtime.state, runtime.tool_call_id),
-                     **({"knowledge": list(context.knowledge)} if context.knowledge is not None else {})},
+                     **({"knowledge": list(context.knowledge)} if context.knowledge is not None else {}),
+                     **({"question": context.question} if context.question else {})},
         )
         result = await tool.run(call)
         return ToolMessage(
@@ -65,6 +66,8 @@ def as_langchain_tool(tool: Tool) -> BaseTool:
     metadata = {"display_name": spec.label, "effect": spec.effect, "domain": spec.domain}
     if hasattr(tool, "timeout"):  # 툴만의 실행 제한시간(초). None 이면 제한 없음 (core/middleware/tool_timeout.py)
         metadata["timeout"] = tool.timeout
+    if hasattr(tool, "pinned_docs"):  # 에이전트 지식(고정 문서) 안에서 찾는 툴 (core/tools/db_docs._PinnedScope). 빌더가 지식 안내에 쓴다
+        metadata["uses_knowledge"] = True
     return BusinessTool(
         name=spec.name,
         description=spec.description,

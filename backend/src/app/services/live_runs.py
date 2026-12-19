@@ -20,7 +20,7 @@ import time
 import uuid
 from collections import defaultdict
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, Literal
 
@@ -39,6 +39,7 @@ from app.services.runs import OnUpdate, Runner, RunOutcome, SessionFactory
 from app.services.uploads import split_attachment_context
 from app.services.workflow_execution import PreparedRun, finish_workflow_run, reopen_workflow_run
 from core.middleware.memory import memory_written
+from core.tools.attachment import ATTACHMENT_SPEC
 from core.tools.scheduled_actions import complete_scheduled_notifications
 from core.run_context import RunContext, knowledge_of
 from db.engine import session_scope
@@ -269,6 +270,7 @@ class LiveRuns:
             logger.exception("예약 알림 완료 처리를 저장하지 못했습니다: %s", thread_id)
 
     def start_chat(self, session_id: str, graph, ctx: RunContext, text: str) -> None:
+        ctx = replace(ctx, question=split_attachment_context(text)[0].strip() or None)
         go = lambda on_update: self.execution.runner.start(graph, thread_id=session_id, ctx=ctx,  # noqa: E731
                                                            inputs={"messages": [("user", text)]}, on_update=on_update)
         self._spawn(session_id, self._drive(session_id, "chat", go, reset=True, ctx=ctx))
@@ -419,6 +421,16 @@ class LiveRuns:
             logger.exception("Failed to record execution metrics for %s", thread_id)
 
 
+def with_attachment_reader(spec: dict, tools: Mapping[str, Any]) -> dict:
+    """채팅에서는 어느 에이전트에나 파일(첨부·내 문서)을 붙일 수 있다 → 그 파일을 읽는 도구를 메인 에이전트에 붙인다.
+    서브에이전트에만 있으면 메인이 기본 파일 도구로 없는 경로를 뒤지다 모델 호출 한도를 다 쓴다.
+    읽기 전용이고, 부를 때마다 올린 사람·열린 공유만 읽게 다시 확인한다 (core/tools/attachment.py)."""
+    name, current = ATTACHMENT_SPEC.name, list(spec.get("tools") or [])
+    if name not in tools or name in current:
+        return spec
+    return {**spec, "tools": [*current, name]}
+
+
 async def reopen_chat(session_id: str, execution: AgentExecution, *, sessions: SessionFactory = session_scope):
     """대화가 시작할 때 고정한 게시 버전으로 그래프를 만들고, 대화한 사람 권한의 RunContext 를 만든다."""
     async with sessions() as session:
@@ -434,4 +446,4 @@ async def reopen_chat(session_id: str, execution: AgentExecution, *, sessions: S
         agent_id = chat.agent_id
     ctx = RunContext(principal, session_id=session_id, agent_id=str(agent_id), run_id=session_id, memory="write",
                      knowledge=knowledge_of(spec))
-    return execution.build(spec), ctx
+    return execution.build(with_attachment_reader(spec, execution.tools)), ctx

@@ -18,6 +18,13 @@ always:
     max_retries: 2
     on_failure: error
 
+  # deepagents 가 늘 붙이는 툴 중 모델에게 보이지 않게 할 것 (core/middleware/hidden_tools.py). 비우면 숨기지 않는다.
+  # 가상 파일 공간에는 사용자 기억(/memories/)과 옮겨 둔 큰 툴 결과뿐이고, 첨부·내 문서·사내 문서는 없다.
+  # 그런데 '파일 찾기' 툴이 보이면 모델이 문서를 찾으려고 빈 공간을 뒤지다 호출 횟수를 다 쓴다.
+  # 남기는 것: write_file·edit_file (사용자 기억 저장. 기억 내용은 시스템 지시에 바로 들어가 찾을 필요가 없다),
+  #            read_file (큰 툴 결과를 /large_tool_results/ 에 옮겨 두면 read_file 로 이어 읽는다)
+  hidden_tools: [ls, glob, grep]
+
   # 답 언어: 모든 에이전트·서브에이전트가 모델을 부를 때 시스템 지시 맨 끝에 붙인다 (core/middleware/reply_language.py).
   # deepagents 기본 지시·툴 결과가 영어라 사내 모델이 가끔 영어로 답해서 둔다. 비우면 붙이지 않는다.
   reply_language:
