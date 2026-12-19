@@ -119,7 +119,7 @@ export const EN_AGENTS: Record<string, string> = {
   '지식': 'Knowledge',
   '답할 때 참고할 사내 문서': 'Company documents to refer to when answering',
   '문서 고르기': 'Choose documents',
-  '고른 문서 {n}개 안에서만 찾아요.': 'Searches only within the {n} selected documents.',
+  '사내 문서 검색은 고른 문서 안에서만 해요. 채팅에 붙인 파일은 따로 읽어요.': 'Company document search looks only within the selected documents. Files attached in chat are read separately.',
   '고른 문서 없음 · 권한 안의 전체 사내 문서에서 찾아요.': 'No documents selected · searches all company documents you have access to.',
   '문서 검색 도구를 연결하지 않았어요. 도구에서 사내 문서 도구를 골라야 지식을 찾아 써요.': "No document search tool is connected. Choose a company document tool under Tools so it can use knowledge.",
   'AI 수정': 'AI edit',

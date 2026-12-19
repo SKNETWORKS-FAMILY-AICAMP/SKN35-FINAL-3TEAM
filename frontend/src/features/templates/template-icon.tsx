@@ -28,7 +28,7 @@ export const TEMPLATE_ICONS: Record<string, LucideIcon> = {
 
 // 도구 분류(백엔드 ToolSpec.domain) → 상징 (모델이 고른 아이콘이 없을 때)
 const DOMAIN_ICON: Record<string, LucideIcon> = {
-  계산: Calculator, 날짜: CalendarDays, 문서: BookOpenText, 메일: Mail, 여신: Landmark, 심사: ClipboardCheck, 시장: TrendingUp, 드라이브: HardDrive, '외부 MCP': Plug,
+  계산: Calculator, 날짜: CalendarDays, 문서: BookOpenText, 메일: Mail, 여신: Landmark, 심사: ClipboardCheck, 시장: TrendingUp, 드라이브: HardDrive, 예약: AlarmClock, '외부 MCP': Plug,
 }
 
 function GmailMark({ className }: { className?: string }) {

@@ -61,6 +61,7 @@ const BASE: Record<string, string> = {
   '워크플로와 에이전트가 보낸 알림을 확인하세요.': 'Check alerts sent by your workflows and agents.',
   '만기 알림@하나': 'Maturity alert',
   '안내 발송 결과@하나': 'Notice delivery result',
+  '에이전트 알림@하나': 'Agent reminder',
   '읽지 않음': 'Unread',
   '받은 알림이 없어요.': 'No alerts yet.',
   '알림을 삭제했어요.': 'Alert deleted.',

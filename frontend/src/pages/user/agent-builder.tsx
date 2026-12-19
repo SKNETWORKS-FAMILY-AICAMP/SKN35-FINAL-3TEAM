@@ -415,7 +415,7 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
             <CardHead icon={BookOpen} title={t('지식')} sub={t('답할 때 참고할 사내 문서')}
               action={canEdit && <Button variant="outline" size="sm" onClick={() => setPicker('knowledge')}>{t('문서 고르기')}</Button>} />
             <p className="mt-3 text-[13px] text-strong">
-              {spec.knowledge?.length ? t('고른 문서 {n}개 안에서만 찾아요.', { n: spec.knowledge.length }) : t('고른 문서 없음 · 권한 안의 전체 사내 문서에서 찾아요.')}
+              {spec.knowledge?.length ? t('사내 문서 검색은 고른 문서 안에서만 해요. 채팅에 붙인 파일은 따로 읽어요.') : t('고른 문서 없음 · 권한 안의 전체 사내 문서에서 찾아요.')}
             </p>
             {!knowledgeTool && <p className="mt-2 rounded-lg bg-warning/10 px-3 py-2 text-xs text-warning">{t('문서 검색 도구를 연결하지 않았어요. 도구에서 사내 문서 도구를 골라야 지식을 찾아 써요.')}</p>}
           </Card>

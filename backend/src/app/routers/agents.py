@@ -207,6 +207,7 @@ async def get_catalog(user: CurrentUser, session: Database, request: Request):
                    "effect": (tool.metadata or {}).get("effect", "write"),
                    "needs_approval": (tool.metadata or {}).get("effect") == "send",
                    "category": (tool.metadata or {}).get("domain"), "description": tool.description,
+                   "uses_knowledge": bool((tool.metadata or {}).get("uses_knowledge")),
                    "mcp_server": owner.get(name), "params": tool_params(tool)}
                   for name, tool in tools.items()],
         "subagents": [{"id": key, "label": entry.label, "description": entry.spec.description, "tools": entry.spec.tools}
