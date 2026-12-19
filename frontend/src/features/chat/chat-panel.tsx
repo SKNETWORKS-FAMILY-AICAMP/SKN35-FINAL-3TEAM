@@ -90,7 +90,7 @@ function Elapsed({ since }: { since: number }) {
   return <span className="tabular-nums">{s < 60 ? `${s}초` : formatSeconds(s)} 지남</span>
 }
 
-export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESSAGES, send, stop, placeholder, disabled, agentId, agentName, attachments = false }: {
+export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESSAGES, send, stop, placeholder, disabled, agentId, agentName, attachments = false, initialText, onInitialSent }: {
   threadId?: string | null // 없으면 첫 send 가 돌려준 thread_id 를 쓴다 (테스트 채팅)
   initialMessages?: ChatMessage[] // 처음 한 번만 읽는다. 대화가 바뀌면 key 로 새로 그린다
   send: (text: string, threadId: string | null, attachmentIds: number[]) => Promise<RunStarted> // attachmentIds: 다 읽은 첨부 (attachments 를 켤 때만 찬다)
@@ -100,6 +100,8 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
   agentId?: number | null // 답 옆 아이콘 색 (채팅 목록과 같은 색)
   agentName?: string | null // 답 말풍선 위에 붙는 이름
   attachments?: boolean // 파일 붙이기 (작업 채팅만. 빌더 시험 대화는 서버가 첨부를 안 받는다)
+  initialText?: string // 열자마자 한 번 보낼 글 (홈 입력칸에서 넘어온 첫 질문)
+  onInitialSent?: () => void // initialText 를 보냈다 (다시 열어도 또 보내지 않게 부모가 지운다)
 }) {
   const qc = useQueryClient()
   const [threadId, setThreadId] = useState(initialThreadId ?? null)
@@ -158,11 +160,11 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
     }
   })
 
-  const submit = async () => {
-    const t = text.trim()
+  const submit = async (value: string = text) => {
+    const t = value.trim()
     if (!t || disabled || running || sending || stopping || tray.blocked) return
     const files = tray.ready
-    setText('')
+    if (value === text) setText('')
     setMessages((ms) => [...ms, { id: `local-${Date.now()}`, role: 'user', content: t, created_at: new Date().toISOString(),
       attachments: files.map((f) => ({ file_id: String(f.id), filename: f.filename })) }])
     setRunning(true)
@@ -184,6 +186,16 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
       setSending(false)
     }
   }
+
+  const initialSent = useRef(false)
+  useEffect(() => {
+    if (!initialText || initialSent.current) return
+    initialSent.current = true
+    onInitialSent?.()
+    void submit(initialText)
+    // 처음 한 번만 (initialText 는 열 때 정해진다)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const stopRun = async () => {
     if (!stop || stopping) return

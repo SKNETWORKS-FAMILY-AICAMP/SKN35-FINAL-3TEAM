@@ -38,8 +38,12 @@ def load_seed_templates(path: Path | None = None) -> dict[str, dict[str, Any]]:
 
 def check_template(template: dict[str, Any]) -> list[str]:
     """서버 설정과 안 맞는 곳을 문장으로 돌려준다. 빈 목록이면 통과."""
-    problems = [f"'{key}' 가 없습니다" for key in FIELDS if key not in template]
-    spec = template.get("spec") or {}
+    return [f"'{key}' 가 없습니다" for key in FIELDS if key not in template] + check_spec(template.get("spec") or {})
+
+
+def check_spec(spec: dict[str, Any]) -> list[str]:
+    """spec 이 서버 설정(도구·서브에이전트 프리셋·미들웨어)과 안 맞는 곳. 기본 에이전트 시드도 쓴다."""
+    problems: list[str] = []
     tools = load_yaml("tools.yaml")["tools"]
     presets = load_subagents()
     selectable = load_middleware_config().selectable

@@ -19,7 +19,8 @@ from app.services.agent_drafts import (
 )
 from app.services.agent_execution import AgentExecution
 from app.services.agent_sharing import (
-    Scope, can_decide_share, can_manage_agent, can_use_agent, decide_share, request_share, require_agent_edit, screen_spec,
+    Scope, can_decide_share, can_manage_agent, can_use_agent, decide_share, default_agent, request_share, require_agent_edit,
+    screen_spec,
     visible_agents, visible_share_requests,
 )
 from app.services.auth import principal_for
@@ -283,6 +284,23 @@ async def draft_edit_agent(body: DraftEditIn, user: CurrentUser, session: Databa
     except RuntimeError as error:  # 모델 주소·키 설정이 없을 때
         raise HTTPException(503, "초안 모델의 서버 설정을 확인해 주세요.") from error
     return {"spec": spec, "summary": summary}
+
+
+class DefaultAgentOut(BaseModel):
+    id: int
+    name: str
+    description: str | None
+    version_no: int
+
+
+@router.get("/agents/default", response_model=DefaultAgentOut | None)
+async def get_default_agent(user: CurrentUser, session: Database):
+    """홈 입력칸과 새 대화 맨 위의 기본 에이전트. 없거나 아직 게시한 버전이 없으면 null."""
+    agent = await default_agent(session, user.login_id)
+    version = agent and await session.scalar(select(func.max(AgentVersion.version_no)).where(AgentVersion.agent_id == agent.id))
+    if not agent or not version:
+        return None
+    return DefaultAgentOut(id=agent.id, name=agent.name, description=agent.description, version_no=version)
 
 
 @router.get("/agents/{agent_id}")

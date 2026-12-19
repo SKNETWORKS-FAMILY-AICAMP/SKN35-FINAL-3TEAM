@@ -82,6 +82,7 @@ export const api = {
   agents: {
     usable: usableAgents, // GET /api/agents (범위별 묶음을 펼쳐 배포된 것만)
     home: () => get<T.HomeAgents>('/agents'),
+    default: () => get<T.DefaultAgent | null>('/agents/default'), // GET /api/agents/default (목록에는 안 나온다)
     create: (b: T.CreateAgentRequest) => post<T.AgentDetail>('/agents', b), // POST /api/agents
     get: getAgent,
     saveDraft: async (id: number, b: T.SaveAgentDraftRequest) => { // PATCH /api/agents/:id 뒤 상세를 다시 읽는다

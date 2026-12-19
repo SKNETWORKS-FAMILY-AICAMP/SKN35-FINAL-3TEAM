@@ -128,6 +128,7 @@ def _visible_to(actor: User):
 
 
 async def visible_agents(session: AsyncSession, actor: User):
+    """고를 수 있는 에이전트 목록 (에이전트 목록·서브에이전트·워크플로 칸). 기본 에이전트는 따로 보여 주므로 뺀다."""
     published_spec = (select(AgentVersion.spec).where(AgentVersion.agent_id == Agent.id)
                       .order_by(AgentVersion.version_no.desc()).limit(1).correlate(Agent).scalar_subquery())
     own_draft = case((and_(Agent.owner_user_id == actor.id, Agent.scope == "personal"), Agent.draft_spec))
@@ -138,10 +139,16 @@ async def visible_agents(session: AsyncSession, actor: User):
                select(func.max(AgentVersion.version_no)).where(AgentVersion.agent_id == Agent.id)
                .correlate(Agent).scalar_subquery().label("latest_version_no"))
         .join(User, User.id == Agent.owner_user_id)
-        .where(_visible_to(actor))
+        .where(_visible_to(actor), Agent.is_default.is_(False))
         .order_by(Agent.updated_at.desc(), Agent.id.desc())
     )
     return rows.mappings().all()
+
+
+async def default_agent(session: AsyncSession, login_id: str) -> Agent | None:
+    """이 직원이 쓸 수 있는 기본 에이전트 (홈·새 대화 맨 위). 없거나 꺼졌으면 None."""
+    actor = await _active_user(session, login_id)
+    return await session.scalar(select(Agent).where(Agent.is_default, _visible_to(actor)))
 
 
 async def can_use_agent(session: AsyncSession, agent_id: int, login_id: str) -> bool:
