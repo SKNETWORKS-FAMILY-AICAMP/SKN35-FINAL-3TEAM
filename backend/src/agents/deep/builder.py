@@ -95,14 +95,16 @@ def build_agent(
     checkpointer: BaseCheckpointSaver | None = None,
     response_format: type | None = None,
     actor: Mapping[str, Any] | None = None,
+    user_memory: bool = True,
 ) -> CompiledStateGraph:
     """AgentSpec 하나를 실행 가능한 그래프로 만든다. 실행할 때 context=RunContext(...) 를 넘긴다.
     response_format: 워크플로 칸이 받을 구조화 출력 (pydantic 모델). 결과는 state["structured_response"].
-    actor: 이 에이전트의 실행 주체 (감사 기록용). 비우면 메인 에이전트."""
+    actor: 이 에이전트의 실행 주체 (감사 기록용). 비우면 메인 에이전트.
+    user_memory: 메인 에이전트에 사용자 기억을 붙일지. 서브에이전트에는 붙이지 않는다 (참조 에이전트·워크플로 칸은 False)."""
     actor = dict(actor or {"kind": "main", "name": spec.name})
     main_model = resolve_model(spec.model_id)
     main_tools = _pick_tools(spec.tools, tools)
-    main_middleware = middleware(spec.model_id, spec.middleware, actor=actor)
+    main_middleware = middleware(spec.model_id, spec.middleware, actor=actor, memory=user_memory)
     memory = next((m for m in main_middleware if isinstance(m, UserMemoryMiddleware)), None)
 
     subagents: list[SubAgent] = [
@@ -112,9 +114,7 @@ def build_agent(
             system_prompt=GENERAL_PURPOSE_SUBAGENT["system_prompt"],
             model=main_model,
             tools=main_tools,
-            middleware=[m for m in middleware(spec.model_id, spec.middleware,
-                                              actor=_sub_actor(GENERAL_PURPOSE_SUBAGENT["name"], actor))
-                        if not isinstance(m, UserMemoryMiddleware)],
+            middleware=middleware(spec.model_id, spec.middleware, actor=_sub_actor(GENERAL_PURPOSE_SUBAGENT["name"], actor)),
         )
     ]
     names = [sub.name for sub in spec.subagents]
@@ -169,5 +169,5 @@ def _compiled(ref: AgentRefSpec, tools: Mapping[str, BaseTool], resolve_model: M
     # 체크포인터는 주지 않는다: 부모 것 하나로 승인(interrupt) 뒤 이어 간다
     graph = build_agent(ref.spec, tools=tools, resolve_model=resolve_model, middleware=middleware,
                         actor={"kind": "agent_ref", "name": ref.name, "agent_id": ref.agent_id,
-                               "version_no": ref.version_no})
+                               "version_no": ref.version_no}, user_memory=False)
     return CompiledSubAgent(name=ref.name, description=ref.description, runnable=graph)

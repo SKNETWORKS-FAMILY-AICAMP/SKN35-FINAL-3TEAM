@@ -23,6 +23,7 @@ from core.tools.scheduled_actions import build_scheduled_action_tools
 from core.tools.registry import tool_registry
 from core.config import config_dir
 from core.tools.today import TodayTool
+from core.tools.user_files import SaveFileTool, user_folders, wrap_user_folder
 from knowledge.ingestion.parser_process import ParserProcess
 
 
@@ -64,9 +65,14 @@ async def build_tools(
         *build_market_tools(report_service(documents, config_path("report_templates"))),
         *(await build_extra_mcp_tools() if mcp_settings["extra"]["enabled"] else []),
     ]
+    # 직원별 폴더를 쓰는 외부 MCP(엑셀 등): 파일 경로를 직원 폴더로 고정하고, 만든 파일을 내 문서에 저장하는 도구를 붙인다
+    folders = user_folders(registry_config.get("user_folders") or {}, base=data_dir.parent)
+    if folders and mcp_settings["extra"]["enabled"]:
+        tools.append(SaveFileTool(folders, documents, int(registry_config["saved_file_max_mb"]) * 1024 * 1024))
     tools = [tool for tool in tools if enabled(tool)]
     fill.show_forms({tool.spec.name for tool in tools})
     def wrap(tool: Tool) -> Tool:
+        tool = wrap_user_folder(tool, folders)
         return BundleRecordingTool(tool, bundles) if tool.spec.effect == "read" else tool
 
     if expose_wrap is not None:

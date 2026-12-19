@@ -263,7 +263,7 @@ function Row({ item: d, checked, onCheck, onRemove, inside }: { item: LibraryIte
         )}
         {(d.source === 'generated' || d.upload) && (
           <>
-            <Button size="icon-sm" variant="ghost" asChild title={d.upload ? t('원본 내려받기') : t('PDF로 내려받기')}>
+            <Button size="icon-sm" variant="ghost" asChild title={d.upload ? t('원본 내려받기') : d.file ? t('파일 내려받기') : t('PDF로 내려받기')}>
               <a href={d.upload ? meApi.documentUploads.downloadUrl(d.upload.id) : documentsApi.library.downloadUrl(String(d.id), 'pdf')} download><Download /></a>
             </Button>
             {!onRemove && (

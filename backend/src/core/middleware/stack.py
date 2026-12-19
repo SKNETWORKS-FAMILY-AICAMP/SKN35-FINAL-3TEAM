@@ -2,9 +2,9 @@
 
 순서 (앞이 바깥쪽):
   A. 서버가 항상 거는 가드 — 모델 재시도 · 모델 호출 제한 · 개인정보 가리기 · 반출 검사(외부 모델 권한·외부 MCP)
-     · 문서 등급 라벨(외부 전송 검사) · 주입 거르기 · 권한 · 읽기 툴 재시도 · 툴 시간 제한
+     · 문서 등급 라벨(외부 전송 검사) · 주입 거르기 · URL 검사(사내망·허용 도메인) · 권한 · 읽기 툴 재시도 · 툴 시간 제한
   B. 사용자가 빌더에서 고른 미들웨어 (config/middleware.yaml 의 selectable 안에서만).
-     kind: memory 는 사용자 기억(core/middleware/memory.py) — GuardDeps.memory 가 있어야 붙는다.
+     그 뒤에 사용자 기억(core/middleware/memory.py) — memory=True 로 부른 메인 에이전트에만, GuardDeps.memory 가 있을 때 붙는다.
   C. 답 언어 지시 (always.reply_language) — 맨 안쪽이라 시스템 지시의 맨 끝에 붙는다.
 B 는 A 안쪽에 붙으므로 A 를 건너뛸 수 없다. 설정 값은 config/middleware.yaml 에서 읽는다 (core/config.py 가 찾는다).
 """
@@ -33,6 +33,7 @@ from core.middleware.memory import UserMemoryBackend, UserMemoryMiddleware
 from core.middleware.permission import PermissionMiddleware
 from core.middleware.reply_language import ReplyLanguageMiddleware
 from core.middleware.tool_timeout import ToolTimeoutMiddleware
+from core.middleware.url_guard import UrlGuardMiddleware, UrlPolicy
 from core.config import load_yaml
 from core.models import ModelCatalog, ModelSpec
 from core.safeguard import ContentCheck
@@ -67,7 +68,7 @@ class GuardDeps:
     tools: Mapping[str, BaseTool]  # 우리 툴 전부 (이름 → 툴). 권한·주입 거르기·재시도 대상
     injection_guard: InjectionGuard | None = None  # None 이면 주입 거르기를 붙이지 않는다
     doc_grades: DocGrades | None = None  # doc_id → 등급 조회. None 이면 모든 문서를 unknown_grade 로 본다
-    memory: UserMemoryBackend | None = None  # 사용자 기억 저장소. None 이면 user_memory 를 고를 수 없다
+    memory: UserMemoryBackend | None = None  # 사용자 기억 저장소. None 이면 기억을 붙이지 않는다
     egress: EgressPolicy | None = None  # 외부 모델 권한·외부 MCP 반출 검사. None 이면 붙이지 않는다 (시험용)
     content_check: ContentCheck | None = None  # 발송 전 글 검사 (Kanana Siren). None 이면 검사하지 않는다
 
@@ -103,7 +104,7 @@ def always_middleware(config: MiddlewareConfig, deps: GuardDeps, model: ModelSpe
 
 def tool_middleware(config: MiddlewareConfig, deps: GuardDeps, model: ModelSpec | None, *,
                     pii_masked: bool = False, actor: Mapping[str, Any] | None = None) -> list[AgentMiddleware]:
-    """툴 호출에 거는 가드 (반출 검사 · 라벨 · 주입 거르기 · 권한 · 재시도 · 시간 제한). 반출 검사는 모델 호출에도 건다.
+    """툴 호출에 거는 가드 (반출 검사 · 라벨 · 주입 거르기 · URL 검사 · 권한 · 재시도 · 시간 제한). 반출 검사는 모델 호출에도 건다.
     model=None 은 모델 없이 툴을 바로 부르는 워크플로 툴·알림 칸이 쓴다.
     actor: 이 가드를 단 실행 주체 (메인·서브에이전트·참조 에이전트). 감사 기록·승인 카드에 남는다."""
     a = config.always
@@ -117,6 +118,9 @@ def tool_middleware(config: MiddlewareConfig, deps: GuardDeps, model: ModelSpec 
                                     on_withheld=egress.withheld if egress else None))
     if deps.injection_guard is not None:
         stack.append(InjectionGuardMiddleware(deps.injection_guard, guarded_tools=deps.tools))
+    # 권한보다 바깥: 막을 주소면 승인 카드를 띄우지 않고 바로 거절한다
+    stack.append(UrlGuardMiddleware(UrlPolicy.from_config(a["url_guard"]), deps.tools,
+                                    record=deps.egress.record_block if deps.egress else None, actor=actor))
     stack.append(PermissionMiddleware(deps.checker, deps.audit, guarded_tools=deps.tools,
                                       destinations=deps.egress.destinations if deps.egress else None, actor=actor,
                                       content_check=deps.content_check))
@@ -133,22 +137,19 @@ def reply_language(config: MiddlewareConfig) -> list[AgentMiddleware]:
     return [ReplyLanguageMiddleware(instruction)] if instruction else []
 
 
-def selected_middleware(config: MiddlewareConfig, choices: Sequence[MiddlewareChoice],
-                        memory: UserMemoryBackend | None = None) -> list[AgentMiddleware]:
+def selected_middleware(config: MiddlewareConfig, choices: Sequence[MiddlewareChoice]) -> list[AgentMiddleware]:
     stack: list[AgentMiddleware] = []
+    former = config.memory.get("former_choice")
     for choice in choices:
+        if former and choice.key == former:  # 기억은 이제 항상 붙는다. 예전 spec 의 선택은 건너뛴다
+            continue
         entry = config.selectable.get(choice.key)
         if entry is None:
             raise ValueError(f"고를 수 없는 미들웨어입니다: {choice.key}")
         unknown = set(choice.params) - set(entry.get("params") or [])
         if unknown:
             raise ValueError(f"{choice.key} 에 쓸 수 없는 설정입니다: {', '.join(sorted(unknown))}")
-        if entry.get("kind") == "memory":
-            if memory is None:
-                raise ValueError("사용자 기억 저장소가 없어 고를 수 없습니다")
-            stack.append(UserMemoryMiddleware(memory))
-        else:
-            stack.append(getattr(lc_middleware, entry["class"])(**dict(choice.params)))
+        stack.append(getattr(lc_middleware, entry["class"])(**dict(choice.params)))
     names = [m.name for m in stack]
     if len(names) != len(set(names)):
         raise ValueError("같은 미들웨어를 두 번 고를 수 없습니다")
@@ -156,19 +157,20 @@ def selected_middleware(config: MiddlewareConfig, choices: Sequence[MiddlewareCh
 
 
 class MiddlewareFactory(Protocol):
-    """(모델 id, 사용자 선택, 실행 주체) → 미들웨어 묶음."""
+    """(모델 id, 사용자 선택, 실행 주체) → 미들웨어 묶음. memory=True 면 사용자 기억을 붙인다 (메인 에이전트만)."""
 
     def __call__(self, model_id: str | None, choices: Sequence[MiddlewareChoice], *,
-                 actor: Mapping[str, Any] | None = None) -> list[AgentMiddleware]: ...
+                 actor: Mapping[str, Any] | None = None, memory: bool = False) -> list[AgentMiddleware]: ...
 
 
 def middleware_factory(config: MiddlewareConfig, deps: GuardDeps, catalog: ModelCatalog) -> MiddlewareFactory:
     """(모델 id, 사용자 선택) → 미들웨어 묶음. 조립 함수가 메인·서브에이전트마다 부른다 (인스턴스는 매번 새로)."""
 
     def build(model_id: str | None, choices: Sequence[MiddlewareChoice], *,
-              actor: Mapping[str, Any] | None = None) -> list[AgentMiddleware]:
+              actor: Mapping[str, Any] | None = None, memory: bool = False) -> list[AgentMiddleware]:
         return (always_middleware(config, deps, catalog.get(model_id), actor)
-                + selected_middleware(config, choices, deps.memory)
+                + selected_middleware(config, choices)
+                + ([UserMemoryMiddleware(deps.memory)] if memory and deps.memory is not None else [])
                 + reply_language(config))
 
     return build

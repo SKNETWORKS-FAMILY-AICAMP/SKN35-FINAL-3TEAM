@@ -17,8 +17,13 @@ async def list_inbox(user: CurrentUser, request: Request):
     )
     alerts.extend({**alert, "alert_id": f"local:{alert['alert_id']}"} for alert in legacy)
     alerts.sort(key=lambda alert: datetime.fromisoformat(alert["created_at"]), reverse=True)
-    return [{key: alert[key] for key in ("alert_id", "kind", "title", "created_at", "read_at")}
-            | {"counts": alert["payload"].get("counts", {})} for alert in alerts]
+    result = []
+    for alert in alerts:
+        payload = alert.get("payload") or {}
+        result.append({key: alert[key] for key in ("alert_id", "kind", "title", "created_at", "read_at")}
+                      | {"counts": payload.get("counts", {}),
+                         "payload": {key: payload[key] for key in ("thread_id", "approval_id") if payload.get(key)}})
+    return result
 
 
 @router.get("/unread-count")

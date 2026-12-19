@@ -1,0 +1,114 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ArrowLeft, Bell, Trash2 } from 'lucide-react'
+import { useState } from 'react'
+import { useNavigate } from 'react-router'
+import { toast } from 'sonner'
+import { api } from '@/api/client'
+import { useCan } from '@/api/hooks'
+import type { InboxDetail, InboxItem } from '@/api/types'
+import { Button } from '@/components/ui/button'
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
+import { useT, type T } from '@/lib/i18n'
+import { errorMessage, formatTime } from '@/lib/utils'
+
+const KIND_LABEL: Record<string, string> = {
+  maturity_alert: '만기 알림', notice_result: '안내 발송 결과', workflow: '워크플로', agent_reminder: '에이전트 알림',
+}
+const kindLabel = (kind: string, t: T) => KIND_LABEL[kind] ? t(KIND_LABEL[kind], undefined, '하나') : kind
+
+export function InboxPanel({ open: shown, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  const t = useT()
+  const navigate = useNavigate()
+  const qc = useQueryClient()
+  const { can } = useCan()
+  const [detail, setDetail] = useState<InboxDetail | null>(null)
+  const items = useQuery({ queryKey: ['inbox', 'list'], queryFn: api.inbox.list, enabled: shown })
+  const refresh = () => { void qc.invalidateQueries({ queryKey: ['inbox'] }) }
+  const openAlert = useMutation({
+    mutationFn: async (id: string) => {
+      const alert = await api.inbox.open(id)
+      await api.inbox.remove(id)
+      return alert
+    },
+    onSuccess: (alert) => {
+      qc.setQueryData<InboxItem[]>(['inbox', 'list'], (previous) => previous?.filter((item) => item.alert_id !== alert.alert_id))
+      refresh()
+      const threadId = alert.payload?.thread_id
+      if (threadId) {
+        setDetail(null)
+        onOpenChange(false)
+        navigate(`/chat/${encodeURIComponent(threadId)}`)
+      } else if (alert.payload?.approval_id) {
+        setDetail(null)
+        onOpenChange(false)
+        navigate('/approvals')
+      } else {
+        setDetail(alert)
+      }
+    },
+    onError: (error) => { refresh(); toast.error(errorMessage(error)) },
+  })
+  const remove = useMutation({
+    mutationFn: api.inbox.remove,
+    onSuccess: (_, id) => {
+      qc.setQueryData<InboxItem[]>(['inbox', 'list'], (previous) => previous?.filter((item) => item.alert_id !== id))
+      setDetail(null)
+      refresh()
+      toast.success(t('알림을 삭제했어요.'))
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+  })
+
+  return (
+    <Sheet open={shown} onOpenChange={(next) => { if (!next) setDetail(null); onOpenChange(next) }}>
+      <SheetContent side="right" className="w-[92vw] gap-0 p-0 sm:max-w-md">
+        {detail ? (
+          <>
+            <SheetHeader className="border-b pr-14">
+              <Button variant="ghost" size="sm" className="-ml-2 mb-1 w-fit" onClick={() => setDetail(null)}><ArrowLeft /> {t('알림 목록')}</Button>
+              <SheetTitle>{detail.title}</SheetTitle>
+              <SheetDescription>{kindLabel(detail.kind, t)} · {formatTime(detail.created_at)}</SheetDescription>
+            </SheetHeader>
+            <div className="flex-1 overflow-y-auto p-5">
+              <div className="whitespace-pre-wrap break-words text-sm">
+                {detail.summary || (detail.summary_dropped ? t('알림 본문이 가려졌어요.') : t('표시할 본문이 없어요.'))}
+              </div>
+            </div>
+            <div className="flex justify-end border-t p-4"><Button onClick={() => setDetail(null)}>{t('닫기')}</Button></div>
+          </>
+        ) : (
+          <>
+            <SheetHeader className="border-b pr-14">
+              <SheetTitle className="flex items-center gap-2"><Bell className="size-4" />{t('알림')}</SheetTitle>
+              <SheetDescription>{t('에이전트 실행 결과와 받은 알림을 확인하세요.')}</SheetDescription>
+            </SheetHeader>
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              {items.isPending && <p className="p-6 text-center text-sm text-muted-foreground">{t('불러오는 중…')}</p>}
+              {items.isError && <div className="p-6 text-center text-sm text-destructive">{t('알림을 불러오지 못했어요.')} <Button variant="link" onClick={() => void items.refetch()}>{t('다시 시도')}</Button></div>}
+              {items.isSuccess && !items.data.length && <p className="p-8 text-center text-sm text-muted-foreground">{t('받은 알림이 없어요.')}</p>}
+              {items.data && items.data.length > 0 && <ul className="divide-y">
+                {items.data.map((item) => (
+                  <li key={item.alert_id} className="group flex items-stretch">
+                    <button type="button" disabled={openAlert.isPending} onClick={() => openAlert.mutate(item.alert_id)}
+                      className="flex min-w-0 flex-1 items-start gap-3 px-4 py-3 text-left hover:bg-surface-2 disabled:opacity-70">
+                      <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-surface-2"><Bell className="size-4" /></span>
+                      <span className="grid min-w-0 flex-1 gap-1">
+                        <span className={item.read_at ? 'break-words text-sm' : 'break-words text-sm font-bold'}>{item.title}</span>
+                        <span className="text-xs text-muted-foreground">{kindLabel(item.kind, t)} · {formatTime(item.created_at)}</span>
+                      </span>
+                      {!item.read_at && <span className="mt-1.5 size-2 shrink-0 rounded-full bg-primary" aria-label={t('읽지 않음')} />}
+                    </button>
+                    {can('inbox.delete') && <Button type="button" variant="ghost" size="icon-sm" className="m-2 self-center opacity-70 hover:opacity-100" aria-label={t('알림 삭제')}
+                      disabled={remove.isPending || openAlert.isPending} onClick={() => {
+                        if (window.confirm(t('이 알림을 삭제할까요?'))) remove.mutate(item.alert_id)
+                      }}><Trash2 /></Button>}
+                  </li>
+                ))}
+              </ul>}
+            </div>
+          </>
+        )}
+      </SheetContent>
+    </Sheet>
+  )
+}

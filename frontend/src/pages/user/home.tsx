@@ -9,7 +9,6 @@ import { api } from '@/api/client'
 import { useCan, useMe } from '@/api/hooks'
 import { QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
-import { ConnectionBanner } from '@/features/connections/connections'
 import { TemplateCard } from '@/features/templates/template-card'
 import { useT } from '@/lib/i18n'
 
@@ -39,7 +38,6 @@ export default function HomePage() {
 
   return (
     <div className="mx-auto grid max-w-[780px] gap-8 px-8 pt-16 pb-14">
-      <ConnectionBanner />
       <div className="grid gap-2 text-center">
         <h1 className="text-[28px] font-bold tracking-tight">{me?.name ? t('안녕하세요, {name}님', { name: me.name }) : t('안녕하세요')}</h1>
         <p className="text-sm text-strong">{t('오늘은 어떤 일을 에이전트에게 맡길까요?')}</p>

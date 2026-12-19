@@ -42,6 +42,14 @@ always:
     model_denied: '{model}(외부 모델)을 쓸 권한이 없어 실행하지 않았습니다. {reason} 사내 모델로 바꾸거나 관리자에게 사용 허가를 요청해 주세요.'
     tool_blocked: "이번 실행이 읽은 사내 문서(등급 {grade})는 외부 서버 '{server}' 로 보낼 수 없어 실행하지 않았습니다."
 
+  # 툴 인자의 URL 검사 (core/middleware/url_guard.py). 인자 이름에 url·uri 가 든 값을 본다 (웹 페이지 읽기·화면 캡처 등).
+  # 사설·루프백·링크로컬(클라우드 메타데이터) IP 는 늘 막는다. allowed_domains 를 적으면 그 도메인(하위 포함)만 연다.
+  # 업종·회사마다 다르면 profiles/<이름>/middleware.yaml 에 always.url_guard.allowed_domains 만 적는다
+  url_guard:
+    allowed_domains: []       # 비우면 공개 주소는 모두 연다. 예: [bok.or.kr, fss.or.kr]
+    resolve_seconds: 3        # 도메인 → IP 확인 제한 시간
+    blocked_text: '이 주소는 열 수 없어 실행하지 않았습니다. 이유: {reason}'
+
   # 개인정보 가리기. apply_when: external = 외부 모델(models.yaml 의 external: true)일 때만, always = 항상
   pii:
     apply_when: external
@@ -55,10 +63,11 @@ always:
       resident_id: '\d{6}-?[1-4]\d{6}'
       phone: '01[016789]-?\d{3,4}-?\d{4}'
 
-# 사용자 기억 (core/middleware/memory.py). 빌더에서 selectable 의 user_memory 를 고른 에이전트만 쓴다.
+# 사용자 기억 (core/middleware/memory.py). 모든 에이전트의 메인에 항상 붙는다 (서브에이전트·참조 에이전트·워크플로 칸은 빼고).
 # 개인정보 검사는 always.pii 의 types·patterns 를 그대로 쓴다 (걸리면 저장하지 않는다).
 memory:
   max_chars: 2000             # 메모 하나의 최대 글자 수
+  former_choice: user_memory  # 예전에 빌더에서 고르던 키. 저장된 에이전트 spec 에 남아 있어도 무시한다 (이제 항상 켠다)
   blocked_text: 개인정보(주민번호·전화번호·카드번호·메일 주소)는 기억할 수 없어요. 그 부분을 빼고 다시 적어 주세요.
   too_long_text: 메모는 {max_chars}자까지예요. 오래되거나 겹치는 내용을 줄이고 다시 적어 주세요.
   readonly_text: 이 실행에서는 기억을 고칠 수 없어요 (빌더 시험 대화·워크플로에서는 읽기만 해요).
@@ -88,11 +97,6 @@ memory:
     </memory_guidelines>
 
 selectable:
-  user_memory:
-    label: 직원별로 기억하기
-    description: 대화에서 알게 된 선호·사실을 직원마다 메모해 두고 다음 대화에서 다시 써요. 메모는 '내 기억'에서 보고 지울 수 있어요.
-    kind: memory              # 클래스 대신 서버가 만든다 (core/middleware/memory.py)
-    params: []
   todo_list:
     label: 할 일을 나눠서 처리하기
     description: 긴 요청을 할 일 목록으로 쪼개 두고, 하나씩 끝낼 때마다 체크하며 진행해요.

@@ -1,0 +1,165 @@
+"""직원별 폴더를 쓰는 외부 MCP (엑셀 등). 설정은 config/tools.yaml 의 user_folders.
+
+- 그 서버 도구의 파일 경로 인자를 로그인한 직원 폴더(<공유 폴더>/<사번>/) 안으로 고정한다.
+  절대 경로·상위 폴더(..)는 막고, 목록 도구는 내 폴더만 보게 한다. 결과에서도 사번 폴더 이름은 뺀다.
+- 만든 파일은 save_file_to_documents 로 '내 문서'에 저장해 내려받는다.
+  백엔드와 MCP 서버가 같은 폴더를 본다 (dir_env 환경변수, 상대 경로면 저장소 루트 기준).
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import os
+import re
+from dataclasses import dataclass, replace
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+from app.services.documents import new_document_id
+from core.tools.contracts import Tool, ToolResult, ToolSpec
+from permission.contracts import ToolCall
+
+log = logging.getLogger(__name__)
+_USER_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+BAD_PATH = "파일 경로는 내 작업 폴더 안의 상대 경로(예: 보고서.xlsx)로만 쓸 수 있어요."
+
+
+@dataclass(frozen=True)
+class UserFolder:
+    server: str  # 외부 MCP 서버 이름 (도구 이름 앞부분 "<server>__")
+    root: Path  # MCP 서버의 작업 폴더. 직원 폴더는 그 아래 <사번>/
+    path_args: tuple[str, ...]  # 파일 경로 인자: 있으면 직원 폴더 안으로 옮긴다
+    folder_args: tuple[str, ...]  # 폴더 인자: 비어 있어도 직원 폴더로 채운다 (목록이 남의 폴더를 보지 않게)
+    file_types: dict[str, str]  # 내 문서에 저장할 수 있는 확장자 → MIME
+
+    def owns(self, tool_name: str) -> bool:
+        return tool_name.startswith(f"{self.server}__")
+
+    def inside(self, user_id: str, value: Any) -> str:
+        """모델이 준 경로 → '<사번>/<경로>'. 이미 사번으로 시작하면 한 번만 붙인다."""
+        if not _USER_ID.fullmatch(user_id or ""):
+            raise ValueError("사용자 ID 형식이 아닙니다.")
+        raw = str(value or "").replace("\\", "/").strip()
+        path = PurePosixPath(raw)
+        if path.is_absolute() or re.match(r"^[A-Za-z]:", raw) or ".." in path.parts:
+            raise ValueError(BAD_PATH)
+        parts = [p for p in path.parts if p not in ("", ".")]
+        if parts and parts[0] == user_id:
+            parts = parts[1:]
+        return "/".join([user_id, *parts])
+
+    def arguments(self, user_id: str, arguments: dict, accepts: set[str]) -> dict:
+        """accepts: 그 도구가 받는 인자 이름 (스키마). 폴더 인자는 받는 도구에만 채운다."""
+        out = dict(arguments)
+        for name in self.path_args:
+            if out.get(name) not in (None, ""):
+                out[name] = self.inside(user_id, out[name])
+        for name in self.folder_args:
+            if name in accepts:
+                out[name] = self.inside(user_id, out.get(name))
+        return out
+
+    def hide(self, user_id: str, text: str) -> str:
+        """결과 글에서 공유 폴더 위치와 사번 폴더 이름을 뺀다 (모델·직원은 내 폴더 기준 경로만 본다)."""
+        return text.replace(f"{self.root.resolve()}/", "").replace(f"{user_id}/", "")
+
+    def user_dir(self, user_id: str) -> Path:
+        return self.root / self.inside(user_id, "")
+
+
+def user_folders(config: dict, base: Path) -> dict[str, UserFolder]:
+    """tools.yaml 의 user_folders → {서버 이름: UserFolder}. 폴더 환경변수가 비어 있으면 그 서버는 뺀다."""
+    folders = {}
+    for server, entry in (config or {}).items():
+        raw = os.environ.get(entry["dir_env"], "").strip()
+        if not raw:
+            log.warning("직원별 폴더 '%s': %s 가 비어 있어 건너뜀", server, entry["dir_env"])
+            continue
+        root = Path(raw) if Path(raw).is_absolute() else base / raw
+        folders[server] = UserFolder(server, root, tuple(entry.get("path_args") or ()),
+                                     tuple(entry.get("folder_args") or ()), dict(entry.get("file_types") or {}))
+    return folders
+
+
+class UserFolderTool:
+    """외부 MCP 도구를 감싸 파일 경로를 직원 폴더 안으로 고정한다."""
+
+    def __init__(self, tool: Tool, folder: UserFolder) -> None:
+        self.spec, self.tool, self.folder = tool.spec, tool, folder
+        self.accepts = set((tool.spec.parameters or {}).get("properties") or {})
+
+    async def run(self, call: ToolCall) -> ToolResult:
+        user = call.principal.user_id
+        try:
+            arguments = self.folder.arguments(user, call.arguments or {}, self.accepts)
+            self.folder.user_dir(user).mkdir(parents=True, exist_ok=True)
+        except ValueError as error:
+            return ToolResult(call.call_id, False, str(error))
+        except OSError:
+            log.warning("직원 폴더를 만들지 못함 (%s)", self.folder.server, exc_info=True)
+        result = await self.tool.run(replace(call, arguments=arguments))
+        data = result.data
+        if data is not None:
+            data = json.loads(self.folder.hide(user, json.dumps(data, ensure_ascii=False)))
+        return replace(result, content=self.folder.hide(user, result.content), data=data)
+
+
+def wrap_user_folder(tool: Tool, folders: dict[str, UserFolder]) -> Tool:
+    folder = next((f for f in folders.values() if f.owns(tool.spec.name)), None)
+    return tool if folder is None else UserFolderTool(tool, folder)
+
+
+class SaveFileTool:
+    """직원 폴더에서 만든 파일을 '내 문서'에 저장한다. 내 문서에서 받은 그대로 내려받는다."""
+
+    def __init__(self, folders: dict[str, UserFolder], documents, max_bytes: int) -> None:
+        self.folders, self.documents, self.max_bytes = folders, documents, max_bytes
+        types = sorted({t for f in folders.values() for t in f.file_types})
+        self.spec = ToolSpec(
+            "save_file_to_documents",
+            f"작업 폴더에서 만든 파일({', '.join(types)})을 직원의 '내 문서'에 저장한다. 직원은 내 문서에서 내려받는다. "
+            "쓰기·서식·차트가 모두 끝난 다음 차례에 이 도구만 한 번 부른다 (다른 도구와 같은 차례에 부르지 않는다).",
+            {"type": "object", "properties": {
+                "source": {"type": "string", "enum": sorted(folders), "description": "파일을 만든 도구 묶음"},
+                "path": {"type": "string", "description": "작업 폴더 안의 파일 경로 (예: 보고서.xlsx)"},
+                "title": {"type": "string", "description": "내 문서에 보일 이름 (비우면 파일 이름)"},
+            }, "required": ["source", "path"]},
+            "만든 파일 내 문서에 저장", "write", "문서")  # "외부 MCP" 영역은 서버 시작 때 DB 기준으로 다시 만들어져 빠진다
+
+    async def run(self, call: ToolCall) -> ToolResult:
+        args, user = call.arguments or {}, call.principal.user_id
+        folder = self.folders.get(str(args.get("source") or ""))
+        if folder is None:
+            return ToolResult(call.call_id, False, f"source 는 {', '.join(sorted(self.folders))} 중 하나여야 해요.")
+        try:
+            file = folder.root / folder.inside(user, args.get("path"))
+        except ValueError as error:
+            return ToolResult(call.call_id, False, str(error))
+        # 같은 차례의 도구는 동시에 돌아, 함께 부른 쓰기·서식이 저장 뒤에 끝날 수 있다 → 다 끝난 다음 차례에 다시 부르게 한다
+        busy = [name for name in (call.context or {}).get("turn_tools") or () if folder.owns(name)]
+        if busy:
+            return ToolResult(call.call_id, False, f"같은 차례에 부른 {', '.join(busy)} 가 끝난 뒤, 다음 차례에 이 도구만 "
+                                                   "다시 불러 주세요. 그래야 마지막 내용이 저장돼요.")
+        mime = folder.file_types.get(file.suffix.lower())
+        if mime is None:
+            return ToolResult(call.call_id, False, f"저장할 수 있는 파일은 {', '.join(folder.file_types)} 이에요.")
+        try:
+            # 링크로 직원 폴더 밖을 가리키는 파일은 읽지 않는다
+            if not file.resolve().is_relative_to(folder.user_dir(user).resolve()) or not file.is_file():
+                return ToolResult(call.call_id, False, "작업 폴더에서 그 파일을 찾지 못했어요. 경로를 확인해 주세요.")
+            if file.stat().st_size > self.max_bytes:
+                return ToolResult(call.call_id, False, f"파일이 너무 커요 ({self.max_bytes // 1024 // 1024}MB 까지).")
+            content = file.read_bytes()
+        except OSError:
+            log.warning("직원 파일을 읽지 못함", exc_info=True)
+            return ToolResult(call.call_id, False, "파일을 읽지 못했어요.")
+        title = str(args.get("title") or "").strip()[:200] or file.name
+        record = await self.documents.put({
+            "document_id": new_document_id(), "owner_id": user, "kind": "file", "title": title,
+            "file": {"name": file.name, "mime": mime, "base64": base64.b64encode(content).decode("ascii")},
+            "document": {"title": title, "blocks": [{"type": "text", "text": f"{file.name} ({len(content):,} 바이트)"}]},
+        }, session_id=call.session_id)
+        data = {"document_id": record["document_id"], "document_title": title}
+        return ToolResult(call.call_id, True, f"'{title}'을(를) 내 문서에 저장했어요. 내 문서에서 내려받을 수 있어요.", data=data)
