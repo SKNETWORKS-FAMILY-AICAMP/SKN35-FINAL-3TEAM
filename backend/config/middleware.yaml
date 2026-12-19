@@ -78,15 +78,21 @@ memory:
   blocked_text: 개인정보(주민번호·전화번호·카드번호·메일 주소)는 기억할 수 없어요. 그 부분을 빼고 다시 적어 주세요.
   too_long_text: 메모는 {max_chars}자까지예요. 오래되거나 겹치는 내용을 줄이고 다시 적어 주세요.
   readonly_text: 이 실행에서는 기억을 고칠 수 없어요 (빌더 시험 대화·워크플로에서는 읽기만 해요).
-  # 저장 없이 '기억했다'고 답하는 것 막기 (작은 모델이 자주 그런다). 답이 claim_patterns 중 하나에 걸리고
-  # 바로 뒤가 claim_negation 이 아니며, 이번 차례에 /memories/ 저장이 없으면 unsaved_text 를 붙여 모델을 한 번 더 부른다
+  # 저장 없이 '기억했다'고 답하는 것 막기 (Raon 같은 작은 모델은 저장 도구를 거의 안 부른다). 답이 claim_patterns 중
+  # 하나에 걸리고 바로 뒤가 claim_negation 이 아니며, 이번 차례에 /memories/ 저장이 없으면: 도구 없이 extract_prompt 로
+  # 기억할 줄만 받아 서버가 /memories/me.md 에 덧붙이는 write_file 호출을 만든다 (저장은 보통 길: 개인정보·길이 검사·감사 기록).
+  # 받은 답이 none_answer 면 저장하지 않고 처음 답을 그대로 쓴다. {memo} 자리에 지금 공통 메모가 들어간다
   claim_patterns:
     - '(기억|메모|저장)\s*(해\s*(두|놓|뒀|놨)|했|할게|하겠|해\s*둘게)'
   claim_negation: '^\S{0,3}\s*(지\s*(않|말|못)|않|안\s)'
-  unsaved_text: |-
-    방금 답에서 기억(메모·저장)했다고 했지만, 이번 차례에 /memories/ 파일에 저장한 기록이 없다.
-    기억할 내용이면 지금 write_file 이나 edit_file 로 /memories/me.md(직원 공통) 또는 /memories/agent.md(이 에이전트 전용)에 저장한 뒤 답한다.
-    저장하지 않을 내용이면 기억했다는 말 없이 다시 답한다.
+  extract_prompt: |-
+    아래 직원의 말에서 다음 대화에도 기억해 둘 내용을 '- ' 로 시작하는 짧은 항목으로만 적는다. 인사·설명 없이 항목만 적는다.
+    지금 메모에 이미 있는 내용은 다시 적지 않는다. 고객 정보와 개인정보(주민번호·전화·카드·메일)는 적지 않는다.
+    기억할 것이 없으면 '없음' 한 단어만 적는다.
+
+    지금 메모:
+    {memo}
+  none_answer: 없음
   # {agent_memory} 자리에 두 메모가 들어간다
   system_prompt: |-
     <user_memory>
@@ -104,6 +110,7 @@ memory:
     고칠 때는 edit_file 로 해당 줄만 고치고, 파일이 없으면 write_file 로 만든다. 기억했으면 답에 한 줄로 알린다.
     메모 파일의 경로·이름(/memories/… 같은 것)은 직원에게 보이는 답에 적지 않는다. '기억해 둘게요'처럼 말로만 알린다.
     기억했다·메모했다고 답하려면 같은 차례에 write_file·edit_file 로 /memories/ 에 실제로 저장해야 한다. 저장하지 않았으면 기억했다고 말하지 않는다.
+    직원의 이름·부서 같은 정보가 메모에 없으면 지어내지 말고 모른다고 답한다.
     </memory_guidelines>
 
 selectable:

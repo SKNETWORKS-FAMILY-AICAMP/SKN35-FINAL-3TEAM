@@ -148,22 +148,47 @@ def test_claims_tell_saving_from_not_saving():
     assert not MEMORY.claims_saved("따로 기억해 두지 않을게요.") and not MEMORY.claims_saved("기억할 필요는 없어요")
 
 
-async def test_reply_that_claims_memory_without_saving_is_asked_again():
+async def test_reply_that_claims_memory_without_saving_gets_a_server_save_call():
     from langchain.agents import create_agent
+    from langchain_core.tools import StructuredTool, ToolException, tool
 
-    from core.middleware.memory import UserMemoryMiddleware
+    from core.middleware.memory import SOURCES, UserMemoryMiddleware
     from permission.contracts import Principal
 
-    async def reply(memory: str, *answers: str) -> tuple[str, int]:
+    @tool
+    def write_file(file_path: str, content: str) -> str:
+        """deepagents 파일 도구 대신: 받은 것만 돌려준다."""
+        return f"Updated file {file_path}"
+
+    async def run(memory: str, *answers: str):
         model = scripted(*(AIMessage(content=a) for a in answers))
-        agent = create_agent(model=model, tools=[], middleware=[UserMemoryMiddleware(NoMemos(MEMORY, sessions=None))],
+        agent = create_agent(model=model, tools=[write_file], middleware=[UserMemoryMiddleware(NoMemos(MEMORY, sessions=None))],
                              context_schema=RunContext)
         ctx = RunContext(Principal(user_id="G1002"), session_id="t", agent_id="1", run_id="t", memory=memory)
         state = await agent.ainvoke({"messages": [("user", "표로 받는 걸 좋아해. 기억해 줘")]}, context=ctx)
-        return state["messages"][-1].text, len(list(model.messages))
+        calls = [c for m in state["messages"] if isinstance(m, AIMessage) for c in m.tool_calls]
+        return state["messages"][-1].text, calls, len(list(model.messages))
 
-    # 저장 없이 '메모해 둘게요' → 한 번 더 불러 그 답을 쓴다
-    assert await reply("write", "메모해 둘게요.", "알겠어요. 다음부터 표로 정리할게요.", "남는 답") == ("알겠어요. 다음부터 표로 정리할게요.", 1)
-    # 기억을 못 고치는 실행(시험 대화)이나 기억했다는 말이 없으면 다시 부르지 않는다
-    assert await reply("read", "메모해 둘게요.", "남는 답") == ("메모해 둘게요.", 1)
-    assert await reply("write", "따로 기억해 두지 않을게요.", "남는 답") == ("따로 기억해 두지 않을게요.", 1)
+    # 저장 없이 '메모해 둘게요' → 도구 없이 기억할 줄을 받아 서버가 me.md 저장 호출을 만든다. 저장 뒤 모델이 다시 답한다
+    reply, calls, left = await run("write", "메모해 둘게요.", "- 표로 받기", "기억했어요.", "남는 답")
+    assert reply == "기억했어요." and left == 1
+    assert [(c["name"], c["args"]) for c in calls] == [("write_file", {"file_path": SOURCES[0], "content": "- 표로 받기"})]
+    # 기억할 것이 없다고 하면 처음 답을 그대로 쓴다
+    assert (await run("write", "메모해 둘게요.", MEMORY.none_answer, "남는 답"))[::2] == ("메모해 둘게요.", 1)
+
+    # 서버 저장 호출이 막혀도(개인정보 등) 같은 차례에 또 만들지 않는다
+    def blocked(file_path: str, content: str) -> str:
+        """막히는 저장."""
+        raise ToolException(MEMORY.blocked_text)
+
+    refused = StructuredTool.from_function(blocked, name="write_file", handle_tool_error=True)
+
+    model = scripted(AIMessage(content="메모해 둘게요."), AIMessage(content="- 연락처"), AIMessage(content="기억했어요."), AIMessage(content="남는 답"))
+    agent = create_agent(model=model, tools=[refused], middleware=[UserMemoryMiddleware(NoMemos(MEMORY, sessions=None))],
+                         context_schema=RunContext)
+    ctx = RunContext(Principal(user_id="G1002"), session_id="t", agent_id="1", run_id="t", memory="write")
+    state = await agent.ainvoke({"messages": [("user", "연락처 기억해 줘")]}, context=ctx)
+    assert state["messages"][-1].text == "기억했어요." and len(list(model.messages)) == 1
+    # 기억을 못 고치는 실행(시험 대화)이나 기억했다는 말이 없으면 따로 부르지 않는다
+    assert (await run("read", "메모해 둘게요.", "남는 답"))[::2] == ("메모해 둘게요.", 1)
+    assert (await run("write", "따로 기억해 두지 않을게요.", "남는 답"))[::2] == ("따로 기억해 두지 않을게요.", 1)
