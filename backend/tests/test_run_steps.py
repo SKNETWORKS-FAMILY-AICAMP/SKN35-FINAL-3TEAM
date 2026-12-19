@@ -77,6 +77,22 @@ async def test_history_rebuilds_steps_for_the_answer():
         ("subagent", "subagent", "done"), ("model", "answer", "done"), ("model", "done", "done")]
 
 
+def test_history_keeps_place_for_stopped_answer():
+    """멈추거나 실패해 답이 없으면, 끝난 실행일 때만 그때까지의 단계와 함께 답 자리를 남긴다."""
+    from langchain_core.messages import HumanMessage, ToolMessage
+
+    from app.services.live_runs import UNFINISHED_TEXT, history_out
+
+    messages = [HumanMessage("휴가 규정 알려 줘"), call_tool("search_doc", {"query": "휴가"}, "s1"),
+                ToolMessage("[]", tool_call_id="s1", name="search_doc")]
+    assert [m["role"] for m in history_out(messages, None, "c", LABELS)] == ["user"]  # 도는 중이면 그대로
+    *_, last = history_out(messages, None, "c", LABELS, closed=True)
+    assert last["role"] == "assistant" and last["content"] == UNFINISHED_TEXT
+    assert [s["stage"] for s in last["steps"]][:2] == ["plan", "search"]
+    answered = [*messages, AIMessage(content="연차는 15일입니다.")]
+    assert [m["role"] for m in history_out(answered, None, "c", LABELS, closed=True)] == ["user", "assistant"]
+
+
 async def test_tool_waiting_for_approval_is_marked_waiting():
     class Store:
         async def open(self, ticket):

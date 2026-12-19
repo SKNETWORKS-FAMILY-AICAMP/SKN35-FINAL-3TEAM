@@ -143,7 +143,7 @@ function RunsChart({ d }: { d: AdminDashboard }) {
                   onMouseEnter={() => setHover(i)} onMouseLeave={() => setHover(null)}>
                   <div className={cn('relative flex w-[min(32px,60%)] flex-col justify-end gap-[2px]', hover !== null && hover !== i && 'opacity-50')}
                     style={{ height: `${((ok(r) + bad(r)) / top) * 100}%` }}>
-                    {ok(r) + bad(r) > 0 && <span className="absolute -top-5 left-1/2 -translate-x-1/2 text-[11px] text-strong tabular-nums">{ok(r) + bad(r)}</span>}
+                    {ok(r) + bad(r) > 0 && <span className="absolute -top-5 left-1/2 -translate-x-1/2 text-[11px] whitespace-nowrap text-strong tabular-nums">{ok(r) + bad(r)}</span>}
                     {bad(r) > 0 && <div className={cn('min-h-[3px] rounded-t-[4px]', SERIES_2)} style={{ flexGrow: bad(r) }} />}
                     {ok(r) > 0 && <div className={cn(SERIES, bad(r) === 0 && 'rounded-t-[4px]')} style={{ flexGrow: ok(r) }} />}
                   </div>

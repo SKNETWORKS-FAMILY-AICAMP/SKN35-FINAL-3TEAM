@@ -106,6 +106,7 @@ class Agent(Base):
     __table_args__ = (
         CheckConstraint("scope IN ('personal', 'dept', 'company')", name="ck_agent_scope"),
         CheckConstraint("status IN ('active', 'disabled')", name="ck_agent_status"),
+        Index("uq_agent_default", "is_default", unique=True, postgresql_where=text("is_default")),  # 기본 에이전트는 하나
     )
     id: Mapped[int] = _id()
     owner_user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), nullable=False)
@@ -115,6 +116,8 @@ class Agent(Base):
     scope: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'personal'"))
     status: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'active'"))
     disabled_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    # [0015] 홈에서 고르지 않고 바로 대화하는 기본 에이전트 (config/default_agent.yaml → db/seed_default_agent.py)
+    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
     created_at: Mapped[datetime] = _now()
     updated_at: Mapped[datetime] = _now()
 

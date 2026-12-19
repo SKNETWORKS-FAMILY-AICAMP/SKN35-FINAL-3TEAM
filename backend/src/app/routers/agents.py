@@ -19,7 +19,8 @@ from app.services.agent_drafts import (
 )
 from app.services.agent_execution import AgentExecution
 from app.services.agent_sharing import (
-    Scope, can_decide_share, can_manage_agent, can_use_agent, decide_share, request_share, require_agent_edit, screen_spec,
+    Scope, can_decide_share, can_manage_agent, can_use_agent, decide_share, default_agent, request_share, require_agent_edit,
+    screen_spec,
     visible_agents, visible_share_requests,
 )
 from app.services.auth import principal_for
@@ -207,6 +208,7 @@ async def get_catalog(user: CurrentUser, session: Database, request: Request):
                    "effect": (tool.metadata or {}).get("effect", "write"),
                    "needs_approval": (tool.metadata or {}).get("effect") == "send",
                    "category": (tool.metadata or {}).get("domain"), "description": tool.description,
+                   "uses_knowledge": bool((tool.metadata or {}).get("uses_knowledge")),
                    "mcp_server": owner.get(name), "params": tool_params(tool)}
                   for name, tool in tools.items()],
         "subagents": [{"id": key, "label": entry.label, "description": entry.spec.description, "tools": entry.spec.tools}
@@ -284,6 +286,23 @@ async def draft_edit_agent(body: DraftEditIn, user: CurrentUser, session: Databa
     return {"spec": spec, "summary": summary}
 
 
+class DefaultAgentOut(BaseModel):
+    id: int
+    name: str
+    description: str | None
+    version_no: int
+
+
+@router.get("/agents/default", response_model=DefaultAgentOut | None)
+async def get_default_agent(user: CurrentUser, session: Database):
+    """홈 입력칸과 새 대화 맨 위의 기본 에이전트. 없거나 아직 게시한 버전이 없으면 null."""
+    agent = await default_agent(session, user.login_id)
+    version = agent and await session.scalar(select(func.max(AgentVersion.version_no)).where(AgentVersion.agent_id == agent.id))
+    if not agent or not version:
+        return None
+    return DefaultAgentOut(id=agent.id, name=agent.name, description=agent.description, version_no=version)
+
+
 @router.get("/agents/{agent_id}")
 async def get_agent(agent_id: int, user: CurrentUser, session: Database):
     if not await can_use_agent(session, agent_id, user.login_id):
@@ -314,7 +333,11 @@ async def edit_agent(agent_id: int, body: AgentPatch, user: CurrentUser, session
     for key, value in body.model_dump(exclude_unset=True).items():
         if value is not None or key == "description":
             setattr(agent, key, value)
-    agent.updated_at = datetime.now(timezone.utc)
+    # DB 시각으로 남긴다: 게시 시각(published_at)도 DB now() 라, 앱 서버 시계가 DB 와 몇 초 어긋나도
+    # '대화에 반영 안 한 변경'(updated_at > published_at) 비교가 틀리지 않는다
+    agent.updated_at = func.now()
+    await session.flush()
+    await session.refresh(agent, ["updated_at"])
     result = await agent_out(session, agent)
     await session.commit()
     return result

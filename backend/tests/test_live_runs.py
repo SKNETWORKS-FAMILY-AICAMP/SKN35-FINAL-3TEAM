@@ -154,6 +154,8 @@ async def test_workflow_and_chat_run_in_background_and_stream_events(db_sessions
             created = (await client.post("/api/workflows", json={"name": "월간 보고"})).json()
             wid = created["id"]
             assert created["latest_release_no"] is None and created["draft_graph"]["nodes"] == []
+            again = (await client.post("/api/workflows", json={"name": "월간 보고"})).json()
+            assert again["id"] == wid  # 한 번도 저장하지 않은 빈 초안은 새로 만들지 않고 다시 쓴다
             graph = editor_graph(agent_node("n1", agents[0].id), agent_node("n2", agents[1].id),
                                  edges=[("start", "n1"), ("n1", "n2"), ("n2", "end")])
             saved = await client.put(f"/api/workflows/{wid}", json={"name": "월간 보고", "draft_graph": graph})
@@ -181,6 +183,8 @@ async def test_workflow_and_chat_run_in_background_and_stream_events(db_sessions
             assert rejected.status_code == 422 and "대기" in rejected.json()["detail"]
 
             chat = (await client.post("/api/chat/sessions", json={"agent_id": agents[0].id})).json()
+            again = (await client.post("/api/chat/sessions", json={"agent_id": agents[0].id})).json()
+            assert again["id"] == chat["id"]  # 보내기 전 빈 대화는 새로 만들지 않고 다시 쓴다
             sent = await client.post(f"/api/chat/sessions/{chat['id']}/messages", json={"text": "이번 달 정리해 줘"})
             assert sent.status_code == 202
             events = await events_until_finished(live, chat["id"])
@@ -189,6 +193,8 @@ async def test_workflow_and_chat_run_in_background_and_stream_events(db_sessions
             assert [(m["role"], m["content"]) for m in history] == [("user", "이번 달 정리해 줘"), ("assistant", "단계 완료")]
             sessions = (await client.get("/api/chat/sessions")).json()
             assert sessions[0]["title"] == "이번 달 정리해 줘" and sessions[0]["agent_name"] == "정리"
+            fresh = (await client.post("/api/chat/sessions", json={"agent_id": agents[0].id})).json()
+            assert fresh["id"] != chat["id"]  # 한 번 보낸 대화는 다시 쓰지 않는다
             assert (await client.get("/api/approvals?box=to_decide&status=pending")).json() == []
             async with db_sessions() as session:
                 run = await session.get(WorkflowRun, UUID(thread))

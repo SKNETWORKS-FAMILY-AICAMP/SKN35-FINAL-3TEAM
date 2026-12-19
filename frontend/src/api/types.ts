@@ -137,6 +137,14 @@ export interface AgentVersionSummary {
   published_at: ISODate
 }
 
+// GET /api/agents/default → 홈 입력칸·새 대화 맨 위의 기본 에이전트 (없으면 null)
+export interface DefaultAgent {
+  id: number
+  name: string
+  description: string | null
+  version_no: number
+}
+
 // GET /api/agents?view=mine|usable
 export interface AgentSummary {
   id: number

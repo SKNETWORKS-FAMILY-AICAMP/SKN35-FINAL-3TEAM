@@ -298,8 +298,16 @@ async def receive_event(workflow_id: UUID, kind: Literal["mail", "document"], bo
 
 @router.post("", status_code=201)
 async def create_workflow(body: WorkflowIn, user: CurrentUser, session: Database):
-    workflow = Workflow(owner_user_id=user.id, name=body.name, draft_graph=EMPTY_GRAPH)
-    session.add(workflow)
+    # 한 번도 저장·배포하지 않은 빈 초안이 있으면 그것을 다시 쓴다 (새 워크플로를 열었다가 떠날 때마다 빈 초안이 쌓이던 것)
+    workflow = await session.scalar(select(Workflow).where(
+        Workflow.owner_user_id == user.id, Workflow.draft_graph == EMPTY_GRAPH,
+        ~select(WorkflowRelease.id).where(WorkflowRelease.workflow_id == Workflow.id).exists(),
+    ).order_by(Workflow.created_at.desc()).limit(1).with_for_update())
+    if workflow is None:
+        workflow = Workflow(owner_user_id=user.id, name=body.name, draft_graph=EMPTY_GRAPH)
+        session.add(workflow)
+    else:
+        workflow.name, workflow.updated_at = body.name, func.now()
     await session.flush()
     await session.refresh(workflow)
     result = await detail(session, workflow)
@@ -338,7 +346,9 @@ async def get_workflow(workflow: Owned, session: Database):
 @router.put("/{workflow_id}")
 async def save_draft(body: DraftIn, workflow: Owned, session: Database):
     workflow.name, workflow.draft_graph = body.name, body.draft_graph
-    workflow.updated_at = datetime.now(timezone.utc)
+    workflow.updated_at = func.now()  # 배포 시각(published_at, DB now())과 같은 시계로 비교한다 (화면의 '배포 안 한 변경')
+    await session.flush()
+    await session.refresh(workflow, ["updated_at"])
     result = await detail(session, workflow)
     await session.commit()
     return result

@@ -37,6 +37,7 @@ interface Draft {
 type Side = 'ai' | 'test' | 'settings'
 type Picker = 'tools' | 'team' | 'middleware' | 'knowledge' | null
 
+const NO_PROMPT = '시스템 프롬프트를 적어 주세요. 비어 있으면 저장할 수 없어요.'
 const toDraft = (a: AgentDetail): Draft => ({ name: a.name, description: a.description, draft_spec: a.draft_spec })
 
 export default function AgentBuilderPage() {
@@ -208,6 +209,7 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
     setDirty(true)
   }
   const spec = draft.draft_spec
+  const noPrompt = !spec.system_prompt.trim() // 비어 있으면 에이전트가 할 일을 몰라 저장(게시)을 막고 빨갛게 표시한다
   const setSpec = (s: AgentSpec) => edit({ draft_spec: s })
 
   const onSaved = (a: AgentDetail) => {
@@ -298,7 +300,7 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
           {canEdit &&
             <Button variant="ghost" size="icon-sm" title={t('에이전트 삭제')} aria-label={t('에이전트 삭제')} onClick={() => setDialog('delete')}><Trash2 /></Button>}
           {canEdit && <Button variant="outline" size="sm" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>{t('임시 저장')}</Button>}
-          {can('agents.publish') && <Button size="sm" onClick={() => setDialog('publish')}>{t('저장하기')}</Button>}
+          {can('agents.publish') && <Button size="sm" disabled={noPrompt} title={noPrompt ? t(NO_PROMPT) : undefined} onClick={() => setDialog('publish')}>{t('저장하기')}</Button>}
         </div>
 
         <div className="mx-auto max-w-[760px] space-y-4 px-6 py-6">
@@ -329,10 +331,13 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
               </button>
             </div>
             <Textarea rows={11} disabled={!canEdit} value={spec.system_prompt} onChange={(e) => setSpec({ ...spec, system_prompt: e.target.value })}
-              placeholder={t('에이전트가 할 일과 꼭 지킬 규칙을 적어요.')} aria-label={t('시스템 프롬프트')}
-              className="min-h-56 resize-y rounded-[10px] border bg-surface-2 p-4 font-mono text-[13px] leading-relaxed" />
+              placeholder={t('에이전트가 할 일과 꼭 지킬 규칙을 적어요.')} aria-label={t('시스템 프롬프트')} aria-invalid={noPrompt || undefined}
+              className={cn('min-h-56 resize-y rounded-[10px] border bg-surface-2 p-4 font-mono text-[13px] leading-relaxed',
+                noPrompt && 'border-destructive focus-visible:ring-destructive/30')} />
             <div className="mt-2.5 flex justify-between text-xs text-muted-foreground">
-              <span>{t('에이전트가 할 일과 꼭 지킬 규칙을 적어요.')}</span>
+              {noPrompt
+                ? <span role="alert" className="text-destructive">{t(NO_PROMPT)}</span>
+                : <span>{t('에이전트가 할 일과 꼭 지킬 규칙을 적어요.')}</span>}
               <span className="tabular-nums">{t('{n}자', { n: spec.system_prompt.length.toLocaleString() })}</span>
             </div>
           </Card>
@@ -416,7 +421,7 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
             <CardHead icon={BookOpen} title={t('지식')} sub={t('답할 때 참고할 사내 문서')}
               action={canEdit && <Button variant="outline" size="sm" onClick={() => setPicker('knowledge')}>{t('문서 고르기')}</Button>} />
             <p className="mt-3 text-[13px] text-strong">
-              {spec.knowledge?.length ? t('고른 문서 {n}개 안에서만 찾아요.', { n: spec.knowledge.length }) : t('고른 문서 없음 · 권한 안의 전체 사내 문서에서 찾아요.')}
+              {spec.knowledge?.length ? t('사내 문서 검색은 고른 문서 안에서만 해요. 채팅에 붙인 파일은 따로 읽어요.') : t('고른 문서 없음 · 권한 안의 전체 사내 문서에서 찾아요.')}
             </p>
             {!knowledgeTool && <p className="mt-2 rounded-lg bg-warning/10 px-3 py-2 text-xs text-warning">{t('문서 검색 도구를 연결하지 않았어요. 도구에서 사내 문서 도구를 골라야 지식을 찾아 써요.')}</p>}
           </Card>
@@ -487,7 +492,7 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
             <DialogTitle>{t('에이전트를 저장할까요?')}</DialogTitle>
             <DialogDescription>{t('지금 설정을 저장하면 대화와 워크플로에서 사용할 수 있어요.')}</DialogDescription>
           </DialogHeader>
-          <DialogFooter><Button onClick={() => publish.mutate()} disabled={publish.isPending}>{t('저장하기')}</Button></DialogFooter>
+          <DialogFooter><Button onClick={() => publish.mutate()} disabled={publish.isPending || noPrompt}>{t('저장하기')}</Button></DialogFooter>
         </DialogContent>
       </Dialog>
 

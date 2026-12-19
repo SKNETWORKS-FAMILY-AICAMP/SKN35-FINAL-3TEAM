@@ -18,6 +18,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useT } from '@/lib/i18n'
 import { cn, errorMessage, formatTime } from '@/lib/utils'
+import { useConfirm } from '@/components/confirm-dialog'
 
 const blank = (catalog: Catalog): TemplateSaveRequest => ({
   name: '', description: null, example: null, enabled: false,
@@ -98,6 +99,7 @@ function TemplateSheet({ id, initial, catalog, onClose }: { id: number | null; i
 }
 
 export default function TemplatesAdminPage() {
+  const [ask, askDialog] = useConfirm()
   const t = useT()
   const qc = useQueryClient()
   const catalog = useCatalog().data
@@ -163,7 +165,7 @@ export default function TemplatesAdminPage() {
                     <TableCell><Switch aria-label={t('{name} 직원에게 보이기', { name: tpl.name })} checked={tpl.enabled} onCheckedChange={() => toggle.mutate(tpl)} /></TableCell>
                     <TableCell className="pr-4 text-right whitespace-nowrap">
                       <Button size="sm" variant="outline" onClick={() => setEditing({ id: tpl.id, initial: toSave(tpl) })}>{t('편집')}</Button>{' '}
-                      <Button size="sm" variant="ghost" onClick={() => confirm(t("'{name}' 템플릿을 지울까요? 이미 만든 에이전트는 그대로예요.", { name: tpl.name })) && remove.mutate(tpl.id)}>{t('지우기')}</Button>
+                      <Button size="sm" variant="ghost" onClick={async () => { if (await ask({ title: t("'{name}' 템플릿을 지울까요? 이미 만든 에이전트는 그대로예요.", { name: tpl.name }) })) remove.mutate(tpl.id) }}>{t('지우기')}</Button>
                     </TableCell>
                   </TableRow>
                 ))}
@@ -188,6 +190,7 @@ export default function TemplatesAdminPage() {
           <p className="mt-3 text-xs leading-relaxed text-muted-foreground">{t('끈 템플릿은 직원 목록에서 빠지고, 준비 중인 템플릿은 고를 수 없어요.')}</p>
         </aside>
       </div>
+      {askDialog}
       {editing && catalog && <TemplateSheet id={editing.id} initial={editing.initial} catalog={catalog} onClose={() => setEditing(null)} />}
     </div>
   )

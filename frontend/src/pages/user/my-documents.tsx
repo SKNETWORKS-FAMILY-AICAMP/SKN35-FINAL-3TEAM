@@ -19,6 +19,7 @@ import { ShareDocDialog, SharesOverviewDialog } from '@/features/documents/doc-s
 import { UploadKnowledgeDialog } from '@/features/documents/upload-knowledge-dialog'
 import { useT } from '@/lib/i18n'
 import { cn, errorMessage } from '@/lib/utils'
+import { useConfirm } from '@/components/confirm-dialog'
 
 type View = 'all' | LibraryScope
 const SCOPE_DOT: Record<LibraryScope, string> = { mine: 'bg-tile-violet', dept: 'bg-tile-orange', company: 'bg-tile-blue' }
@@ -217,6 +218,7 @@ function UploadDocumentDialog({ open, onOpenChange, onUploaded }: {
 const UPLOAD_STATUS = { processing: '처리 중', ready: '처리 완료', partial: '일부만 읽힘', failed: '처리 실패' }
 
 function Row({ item: d, checked, onCheck, onRemove, inside }: { item: LibraryItem; checked?: boolean; onCheck?: (on: boolean) => void; onRemove?: () => void; inside?: string[] }) {
+  const [ask, askDialog] = useConfirm()
   const t = useT()
   const qc = useQueryClient()
   const refreshUploads = () => { void qc.invalidateQueries({ queryKey: ['library'] }); void qc.invalidateQueries({ queryKey: ['attachments'] }) }
@@ -268,12 +270,13 @@ function Row({ item: d, checked, onCheck, onRemove, inside }: { item: LibraryIte
             </Button>
             {!onRemove && (
               <Button size="icon-sm" variant="ghost" title={t('지우기')} disabled={remove.isPending}
-                onClick={() => { if (window.confirm(t("'{title}'을(를) 지울까요? 묶음집에서도 빠져요.", { title: d.title }))) remove.mutate() }}><Trash2 /></Button>
+                onClick={async () => { if (await ask({ title: t("'{title}'을(를) 지울까요? 묶음집에서도 빠져요.", { title: d.title }) })) remove.mutate() }}><Trash2 /></Button>
             )}
           </>
         )}
         {onRemove && <Button size="icon-sm" variant="ghost" title={t('묶음집에서 빼기')} onClick={onRemove}><X /></Button>}
       </span>
+      {askDialog}
       {canShare && <ShareDocDialog doc={sharing ? { id: d.upload!.id, title: d.title } : null} onOpenChange={setSharing} />}
     </div>
   )
@@ -337,6 +340,7 @@ function CollectionsPanel({ query, openId, onOpen }: { query: ReturnType<typeof 
 }
 
 function CollectionView({ collection: c, items, loading, onBack }: { collection: DocCollection; items: LibraryItem[]; loading: boolean; onBack: () => void }) {
+  const [ask, askDialog] = useConfirm()
   const t = useT()
   const qc = useQueryClient()
   const save = useSaveCollection()
@@ -357,7 +361,7 @@ function CollectionView({ collection: c, items, loading, onBack }: { collection:
         <div className="ml-auto flex gap-2">
           <Button size="sm" variant="outline" onClick={() => setRenaming(true)}>{t('이름 바꾸기')}</Button>
           <Button size="sm" variant="outline" disabled={remove.isPending}
-            onClick={() => { if (window.confirm(t("'{name}' 묶음집을 지울까요? 안에 든 문서는 지워지지 않아요.", { name: c.name }))) remove.mutate() }}><Trash2 />{t('묶음집 지우기')}</Button>
+            onClick={async () => { if (await ask({ title: t("'{name}' 묶음집을 지울까요? 안에 든 문서는 지워지지 않아요.", { name: c.name }) })) remove.mutate() }}><Trash2 />{t('묶음집 지우기')}</Button>
         </div>
       </div>
       <Panel className="flex items-center gap-4 p-4">
@@ -375,6 +379,7 @@ function CollectionView({ collection: c, items, loading, onBack }: { collection:
         {!loading && c.item_keys.filter((k) => byKey.has(k)).map((k) => <Row key={k} item={byKey.get(k)!} onRemove={() => pull(k)} />)}
         {!loading && !c.item_keys.length && <div className="py-10 text-center text-sm text-muted-foreground">{t('아직 담긴 문서가 없어요. 전체 문서에서 골라 담아 보세요.')}</div>}
       </div>
+      {askDialog}
       <NameDialog open={renaming} onOpenChange={setRenaming} title="묶음집 이름 바꾸기" initial={c}
         onSave={(name, description) => ({ id: c.id, name, description, item_keys: c.item_keys })} />
     </>

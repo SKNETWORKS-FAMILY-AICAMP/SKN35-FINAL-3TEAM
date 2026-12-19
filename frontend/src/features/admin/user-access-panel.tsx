@@ -14,8 +14,10 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useT } from '@/lib/i18n'
 import { cn, errorMessage, formatTime } from '@/lib/utils'
+import { useConfirm } from '@/components/confirm-dialog'
 
 export function UserAccessPanel({ customRoles, label }: { customRoles: ScreenRole[]; label: (name: string) => string }) {
+  const [ask, askDialog] = useConfirm()
   const t = useT()
   const qc = useQueryClient()
   const [text, setText] = useState('')
@@ -113,7 +115,7 @@ export function UserAccessPanel({ customRoles, label }: { customRoles: ScreenRol
               <Label className="text-xs">{t('비밀번호 재설정')}</Label>
               <div className="flex flex-wrap items-center gap-2">
                 <Button variant="secondary" disabled={reset.isPending}
-                  onClick={() => confirm(t('{name} 님의 비밀번호 재설정 코드를 발급할까요? 전에 발급한 코드는 쓸 수 없게 돼요.', { name: user.name })) && reset.mutate()}>
+                  onClick={async () => { if (await ask({ title: t('{name} 님의 비밀번호 재설정 코드를 발급할까요? 전에 발급한 코드는 쓸 수 없게 돼요.', { name: user.name }), action: t('재설정 코드 발급'), destructive: false })) reset.mutate() }}>
                   <KeyRound /> {t('재설정 코드 발급')}
                 </Button>
                 <span className="text-xs text-muted-foreground">{t("받은 사람은 로그인 화면의 '비밀번호를 잊었나요?'에서 새 비밀번호를 정해요.")}</span>
@@ -133,6 +135,7 @@ export function UserAccessPanel({ customRoles, label }: { customRoles: ScreenRol
         ) : (
           <p className="grid place-items-center rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">{t('왼쪽에서 사람을 고르면 역할 배정과 비밀번호 재설정을 할 수 있어요.')}</p>
         )}
+      {askDialog}
       </div>
     </section>
   )

@@ -233,6 +233,19 @@ async def test_merge_any_goes_on_once():
     assert state.values["values"]["m"]["arrivals"] == 2 and counted == ["다음"]  # 늦게 온 갈래는 합류에서 끝
 
 
+async def test_agent_step_that_hit_call_limit_fails():
+    """에이전트가 모델 호출 한도에 걸려 멈추면 그 안내 문장을 답으로 넘기지 않고 단계를 실패로 남긴다."""
+    env = Env()
+    limit = env.config.always["model_call_limit"]["run_limit"]
+    looping = env.agent(*[call_tool("send_mail", {"to": "a"}, f"c{i}") for i in range(limit + 2)], answer("끝"))
+    raw = wf(node("a", "agent", agent_id=1, version_no=1, task="안내", on_error="continue"),
+             node("e", "end", outputs=[{"key": "r", "value": "{{a.error}}"}]),
+             edges=[("s", "a"), ("a", "e")])
+    state = await run(env.compile(raw, agents={"a": looping}))
+    value = state.values["values"]["a"]
+    assert "reply" not in value and "멈췄어요" in value["error"] and state.values["result"]["r"] == value["error"]
+
+
 async def test_loop_runs_agent_per_item_in_order_and_keeps_failures():
     env = Env()
     raw = wf(node("L", "loop", items="input.names", agent_id=1, version_no=1, task="{{item}} 안내", concurrency=2,

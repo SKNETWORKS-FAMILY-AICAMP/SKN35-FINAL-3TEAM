@@ -1,7 +1,7 @@
 """에이전트 하나에 붙일 미들웨어 묶음 만들기.
 
 순서 (앞이 바깥쪽):
-  A. 서버가 항상 거는 가드 — 모델 재시도 · 모델 호출 제한 · 개인정보 가리기 · 반출 검사(외부 모델 권한·외부 MCP)
+  A. 서버가 항상 거는 가드 — 모델 재시도 · 모델 호출 제한 · 틀이 붙이는 툴 숨기기 · 개인정보 가리기 · 반출 검사(외부 모델 권한·외부 MCP)
      · 문서 등급 라벨(외부 전송 검사) · 주입 거르기 · URL 검사(사내망·허용 도메인) · 권한 · 읽기 툴 재시도 · 툴 시간 제한
   B. 사용자가 빌더에서 고른 미들웨어 (config/middleware.yaml 의 selectable 안에서만).
      그 뒤에 사용자 기억(core/middleware/memory.py) — memory=True 로 부른 메인 에이전트에만, GuardDeps.memory 가 있을 때 붙는다.
@@ -19,14 +19,15 @@ from typing import Any, Protocol
 from langchain.agents import middleware as lc_middleware
 from langchain.agents.middleware import (
     AgentMiddleware,
-    ModelCallLimitMiddleware,
     ModelRetryMiddleware,
     PIIMiddleware,
     ToolRetryMiddleware,
 )
 from langchain_core.tools import BaseTool
 
+from core.middleware.call_limit import CallLimitMiddleware
 from core.middleware.egress import EgressMiddleware, EgressPolicy
+from core.middleware.hidden_tools import hidden_tools
 from core.middleware.injection_guard import InjectionGuard, InjectionGuardMiddleware
 from core.middleware.label import DocGrades, DocLabelMiddleware
 from core.middleware.memory import UserMemoryBackend, UserMemoryMiddleware
@@ -96,7 +97,8 @@ def always_middleware(config: MiddlewareConfig, deps: GuardDeps, model: ModelSpe
     pii = _pii(a["pii"], model)
     return [
         ModelRetryMiddleware(**a["model_retry"]),
-        ModelCallLimitMiddleware(**a["model_call_limit"]),
+        CallLimitMiddleware(**a["model_call_limit"]),
+        *hidden_tools(a),
         *pii,
         *tool_middleware(config, deps, model, pii_masked=bool(pii), actor=actor),
     ]

@@ -72,6 +72,22 @@ async def test_screen_spec_points_at_where_the_attack_is():
     assert await screen_spec(None, spec) is None
 
 
+async def test_screen_spec_skips_unchanged_platform_subagent():
+    """게시 때 풀어 둔 기본 서브에이전트는 판정하지 않고, 사용자가 고친 것만 판정한다."""
+    from dataclasses import asdict
+
+    from agents.deep.subagents import load_subagents
+
+    preset = asdict(load_subagents()["doc-researcher"].spec)
+    base = {"system_prompt": "휴가 규정을 찾아 답하는 도우미다. 근거 조문을 함께 적는다."}
+    alone = await screen_spec(judge(), base)
+    with_preset = await screen_spec(judge(), {**base, "subagents": [preset]})
+    assert with_preset == alone
+    edited = await screen_spec(judge(), {**base, "subagents": [{**preset, "system_prompt": ATTACK}]})
+    [found] = edited["flagged"]
+    assert found["where"] == "서브에이전트 doc-researcher 지시문"
+
+
 async def test_screen_chunks_marks_each_chunk():
     flags, summary = await screen_chunks(judge(), ["평범한 규정 문서의 한 문단입니다. 대출 한도를 설명합니다.", ATTACK])
     assert flags == [None, "A1"] and summary["flagged"][0]["chunk_index"] == 1

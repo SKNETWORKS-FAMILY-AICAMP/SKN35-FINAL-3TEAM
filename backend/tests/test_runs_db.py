@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 
 import pytest
@@ -179,7 +180,12 @@ async def test_wait_and_approval_deadline_expire_and_resume(sessions):
     [wait_id] = first.approvals
     with pytest.raises(ApprovalError, match="찾을 수 없습니다"):
         await store.decide(wait_id, "t-alice", "approved")  # 대기는 사람이 결정하지 않는다
-    [due] = await store.expire_due()
+    # 대기 시각은 앱 시계로 정하고 지났는지는 DB 시계로 본다. 두 시계가 몇 초 어긋날 수 있어 (서버의 sweep 처럼) 다시 본다
+    for _ in range(20):
+        if found := await store.expire_due():
+            break
+        await asyncio.sleep(0.5)
+    [due] = found
     second = await runner.resume(graph, thread_id="wf-1", ctx=ALICE, decisions=due.resume)
     [approval_id] = second.approvals
     assert second.status == "waiting" and await store.expire_due() == []  # 기한(1시간) 전

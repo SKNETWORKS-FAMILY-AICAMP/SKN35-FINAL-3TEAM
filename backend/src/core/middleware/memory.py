@@ -11,7 +11,8 @@
 - RunContext.memory 가 write 일 때만 고친다 (시험 대화는 read, 워크플로는 off).
 - 개인정보(middleware.yaml always.pii 탐지기)가 들어가면 저장하지 않는다. 최대 길이를 넘어도 저장하지 않는다.
 - 고친 것·막은 것은 감사 로그(audit_log, event_type memory_write)에 남긴다. 내용은 남기지 않고 길이만.
-- 이번 차례에 저장하지 않고 '기억했다'고 답하면 모델을 한 번 더 부른다 (middleware.yaml memory.claim_patterns·unsaved_text).
+- 이번 차례에 저장하지 않고 '기억했다'고 답하면 도구 없이 기억할 줄만 받아, 서버가 me.md 에 덧붙이는 write_file 호출을 만든다
+  (middleware.yaml memory.claim_patterns·extract_prompt). 저장은 모델이 부른 것과 같은 길로 간다.
 """
 
 from __future__ import annotations
@@ -50,6 +51,7 @@ from db.models import AuditLog, User, UserMemory
 FILES = {"me.md": "common", "agent.md": "agent"}  # 파일 이름 → 메모 종류
 SOURCES = [f"/memories/{name}" for name in FILES]
 WRITE_TOOLS = ("write_file", "edit_file")  # deepagents 파일 도구 중 /memories/ 를 고치는 것
+SERVER_CALL = "memory-"  # 서버가 만든 저장 호출의 id 앞머리. 한 차례에 한 번만 만든다
 SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
 
 
@@ -62,10 +64,13 @@ class MemoryConfig:
     blocked_text: str
     too_long_text: str
     readonly_text: str
+    overwrite_text: str
     detectors: tuple[Callable[[str], list], ...]
+    requests: tuple[re.Pattern, ...] = ()  # 직원이 기억해 달라고 하는 말 (이게 있어야 서버가 대신 저장한다)
     claims: tuple[re.Pattern, ...] = ()  # '기억했다'는 말
     claim_negation: re.Pattern | None = None  # 바로 뒤에 오면 기억했다는 말이 아님 ('기억해 두지 않을게요')
-    unsaved_text: str = ""  # 저장 없이 기억했다고 답했을 때 모델에 다시 줄 지시
+    extract_prompt: str = ""  # 저장 없이 기억했다고 답했을 때 기억할 줄만 받는 지시 ({memo}: 지금 공통 메모)
+    none_answer: str = ""  # extract_prompt 에 이 답이면 저장하지 않는다
 
     def claims_saved(self, text: str) -> bool:
         return any(self.claim_negation is None or not self.claim_negation.search(text[found.end():])
@@ -77,10 +82,12 @@ def memory_config(raw: Mapping[str, Any], pii: Mapping[str, Any]) -> MemoryConfi
     detectors += [_regex_detector(pattern) for pattern in (pii.get("patterns") or {}).values()]
     negation = raw.get("claim_negation")
     return MemoryConfig(max_chars=raw["max_chars"], system_prompt=raw["system_prompt"], blocked_text=raw["blocked_text"],
-                        too_long_text=raw["too_long_text"], readonly_text=raw["readonly_text"], detectors=tuple(detectors),
+                        too_long_text=raw["too_long_text"], readonly_text=raw["readonly_text"],
+                        overwrite_text=raw["overwrite_text"], detectors=tuple(detectors),
+                        requests=tuple(re.compile(x) for x in raw.get("request_patterns") or []),
                         claims=tuple(re.compile(x) for x in raw.get("claim_patterns") or []),
                         claim_negation=re.compile(negation) if negation else None,
-                        unsaved_text=(raw.get("unsaved_text") or "").strip())
+                        extract_prompt=(raw.get("extract_prompt") or "").strip(), none_answer=(raw.get("none_answer") or "").strip())
 
 
 def memory_written(messages: Sequence[AnyMessage]) -> bool:
@@ -94,6 +101,16 @@ def memory_written(messages: Sequence[AnyMessage]) -> bool:
              for call in m.tool_calls if call["name"] in WRITE_TOOLS}
     return any(isinstance(m, ToolMessage) and m.status != "error" and paths.get(m.tool_call_id, "").startswith("/memories/")
                for m in turn)
+
+
+def _server_called(messages: Sequence[AnyMessage]) -> bool:
+    """이번 차례에 서버가 이미 저장 호출을 만들었는지 (저장이 막혀도 다시 만들지 않는다)."""
+    for message in reversed(messages):
+        if isinstance(message, HumanMessage):
+            return False
+        if isinstance(message, AIMessage) and any(str(c.get("id", "")).startswith(SERVER_CALL) for c in message.tool_calls):
+            return True
+    return False
 
 
 def _regex_detector(pattern: str) -> Callable[[str], list]:
@@ -214,7 +231,12 @@ class UserMemoryBackend(BackendProtocol):
         return problem, count
 
     async def awrite(self, file_path: str, content: str) -> WriteResult:
-        error, _ = await self._save(file_path, lambda _old: (content, 1), "write_file")
+        def change(old: str) -> tuple[str, int]:
+            if old.strip() and not content.startswith(old.rstrip()):  # 새 메모이거나 덧붙이기만
+                raise EditRefused(self.config.overwrite_text)
+            return content, 1
+
+        error, _ = await self._save(file_path, change, "write_file")
         return WriteResult(error=error) if error else WriteResult(path=file_path)
 
     async def aedit(self, file_path: str, old_string: str, new_string: str, replace_all: bool = False) -> EditResult:  # noqa: FBT001, FBT002
@@ -280,7 +302,8 @@ async def save_memory(session: AsyncSession, config: MemoryConfig, owner: tuple[
 
 class UserMemoryMiddleware(MemoryMiddleware):
     """두 메모를 시스템 프롬프트에 넣는다. 조립 함수가 memory_backend 로 /memories/ 경로를 잇는다.
-    저장하지 않고 '기억했다'고 끝낸 답은 한 번 다시 부른다 (기억을 고칠 수 있는 실행에서만)."""
+    저장하지 않고 '기억했다'고 끝낸 답은, 도구 없이 기억할 줄만 받아 me.md 에 덧붙이는 write_file 호출로 바꾼다
+    (기억을 고칠 수 있는 실행에서만). 그 호출은 그래프가 보통 툴처럼 실행하고, 모델이 그 결과를 보고 다시 답한다."""
 
     def __init__(self, backend: UserMemoryBackend) -> None:
         super().__init__(backend=backend, sources=list(SOURCES), system_prompt=backend.config.system_prompt)
@@ -289,25 +312,47 @@ class UserMemoryMiddleware(MemoryMiddleware):
     def _unsaved_claim(self, request: ModelRequest, response: ModelResponse) -> bool:
         config = self.memory_backend.config
         context = request.runtime.context if request.runtime else None
-        if not config.unsaved_text or not isinstance(context, RunContext) or context.memory != "write":
+        if not config.extract_prompt or not isinstance(context, RunContext) or context.memory != "write":
+            return False
+        said = next((m for m in reversed(request.messages) if isinstance(m, HumanMessage)), None)
+        if said is None or not any(pattern.search(said.text) for pattern in config.requests):
             return False
         reply = next((m for m in reversed(response.result) if isinstance(m, AIMessage)), None)
         if reply is None or reply.tool_calls or not config.claims_saved(reply.text):
             return False
-        return not memory_written(request.messages)
+        return not memory_written(request.messages) and not _server_called(request.messages)
 
-    def _retry(self, request: ModelRequest) -> ModelRequest:
-        prompt = request.system_prompt
-        text = self.memory_backend.config.unsaved_text
-        return request.override(system_message=SystemMessage(f"{prompt}\n\n{text}" if prompt else text))
+    def _extract(self, request: ModelRequest) -> ModelRequest | None:
+        """기억할 줄만 받는 요청: 도구 없이, 이번 사람 말 하나만."""
+        said = next((m for m in reversed(request.messages) if isinstance(m, HumanMessage)), None)
+        if said is None:
+            return None
+        memo = (request.state.get("memory_contents") or {}).get(SOURCES[0]) or ""
+        prompt = self.memory_backend.config.extract_prompt.format(memo=memo or "(없음)")
+        return request.override(system_message=SystemMessage(prompt), messages=[HumanMessage(said.text)], tools=[])
+
+    def _save_call(self, request: ModelRequest, extracted: ModelResponse) -> ModelResponse | None:
+        """받은 줄을 me.md 에 덧붙이는 write_file 호출. 기억할 것이 없으면 None."""
+        reply = next((m for m in reversed(extracted.result) if isinstance(m, AIMessage)), None)
+        lines = [line.strip() for line in (reply.text if reply else "").splitlines() if line.strip()]
+        config = self.memory_backend.config
+        if not lines or (config.none_answer and lines[0].strip("'\" .") == config.none_answer):
+            return None
+        memo = ((request.state.get("memory_contents") or {}).get(SOURCES[0]) or "").rstrip()
+        content = "\n".join([memo, *lines] if memo else lines)
+        call = {"name": "write_file", "args": {"file_path": SOURCES[0], "content": content},
+                "id": f"{SERVER_CALL}{uuid.uuid4().hex[:12]}", "type": "tool_call"}
+        return ModelResponse(result=[AIMessage(content="", tool_calls=[call])])
 
     def wrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]) -> ModelResponse:
         response = super().wrap_model_call(request, handler)
-        return super().wrap_model_call(self._retry(request), handler) if self._unsaved_claim(request, response) else response
+        if not self._unsaved_claim(request, response) or (extract := self._extract(request)) is None:
+            return response
+        return self._save_call(request, handler(extract)) or response
 
     async def awrap_model_call(self, request: ModelRequest,
                                handler: Callable[[ModelRequest], Awaitable[ModelResponse]]) -> ModelResponse:
         response = await super().awrap_model_call(request, handler)
-        if self._unsaved_claim(request, response):
-            return await super().awrap_model_call(self._retry(request), handler)
-        return response
+        if not self._unsaved_claim(request, response) or (extract := self._extract(request)) is None:
+            return response
+        return self._save_call(request, await handler(extract)) or response

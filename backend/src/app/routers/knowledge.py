@@ -15,7 +15,7 @@ from app.services.attachments import knowledge_docs
 from app.services.auth import principal_for
 from app.services.doc_intake import read_upload, register
 from app.settings import settings
-from db.models import AuditLog, Dept, Doc, DocFile, DocVersion, IngestJob
+from db.models import AuditLog, Dept, Doc, DocFile, DocVersion, IngestJob, User
 from knowledge.retrieval import doc_conditions, principal_access
 from permission.contracts import ADMIN, DEPT_HEAD
 
@@ -37,17 +37,19 @@ async def readable_documents(session, user, q: str = "", category: str | None = 
     company = and_(*doc_conditions(**access._asdict()))
     personal = and_(DocVersion.is_current.is_(True), DocVersion.status == "ready",
                     knowledge_docs(principal.user_id, access.dept_id, access.security_grade))
-    query = (select(Doc, Dept.name, DocVersion.registered_at).join(DocVersion, DocVersion.doc_id == Doc.id)
-             .join(Dept, Dept.id == Doc.owner_dept_id)
+    query = (select(Doc, Dept.name, DocVersion.registered_at, User.name).join(DocVersion, DocVersion.doc_id == Doc.id)
+             .join(Dept, Dept.id == Doc.owner_dept_id).outerjoin(User, User.id == Doc.owner_user_id)
              .where(or_(company, personal)))
     if q.strip():  # 화면의 '문서 제목·분류·부서로 검색' 과 같게 세 칸에서 찾는다
         words = [column.contains(q.strip(), autoescape=True) for column in (Doc.title, Doc.category, Dept.name)]
         query = query.where(or_(*words))
     if category:
         query = query.where(Doc.category == category)
+    # 개인 문서는 올린 사람 이름도 준다 (내 문서함이 '공유받은 문서'에 누가 공유했는지 보여 준다)
     return [{"id": doc.id, "title": doc.title, "category": doc.category, "scope": doc.scope,
-             "security_grade": doc.security_grade, "owner_dept": dept, "updated_at": at}
-            for doc, dept, at in await session.execute(query.order_by(Doc.title, Doc.id).limit(limit))]
+             "security_grade": doc.security_grade, "owner_dept": dept, "updated_at": at,
+             "owner_name": owner if doc.scope == "personal" else None}
+            for doc, dept, at, owner in await session.execute(query.order_by(Doc.title, Doc.id).limit(limit))]
 
 
 @router.get("")

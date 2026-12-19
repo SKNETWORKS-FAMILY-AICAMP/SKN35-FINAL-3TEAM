@@ -9,8 +9,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import secrets
+import sys
 from typing import Annotated
 
 from mcp.server.mcpserver import MCPServer
@@ -101,8 +103,11 @@ def main():
         return await collect_and_load(collect_provider_from_env(), store, days=days)
 
     print(f"[market-mcp] 시장 DB 조회 · 수집 ECOS · http://{host}:{port}/mcp", flush=True)
-    uvicorn.run(build_http_app(service, os.environ.get("MARKET_MCP_TOKEN"), host=host, collector=collector),
-                host=host, port=port)
+    app = build_http_app(service, os.environ.get("MARKET_MCP_TOKEN"), host=host, collector=collector)
+    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port))
+    # psycopg(시장 DB)는 윈도에서 selector 루프가 필요하다. uvicorn.run 은 윈도에서 Proactor 루프를 써서 DB 조회가 모두 실패했다
+    loop = asyncio.SelectorEventLoop if sys.platform == "win32" else None
+    asyncio.run(server.serve(), loop_factory=loop)
 
 
 if __name__ == "__main__":

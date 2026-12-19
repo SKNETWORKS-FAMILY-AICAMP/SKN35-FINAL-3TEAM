@@ -105,7 +105,7 @@ export default function SharesPage() {
                 <div className="mt-4 flex flex-wrap items-center gap-2">
                   <p className="min-w-0 flex-1 text-xs text-muted-foreground">
                     {r.can_decide === false ? (r.stage === 'admin' ? t('관리자 승인을 기다리고 있어요.') : t('팀장 승인을 기다리고 있어요.'))
-                      : t('승인하면 {scope} 사용자가 이 에이전트의 배포 버전을 쓸 수 있어요.', { scope: t(SCOPE[r.requested_scope]) })}
+                      : t('승인하면 {scope} 사용자가 이 에이전트의 저장된 버전을 쓸 수 있어요.', { scope: t(SCOPE[r.requested_scope]) })}
                   </p>
                   {r.can_decide !== false && (
                     <>
@@ -160,7 +160,7 @@ export default function SharesPage() {
               <DialogHeader>
                 <DialogTitle>{deciding.outcome === 'approved' ? t('{name} 공유를 승인할까요?', { name: deciding.req.agent.name }) : t('{name} 공유를 거절할까요?', { name: deciding.req.agent.name })}</DialogTitle>
                 <DialogDescription>
-                  {deciding.outcome === 'approved' ? t('{scope} 사용자가 이 에이전트의 배포 버전을 쓸 수 있게 돼요.', { scope: t(SCOPE[deciding.req.requested_scope]) }) : t('요청자에게 사유가 전달돼요.')}
+                  {deciding.outcome === 'approved' ? t('{scope} 사용자가 이 에이전트의 저장된 버전을 쓸 수 있게 돼요.', { scope: t(SCOPE[deciding.req.requested_scope]) }) : t('요청자에게 사유가 전달돼요.')}
                 </DialogDescription>
               </DialogHeader>
               <Textarea placeholder={t('메모 (선택)')} value={comment} onChange={(e) => setComment(e.target.value)} />
