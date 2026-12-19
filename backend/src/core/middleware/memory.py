@@ -66,6 +66,7 @@ class MemoryConfig:
     readonly_text: str
     overwrite_text: str
     detectors: tuple[Callable[[str], list], ...]
+    path_mentions: tuple[tuple[re.Pattern, str], ...] = ()  # 답에서 메모 경로를 지우는 [찾을 글, 바꿀 글]
     requests: tuple[re.Pattern, ...] = ()  # 직원이 기억해 달라고 하는 말 (이게 있어야 서버가 대신 저장한다)
     claims: tuple[re.Pattern, ...] = ()  # '기억했다'는 말
     claim_negation: re.Pattern | None = None  # 바로 뒤에 오면 기억했다는 말이 아님 ('기억해 두지 않을게요')
@@ -84,6 +85,7 @@ def memory_config(raw: Mapping[str, Any], pii: Mapping[str, Any]) -> MemoryConfi
     return MemoryConfig(max_chars=raw["max_chars"], system_prompt=raw["system_prompt"], blocked_text=raw["blocked_text"],
                         too_long_text=raw["too_long_text"], readonly_text=raw["readonly_text"],
                         overwrite_text=raw["overwrite_text"], detectors=tuple(detectors),
+                        path_mentions=tuple((re.compile(a), b) for a, b in raw.get("path_mentions") or []),
                         requests=tuple(re.compile(x) for x in raw.get("request_patterns") or []),
                         claims=tuple(re.compile(x) for x in raw.get("claim_patterns") or []),
                         claim_negation=re.compile(negation) if negation else None,
@@ -344,15 +346,26 @@ class UserMemoryMiddleware(MemoryMiddleware):
                 "id": f"{SERVER_CALL}{uuid.uuid4().hex[:12]}", "type": "tool_call"}
         return ModelResponse(result=[AIMessage(content="", tool_calls=[call])])
 
+    def _hide_paths(self, response: ModelResponse) -> ModelResponse:
+        """직원에게 갈 답(도구 호출 없는 글)에서 메모 파일 경로를 지운다."""
+        mentions = self.memory_backend.config.path_mentions
+        for message in response.result:
+            if isinstance(message, AIMessage) and not message.tool_calls and isinstance(message.content, str):
+                text = message.content
+                for pattern, replacement in mentions:
+                    text = pattern.sub(replacement, text)
+                message.content = text
+        return response
+
     def wrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]) -> ModelResponse:
         response = super().wrap_model_call(request, handler)
         if not self._unsaved_claim(request, response) or (extract := self._extract(request)) is None:
-            return response
-        return self._save_call(request, handler(extract)) or response
+            return self._hide_paths(response)
+        return self._save_call(request, handler(extract)) or self._hide_paths(response)
 
     async def awrap_model_call(self, request: ModelRequest,
                                handler: Callable[[ModelRequest], Awaitable[ModelResponse]]) -> ModelResponse:
         response = await super().awrap_model_call(request, handler)
         if not self._unsaved_claim(request, response) or (extract := self._extract(request)) is None:
-            return response
-        return self._save_call(request, await handler(extract)) or response
+            return self._hide_paths(response)
+        return self._save_call(request, await handler(extract)) or self._hide_paths(response)
