@@ -68,7 +68,7 @@ async def test_agent_writes_reads_and_user_manages_memory(db_sessions):
     guards = GuardDeps(checker=stores.checker, audit=stores.audit, tools=tools, doc_grades=stores.doc_grades,
                        memory=UserMemoryBackend(MEMORY, sessions))
     factory = middleware_factory(CONFIG, guards, load_catalog())
-    spec = AgentSpec(name="기억", system_prompt="", middleware=(MiddlewareChoice("user_memory"),))
+    spec = AgentSpec(name="기억", system_prompt="", middleware=(MiddlewareChoice("user_memory"),))  # 예전 선택은 무시되고 기억은 그대로 붙는다
     runner = Runner(DbApprovalStore(sessions))
 
     def run(model, thread: str, memory: str):

@@ -36,4 +36,5 @@ class AgentExecution:
             middleware=self.middleware,
             checkpointer=None if nested else self.checkpointer,
             response_format=response_format,
+            user_memory=not nested,  # 워크플로 칸에는 기억을 붙이지 않는다
         )

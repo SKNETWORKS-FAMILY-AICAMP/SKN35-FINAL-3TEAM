@@ -57,7 +57,9 @@ async def enforce_screen(request: Request, user: CurrentUser, session: Database)
     if "/share-requests" in path:
         screen = "sharing"
     if screen is not None:
-        await check_screen(session, user.id, screen, request.method not in ("GET", "HEAD"))
+        # Opening an alert consumes it, so readers may delete their own inbox item as part of that action.
+        dismissing_alert = path == "/api/inbox/{alert_id}" and request.method == "DELETE"
+        await check_screen(session, user.id, screen, request.method not in ("GET", "HEAD") and not dismissing_alert)
     if path == "/api/agents/{agent_id}/run":
         await check_screen(session, user.id, "chat", True)
 

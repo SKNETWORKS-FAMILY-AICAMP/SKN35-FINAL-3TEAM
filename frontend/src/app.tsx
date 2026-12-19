@@ -1,7 +1,7 @@
 // 화면 목록과 앱 틀. 메뉴 묶음·이름·아이콘·주소를 여기 한 곳에서 정하고, 왼쪽 메뉴·위쪽 경로 줄·라우트가 모두 이 목록을 읽는다.
 // 관리자 콘솔(/admin/*)은 메뉴 묶음 전체를 관리자용으로 바꿔 끼운다.
 import type { LucideIcon } from 'lucide-react'
-import { Bell, Bot, KeyRound, LayoutTemplate, ListChecks, MessageSquare, Plug, Share2, ShieldCheck, Workflow } from 'lucide-react'
+import { Bot, KeyRound, LayoutTemplate, ListChecks, MessageSquare, Plug, Share2, ShieldCheck, Workflow } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { CircleCheck, FileText, House, LayoutDashboard } from 'lucide-react'
 import type { ReactNode } from 'react'
@@ -27,7 +27,6 @@ import AgentsPage from '@/pages/user/agents'
 import ApprovalsPage from '@/pages/user/approvals'
 import ChatPage from '@/pages/user/chat'
 import HomePage from '@/pages/user/home'
-import InboxPage from '@/pages/user/inbox'
 import LandingPage from '@/pages/landing'
 import MemoriesPage from '@/pages/user/memories'
 import MyDocumentsPage from '@/pages/user/my-documents'
@@ -50,7 +49,6 @@ const USER_GROUPS: Group[] = [
     { path: '/chat', route: '/chat/:sessionId?', name: '작업 채팅', icon: MessageSquare, perm: 'chat', element: <KoreanOnly><ChatPage /></KoreanOnly> }, // 채팅은 언제나 한국어
     { path: '/documents', name: '내 문서함', icon: FileText, perm: 'documents', element: <MyDocumentsPage /> },
     { path: '/approvals', name: '승인함', icon: CircleCheck, perm: 'approvals', element: <ApprovalsPage /> },
-    { path: '/inbox', name: '알림함', icon: Bell, perm: 'inbox', element: <InboxPage /> },
     { path: '/shares', name: '공유 요청', icon: Share2, perm: 'approvals', element: <SharesPage /> }, // 팀장이 부서·전사 공유 요청을 결정하는 곳
     { path: '/agents', name: '에이전트', icon: Bot, perm: 'agents', element: <AgentsPage /> },
     { path: '/agents/:agentId', name: '에이전트', perm: 'agents', element: <AgentBuilderPage /> },
@@ -130,6 +128,7 @@ function Workspace({ me }: { me?: Me }) {
         <Routes>
           <Route path="/" element={userHome === '/' ? <Notice text={t('쓸 수 있는 화면이 없어요. 관리자에게 화면 권한을 요청해 주세요.')} /> : <Navigate to={me?.is_admin ? ADMIN_HOME : userHome} replace />} />
           <Route path="/login" element={<Navigate to={me?.is_admin ? ADMIN_HOME : userHome} replace />} />
+          <Route path="/inbox" element={<Navigate to={userHome} replace />} />
           {me?.is_admin && <Route path="/admin" element={<Navigate to={ADMIN_HOME} replace />} />}
           {visible.map((s) => (
             <Route key={s.path} path={s.route ?? s.path}

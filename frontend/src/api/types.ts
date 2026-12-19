@@ -216,12 +216,14 @@ export interface InboxItem {
   title: string
   created_at: string
   read_at: string | null
+  counts?: Record<string, number>
+  payload?: { thread_id?: string; approval_id?: number }
 }
 
 export interface InboxDetail extends InboxItem {
   summary: string
   summary_dropped: boolean
-  payload?: { approval_id?: number } // 워크플로 승인 요청 알림이면 그 자리에서 승인·거절한다
+  payload?: { thread_id?: string; approval_id?: number } // 에이전트 결과는 대화로, 승인 알림은 승인 화면으로 연결한다
 }
 export type ScreenAccess = 'read' | 'write' | 'none'
 export type ScreenPermissions = Partial<Record<Screen, ScreenAccess>>
