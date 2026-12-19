@@ -64,7 +64,9 @@ class MemoryConfig:
     blocked_text: str
     too_long_text: str
     readonly_text: str
+    overwrite_text: str
     detectors: tuple[Callable[[str], list], ...]
+    requests: tuple[re.Pattern, ...] = ()  # 직원이 기억해 달라고 하는 말 (이게 있어야 서버가 대신 저장한다)
     claims: tuple[re.Pattern, ...] = ()  # '기억했다'는 말
     claim_negation: re.Pattern | None = None  # 바로 뒤에 오면 기억했다는 말이 아님 ('기억해 두지 않을게요')
     extract_prompt: str = ""  # 저장 없이 기억했다고 답했을 때 기억할 줄만 받는 지시 ({memo}: 지금 공통 메모)
@@ -80,7 +82,9 @@ def memory_config(raw: Mapping[str, Any], pii: Mapping[str, Any]) -> MemoryConfi
     detectors += [_regex_detector(pattern) for pattern in (pii.get("patterns") or {}).values()]
     negation = raw.get("claim_negation")
     return MemoryConfig(max_chars=raw["max_chars"], system_prompt=raw["system_prompt"], blocked_text=raw["blocked_text"],
-                        too_long_text=raw["too_long_text"], readonly_text=raw["readonly_text"], detectors=tuple(detectors),
+                        too_long_text=raw["too_long_text"], readonly_text=raw["readonly_text"],
+                        overwrite_text=raw["overwrite_text"], detectors=tuple(detectors),
+                        requests=tuple(re.compile(x) for x in raw.get("request_patterns") or []),
                         claims=tuple(re.compile(x) for x in raw.get("claim_patterns") or []),
                         claim_negation=re.compile(negation) if negation else None,
                         extract_prompt=(raw.get("extract_prompt") or "").strip(), none_answer=(raw.get("none_answer") or "").strip())
@@ -227,7 +231,12 @@ class UserMemoryBackend(BackendProtocol):
         return problem, count
 
     async def awrite(self, file_path: str, content: str) -> WriteResult:
-        error, _ = await self._save(file_path, lambda _old: (content, 1), "write_file")
+        def change(old: str) -> tuple[str, int]:
+            if old.strip() and not content.startswith(old.rstrip()):  # 새 메모이거나 덧붙이기만
+                raise EditRefused(self.config.overwrite_text)
+            return content, 1
+
+        error, _ = await self._save(file_path, change, "write_file")
         return WriteResult(error=error) if error else WriteResult(path=file_path)
 
     async def aedit(self, file_path: str, old_string: str, new_string: str, replace_all: bool = False) -> EditResult:  # noqa: FBT001, FBT002
@@ -304,6 +313,9 @@ class UserMemoryMiddleware(MemoryMiddleware):
         config = self.memory_backend.config
         context = request.runtime.context if request.runtime else None
         if not config.extract_prompt or not isinstance(context, RunContext) or context.memory != "write":
+            return False
+        said = next((m for m in reversed(request.messages) if isinstance(m, HumanMessage)), None)
+        if said is None or not any(pattern.search(said.text) for pattern in config.requests):
             return False
         reply = next((m for m in reversed(response.result) if isinstance(m, AIMessage)), None)
         if reply is None or reply.tool_calls or not config.claims_saved(reply.text):

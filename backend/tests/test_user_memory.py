@@ -79,7 +79,7 @@ async def test_agent_writes_reads_and_user_manages_memory(db_sessions):
     # 채팅: 공통·에이전트 메모를 쓰고, 개인정보가 든 쓰기는 막힌다
     model = scripted(write_call("/memories/me.md", "- 보고서는 표로", "c1"),
                      write_call("/memories/agent.md", "- 금액은 원 단위", "c2"),
-                     write_call("/memories/me.md", "- 연락처 010-1234-5678", "c3"),
+                     write_call("/memories/me.md", "- 보고서는 표로\n- 연락처 010-1234-5678", "c3"),
                      AIMessage(content="기억했어요"))
     outcome = await run(model, "t1", "write")
     assert outcome.reply == "기억했어요"
@@ -97,6 +97,16 @@ async def test_agent_writes_reads_and_user_manages_memory(db_sessions):
     tool_results = [m.content for m in outcome.state["messages"] if m.type == "tool"]
     assert any(MEMORY.readonly_text in str(c) for c in tool_results)
 
+    # write_file 로 있는 메모를 통째로 덮으면 막고, 뒤에 덧붙이는 것은 받는다
+    model = scripted(write_call("/memories/me.md", "/memories/me.md", "c5"),
+                     write_call("/memories/me.md", "- 보고서는 표로\n- 결론 먼저", "c6"), AIMessage(content="기억했어요"))
+    outcome = await run(model, "t3", "write")
+    tool_results = [str(m.content) for m in outcome.state["messages"] if m.type == "tool"]
+    assert MEMORY.overwrite_text in tool_results[0] and MEMORY.overwrite_text not in tool_results[1]
+    async with db_sessions() as session:
+        common = await session.scalar(select(UserMemory.content).where(UserMemory.user_id == user.id, UserMemory.agent_id.is_(None)))
+    assert common == "- 보고서는 표로\n- 결론 먼저"
+
     # 내 기억 화면: 보고, 고치고(개인정보는 422), 지운다
     async def test_session():
         async with db_sessions() as session:
@@ -108,7 +118,7 @@ async def test_agent_writes_reads_and_user_manages_memory(db_sessions):
             assert (await client.post("/api/auth/login", json={"login_id": "G1002", "password": password})).status_code == 200
             listed = (await client.get("/api/me/memories")).json()
             assert [(m["agent"], m["content"]) for m in listed] == [
-                (None, "- 보고서는 표로"), ({"id": agent.id, "name": "기억 시험"}, "- 금액은 원 단위")]
+                (None, "- 보고서는 표로\n- 결론 먼저"), ({"id": agent.id, "name": "기억 시험"}, "- 금액은 원 단위")]
             put = await client.put("/api/me/memories/common", json={"content": "- 표로, 짧게"})
             assert (put.status_code, put.json()["content"], put.json()["updated_via"]) == (200, "- 표로, 짧게", "user")
             assert (await client.put("/api/me/memories/common", json={"content": "a@b.com"})).status_code == 422
@@ -160,12 +170,12 @@ async def test_reply_that_claims_memory_without_saving_gets_a_server_save_call()
         """deepagents 파일 도구 대신: 받은 것만 돌려준다."""
         return f"Updated file {file_path}"
 
-    async def run(memory: str, *answers: str):
+    async def run(memory: str, *answers: str, said: str = "표로 받는 걸 좋아해. 기억해 줘"):
         model = scripted(*(AIMessage(content=a) for a in answers))
         agent = create_agent(model=model, tools=[write_file], middleware=[UserMemoryMiddleware(NoMemos(MEMORY, sessions=None))],
                              context_schema=RunContext)
         ctx = RunContext(Principal(user_id="G1002"), session_id="t", agent_id="1", run_id="t", memory=memory)
-        state = await agent.ainvoke({"messages": [("user", "표로 받는 걸 좋아해. 기억해 줘")]}, context=ctx)
+        state = await agent.ainvoke({"messages": [("user", said)]}, context=ctx)
         calls = [c for m in state["messages"] if isinstance(m, AIMessage) for c in m.tool_calls]
         return state["messages"][-1].text, calls, len(list(model.messages))
 
@@ -192,3 +202,6 @@ async def test_reply_that_claims_memory_without_saving_gets_a_server_save_call()
     # 기억을 못 고치는 실행(시험 대화)이나 기억했다는 말이 없으면 따로 부르지 않는다
     assert (await run("read", "메모해 둘게요.", "남는 답"))[::2] == ("메모해 둘게요.", 1)
     assert (await run("write", "따로 기억해 두지 않을게요.", "남는 답"))[::2] == ("따로 기억해 두지 않을게요.", 1)
+    # 기억해 달라는 말이 없으면 ('파일을 저장했어요' 같은 답이어도) 저장하지 않는다
+    assert (await run("write", "엑셀 파일을 내 문서에 저장했어요.", "남는 답", said="실적 엑셀 표 만들어줘"))[::2] == (
+        "엑셀 파일을 내 문서에 저장했어요.", 1)
