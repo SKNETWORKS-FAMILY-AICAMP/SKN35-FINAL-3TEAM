@@ -9,14 +9,15 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 
+from agents.deep.subagents import load_subagents
 from app.routers.auth import CurrentUser, Database
 from app.services.auth import token_digest
 from app.services.mcp_servers import McpHub, profiles
 from app.services.screen_access import screen_permissions
 from app.settings import settings
 from db.models import (
-    Agent, AgentShareRequest, ApprovalRequest, AuditLog, Dept, PasswordReset, PolicyRule, ScreenRole,
-    ScreenRoleAssignment, User, UserRole, WorkflowRun,
+    Agent, AgentShareRequest, AgentVersion, ApprovalRequest, AuditLog, Dept, PasswordReset, PolicyRule, ScreenRole,
+    ScreenRoleAssignment, User, UserAdditionalDept, UserRole, WorkflowRun,
 )
 from permission.checker import validate_rules
 from permission.contracts import ADMIN, BUILTIN_ROLES, ConditionOp
@@ -36,6 +37,7 @@ async def require_admin(user: CurrentUser, session: Database, request: Request):
 
 
 router = APIRouter(prefix="/api", tags=["admin"], dependencies=[Depends(require_admin)])
+
 
 
 @router.get("/admin/dashboard")
@@ -87,9 +89,8 @@ async def dashboard(session: Database, days: Annotated[int, Query(ge=1, le=31)] 
                              counts.get("completed", 0), counts.get("failed", 0)))
         return Response("\ufeff" + output.getvalue(), media_type="text/csv",
                         headers={"Content-Disposition": 'attachment; filename="usage-report.csv"'})
-    pending_execution, oldest_execution = (await session.execute(
-        select(func.count(), func.min(ApprovalRequest.created_at)).where(ApprovalRequest.status == "pending")
-    )).one()
+    pending_execution = await session.scalar(
+        select(func.count()).select_from(ApprovalRequest).where(ApprovalRequest.status == "pending"))
     pending_share, oldest_share = (await session.execute(
         select(func.count(), func.min(AgentShareRequest.requested_at)).where(AgentShareRequest.status == "pending")
     )).one()
@@ -97,6 +98,58 @@ async def dashboard(session: Database, days: Annotated[int, Query(ge=1, le=31)] 
     recently_signed_in = await session.scalar(select(func.count()).select_from(User).where(
         User.is_active, User.last_login_at >= lower, User.last_login_at < upper,
     ))
+    in_period = (AuditLog.ts >= lower, AuditLog.ts < upper)
+    # 사람·날짜별 실행: 이 기간 에이전트 실행 + 워크플로 실행(시험 제외)
+    agent_user_day = select(AuditLog.user_id, agent_day, func.count()).where(
+        AuditLog.event_type == "agent_run_finished", AuditLog.user_id.is_not(None), *in_period,
+    ).group_by(AuditLog.user_id, agent_day)
+    workflow_user_day = select(WorkflowRun.user_id, run_day, func.count()).where(
+        WorkflowRun.started_at >= lower, WorkflowRun.started_at < upper, WorkflowRun.trigger != "test",
+    ).group_by(WorkflowRun.user_id, run_day)
+    runs_by_user: dict[int, int] = {}
+    users_by_day: dict[date, set[int]] = {day: set() for day in daily}
+    for query in (agent_user_day, workflow_user_day):
+        for user_id, day, count in await session.execute(query):
+            runs_by_user[user_id] = runs_by_user.get(user_id, 0) + count
+            users_by_day[day].add(user_id)
+    # 부서별 사용: 활성 구성원 중 이 기간에 한 번이라도 쓴 사람 (쓴 사람이 없는 부서도 보인다)
+    by_dept: dict[str | None, dict] = {}
+    for user_id, dept_name in await session.execute(
+        select(User.id, Dept.name).outerjoin(Dept, Dept.id == User.dept_id).where(User.is_active)
+    ):
+        row = by_dept.setdefault(dept_name, {"members": 0, "users": 0, "runs": 0})
+        row["members"] += 1
+        if user_id in runs_by_user:
+            row["users"] += 1
+            row["runs"] += runs_by_user[user_id]
+    dept_usage = sorted(({"dept_name": name, **row} for name, row in by_dept.items()),
+                        key=lambda row: (-row["runs"], -row["members"], row["dept_name"] or ""))
+    # 서브에이전트: 켜진 게시 에이전트의 최신 버전에 넣은 수(구성) + 이 기간 실행에서 실제로 맡긴 횟수(실행 기록 context)
+    labels = {key: entry.label for key, entry in load_subagents().items()}
+    subagents: dict[str, dict] = {}
+    published = with_subagents = 0
+    latest_specs = (select(AgentVersion.spec).join(Agent, Agent.id == AgentVersion.agent_id).where(Agent.status == "active")
+                    .distinct(AgentVersion.agent_id).order_by(AgentVersion.agent_id, AgentVersion.version_no.desc()))
+    for spec in await session.scalars(latest_specs):
+        names = {str(item.get("name")) for item in (spec or {}).get("subagents") or [] if isinstance(item, dict) and item.get("name")}
+        published += 1
+        with_subagents += bool(names)
+        for name in names:
+            subagents.setdefault(name, {"agents": 0, "uses": 0})["agents"] += 1
+    runs_with_subagents = 0
+    for context in await session.scalars(select(AuditLog.context).where(
+        AuditLog.event_type == "agent_run_finished", AuditLog.context.is_not(None), *in_period,
+    )):
+        used = [str(name) for name in (context or {}).get("subagents") or []]
+        runs_with_subagents += bool(used)
+        for name in used:
+            subagents.setdefault(name, {"agents": 0, "uses": 0})["uses"] += 1
+    subagent_usage = {
+        "published_agents": published, "agents_with_subagents": with_subagents,
+        "agent_runs": sum(counts["completed"] + counts["failed"] for counts in agent_daily.values()), "runs_with_subagents": runs_with_subagents,
+        "items": sorted(({"name": name, "label": labels.get(name, name), **row} for name, row in subagents.items()),
+                        key=lambda row: (-row["uses"], -row["agents"], row["label"])),
+    }
     return {"from": start, "to": end, "enabled_users": active_users,
             "users_signed_in_during_period": recently_signed_in,
             "policy_decisions": dict(decision_rows.all()),
@@ -105,7 +158,10 @@ async def dashboard(session: Database, days: Annotated[int, Query(ge=1, le=31)] 
             "executions": {"completed": successes, "failed": failures, "previous_total": previous_agents + previous_workflows,
                            "success_rate": successes / (successes + failures) if successes + failures else None},
             "pending_approvals": {"execution": pending_execution, "share": pending_share,
-                                  "oldest_at": min((ts for ts in (oldest_execution, oldest_share) if ts), default=None)}}
+                                  "share_oldest_at": oldest_share},
+            "dept_usage": dept_usage,
+            "subagent_usage": subagent_usage,
+            "daily_users": [{"date": day, "users": len(users)} for day, users in users_by_day.items()]}
 
 
 @router.get("/admin/roles")
@@ -139,6 +195,57 @@ async def issue_password_reset(user_id: int, actor: CurrentUser, session: Databa
     await session.commit()
     response.headers["Cache-Control"] = "no-store"
     return {"token": token, "expires_at": expires}
+
+
+@router.get("/admin/users/{user_id}/departments")
+async def user_departments(user_id: int, session: Database):
+    user = await session.get(User, user_id)
+    if user is None:
+        raise HTTPException(404, "사용자를 찾을 수 없습니다.")
+    additional = (await session.execute(select(UserAdditionalDept.dept_id, UserAdditionalDept.security_grade).where(
+        UserAdditionalDept.user_id == user_id))).all()
+    rows = (await session.execute(select(Dept.id, Dept.name).order_by(Dept.name))).all()
+    return {"primary_department_id": user.dept_id, "primary_security_grade": user.security_grade,
+            "department_ids": [user.dept_id, *(dept_id for dept_id, _ in additional)],
+            "department_grades": {dept_id: grade for dept_id, grade in additional},
+            "departments": [{"id": row.id, "name": row.name} for row in rows]}
+
+
+class UserDepartmentsIn(BaseModel):
+    department_ids: list[int] = Field(max_length=100)
+    department_grades: dict[int, int] = Field(default_factory=dict)
+
+
+@router.put("/admin/users/{user_id}/departments")
+async def set_user_departments(user_id: int, body: UserDepartmentsIn, actor: CurrentUser, session: Database):
+    user = await session.get(User, user_id, with_for_update=True)
+    if user is None or not user.is_active:
+        raise HTTPException(404, "활성 사용자를 찾을 수 없습니다.")
+    wanted = set(body.department_ids) - {user.dept_id}
+    if len(wanted) != len(body.department_ids) - (1 if user.dept_id in body.department_ids else 0):
+        raise HTTPException(422, "부서를 중복해서 선택할 수 없습니다.")
+    known = set((await session.scalars(select(Dept.id).where(Dept.id.in_(wanted)))).all()) if wanted else set()
+    if known != wanted:
+        raise HTTPException(422, "선택한 부서가 없습니다.")
+    if set(body.department_grades) != wanted or any(type(grade) is not int or not 1 <= grade <= 5
+                                                   for grade in body.department_grades.values()):
+        raise HTTPException(422, "추가 부서마다 1~5 등급을 지정해 주세요.")
+    current = (await session.scalars(select(UserAdditionalDept).where(UserAdditionalDept.user_id == user.id))).all()
+    current_by_dept = {row.dept_id: row for row in current}
+    for dept_id, row in current_by_dept.items():
+        if dept_id not in wanted:
+            await session.delete(row)
+    for dept_id in sorted(wanted):
+        if dept_id in current_by_dept:
+            current_by_dept[dept_id].security_grade = body.department_grades[dept_id]
+        else:
+            session.add(UserAdditionalDept(user_id=user.id, dept_id=dept_id,
+                                           security_grade=body.department_grades[dept_id]))
+    session.add(AuditLog(event_type="user_departments_changed", user_id=actor.id, target_type="user",
+                         target_id=user.id, context={"department_ids": sorted({user.dept_id, *wanted})}))
+    await session.commit()
+    return {"primary_department_id": user.dept_id, "department_ids": [user.dept_id, *sorted(wanted)],
+            "department_grades": body.department_grades}
 
 
 @router.get("/admin/policy-rules")

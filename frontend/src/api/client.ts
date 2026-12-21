@@ -105,6 +105,7 @@ export const api = {
     send: (id: string, b: T.SendMessageRequest) => post<T.RunStarted>(`/chat/sessions/${id}/messages`, b), // POST /api/chat/sessions/:id/messages
     stop: (id: string) => post<void>(`/chat/sessions/${id}/stop`),
     remove: (id: string) => del(`/chat/sessions/${id}`),
+    removeMany: (ids: string[]) => post<T.DeleteChatSessionsResponse>('/chat/sessions/delete', { ids }), // POST /api/chat/sessions/delete (선택 삭제)
   },
 
   templates: {

@@ -10,6 +10,7 @@ import { PageHeader, Panel, QueryStatus } from '@/components/layout'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { UploadKnowledgeDialog } from '@/features/documents/upload-knowledge-dialog'
@@ -31,6 +32,7 @@ export default function CompanyDocsPage() {
   const [status, setStatus] = useState<string>(ALL)
   const [selected, setSelected] = useState<number | null>(null)
   const [uploading, setUploading] = useState(false)
+  const [deleteQueueOpen, setDeleteQueueOpen] = useState(false)
   const filter = { q: text.trim() || undefined, status: status === ALL ? undefined : status }
 
   const q = useInfiniteQuery({
@@ -49,8 +51,10 @@ export default function CompanyDocsPage() {
   return (
     <div>
       <PageHeader title={t('전사 문서')} description={t('전 직원이 보는 사내 문서를 올리고, AI 검색에 쓸지와 처리 상태를 관리해요. 검색에 반영된 문서는 에이전트가 답변 근거로 써요.')}>
+        <Button variant="outline" onClick={() => setDeleteQueueOpen(true)}>{t('부서 문서 삭제 요청')}</Button>
         <Button onClick={() => setUploading(true)}><Upload />{t('전사 문서 올리기')}</Button>
       </PageHeader>
+      <DepartmentDeleteQueue open={deleteQueueOpen} onOpenChange={setDeleteQueueOpen} />
       <div className="grid gap-4 px-8 pb-8">
         <div className="flex items-center gap-2 rounded-lg bg-muted px-3 py-2 text-[13px] text-muted-foreground">
           <Lock className="size-3.5 shrink-0" />
@@ -140,6 +144,29 @@ export default function CompanyDocsPage() {
       <UploadKnowledgeDialog scope="company" open={uploading} onOpenChange={setUploading} />
     </div>
   )
+}
+
+function DepartmentDeleteQueue({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  const t = useT()
+  const qc = useQueryClient()
+  const query = useQuery({ queryKey: ['department-delete-requests'], queryFn: documentsApi.departmentDeleteRequests.list, enabled: open })
+  const finalize = useMutation({ mutationFn: documentsApi.departmentDeleteRequests.finalize,
+    onSuccess: () => { toast.success(t('부서 문서를 최종 정리했어요.')); void qc.invalidateQueries({ queryKey: ['department-delete-requests'] }) },
+    onError: (e) => toast.error(errorMessage(e)) })
+  return <Dialog open={open} onOpenChange={onOpenChange}><DialogContent className="max-w-2xl">
+    <DialogHeader><DialogTitle>{t('부서 문서 삭제 요청')}</DialogTitle><DialogDescription>{t('부서장이 요청한 문서를 확인하고 최종 정리할 수 있어요.')}</DialogDescription></DialogHeader>
+    <QueryStatus query={query} />
+    <ul className="max-h-[60vh] divide-y overflow-auto rounded-lg border">
+      {query.data?.items.map((doc) => <li key={doc.id} className="flex items-center gap-3 p-3">
+        <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{doc.title}</p><p className="text-xs text-muted-foreground">{doc.owner_dept} · {doc.file_name} · {t('{n}등급', { n: doc.security_grade })}</p></div>
+        <Button size="sm" variant="destructive" disabled={finalize.isPending} onClick={() => {
+          if (window.confirm(t("'{name}' 문서의 원본과 파싱 데이터를 최종 삭제할까요?", { name: doc.title }))) finalize.mutate(doc.id)
+        }}>{t('최종 삭제')}</Button>
+      </li>)}
+      {query.data && !query.data.items.length && <li className="p-8 text-center text-sm text-muted-foreground">{t('대기 중인 삭제 요청이 없어요.')}</li>}
+    </ul>
+    <DialogFooter><Button variant="outline" onClick={() => onOpenChange(false)}>{t('닫기')}</Button></DialogFooter>
+  </DialogContent></Dialog>
 }
 
 function Stat({ icon: Icon, tile, label, value, hint, danger }: { icon: LucideIcon; tile: string; label: string; value: number; hint?: string; danger?: boolean }) {

@@ -34,7 +34,9 @@ PREFIXES = (
     ("/api/inbox", "inbox"),
     ("/api/document-uploads", "documents"),
     ("/api/me/collections", "documents"),
+    ("/api/document-library", "documents"),
     ("/api/knowledge/documents", "agents"),  # 빌더 지식 단계 (등록은 관리자·부서장만, 라우터가 따로 본다)
+    ("/api/dept-documents", "documents"),
     ("/api/attachments", "chat"),
     ("/api/agents", "agents"),
     ("/api/workflows", "workflows"),

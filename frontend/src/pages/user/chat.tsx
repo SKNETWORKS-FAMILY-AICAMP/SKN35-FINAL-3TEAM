@@ -1,4 +1,5 @@
 // 채팅 (피그마 시안 U03): 왼쪽 대화 목록(검색·날짜 묶음), 오른쪽 배포된 에이전트와의 대화
+// 목록 위 '선택'을 누르면 대화마다 체크칸이 생기고, 고른 대화를 한 번에 지운다 (POST /api/chat/sessions/delete).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus, Search, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -8,6 +9,7 @@ import { api } from '@/api/client'
 import { useCan } from '@/api/hooks'
 import type { ChatSession } from '@/api/types'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { QueryStatus } from '@/components/layout'
 import { useCrumb } from '@/components/shell'
@@ -101,18 +103,63 @@ export default function ChatPage() {
   const q = search.trim()
   const shown = q ? sessions.filter((s) => (s.title ?? '').includes(q) || (s.agent_name ?? '').includes(q)) : sessions
 
+  // 선택 삭제: 지금 목록에 보이는 대화 중 고른 것만 지운다 (검색으로 가려진 대화는 고른 적이 있어도 안 지운다)
+  const [selecting, setSelecting] = useState(false)
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const picked = shown.filter((s) => selected.has(s.id))
+  const allOn = shown.length > 0 && picked.length === shown.length
+  const toggle = (id: string) => setSelected((cur) => {
+    const next = new Set(cur)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    return next
+  })
+  const stopSelecting = () => { setSelecting(false); setSelected(new Set()) }
+  const removeMany = useMutation({
+    mutationFn: api.chat.removeMany,
+    onSuccess: ({ deleted, running }) => {
+      const gone = new Set(deleted)
+      if (sessionId && gone.has(sessionId)) navigate('/chat', { replace: true })
+      qc.setQueryData<ChatSession[]>(['chat-sessions'], (items) => items?.filter((item) => !gone.has(item.id)))
+      for (const id of deleted) qc.removeQueries({ queryKey: ['chat-messages', id] })
+      void qc.invalidateQueries({ queryKey: ['chat-sessions'] })
+      void qc.invalidateQueries({ queryKey: ['approvals'] })
+      if (deleted.length) toast.success(`대화 ${deleted.length}개를 삭제했어요.`)
+      if (running.length) {
+        toast.info(`답을 만드는 중인 대화 ${running.length}개는 남겼어요. 멈춘 뒤 지워 주세요.`)
+        setSelected(new Set(running))
+      } else stopSelecting()
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+  })
+
   return (
     <div className="grid h-full grid-cols-[284px_minmax(0,1fr)]">
       <div className="flex min-h-0 flex-col border-r bg-sidebar">
         <div className="flex items-center justify-between gap-2 px-3.5 pt-4 pb-3">
           <h1 className="text-base font-bold tracking-tight">작업 채팅</h1>
-          <Button size="sm" variant="secondary" onClick={() => setPicking(true)}><Plus /> 새 대화</Button>
+          <div className="flex items-center gap-1">
+            {can('chat.delete') && (selecting || sessions.length > 0) && (
+              <Button size="sm" variant="ghost" aria-pressed={selecting} onClick={() => (selecting ? stopSelecting() : setSelecting(true))}>
+                {selecting ? '취소' : '선택'}
+              </Button>
+            )}
+            <Button size="sm" variant="secondary" onClick={() => setPicking(true)}><Plus /> 새 대화</Button>
+          </div>
         </div>
         <div className="relative mx-3.5 mb-2">
           <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
           <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="대화 검색" aria-label="대화 검색"
             className="h-9 w-full rounded-[10px] border bg-surface-2 pr-3 pl-9 text-[13px] outline-none placeholder:text-muted-foreground focus:border-ring" />
         </div>
+        {selecting && (
+          <label className="mx-3.5 flex cursor-pointer items-center gap-2.5 px-2.5 py-1.5 text-xs text-muted-foreground">
+            <Checkbox checked={allOn} disabled={!shown.length}
+              onCheckedChange={(on) => setSelected(on ? new Set(shown.map((s) => s.id)) : new Set())} />
+            <span className="flex-1">{q ? '검색된 대화 모두 고르기' : '모두 고르기'}</span>
+            <span className="tabular-nums">{picked.length}개 선택됨</span>
+          </label>
+        )}
         <div className="flex-1 overflow-x-hidden overflow-y-auto px-3.5 pb-4">
           {sessionsQuery.isSuccess && !shown.length && (
             <p className="px-1 pt-6 text-center text-[13px] text-muted-foreground">{q ? '맞는 대화가 없어요.' : '아직 대화가 없어요.'}</p>
@@ -121,11 +168,9 @@ export default function ChatPage() {
             <section key={g.title}>
               <h2 className="px-2 pt-3 pb-1.5 text-xs text-muted-foreground">{g.title}</h2>
               <ul className="grid grid-cols-[minmax(0,1fr)] gap-1">
-                {g.items.map((s) => (
-                  <li key={s.id}>
-                    <Link to={`/chat/${s.id}`}
-                      className={cn('flex items-start gap-2.5 rounded-[10px] border border-transparent px-2.5 py-2.5 hover:bg-surface-2',
-                        s.id === sessionId && 'border-border bg-card shadow-xs hover:bg-card')}>
+                {g.items.map((s) => {
+                  const body = (
+                    <>
                       <AgentIcon agentId={s.agent_id} />
                       <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] gap-0.5">
                         <span className="flex min-w-0 items-baseline gap-2">
@@ -136,13 +181,40 @@ export default function ChatPage() {
                           {s.agent_name ?? '삭제된 에이전트'}
                         </span>
                       </span>
-                    </Link>
-                  </li>
-                ))}
+                    </>
+                  )
+                  const row = 'flex items-start gap-2.5 rounded-[10px] border border-transparent px-2.5 py-2.5 hover:bg-surface-2'
+                  return (
+                    <li key={s.id}>
+                      {selecting ? (
+                        <label className={cn(row, 'cursor-pointer', selected.has(s.id) && 'border-border bg-card shadow-xs hover:bg-card')}>
+                          <Checkbox className="mt-2.5" checked={selected.has(s.id)} onCheckedChange={() => toggle(s.id)} />
+                          {body}
+                        </label>
+                      ) : (
+                        <Link to={`/chat/${s.id}`} className={cn(row, s.id === sessionId && 'border-border bg-card shadow-xs hover:bg-card')}>
+                          {body}
+                        </Link>
+                      )}
+                    </li>
+                  )
+                })}
               </ul>
             </section>
           ))}
         </div>
+        {selecting && (
+          <div className="border-t px-3.5 py-3">
+            <Button variant="destructive" size="sm" className="w-full" disabled={!picked.length || removeMany.isPending}
+              onClick={async () => {
+                if (await ask({ title: `대화 ${picked.length}개를 삭제할까요?`, description: '지운 대화 기록은 되돌릴 수 없어요.' })) {
+                  removeMany.mutate(picked.map((s) => s.id))
+                }
+              }}>
+              <Trash2 /> 선택한 대화 삭제{picked.length > 0 && ` (${picked.length})`}
+            </Button>
+          </div>
+        )}
       </div>
 
       {session ? (

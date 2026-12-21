@@ -72,8 +72,10 @@ class User(Base):
 
 class UserAdditionalDept(Base):
     __tablename__ = "user_additional_dept"
+    __table_args__ = (CheckConstraint(GRADE_CHECK, name="ck_user_additional_dept_security_grade"),)
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     dept_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("dept.id", ondelete="CASCADE"), primary_key=True)
+    security_grade: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
 
 
 class UserRole(Base):

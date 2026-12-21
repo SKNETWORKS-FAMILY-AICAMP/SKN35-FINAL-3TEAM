@@ -49,12 +49,22 @@ def _visible(user_id, dept_id: int | None, security_grade: int):
                 or_(Doc.owner_user_id == user_id, shared))
 
 
-def knowledge_docs(login_id: str, dept_id: int | None, security_grade: int):
+def knowledge_docs(login_id: str, dept_id: int | None, security_grade: int, dept_ids=(), dept_grades=None):
     """에이전트 지식으로 쓸 수 있는 개인 문서: 내가 '내 문서'에 올린 것 + 나에게 공유가 열린 것 (내 채팅 첨부는 뺀다).
     고르는 목록과 실행 때 검색(knowledge/retrieval.py 의 personal)이 같은 조건을 쓴다.
     실행 때는 실행자 기준이라, 개인 문서를 고정한 에이전트를 공유받은 사람은 자기에게 공유된 것만 찾는다."""
     user_id = select(User.id).where(User.login_id == login_id).scalar_subquery()
-    return and_(_visible(user_id, dept_id, security_grade),
+    # Additional department memberships also make department-shared personal library docs visible.
+    targets = [and_(DocShare.target_user_id == user_id, DocShare.ai_grade <= security_grade)]
+    all_depts = tuple(dict.fromkeys(([dept_id] if dept_id is not None else []) + list(dept_ids)))
+    grades = dept_grades or {}
+    targets.extend(and_(DocShare.target_dept_id == target_dept,
+                        DocShare.ai_grade <= grades.get(target_dept, security_grade)) for target_dept in all_depts)
+    shared = exists().where(DocShare.doc_id == Doc.id, DocShare.status == "active", or_(*targets))
+    visible = and_(Doc.scope == PERSONAL, Doc.deleted_at.is_(None),
+                   or_(Doc.category == LIBRARY_CATEGORY, Doc.last_used_at >= now() - timedelta(days=UNUSED_DAYS)),
+                   or_(Doc.owner_user_id == user_id, shared))
+    return and_(visible,
                 or_(Doc.owner_user_id != user_id, Doc.category == LIBRARY_CATEGORY))
 
 

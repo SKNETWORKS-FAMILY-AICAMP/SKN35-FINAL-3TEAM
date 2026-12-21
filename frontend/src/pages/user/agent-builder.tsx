@@ -22,6 +22,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Textarea } from '@/components/ui/textarea'
 import { AGENT_TABS, useAgentLists, type AgentView } from '@/features/agents/agent-lists'
 import { StatusPill, Tile } from '@/features/agents/agent-tile'
+import { ToolTile } from '@/features/templates/template-icon'
 import { NlEdit } from '@/features/agents/nl-edit'
 import { ApprovalPanel, KnowledgeStep, ModelParamsPanel, SafetyStep, TeamStep, ToolBrowser } from '@/features/agents/spec-steps'
 import { ChatPanel } from '@/features/chat/chat-panel'
@@ -391,7 +392,7 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
                 {tools.map((tl) => {
                   const approval = tl.effect !== 'read' || tl.needs_approval || spec.interrupt_on?.includes(tl.id)
                   return (
-                    <Row key={tl.id} tile={<Tile id={tl.id} icon={'mcp_server' in tl && tl.mcp_server ? Plug : Wrench} size="sm" />} title={tl.display_name} sub={tl.description}
+                    <Row key={tl.id} tile={<ToolTile tool={tl} catalog={catalog} />} title={tl.display_name} sub={tl.description}
                       badge={approval && <StatusPill tone="warning" className="h-5 px-2 text-[11px]">{t('승인', undefined, '배지')}</StatusPill>}
                       onRemove={canEdit ? () => setTools(spec.tools.filter((id) => id !== tl.id)) : undefined} />
                   )
