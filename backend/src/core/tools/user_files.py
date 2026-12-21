@@ -161,5 +161,6 @@ class SaveFileTool:
             "file": {"name": file.name, "mime": mime, "base64": base64.b64encode(content).decode("ascii")},
             "document": {"title": title, "blocks": [{"type": "text", "text": f"{file.name} ({len(content):,} 바이트)"}]},
         }, session_id=call.session_id)
-        data = {"document_id": record["document_id"], "document_title": title}
-        return ToolResult(call.call_id, True, f"'{title}'을(를) 내 문서에 저장했어요. 내 문서에서 내려받을 수 있어요.", data=data)
+        data = {"document_id": record["document_id"], "document_title": title, "file_name": file.name}
+        return ToolResult(call.call_id, True, f"'{title}'을(를) 내 문서에 저장했어요. 직원은 채팅 답 아래 카드나 내 문서함에서 "
+                                              "내려받아요.", data=data)

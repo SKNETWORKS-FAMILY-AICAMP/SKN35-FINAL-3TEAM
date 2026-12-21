@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, or_, select
 
@@ -139,12 +139,29 @@ async def chat_graph(chat: ChatSession, live: Live):
 
 
 @router.get("/sessions/{session_id}/messages")
-async def messages(chat: Owned, live: Live):
+async def messages(chat: Owned, user: CurrentUser, live: Live, request: Request):
     running = live.running(str(chat.id))
     if chat.agent_removed or chat.agent_id is None:  # 에이전트가 지워진 대화는 저장된 기록만 보여 준다 (보내기는 send 가 막는다)
-        return await chat_history(removed_agent_graph(live.execution), str(chat.id), live.step_labels(), running=running)
-    graph, _ = await chat_graph(chat, live)
-    return await chat_history(graph, str(chat.id), live.step_labels(), running=running)
+        graph = removed_agent_graph(live.execution)
+    else:
+        graph, _ = await chat_graph(chat, live)
+    history = await chat_history(graph, str(chat.id), live.step_labels(), running=running)
+    return await with_document_kinds(history, getattr(request.app.state, "documents", None), user.login_id)
+
+
+async def with_document_kinds(history: list[dict], store, owner: str) -> list[dict]:
+    """답 아래 문서 카드에 내 문서함의 종류(kind)를 붙인다. 내 문서함에서 지운 문서는 카드에서 뺀다.
+    (예전 대화의 파일 저장 결과에는 file_name 이 없어, 원본 파일인지 kind 로 알아본다)
+    store: 문서 저장소(app.state.documents). 없으면 카드를 그대로 둔다."""
+    if store is None or not any(m.get("documents") for m in history):
+        return history
+    kinds = {d["document_id"]: d["kind"] for d in await store.list(owner)}
+    for message in history:
+        if docs := message.pop("documents", None):
+            kept = [{**d, "kind": kinds[d["document_id"]]} for d in docs if d["document_id"] in kinds]
+            if kept:
+                message["documents"] = kept
+    return history
 
 
 @router.post("/sessions/{session_id}/messages", status_code=202)

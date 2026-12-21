@@ -326,7 +326,16 @@ export interface ChatMessage {
   steps?: RunStep[]
   approval_ids?: number[] // 이 답 중에 생긴 승인 요청
   memory_updated?: boolean // 이 답 중에 에이전트가 내 기억을 고쳤다
+  documents?: MadeDocument[] // 이 답 중에 도구가 만들어 내 문서에 저장한 문서 (답 아래 내려받기 카드)
   created_at: ISODate
+}
+
+// 도구가 만든 문서: 양식 문서·리포트는 PDF·DOCX 로, 원본 파일(file_name 이 있거나 kind 가 file)은 그대로 받는다 (GET /api/documents/:id/download)
+export interface MadeDocument {
+  document_id: string
+  title: string
+  file_name?: string
+  kind?: string // 지난 대화를 읽을 때 내 문서함의 종류를 붙인다 (form · market_report · file)
 }
 
 // 내 기억: GET /api/me/memories, PUT·DELETE /api/me/memories/common · /api/me/memories/agents/:agent_id
@@ -560,6 +569,7 @@ export type StreamEvent =
   | { type: 'approval_required'; message_id: string | null; approval: Approval }
   | { type: 'node'; node_id: string; status: 'running' | 'done' | 'waiting' | 'failed' | 'skipped'; output?: Record<string, unknown> } // 워크플로 노드
   | { type: 'memory_updated'; message_id: string } // 이 답 중에 에이전트가 내 기억을 고쳤다
+  | { type: 'documents'; message_id: string; documents: MadeDocument[] } // 이 답 중에 도구가 만든 문서
   | { type: 'run_finished'; status: 'completed' | 'waiting' | 'failed' | 'cancelled'; error?: string }
 
 // ── 관리자 ──

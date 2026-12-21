@@ -93,6 +93,27 @@ def test_history_keeps_place_for_stopped_answer():
     assert [m["role"] for m in history_out(answered, None, "c", LABELS, closed=True)] == ["user", "assistant"]
 
 
+def test_history_and_live_turn_carry_documents_the_tools_made():
+    """문서를 만든 도구 결과(data 의 document_id)는 그 답 아래 카드로 간다. 실패한 결과·다른 차례의 문서는 붙지 않는다."""
+    from app.services.live_runs import documents_made, history_out, last_turn
+
+    form = {"document_id": "d1", "document_title": "만기 정리표"}
+    file = {"document_id": "d2", "document_title": "월말 표", "file_name": "표.xlsx"}
+    messages = [
+        HumanMessage("정리표 만들어 줘"), call_tool("fill_document", {}, "f1"),
+        ToolMessage("{}", tool_call_id="f1", name="fill_document", artifact=form), AIMessage(content="만들었어요."),
+        HumanMessage("엑셀로도"), call_tool("save_file_to_documents", {}, "s1"),
+        ToolMessage("저장 실패", tool_call_id="s1", name="save_file_to_documents", artifact={"document_id": "x"}, status="error"),
+        call_tool("save_file_to_documents", {}, "s2"),
+        ToolMessage("저장", tool_call_id="s2", name="save_file_to_documents", artifact=file), AIMessage(content="저장했어요."),
+    ]
+    answers = [m for m in history_out(messages, None, "c", LABELS) if m["role"] == "assistant"]
+    assert answers[0]["documents"] == [{"document_id": "d1", "title": "만기 정리표"}]
+    assert answers[1]["documents"] == [{"document_id": "d2", "title": "월말 표", "file_name": "표.xlsx"}]
+    assert documents_made(last_turn(messages)) == answers[1]["documents"]  # 도는 중 이벤트도 이번 차례만
+    assert "documents" not in history_out(messages[:1] + [AIMessage(content="네")], None, "c", LABELS)[1]
+
+
 async def test_tool_waiting_for_approval_is_marked_waiting():
     class Store:
         async def open(self, ticket):
@@ -148,3 +169,18 @@ def test_run_usage_counts_delegations_of_this_request_only():
     assert run_usage({"messages": messages}) == {"subagents": ["doc-researcher", "doc-researcher", "calculator"]}
     assert run_usage({"messages": [HumanMessage("안녕"), AIMessage("네")]}) == {"subagents": []}
     assert run_usage({}) == {"subagents": []}
+
+
+async def test_chat_history_cards_get_kind_and_skip_deleted_documents(tmp_path):
+    """지난 대화의 문서 카드: 내 문서함의 종류를 붙이고(원본 파일 판별), 내 문서함에서 지운 문서는 뺀다."""
+    from app.routers.chat import with_document_kinds
+    from app.services.documents import DocumentStore
+
+    store = DocumentStore(tmp_path / "documents.sqlite3")
+    await store.put({"document_id": "d1", "owner_id": "J1003", "kind": "file", "title": "표.xlsx",
+                     "document": {"title": "표.xlsx", "blocks": []}})
+    history = [{"role": "assistant", "documents": [{"document_id": "d1", "title": "표.xlsx"}]},
+               {"role": "assistant", "documents": [{"document_id": "gone", "title": "지운 문서"}]}]
+    first, second = await with_document_kinds(history, store, "J1003")
+    assert first["documents"] == [{"document_id": "d1", "title": "표.xlsx", "kind": "file"}]
+    assert "documents" not in second

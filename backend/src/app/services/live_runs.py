@@ -205,6 +205,29 @@ def removed_agent_graph(execution: AgentExecution) -> CompiledStateGraph:
 UNFINISHED_TEXT = "답을 끝내기 전에 멈췄어요. 필요하면 다시 물어봐 주세요."
 
 
+def documents_made(messages: Sequence[Any]) -> list[dict]:
+    """도구가 만들어 내 문서에 저장한 문서 → 채팅 답 아래 내려받기 카드.
+    약속: 성공한 도구 결과의 data(ToolMessage.artifact)에 document_id·document_title 이 있으면 만든 문서다
+    (fill_document·시장 리포트·save_file_to_documents). 원본 파일이면 file_name 도 준다 (확장자로 받기 버튼)."""
+    found: dict[str, dict] = {}
+    for message in messages:
+        data = message.artifact if isinstance(message, ToolMessage) and message.status != "error" else None
+        if isinstance(data, Mapping) and data.get("document_id"):
+            doc = {"document_id": str(data["document_id"]), "title": str(data.get("document_title") or "문서")}
+            if data.get("file_name"):
+                doc["file_name"] = str(data["file_name"])
+            found[doc["document_id"]] = doc
+    return list(found.values())
+
+
+def last_turn(messages: Sequence[Any]) -> list:
+    """마지막 사람 메시지 뒤의 메시지들 (이번 차례)."""
+    for index in range(len(messages) - 1, -1, -1):
+        if isinstance(messages[index], HumanMessage):
+            return list(messages[index + 1:])
+    return list(messages)
+
+
 def history_out(messages: list, at: Any, session_id: str, labels: StepLabels | None = None, *,
                 closed: bool = False) -> list[dict]:
     """저장된 메시지 → 프론트 ChatMessage. at: 마지막 저장 시각 (메시지마다 시각이 없어 이것을 쓴다).
@@ -223,7 +246,8 @@ def history_out(messages: list, at: Any, session_id: str, labels: StepLabels | N
             turn.append(message)
             continue
         out.append({"id": message.id or f"{session_id}:{index}", "role": "assistant", "content": message.text,
-                    "steps": steps_from_messages([*turn, message], labels), "created_at": at})
+                    "steps": steps_from_messages([*turn, message], labels), "created_at": at,
+                    **({"documents": docs} if (docs := documents_made(turn)) else {})})
         turn = []
     if closed and out and out[-1]["role"] == "user":
         out.append({"id": f"{session_id}:unfinished", "role": "assistant", "content": UNFINISHED_TEXT,
@@ -410,6 +434,8 @@ class LiveRuns:
                 await notify_approvers(session, approvals)
             if ctx is not None and ctx.memory == "write" and memory_written(outcome.state.get("messages") or []):
                 publish({"type": "memory_updated", "message_id": message_id})
+            if kind == "chat" and (docs := documents_made(last_turn(outcome.state.get("messages") or []))):
+                publish({"type": "documents", "message_id": message_id, "documents": docs})
             if kind == "chat" and (key := as_uuid(thread_id)) and (chat := await session.get(ChatSession, key)):
                 chat.updated_at = datetime.now(timezone.utc)
                 await session.commit()

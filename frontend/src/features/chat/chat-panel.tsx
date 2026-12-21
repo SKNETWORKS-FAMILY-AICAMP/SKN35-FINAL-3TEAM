@@ -1,12 +1,13 @@
 // 대화 패널: 채팅 화면과 빌더의 테스트 채팅이 같이 쓴다.
 // 메시지를 보내면 실행이 시작되고, 진행은 스레드 이벤트(SSE)로 받아 그린다.
 import { useQueryClient } from '@tanstack/react-query'
-import { ArrowUp, Brain, CheckCircle2, ChevronDown, CircleDashed, Hourglass, Loader2, Square, XCircle } from 'lucide-react'
+import { ArrowUp, Brain, CheckCircle2, ChevronDown, CircleDashed, Download, FileText, Hourglass, Loader2, Square, XCircle } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
-import type { Approval, ChatMessage, RunStarted, RunStep, StreamEvent } from '@/api/types'
+import type { Approval, ChatMessage, MadeDocument, RunStarted, RunStep, StreamEvent } from '@/api/types'
 import type { MessageAttachment } from '@/api/me'
+import { documentsApi } from '@/api/documents'
 import { Button } from '@/components/ui/button'
 import { ApprovalCard, ApprovalCardById } from '@/features/approvals/approval-card'
 import { AgentFlow, FlowLegend, summarizeFlow } from '@/features/chat/agent-flow'
@@ -24,6 +25,30 @@ const STEP_ICON: Record<RunStep['status'], React.ReactNode> = {
   waiting: <Hourglass className="size-3.5 text-warning" />,
 }
 const STEP_KIND = { tool: '도구', subagent: '서브에이전트', todo: '할 일', model: '' }
+
+// 만든 문서 카드: 서버 내려받기(권한 검사·내려받기 기록)를 그대로 쓴다. 같은 문서는 내 문서함에도 있다
+function DocumentCard({ doc }: { doc: MadeDocument }) {
+  const file = !!doc.file_name || doc.kind === 'file'
+  const name = doc.file_name ?? doc.title
+  const ext = name.includes('.') ? name.split('.').pop()?.toUpperCase() : undefined
+  const link = 'inline-flex h-7 shrink-0 items-center gap-1 rounded-md border bg-background px-2 text-xs font-medium whitespace-nowrap hover:bg-surface-2'
+  return (
+    <div className="flex w-full max-w-md items-center gap-3 rounded-xl border bg-card px-3 py-2.5 shadow-xs">
+      <FileText className="size-5 shrink-0 text-muted-foreground" />
+      <div className="grid min-w-24 flex-1">
+        <span className="truncate text-sm font-semibold" title={doc.title}>{doc.title}</span>
+        <Link to="/documents" className="w-fit text-[11px] whitespace-nowrap text-muted-foreground hover:text-foreground">내 문서함에 저장됨</Link>
+      </div>
+      {file ? (
+        <a className={link} href={documentsApi.library.downloadUrl(doc.document_id, 'pdf')} download><Download className="size-3.5" /> {ext ?? '받기'}</a>
+      ) : (['pdf', 'docx'] as const).map((format) => (
+        <a key={format} className={link} href={documentsApi.library.downloadUrl(doc.document_id, format)} download>
+          <Download className="size-3.5" /> {format.toUpperCase()}
+        </a>
+      ))}
+    </div>
+  )
+}
 
 // 실행 과정: 접힌 한 줄(지나온 흐름 요약)을 누르면 흐름 그래프와 단계별 목록을 편다 (시안 U03, 예전 사이트의 진행 그래프)
 function Steps({ steps }: { steps: RunStep[] }) {
@@ -151,6 +176,9 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
       case 'memory_updated':
         qc.invalidateQueries({ queryKey: ['memories'] })
         return updateAssistant(e.message_id, (m) => ({ ...m, memory_updated: true }))
+      case 'documents':
+        qc.invalidateQueries({ queryKey: ['library'] }) // 내 문서함 목록
+        return updateAssistant(e.message_id, (m) => ({ ...m, documents: e.documents }))
       case 'approval_required':
         qc.invalidateQueries({ queryKey: ['approvals'] })
         setApprovals((a) => ({ ...a, [e.approval.id]: e.approval }))
@@ -255,6 +283,7 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
                   <Markdown text={m.content} />
                 </div>
               )}
+              {m.documents?.map((doc) => <DocumentCard key={doc.document_id} doc={doc} />)}
               {m.memory_updated && (
                 <Link to="/memories" className="inline-flex w-fit items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground">
                   <Brain className="size-3.5" /> 기억했어요 · 보기
