@@ -111,4 +111,5 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    # Windows 기본 Proactor 루프는 psycopg async 가 못 쓴다: 앱(app.main:selector_loop)처럼 Selector 루프로 돈다
+    asyncio.run(main(), loop_factory=asyncio.SelectorEventLoop)
