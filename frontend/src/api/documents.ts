@@ -28,7 +28,16 @@ export interface AdminDashboard {
   daily_workflow_runs: { date: string; by_status: Record<string, number> }[]
   daily_agent_runs: { date: string; by_status: { completed: number; failed: number } }[]
   executions: { completed: number; failed: number; previous_total: number; success_rate: number | null }
-  pending_approvals: { execution: number; share: number; oldest_at: string | null }
+  pending_approvals: { execution: number; share: number; share_oldest_at: string | null } // share_oldest_at: 가장 오래 기다린 공유 요청
+  daily_users: { date: string; users: number }[] // 날마다 에이전트·워크플로를 실행한 사람 수
+  subagent_usage: { // 서브에이전트: 켜진 게시 에이전트(최신 버전)에 넣은 수 + 이 기간 에이전트 실행에서 맡긴 횟수
+    published_agents: number
+    agents_with_subagents: number
+    agent_runs: number
+    runs_with_subagents: number
+    items: { name: string; label: string; agents: number; uses: number }[] // 맡긴 횟수 많은 순
+  }
+  dept_usage: { dept_name: string | null; members: number; users: number; runs: number }[] // 부서마다 활성 구성원 수 · 이 기간에 쓴 사람 · 실행 수 (안 쓴 부서 포함), 실행 많은 순
 }
 
 // GET /api/admin/knowledge/documents 한 줄 (routers/knowledge.py _document_out)

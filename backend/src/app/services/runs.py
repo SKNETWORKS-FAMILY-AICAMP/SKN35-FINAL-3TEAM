@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal, Protocol
 
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command, Interrupt
 from sqlalchemy import text
@@ -207,6 +207,17 @@ class RunOutcome:
     structured: Any = None  # response_format 을 쓴 에이전트의 구조화 결과
     approvals: Sequence[int] = field(default_factory=tuple)  # 이번에 새로 쌓인 승인 대기 id
     state: Mapping[str, Any] = field(default_factory=dict, repr=False)
+
+
+def run_usage(state: Mapping[str, Any]) -> dict[str, Any]:
+    """이번 요청(마지막 사람 말 뒤, 승인 뒤 이어 간 부분 포함)에서 서브에이전트에 맡긴 것 → 실행 감사 기록의 context.
+    맡길 때마다 하나씩 (같은 서브에이전트에 두 번 맡기면 두 번). 대시보드의 서브에이전트 활용이 이것을 센다."""
+    messages = list(state.get("messages") or [])
+    start = next((i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], HumanMessage)), -1)
+    subagents = [str((call.get("args") or {}).get("subagent_type") or "")
+                 for message in messages[start + 1:] if isinstance(message, AIMessage)
+                 for call in message.tool_calls if call.get("name") == "task"]
+    return {"subagents": [name for name in subagents if name]}
 
 
 def _reply(state: Mapping[str, Any]) -> str | None:

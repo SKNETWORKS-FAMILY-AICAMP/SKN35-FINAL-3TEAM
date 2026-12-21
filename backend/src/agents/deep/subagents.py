@@ -22,6 +22,7 @@ BLOCKED_EFFECTS = frozenset({"send"})
 class SubAgentEntry:
     label: str  # 화면 이름
     spec: SubAgentSpec
+    icon: str | None = None  # 화면 카드 아이콘 키 (template_icons.yaml 의 icons)
 
 
 def _tool_effects(path: str | Path | None) -> dict[str, str]:
@@ -51,6 +52,7 @@ def load_subagents(
             raise ValueError(f"서브에이전트 {name}: 발송 툴은 넣을 수 없습니다: {', '.join(blocked)}")
         entries[name] = SubAgentEntry(
             label=item["label"],
+            icon=item.get("icon"),
             spec=SubAgentSpec(
                 name=name,
                 description=item["description"],

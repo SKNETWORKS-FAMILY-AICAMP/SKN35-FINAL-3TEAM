@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from agents.deep.builder import AgentSpec, SubAgentSpec
 from app.services.run_steps import StepLabels, StepTracker, describe, steps_from_messages
-from app.services.runs import Runner
+from app.services.runs import Runner, run_usage
 from core.run_context import RunContext
 from permission.contracts import Decision
 from tests.fakes import call_tool, make_tools, scripted
@@ -131,3 +131,20 @@ def test_failing_publish_does_not_break_tracking():
     tracker.feed((), "updates", "not a mapping")
     tracker.feed(("sub",), "tasks", {"id": "x", "name": "model", "input": {}})  # 서브에이전트 안 모델은 세지 않는다
     assert tracker.steps == {}
+
+
+def test_run_usage_counts_delegations_of_this_request_only():
+    def task(sub: str, call_id: str) -> dict:
+        return {"name": "task", "args": {"subagent_type": sub, "description": "조사"}, "id": call_id}
+    messages = [
+        HumanMessage("지난 질문"), AIMessage("", tool_calls=[task("calculator", "old")]), ToolMessage("끝", tool_call_id="old"),
+        AIMessage("지난 답"),
+        HumanMessage("이번 질문"),
+        AIMessage("", tool_calls=[task("doc-researcher", "a"), {"name": "search_doc", "args": {"query": "x"}, "id": "b"}]),
+        ToolMessage("근거", tool_call_id="a"), ToolMessage("결과", tool_call_id="b"),
+        AIMessage("", tool_calls=[task("doc-researcher", "c"), task("calculator", "d")]),
+        AIMessage("답"),
+    ]
+    assert run_usage({"messages": messages}) == {"subagents": ["doc-researcher", "doc-researcher", "calculator"]}
+    assert run_usage({"messages": [HumanMessage("안녕"), AIMessage("네")]}) == {"subagents": []}
+    assert run_usage({}) == {"subagents": []}
