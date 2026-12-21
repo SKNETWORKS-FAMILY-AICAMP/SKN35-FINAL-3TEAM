@@ -19,6 +19,7 @@ from db.models import Agent, AgentVersion, ApprovalRequest, ChatSession
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 
 TITLE_MAX = 40  # 첫 메시지로 만드는 대화 제목 길이
+SESSION_LIST_MAX = 100  # 대화 목록이 한 번에 보여 주는 수. 한 번에 지울 수 있는 수도 같다
 
 
 class SessionIn(BaseModel):
@@ -46,17 +47,42 @@ async def owned(session_id: UUID, user: CurrentUser, session: Database) -> ChatS
 Owned = Annotated[ChatSession, Depends(owned)]
 
 
+async def _forget(chats: list[ChatSession], session: Database, live: Live) -> None:
+    """대화와 그 승인 요청·대화 기록(checkpoint)을 지운다. 실행 중인지는 부르는 쪽이 먼저 본다."""
+    thread_ids = [str(chat.id) for chat in chats]
+    await session.execute(delete(ApprovalRequest).where(ApprovalRequest.thread_id.in_(thread_ids)))
+    for chat in chats:
+        await session.delete(chat)
+    await session.flush()
+    for thread_id in thread_ids:
+        await live.execution.checkpointer.adelete_thread(thread_id)
+    await session.commit()
+
+
 @router.delete("/sessions/{session_id}", status_code=204)
 async def delete_session(chat: Owned, session: Database, live: Live):
     await session.refresh(chat, with_for_update=True)
-    thread_id = str(chat.id)
-    if live.running(thread_id):
+    if live.running(str(chat.id)):
         raise HTTPException(409, "실행을 멈춘 뒤 대화를 지워 주세요.")
-    await session.execute(delete(ApprovalRequest).where(ApprovalRequest.thread_id == thread_id))
-    await session.delete(chat)
-    await session.flush()
-    await live.execution.checkpointer.adelete_thread(thread_id)
-    await session.commit()
+    await _forget([chat], session, live)
+
+
+class SessionIdsIn(BaseModel):
+    ids: list[UUID] = Field(min_length=1, max_length=SESSION_LIST_MAX)
+
+
+@router.post("/sessions/delete")
+async def delete_sessions(body: SessionIdsIn, user: CurrentUser, session: Database, live: Live):
+    """대화 목록에서 고른 대화를 한 번에 지운다. 내 대화가 아닌 id 는 건너뛰고,
+    답을 만드는 중인 대화는 남긴 뒤 running 으로 알려 준다 (하나씩 지울 때의 409 와 같은 규칙)."""
+    chats = (await session.scalars(select(ChatSession).where(
+        ChatSession.id.in_(set(body.ids)), ChatSession.user_id == user.id).with_for_update())).all()
+    running = [chat for chat in chats if live.running(str(chat.id))]
+    gone = [chat for chat in chats if chat not in running]
+    deleted = [str(chat.id) for chat in gone]
+    if gone:
+        await _forget(gone, session, live)
+    return {"deleted": deleted, "running": [str(chat.id) for chat in running]}
 
 
 @router.post("/sessions/{session_id}/stop", status_code=204)
@@ -74,7 +100,7 @@ async def list_sessions(user: CurrentUser, session: Database, q: Annotated[str, 
     if search := q.strip():
         query = query.where(or_(ChatSession.title.icontains(search, autoescape=True),
                                 Agent.name.icontains(search, autoescape=True)))
-    rows = await session.execute(query.order_by(ChatSession.updated_at.desc(), ChatSession.id.desc()).limit(100))
+    rows = await session.execute(query.order_by(ChatSession.updated_at.desc(), ChatSession.id.desc()).limit(SESSION_LIST_MAX))
     return [session_out(chat, name) for chat, name in rows]
 
 

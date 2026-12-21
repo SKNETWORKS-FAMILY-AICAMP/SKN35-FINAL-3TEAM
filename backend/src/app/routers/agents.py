@@ -25,6 +25,7 @@ from app.services.agent_sharing import (
 )
 from app.services.auth import principal_for
 from app.services.live_runs import TestThread, new_test_thread, test_agent_id
+from app.services.runs import run_usage
 from app.services.template_icons import without_icon
 from app.settings import settings
 from core.middleware.stack import load_middleware_config
@@ -211,7 +212,7 @@ async def get_catalog(user: CurrentUser, session: Database, request: Request):
                    "uses_knowledge": bool((tool.metadata or {}).get("uses_knowledge")),
                    "mcp_server": owner.get(name), "params": tool_params(tool)}
                   for name, tool in tools.items()],
-        "subagents": [{"id": key, "label": entry.label, "description": entry.spec.description, "tools": entry.spec.tools}
+        "subagents": [{"id": key, "label": entry.label, "icon": entry.icon, "description": entry.spec.description, "tools": entry.spec.tools}
                       for key, entry in load_subagents().items() if all(name in tools for name in entry.spec.tools)],
         "middleware": [{"key": key, "label": value["label"], "description": value.get("description"),
                         "params": value.get("params", [])}
@@ -470,7 +471,7 @@ async def run_agent(
         raise
     if outcome.status == "completed":
         session.add(AuditLog(event_type="agent_run_finished", user_id=user_id, agent_id=agent_id,
-                             executed=True, tool_ok=True))
+                             executed=True, tool_ok=True, context=run_usage(outcome.state)))
         await session.commit()
     return {"session_id": session_id, "agent_id": agent_id, "version_no": version_no,
             "status": outcome.status, "reply": outcome.reply, "approval_ids": outcome.approvals}

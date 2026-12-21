@@ -1,7 +1,7 @@
 // 딥에이전트 설정(AgentSpec)을 한 단계씩 고르는 조각들과, 지금 구성을 보여 주는 미리보기 카드.
 // 고를 수 있는 값은 모두 카탈로그(GET /api/catalog)에서 온다.
 import { useQuery } from '@tanstack/react-query'
-import { Check, Plug, RotateCcw, Search, Wrench } from 'lucide-react'
+import { Check, RotateCcw, Search } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { api } from '@/api/client'
 import { documentsApi, LIBRARY_SCOPES, type LibraryScope } from '@/api/documents'
@@ -14,7 +14,8 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
-import { StatusPill, Tile } from '@/features/agents/agent-tile'
+import { StatusPill } from '@/features/agents/agent-tile'
+import { SubagentIcon, ToolTile } from '@/features/templates/template-icon'
 import { useT } from '@/lib/i18n'
 import { cn, formatTime } from '@/lib/utils'
 
@@ -31,8 +32,9 @@ export const STEPS: { key: StepKey; title: string; sub?: string; question: strin
 ]
 
 const EFFECT: Record<ToolEffect, string> = { read: '읽기', write: '쓰기', send: '발송' }
-const MATE_COLORS = ['bg-chart-1', 'bg-chart-2', 'bg-chart-3', 'bg-chart-4', 'bg-chart-5']
-export const mateColor = (catalog: Catalog, id: string) => MATE_COLORS[Math.max(0, catalog.subagents.findIndex((s) => s.id === id)) % MATE_COLORS.length]
+// 서브에이전트 카드 아이콘 색: 목록 순서로 고정 (옅은 바탕 + 같은 색 아이콘)
+const MATE_TONES = ['text-chart-1', 'text-chart-2', 'text-chart-3', 'text-chart-4', 'text-chart-5']
+const mateTone = (catalog: Catalog, id: string) => MATE_TONES[Math.max(0, catalog.subagents.findIndex((s) => s.id === id)) % MATE_TONES.length]
 
 const toggle = (list: string[], id: string) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id])
 
@@ -218,7 +220,7 @@ export function ToolBrowser({ catalog, selected, onChange }: { catalog: Catalog;
             <button key={tool.id} type="button" disabled={off} aria-pressed={on} onClick={() => onChange(toggle(selected, tool.id))}
               className={cn('flex min-w-0 items-center gap-3 rounded-xl border bg-card p-3.5 text-left transition enabled:hover:border-input disabled:cursor-not-allowed disabled:opacity-55',
                 on && 'border-primary bg-accent/50 ring-1 ring-primary enabled:hover:border-primary')}>
-              <Tile id={tool.id} icon={tool.mcp_server ? Plug : Wrench} size="sm" />
+              <ToolTile tool={tool} catalog={catalog} />
               <span className="min-w-0 flex-1">
                 <span className="flex min-w-0 flex-wrap items-center gap-1.5">
                   <span className="truncate text-[15px] font-semibold">{tool.display_name}</span>
@@ -431,9 +433,13 @@ export function TeamStep({ spec, catalog, onChange }: StepProps) {
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
       {catalog.subagents.map((s) => (
         <Choice key={s.id} tone="success" on={spec.subagents.includes(s.id)} onClick={() => onChange({ ...spec, subagents: toggle(spec.subagents, s.id) })}>
-          <div className={cn('mb-2 grid size-10 place-items-center rounded-[10px] text-base font-bold text-white', mateColor(catalog, s.id))}>{s.label[0]}</div>
-          <div className="text-[15px] font-bold">{s.label}</div>
-          <p className="mt-0.5 text-xs text-muted-foreground">{s.description}</p>
+          <div className="flex items-center gap-3 pr-7">
+            <span className={cn('grid size-10 shrink-0 place-items-center rounded-[10px] bg-current/10', mateTone(catalog, s.id))}>
+              <SubagentIcon sub={s} catalog={catalog} className="size-5" />
+            </span>
+            <span className="min-w-0 truncate text-[15px] font-bold">{s.label}</span>
+          </div>
+          <p className="mt-2.5 text-xs text-muted-foreground">{s.description}</p>
           <div className="mt-2 flex flex-wrap gap-1">
             {s.tools.map((id) => <span key={id} className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">{toolName(id)}</span>)}
           </div>

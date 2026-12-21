@@ -3,6 +3,7 @@
 subagents:
   market-analyst:
     label: 시장 데이터
+    icon: trending-up
     description: >-
       고시환율·기준금리를 조회하거나 기간 추이를 정리할 때, 그 결과로 일일 시장동향 보고를 등록할 때 맡긴다.
     tools: [market_snapshot, market_history, search_report_templates, get_report_template, save_morning_report]
@@ -15,6 +16,7 @@ subagents:
 
   report-template-picker:
     label: 보고서 양식 선택
+    icon: presentation
     description: >-
       업무 목적에 맞는 보고서 양식을 고르고, 그 양식이 요구하는 항목·작성 규칙을 정리할 때 맡긴다.
     tools: [search_report_templates, get_report_template]

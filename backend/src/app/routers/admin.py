@@ -9,13 +9,14 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 
+from agents.deep.subagents import load_subagents
 from app.routers.auth import CurrentUser, Database
 from app.services.auth import token_digest
 from app.services.mcp_servers import McpHub, profiles
 from app.services.screen_access import screen_permissions
 from app.settings import settings
 from db.models import (
-    Agent, AgentShareRequest, ApprovalRequest, AuditLog, Dept, PasswordReset, PolicyRule, ScreenRole,
+    Agent, AgentShareRequest, AgentVersion, ApprovalRequest, AuditLog, Dept, PasswordReset, PolicyRule, ScreenRole,
     ScreenRoleAssignment, User, UserAdditionalDept, UserRole, WorkflowRun,
 )
 from permission.checker import validate_rules
@@ -36,6 +37,7 @@ async def require_admin(user: CurrentUser, session: Database, request: Request):
 
 
 router = APIRouter(prefix="/api", tags=["admin"], dependencies=[Depends(require_admin)])
+
 
 
 @router.get("/admin/dashboard")
@@ -87,9 +89,8 @@ async def dashboard(session: Database, days: Annotated[int, Query(ge=1, le=31)] 
                              counts.get("completed", 0), counts.get("failed", 0)))
         return Response("\ufeff" + output.getvalue(), media_type="text/csv",
                         headers={"Content-Disposition": 'attachment; filename="usage-report.csv"'})
-    pending_execution, oldest_execution = (await session.execute(
-        select(func.count(), func.min(ApprovalRequest.created_at)).where(ApprovalRequest.status == "pending")
-    )).one()
+    pending_execution = await session.scalar(
+        select(func.count()).select_from(ApprovalRequest).where(ApprovalRequest.status == "pending"))
     pending_share, oldest_share = (await session.execute(
         select(func.count(), func.min(AgentShareRequest.requested_at)).where(AgentShareRequest.status == "pending")
     )).one()
@@ -97,6 +98,58 @@ async def dashboard(session: Database, days: Annotated[int, Query(ge=1, le=31)] 
     recently_signed_in = await session.scalar(select(func.count()).select_from(User).where(
         User.is_active, User.last_login_at >= lower, User.last_login_at < upper,
     ))
+    in_period = (AuditLog.ts >= lower, AuditLog.ts < upper)
+    # 사람·날짜별 실행: 이 기간 에이전트 실행 + 워크플로 실행(시험 제외)
+    agent_user_day = select(AuditLog.user_id, agent_day, func.count()).where(
+        AuditLog.event_type == "agent_run_finished", AuditLog.user_id.is_not(None), *in_period,
+    ).group_by(AuditLog.user_id, agent_day)
+    workflow_user_day = select(WorkflowRun.user_id, run_day, func.count()).where(
+        WorkflowRun.started_at >= lower, WorkflowRun.started_at < upper, WorkflowRun.trigger != "test",
+    ).group_by(WorkflowRun.user_id, run_day)
+    runs_by_user: dict[int, int] = {}
+    users_by_day: dict[date, set[int]] = {day: set() for day in daily}
+    for query in (agent_user_day, workflow_user_day):
+        for user_id, day, count in await session.execute(query):
+            runs_by_user[user_id] = runs_by_user.get(user_id, 0) + count
+            users_by_day[day].add(user_id)
+    # 부서별 사용: 활성 구성원 중 이 기간에 한 번이라도 쓴 사람 (쓴 사람이 없는 부서도 보인다)
+    by_dept: dict[str | None, dict] = {}
+    for user_id, dept_name in await session.execute(
+        select(User.id, Dept.name).outerjoin(Dept, Dept.id == User.dept_id).where(User.is_active)
+    ):
+        row = by_dept.setdefault(dept_name, {"members": 0, "users": 0, "runs": 0})
+        row["members"] += 1
+        if user_id in runs_by_user:
+            row["users"] += 1
+            row["runs"] += runs_by_user[user_id]
+    dept_usage = sorted(({"dept_name": name, **row} for name, row in by_dept.items()),
+                        key=lambda row: (-row["runs"], -row["members"], row["dept_name"] or ""))
+    # 서브에이전트: 켜진 게시 에이전트의 최신 버전에 넣은 수(구성) + 이 기간 실행에서 실제로 맡긴 횟수(실행 기록 context)
+    labels = {key: entry.label for key, entry in load_subagents().items()}
+    subagents: dict[str, dict] = {}
+    published = with_subagents = 0
+    latest_specs = (select(AgentVersion.spec).join(Agent, Agent.id == AgentVersion.agent_id).where(Agent.status == "active")
+                    .distinct(AgentVersion.agent_id).order_by(AgentVersion.agent_id, AgentVersion.version_no.desc()))
+    for spec in await session.scalars(latest_specs):
+        names = {str(item.get("name")) for item in (spec or {}).get("subagents") or [] if isinstance(item, dict) and item.get("name")}
+        published += 1
+        with_subagents += bool(names)
+        for name in names:
+            subagents.setdefault(name, {"agents": 0, "uses": 0})["agents"] += 1
+    runs_with_subagents = 0
+    for context in await session.scalars(select(AuditLog.context).where(
+        AuditLog.event_type == "agent_run_finished", AuditLog.context.is_not(None), *in_period,
+    )):
+        used = [str(name) for name in (context or {}).get("subagents") or []]
+        runs_with_subagents += bool(used)
+        for name in used:
+            subagents.setdefault(name, {"agents": 0, "uses": 0})["uses"] += 1
+    subagent_usage = {
+        "published_agents": published, "agents_with_subagents": with_subagents,
+        "agent_runs": sum(counts["completed"] + counts["failed"] for counts in agent_daily.values()), "runs_with_subagents": runs_with_subagents,
+        "items": sorted(({"name": name, "label": labels.get(name, name), **row} for name, row in subagents.items()),
+                        key=lambda row: (-row["uses"], -row["agents"], row["label"])),
+    }
     return {"from": start, "to": end, "enabled_users": active_users,
             "users_signed_in_during_period": recently_signed_in,
             "policy_decisions": dict(decision_rows.all()),
@@ -105,7 +158,10 @@ async def dashboard(session: Database, days: Annotated[int, Query(ge=1, le=31)] 
             "executions": {"completed": successes, "failed": failures, "previous_total": previous_agents + previous_workflows,
                            "success_rate": successes / (successes + failures) if successes + failures else None},
             "pending_approvals": {"execution": pending_execution, "share": pending_share,
-                                  "oldest_at": min((ts for ts in (oldest_execution, oldest_share) if ts), default=None)}}
+                                  "share_oldest_at": oldest_share},
+            "dept_usage": dept_usage,
+            "subagent_usage": subagent_usage,
+            "daily_users": [{"date": day, "users": len(users)} for day, users in users_by_day.items()]}
 
 
 @router.get("/admin/roles")
