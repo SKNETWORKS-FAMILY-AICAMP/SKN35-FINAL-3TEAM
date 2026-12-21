@@ -64,7 +64,7 @@ class ToolCall:
     agent_id: str | None = None  # 어떤 에이전트로 실행 중인지 (None = 에이전트 밖의 실행). 감사 로그용
     run_id: str | None = None  # 어떤 실행(RunContext.run_id) 안의 호출인지
     # 판정에 쓰는 주체 밖 속성 (LLM 이 아니라 서버가 채운다). 표준 키:
-    #   tool      {effect}                       툴 효과 (read · write · send)
+    #   tool      {effect}                       툴 효과 (read · write · send · approval)
     #   agent     {id, role, effects}            어떤 역할의 에이전트가 부르는가 (워크플로 역할 노드)
     #   envelope  {label, sources, held}         이번 실행이 읽은 문서의 최고 등급·근거·검증 보류 여부
     #   recipient {external, clearance}          발송 툴의 받는 사람

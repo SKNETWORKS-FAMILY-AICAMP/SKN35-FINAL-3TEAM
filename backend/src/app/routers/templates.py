@@ -16,7 +16,7 @@ from app.routers.admin import require_admin
 from app.routers.auth import CurrentUser, Database
 from app.routers.runs import Live
 from app.services.agent_drafts import (
-    admit_draft_model, draft_from_published, draft_model, draft_model_id, new_spec, resolve_agent_refs, spec_ready,
+    admit_draft_model, draft_from_published, draft_model, draft_model_id, new_spec, resolve_agent_refs, spec_ready, spec_ready_reasons,
 )
 from app.services.auth import principal_for
 from app.services.live_runs import TestThread
@@ -61,6 +61,7 @@ async def templates_out(session: Database, request: Request, templates: list[Age
              "category": t.category, "department_id": t.department_id, "display_order": t.display_order,
              "recommended": t.recommended, "banner": t.banner, "usage_count": t.usage_count,
              "enabled": t.enabled, "ready": spec_ready(t.spec, tools, models),
+             "ready_reasons": spec_ready_reasons(t.spec, tools, models),
              "updated_at": t.updated_at, "updated_by": users.get(t.updated_by)} for t in templates]
 
 

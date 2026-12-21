@@ -102,6 +102,13 @@ def test_spec_ready_needs_every_tool_and_model():
     assert not spec_ready({**SPEC, "model_id": "없는모델"}, tools, models)
 
 
+def test_spec_ready_reasons_identifies_missing_tool_and_model():
+    from app.services.agent_drafts import spec_ready_reasons
+    tools, models = make_tools([]), test_catalog()
+    assert "등록되지 않은 모델: 없는모델" in spec_ready_reasons({**SPEC, "model_id": "없는모델"}, tools, models)
+    assert "등록되지 않은 도구: 없는_도구" in spec_ready_reasons({**SPEC, "tools": ["없는_도구"]}, tools, models)
+
+
 @needs_db
 async def test_create_from_template_copy_and_description(db_sessions):
     password = token_urlsafe(24)

@@ -158,7 +158,7 @@ export default function TemplatesAdminPage() {
                     </TableCell>
                     <TableCell>
                       <span className={cn('inline-flex h-6 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium', tpl.ready ? 'bg-success/10 text-success' : 'bg-warning/10 text-warning')}>
-                        <i aria-hidden className="size-1.5 rounded-full bg-current" />{tpl.ready ? t('쓸 수 있음') : t('준비 중')}
+                        <i aria-hidden className="size-1.5 rounded-full bg-current" />{tpl.ready ? t('쓸 수 있음') : t('준비 중 · {reason}', { reason: tpl.ready_reasons?.join(' / ') || t('필요한 모델이나 도구를 사용할 수 없어요.') })}
                       </span>
                     </TableCell>
                     <TableCell className="text-xs text-muted-foreground">{formatTime(tpl.updated_at)}{tpl.updated_by && <div>{tpl.updated_by.name}</div>}</TableCell>
@@ -180,10 +180,10 @@ export default function TemplatesAdminPage() {
           {q.isSuccess && !shown.length && <p className="mt-3 text-sm text-muted-foreground">{t('켠 템플릿이 없어서 직원 화면에 보일 템플릿이 없어요.')}</p>}
           <div className="mt-3 grid grid-cols-2 gap-2">
             {shown.map((tpl) => (
-              <div key={tpl.id} className={cn('grid gap-2 rounded-[10px] bg-surface-2 p-3', !tpl.ready && 'opacity-60')}>
+            <div key={tpl.id} title={tpl.ready ? undefined : tpl.ready_reasons?.join(' / ')} className={cn('grid gap-2 rounded-[10px] bg-surface-2 p-3', !tpl.ready && 'opacity-60')}>
                 <TemplateIcon id={tpl.id} small />
                 <span className="truncate text-[13px] font-medium">{tpl.name}</span>
-                {!tpl.ready && <span className="text-[11px] text-warning">{t('준비 중')}</span>}
+                {!tpl.ready && <span className="text-[11px] text-warning">{tpl.ready_reasons?.join(' / ') || t('필요한 모델이나 도구를 사용할 수 없어요.')}</span>}
               </div>
             ))}
           </div>

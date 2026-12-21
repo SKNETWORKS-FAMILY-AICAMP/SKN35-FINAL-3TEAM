@@ -92,7 +92,8 @@ async def dashboard(session: Database, days: Annotated[int, Query(ge=1, le=31)] 
     pending_execution = await session.scalar(
         select(func.count()).select_from(ApprovalRequest).where(ApprovalRequest.status == "pending"))
     pending_share, oldest_share = (await session.execute(
-        select(func.count(), func.min(AgentShareRequest.requested_at)).where(AgentShareRequest.status == "pending")
+        select(func.count(), func.min(AgentShareRequest.requested_at)).where(
+            AgentShareRequest.status == "pending", AgentShareRequest.requested_scope == "company")
     )).one()
     active_users = await session.scalar(select(func.count()).select_from(User).where(User.is_active))
     recently_signed_in = await session.scalar(select(func.count()).select_from(User).where(

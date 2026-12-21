@@ -14,6 +14,7 @@ import { useConfirm } from '@/components/confirm-dialog'
 
 const KIND_LABEL: Record<string, string> = {
   maturity_alert: '만기 알림', notice_result: '안내 발송 결과', workflow: '워크플로', agent_reminder: '에이전트 알림',
+  share_request: '에이전트 공유 요청', share_result: '공유 요청 결과',
 }
 const kindLabel = (kind: string, t: T) => KIND_LABEL[kind] ? t(KIND_LABEL[kind], undefined, '하나') : kind
 
@@ -28,12 +29,11 @@ export function InboxPanel({ open: shown, onOpenChange }: { open: boolean; onOpe
   const refresh = () => { void qc.invalidateQueries({ queryKey: ['inbox'] }) }
   const openAlert = useMutation({
     mutationFn: async (id: string) => {
-      const alert = await api.inbox.open(id)
-      await api.inbox.remove(id)
-      return alert
+      return api.inbox.open(id)
     },
     onSuccess: (alert) => {
-      qc.setQueryData<InboxItem[]>(['inbox', 'list'], (previous) => previous?.filter((item) => item.alert_id !== alert.alert_id))
+      qc.setQueryData<InboxItem[]>(['inbox', 'list'], (previous) => previous?.map((item) =>
+        item.alert_id === alert.alert_id ? { ...item, read_at: alert.read_at } : item))
       refresh()
       const threadId = alert.payload?.thread_id
       if (threadId) {
@@ -44,6 +44,10 @@ export function InboxPanel({ open: shown, onOpenChange }: { open: boolean; onOpe
         setDetail(null)
         onOpenChange(false)
         navigate('/approvals')
+      } else if (alert.payload?.share_request_id) {
+        setDetail(null)
+        onOpenChange(false)
+        navigate(`/shares?request_id=${encodeURIComponent(alert.payload.share_request_id)}`)
       } else {
         setDetail(alert)
       }
