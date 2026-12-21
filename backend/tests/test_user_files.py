@@ -99,7 +99,7 @@ async def test_saved_file_downloads_as_is_only_for_its_owner(tmp_path, monkeypat
     refused = await save.run(racing)  # 같은 차례의 서식이 저장 뒤에 끝날 수 있다 → 다음 차례에 다시
     assert not refused.ok and "excel__format_range" in refused.content
     saved = await save.run(call("save_file_to_documents", {"source": "excel", "path": "표.xlsx", "title": "월말 표"}))
-    assert saved.ok
+    assert saved.ok and saved.data["file_name"] == "표.xlsx"  # 채팅 카드가 원본 받기 버튼을 고른다
     document_id = saved.data["document_id"]
 
     monkeypatch.setitem(app.dependency_overrides, enforce_screen, lambda: None)

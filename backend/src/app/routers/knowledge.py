@@ -331,9 +331,11 @@ async def admin_documents(
         query = query.where((Doc.status == "active") if enabled else (Doc.status != "active"))
     if before_id is not None:
         query = query.where(Doc.id < before_id)
+    total_count = await session.scalar(select(func.count()).select_from(query.order_by(None).subquery())) or 0
     rows = (await session.execute(query.order_by(Doc.id.desc()).limit(limit + 1))).all()
     items = [_document_out(*row) for row in rows[:limit]]
-    return {"items": items, "next_before_id": items[-1]["id"] if len(rows) > limit else None}
+    return {"items": items, "next_before_id": items[-1]["id"] if len(rows) > limit else None,
+            "total_count": total_count}
 
 
 @admin_router.get("/delete-requests")

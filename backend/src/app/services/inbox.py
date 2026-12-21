@@ -22,7 +22,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-KINDS = ("maturity_alert", "notice_result", "agent_reminder")
+KINDS = ("maturity_alert", "notice_result", "workflow", "agent_reminder", "share_request", "share_result")
 
 
 def _now() -> str:

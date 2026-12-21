@@ -11,8 +11,9 @@ B 는 A 안쪽에 붙으므로 A 를 건너뛸 수 없다. 설정 값은 config/
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -23,6 +24,7 @@ from langchain.agents.middleware import (
     PIIMiddleware,
     ToolRetryMiddleware,
 )
+from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import BaseTool
 
 from core.middleware.call_limit import CallLimitMiddleware
@@ -32,11 +34,12 @@ from core.middleware.injection_guard import InjectionGuard, InjectionGuardMiddle
 from core.middleware.label import DocGrades, DocLabelMiddleware
 from core.middleware.memory import UserMemoryBackend, UserMemoryMiddleware
 from core.middleware.permission import PermissionMiddleware
+from core.middleware.pii import PiiPlaceholderMiddleware, detectors
 from core.middleware.reply_language import ReplyLanguageMiddleware
 from core.middleware.tool_timeout import ToolTimeoutMiddleware
 from core.middleware.url_guard import UrlGuardMiddleware, UrlPolicy
 from core.config import load_yaml
-from core.models import ModelCatalog, ModelSpec
+from core.models import ModelCatalog, ModelSpec, build_chat_model
 from core.safeguard import ContentCheck
 from permission.contracts import AuditLogger, PermissionChecker
 
@@ -77,6 +80,8 @@ class GuardDeps:
 def _pii(cfg: Mapping[str, Any], model: ModelSpec) -> list[AgentMiddleware]:
     if cfg["apply_when"] == "external" and not model.external:
         return []
+    if cfg["strategy"] == "placeholder":  # 번호 붙인 가림말로 보내고 도구·답에서 되돌린다 (core/middleware/pii.py)
+        return [PiiPlaceholderMiddleware(detectors(cfg), cfg["placeholder"], cfg.get("notice") or "")]
     common = {
         "strategy": cfg["strategy"],
         "apply_to_input": cfg["apply_to_input"],
@@ -166,14 +171,26 @@ class MiddlewareFactory(Protocol):
                  actor: Mapping[str, Any] | None = None, memory: bool = False) -> list[AgentMiddleware]: ...
 
 
+def memory_extractor(memory: Mapping[str, Any], catalog: ModelCatalog) -> Callable[[], BaseChatModel] | None:
+    """기억할 줄을 뽑는 모델 (memory.extract_model). 직원 말이 회사 밖으로 나가지 않게 사내 모델만 받는다.
+    모델은 처음 쓸 때 한 번 만든다 (환경변수가 없는 시험 환경에서도 조립은 된다)."""
+    if not (model_id := memory.get("extract_model")):
+        return None
+    spec = catalog.get(model_id)
+    if spec.external:
+        raise ValueError(f"memory.extract_model 은 사내 모델이어야 합니다: {model_id} 는 외부 모델입니다")
+    return cache(lambda: build_chat_model(spec))
+
+
 def middleware_factory(config: MiddlewareConfig, deps: GuardDeps, catalog: ModelCatalog) -> MiddlewareFactory:
     """(모델 id, 사용자 선택) → 미들웨어 묶음. 조립 함수가 메인·서브에이전트마다 부른다 (인스턴스는 매번 새로)."""
+    extractor = memory_extractor(config.memory, catalog) if deps.memory is not None else None
 
     def build(model_id: str | None, choices: Sequence[MiddlewareChoice], *,
               actor: Mapping[str, Any] | None = None, memory: bool = False) -> list[AgentMiddleware]:
         return (always_middleware(config, deps, catalog.get(model_id), actor)
                 + selected_middleware(config, choices)
-                + ([UserMemoryMiddleware(deps.memory)] if memory and deps.memory is not None else [])
+                + ([UserMemoryMiddleware(deps.memory, extractor)] if memory and deps.memory is not None else [])
                 + reply_language(config))
 
     return build

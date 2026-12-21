@@ -63,7 +63,8 @@ def as_langchain_tool(tool: Tool) -> BaseTool:
             status="success" if result.ok else "error",
         )
 
-    metadata = {"display_name": spec.label, "effect": spec.effect, "domain": spec.domain}
+    metadata = {"display_name": spec.label, "effect": spec.effect, "domain": spec.domain,
+                "requires_approval": spec.requires_approval}
     if hasattr(tool, "timeout"):  # 툴만의 실행 제한시간(초). None 이면 제한 없음 (core/middleware/tool_timeout.py)
         metadata["timeout"] = tool.timeout
     if hasattr(tool, "pinned_docs"):  # 에이전트 지식(고정 문서) 안에서 찾는 툴 (core/tools/db_docs._PinnedScope). 빌더가 지식 안내에 쓴다

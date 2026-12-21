@@ -173,7 +173,8 @@ export default function PoliciesPage() {
                   <TableRow key={r.policy_rule_id} className={cn('[&_td]:py-3', !r.enabled && 'opacity-55')}>
                     <TableCell className="pl-4 text-muted-foreground tabular-nums">{r.priority}</TableCell>
                     <TableCell>
-                      <div className="max-w-60 text-sm font-semibold whitespace-normal [overflow-wrap:anywhere]">{r.policy_rule_id}</div>
+                      <div className="max-w-60 text-sm font-semibold whitespace-normal [overflow-wrap:anywhere]">{r.tool === 'schedule_notification' ? t('알림 예약 승인') : r.policy_rule_id.startsWith('system-') ? t('기본 도구 권한') : r.policy_rule_id.startsWith('org-') ? t('부서 권한 규칙') : r.policy_rule_id}</div>
+                      <div className="max-w-60 text-xs text-muted-foreground whitespace-normal [overflow-wrap:anywhere]">{r.policy_rule_id}</div>
                       {r.reason && <div className="max-w-60 text-xs whitespace-normal text-muted-foreground">{r.reason}</div>}
                     </TableCell>
                     <TableCell className="max-w-56 whitespace-normal">

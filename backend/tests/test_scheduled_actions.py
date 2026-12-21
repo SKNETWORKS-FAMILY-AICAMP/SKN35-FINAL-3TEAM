@@ -77,6 +77,8 @@ async def test_notification_tool_persists_delayed_user_alert():
     assert session.added.trigger == "time"
     assert session.added.status == "scheduled"
     assert session.added.due_at > datetime.now(timezone.utc)
+    assert "예약 ID" not in result.content
+    assert result.data["scheduled_action_id"]
 
 
 

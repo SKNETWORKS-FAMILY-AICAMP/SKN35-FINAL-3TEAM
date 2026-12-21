@@ -152,8 +152,8 @@ def names(stack) -> list[str]:
 def test_always_order_and_pii_only_for_external_model():
     internal = names(always_middleware(CONFIG, deps(injection_guard=guard()), test_catalog().get("main")))
     external = names(always_middleware(CONFIG, deps(injection_guard=guard()), test_catalog().get("ext")))
-    assert "PIIMiddleware" not in internal
-    assert "PIIMiddleware" in external
+    assert "PiiPlaceholderMiddleware" not in internal
+    assert "PiiPlaceholderMiddleware" in external
     # 라벨 → 주입 거르기 → 권한 → 읽기 툴 재시도 → 시간 제한 순서 (앞이 바깥)
     order = ["DocLabelMiddleware", "InjectionGuardMiddleware", "PermissionMiddleware", "ToolRetryMiddleware",
              "ToolTimeoutMiddleware"]
@@ -198,11 +198,16 @@ def test_user_memory_is_always_on_for_main_agent_only():
     from core.middleware.memory import UserMemoryBackend, UserMemoryMiddleware, memory_config
 
     memory = UserMemoryBackend(memory_config(CONFIG.memory, CONFIG.always["pii"]), sessions=None)
-    build = middleware_factory(CONFIG, dataclasses.replace(deps(), memory=memory), test_catalog())
+    config = dataclasses.replace(CONFIG, memory={**CONFIG.memory, "extract_model": "main"})
+    build = middleware_factory(config, dataclasses.replace(deps(), memory=memory), test_catalog())
     def has_memory(stack):
         return any(isinstance(m, UserMemoryMiddleware) for m in stack)
     assert has_memory(build(None, [], memory=True))
     assert not has_memory(build(None, []))  # 서브에이전트·참조 에이전트·워크플로 칸
+    # 기억할 줄을 뽑는 모델은 사내 모델만: 직원의 말이 회사 밖으로 나가지 않게
+    external = dataclasses.replace(CONFIG, memory={**CONFIG.memory, "extract_model": "ext"})
+    with pytest.raises(ValueError, match="사내 모델"):
+        middleware_factory(external, dataclasses.replace(deps(), memory=memory), test_catalog())
     # 예전에 빌더에서 고르던 키가 저장된 spec 에 남아 있어도 오류 없이 건너뛴다
     assert not has_memory(build(None, [MiddlewareChoice(CONFIG.memory["former_choice"])]))
     assert "user_memory" not in CONFIG.selectable
@@ -247,10 +252,25 @@ async def test_agent_hides_attack_from_model():
     assert ATTACK not in text and NORMAL in text
 
 
+def recording(seen: list[str], *messages: AIMessage):
+    """정해 둔 답을 내면서, 모델이 받은 글을 seen 에 남기는 가짜 모델."""
+    from tests.fakes import ScriptedChatModel
+
+    class Recording(ScriptedChatModel):
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            seen.append("\n".join(str(m.content) for m in messages))
+            return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+
+    return Recording(messages=iter(messages))
+
+
 @pytest.mark.parametrize(("model_id", "hidden"), [("ext", True), ("main", False)])
-async def test_pii_redacted_only_for_external_model(model_id, hidden):
-    state = await run_once(make_reader(f"고객 주민번호 {RESIDENT_ID}"), model_id)
-    assert (RESIDENT_ID not in tool_text(state)) is hidden
+async def test_pii_hidden_from_external_model_only(model_id, hidden):
+    seen: list[str] = []
+    model = recording(seen, call_tool("read_mail", {}, "c1"), AIMessage(content="끝"))
+    state = await run_once(make_reader(f"고객 주민번호 {RESIDENT_ID}"), model_id, model=model)
+    assert all(RESIDENT_ID not in text for text in seen) is hidden  # 모델이 받은 글
+    assert RESIDENT_ID in tool_text(state)  # 대화 상태에는 진짜 값 (도구·승인 카드가 쓴다)
 
 
 async def test_model_call_limit_stops_loop():
@@ -493,3 +513,32 @@ async def test_reply_language_goes_last_in_system_prompt():
     middleware = reply_language(load_middleware_config())[0]
     response = await middleware.awrap_model_call(request, handler)
     assert response.result[0].content == "답이에요."
+
+
+async def test_external_model_sees_placeholders_but_tools_get_real_values():
+    """외부 모델에는 [이메일_1] 같은 가림말만 가고, 도구 실행·직원에게 보이는 답은 진짜 값으로 되돌린다."""
+    from langchain.agents import create_agent
+
+    from core.middleware.pii import PiiPlaceholderMiddleware, detectors
+
+    seen: list[str] = []
+    executed: list[str] = []
+    send_mail = make_tools(executed)["send_mail"]
+    model = recording(seen, call_tool("send_mail", {"to": "[이메일_1]"}, "m1"),
+                      AIMessage(content="[이메일_1] 에게 보냈어요. [이메일_9] 는 모르는 주소예요."))
+    pii = CONFIG.always["pii"]
+    agent = create_agent(model=model, tools=[send_mail],
+                         middleware=[PiiPlaceholderMiddleware(detectors(pii), pii["placeholder"])])
+    said = "kim@example.com 에게 회의 자료 보내줘. 내 번호는 010-1234-5678, 참고로 lee@example.com 도 있어"
+    state = await agent.ainvoke({"messages": [("user", said)]})
+
+    # 모델이 받은 글: 진짜 값 없음, 번호 붙인 가림말만. 도구 결과도 가려서 보낸다
+    assert all("kim@example.com" not in s and "010-1234-5678" not in s for s in seen)
+    assert "[이메일_1]" in seen[0] and "[이메일_2]" in seen[0] and "[전화번호_1]" in seen[0]
+    assert "[이메일_1] 에게 보냄" in seen[1]
+    # 도구는 진짜 주소로 실행, 대화 상태·답도 진짜 값 (지어낸 가림말은 그대로)
+    assert executed == ["send_mail"]
+    call = next(m for m in state["messages"] if isinstance(m, AIMessage) and m.tool_calls).tool_calls[0]
+    assert call["args"] == {"to": "kim@example.com"}
+    assert state["messages"][-1].text == "kim@example.com 에게 보냈어요. [이메일_9] 는 모르는 주소예요."
+    assert state["messages"][0].text == said

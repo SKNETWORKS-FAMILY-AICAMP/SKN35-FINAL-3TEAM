@@ -51,7 +51,8 @@ export default function AgentBuilderPage() {
 
   let body: ReactNode
   if (q.error) body = <LoadError message={errorMessage(q.error)} back="/agents" onRetry={q.refetch} />
-  else if (agent && !agent.can_edit) body = <ReadOnlyAgent agent={agent} />
+  else if (agent && !agent.can_manage) body = <ReadOnlyAgent agent={agent} />
+  else if (agent && agent.can_manage && agent.edit_block_reason) body = <Builder key={agent.id} agent={agent} catalog={catalogQuery.data!} blockedReason={agent.edit_block_reason} />
   else if (catalogQuery.error) body = <LoadError message={errorMessage(catalogQuery.error)} back="/agents" onRetry={catalogQuery.refetch} />
   else if (!agent || !catalog) body = <QueryStatus query={{ ...q, isPending: true }} kind="page" />
   else body = <Builder key={agent.id} agent={agent} catalog={catalog} />
@@ -132,6 +133,7 @@ function ReadOnlyAgent({ agent }: { agent: AgentDetail }) {
   const { can } = useCan()
   const navigate = useNavigate()
   const [copyOpen, setCopyOpen] = useState(false)
+  const pendingShare = agent.versions.length > 0 && !agent.can_request_share
   const [copyName, setCopyName] = useState(`${agent.name} 사본`)
   const copy = useMutation({
     mutationFn: () => api.agents.create({ name: copyName.trim(), description: agent.description ?? undefined, from_agent_id: agent.id }),
@@ -172,6 +174,7 @@ function ReadOnlyAgent({ agent }: { agent: AgentDetail }) {
           {agent.scope === 'dept' && agent.can_request_share &&
             <Button variant="outline" disabled={promotion.isPending} onClick={() => promotion.mutate()}>{t('전사 공유 요청')}</Button>}
         </div>
+        {pendingShare && <p className="mt-3 rounded-lg bg-warning/10 px-3 py-2 text-sm text-warning">{t('공유 승인 대기 중에는 원본 설정을 바꿀 수 없어요. 승인이 끝나면 만든 사람과 관리자가 다시 수정할 수 있어요.')}</p>}
       </section>
       <Dialog open={copyOpen} onOpenChange={setCopyOpen}>
         <DialogContent>
@@ -190,7 +193,7 @@ function ReadOnlyAgent({ agent }: { agent: AgentDetail }) {
   )
 }
 
-function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
+function Builder({ agent, catalog, blockedReason }: { agent: AgentDetail; catalog: Catalog; blockedReason?: string | null }) {
   const t = useT()
   const agentId = agent.id
   const qc = useQueryClient()
@@ -272,7 +275,7 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
     onError: (e) => toast.error(errorMessage(e)),
   })
 
-  const canEdit = can('agents.edit')
+  const canEdit = can('agents.edit') && !blockedReason
   const modelId = spec.model_id ?? catalog.default_model
   const model = catalog.models.find((m) => m.id === modelId)
   const tools = spec.tools.map((id) => catalog.tools.find((tl) => tl.id === id) ?? { id, display_name: id, description: t('카탈로그에 없는 도구'), effect: 'read' as const, needs_approval: false })
@@ -301,10 +304,11 @@ function Builder({ agent, catalog }: { agent: AgentDetail; catalog: Catalog }) {
           {canEdit &&
             <Button variant="ghost" size="icon-sm" title={t('에이전트 삭제')} aria-label={t('에이전트 삭제')} onClick={() => setDialog('delete')}><Trash2 /></Button>}
           {canEdit && <Button variant="outline" size="sm" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>{t('임시 저장')}</Button>}
-          {can('agents.publish') && <Button size="sm" disabled={noPrompt} title={noPrompt ? t(NO_PROMPT) : undefined} onClick={() => setDialog('publish')}>{t('저장하기')}</Button>}
+          {canEdit && can('agents.publish') && <Button size="sm" disabled={noPrompt} title={noPrompt ? t(NO_PROMPT) : undefined} onClick={() => setDialog('publish')}>{t('저장하기')}</Button>}
         </div>
 
         <div className="mx-auto max-w-[760px] space-y-4 px-6 py-6">
+          {blockedReason && <p className="rounded-lg bg-warning/10 px-3 py-2 text-sm text-warning">{blockedReason}</p>}
           <header className="flex items-start gap-4">
             <Tile id={agent.id} size="lg" />
             <div className="min-w-0 flex-1">

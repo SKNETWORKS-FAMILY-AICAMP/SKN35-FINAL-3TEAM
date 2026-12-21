@@ -21,7 +21,7 @@ from app.services.workflow_triggers import scheduler
 from core.tools.mcp_client import McpServer
 from core.tools.scheduled_actions import scheduled_action_worker
 from core.checkpoint import open_checkpointer
-from core.config import config_path
+from core.config import config_path, load_yaml
 from core.middleware.egress import EgressPolicy, EgressTexts
 from core.middleware.injection_guard import InjectionGuard
 from core.middleware.memory import UserMemoryBackend, memory_config
@@ -81,9 +81,10 @@ async def lifespan(_app: FastAPI):
             _app.state.live_runs = LiveRuns(_app.state.agent_execution)
             background = [asyncio.create_task(_app.state.live_runs.sweep(load_workflow_config().sweep_seconds)),
                           asyncio.create_task(scheduler(_app.state.live_runs))]  # 멈춘 실행 정리, 예약 실행
-            mail_server = McpServer.from_env("GMAIL_MCP") if "schedule_mail" in tools else None
+            mail = load_yaml("tools.yaml")["platform_mail"]
+            mail_server = McpServer.from_env("GMAIL_MCP") if mail["schedule"] in tools else None
             background.append(asyncio.create_task(scheduled_action_worker(
-                mail_server, enabled_mail=lambda: "schedule_mail" in tools and "send_mail" in tools)))
+                mail_server, enabled_mail=lambda: mail["schedule"] in tools and mail["send"] in tools)))
             try:
                 yield
             finally:

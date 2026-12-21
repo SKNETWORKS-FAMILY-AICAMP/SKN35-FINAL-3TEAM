@@ -11,13 +11,15 @@
 - RunContext.memory 가 write 일 때만 고친다 (시험 대화는 read, 워크플로는 off).
 - 개인정보(middleware.yaml always.pii 탐지기)가 들어가면 저장하지 않는다. 최대 길이를 넘어도 저장하지 않는다.
 - 고친 것·막은 것은 감사 로그(audit_log, event_type memory_write)에 남긴다. 내용은 남기지 않고 길이만.
-- 이번 차례에 저장하지 않고 '기억했다'고 답하면 도구 없이 기억할 줄만 받아, 서버가 me.md 에 덧붙이는 write_file 호출을 만든다
-  (middleware.yaml memory.claim_patterns·extract_prompt). 저장은 모델이 부른 것과 같은 길로 간다.
+- 기억 저장을 모델에만 맡기지 않는다: 직원이 기억해 달라고 했는데(memory.request_patterns) 이번 차례에 모델이 메모를 고치지
+  않았으면, 실행이 끝난 뒤(after_agent) 사내 모델(memory.extract_model)로 기억할 줄만 뽑아 서버가 me.md 에 직접 저장한다.
+  '- 항목: 내용' 줄은 같은 항목 줄을 바꾸고, 나머지는 덧붙인다. 저장 검사·감사 기록은 모델이 저장할 때와 같다.
 """
 
 from __future__ import annotations
 
 import fnmatch
+import logging
 import re
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -39,9 +41,10 @@ from deepagents.backends.protocol import (
 from deepagents.backends.utils import create_file_data, perform_string_replacement, slice_read_response
 from deepagents.middleware.memory import MemoryMiddleware
 from langchain.agents.middleware import ModelRequest, ModelResponse
+from langchain_core.language_models import BaseChatModel
 from langchain.agents.middleware import pii as lc_pii
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
-from langgraph.runtime import get_runtime
+from langgraph.runtime import Runtime, get_runtime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -51,7 +54,9 @@ from db.models import AuditLog, User, UserMemory
 FILES = {"me.md": "common", "agent.md": "agent"}  # 파일 이름 → 메모 종류
 SOURCES = [f"/memories/{name}" for name in FILES]
 WRITE_TOOLS = ("write_file", "edit_file")  # deepagents 파일 도구 중 /memories/ 를 고치는 것
-SERVER_CALL = "memory-"  # 서버가 만든 저장 호출의 id 앞머리. 한 차례에 한 번만 만든다
+EXTRACT_TOOL = "memory_extract"  # 서버가 뽑아 저장할 때 감사 로그에 남는 이름
+ITEM = re.compile(r"^-\s*([^:：]{1,30})[:：]")  # '- 항목: 내용' 의 항목
+log = logging.getLogger(__name__)
 SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
 
 
@@ -67,29 +72,24 @@ class MemoryConfig:
     overwrite_text: str
     detectors: tuple[Callable[[str], list], ...]
     path_mentions: tuple[tuple[re.Pattern, str], ...] = ()  # 답에서 메모 경로를 지우는 [찾을 글, 바꿀 글]
-    requests: tuple[re.Pattern, ...] = ()  # 직원이 기억해 달라고 하는 말 (이게 있어야 서버가 대신 저장한다)
-    claims: tuple[re.Pattern, ...] = ()  # '기억했다'는 말
-    claim_negation: re.Pattern | None = None  # 바로 뒤에 오면 기억했다는 말이 아님 ('기억해 두지 않을게요')
-    extract_prompt: str = ""  # 저장 없이 기억했다고 답했을 때 기억할 줄만 받는 지시 ({memo}: 지금 공통 메모)
+    requests: tuple[re.Pattern, ...] = ()  # 직원이 기억해 달라고 하는 말 (이게 있어야 서버가 뽑아 저장한다)
+    extract_model: str | None = None  # 기억할 줄을 뽑는 모델 id (models.yaml, 사내 모델만)
+    extract_prompt: str = ""  # 기억할 줄만 받는 지시 ({memo}: 지금 공통 메모)
     none_answer: str = ""  # extract_prompt 에 이 답이면 저장하지 않는다
 
-    def claims_saved(self, text: str) -> bool:
-        return any(self.claim_negation is None or not self.claim_negation.search(text[found.end():])
-                   for pattern in self.claims for found in pattern.finditer(text))
+    def asked(self, text: str) -> bool:
+        return any(pattern.search(text) for pattern in self.requests)
 
 
 def memory_config(raw: Mapping[str, Any], pii: Mapping[str, Any]) -> MemoryConfig:
     detectors = [getattr(lc_pii, f"detect_{name}") for name in pii.get("types") or []]
     detectors += [_regex_detector(pattern) for pattern in (pii.get("patterns") or {}).values()]
-    negation = raw.get("claim_negation")
     return MemoryConfig(max_chars=raw["max_chars"], system_prompt=raw["system_prompt"], blocked_text=raw["blocked_text"],
                         too_long_text=raw["too_long_text"], readonly_text=raw["readonly_text"],
                         overwrite_text=raw["overwrite_text"], detectors=tuple(detectors),
                         path_mentions=tuple((re.compile(a), b) for a, b in raw.get("path_mentions") or []),
                         requests=tuple(re.compile(x) for x in raw.get("request_patterns") or []),
-                        claims=tuple(re.compile(x) for x in raw.get("claim_patterns") or []),
-                        claim_negation=re.compile(negation) if negation else None,
-                        extract_prompt=(raw.get("extract_prompt") or "").strip(), none_answer=(raw.get("none_answer") or "").strip())
+                        extract_model=raw.get("extract_model"), extract_prompt=(raw.get("extract_prompt") or "").strip(), none_answer=(raw.get("none_answer") or "").strip())
 
 
 def memory_written(messages: Sequence[AnyMessage]) -> bool:
@@ -105,14 +105,19 @@ def memory_written(messages: Sequence[AnyMessage]) -> bool:
                for m in turn)
 
 
-def _server_called(messages: Sequence[AnyMessage]) -> bool:
-    """이번 차례에 서버가 이미 저장 호출을 만들었는지 (저장이 막혀도 다시 만들지 않는다)."""
-    for message in reversed(messages):
-        if isinstance(message, HumanMessage):
-            return False
-        if isinstance(message, AIMessage) and any(str(c.get("id", "")).startswith(SERVER_CALL) for c in message.tool_calls):
-            return True
-    return False
+def merge_lines(memo: str, lines: Sequence[str]) -> str:
+    """뽑은 줄을 메모에 넣는다. '- 항목: 내용' 이면 같은 항목 줄을 바꾸고, 아니면 끝에 덧붙인다. 이미 있는 줄은 넘긴다."""
+    current = [line for line in memo.splitlines() if line.strip()]
+    for line in lines:
+        if line in current:
+            continue
+        item = ITEM.match(line)
+        same = next((i for i, old in enumerate(current) if item and (m := ITEM.match(old)) and m[1].strip() == item[1].strip()), None)
+        if same is None:
+            current.append(line)
+        else:
+            current[same] = line
+    return "\n".join(current)
 
 
 def _regex_detector(pattern: str) -> Callable[[str], list]:
@@ -232,6 +237,10 @@ class UserMemoryBackend(BackendProtocol):
             await session.commit()
         return problem, count
 
+    async def amerge(self, lines: Sequence[str]) -> str | None:
+        """서버가 뽑은 줄을 공통 메모에 넣는다 (merge_lines). 돌려주는 값: 저장하지 못한 이유, 저장했으면 None."""
+        return (await self._save(SOURCES[0], lambda old: (merge_lines(old, lines), 1), EXTRACT_TOOL))[0]
+
     async def awrite(self, file_path: str, content: str) -> WriteResult:
         def change(old: str) -> tuple[str, int]:
             if old.strip() and not content.startswith(old.rstrip()):  # 새 메모이거나 덧붙이기만
@@ -304,47 +313,13 @@ async def save_memory(session: AsyncSession, config: MemoryConfig, owner: tuple[
 
 class UserMemoryMiddleware(MemoryMiddleware):
     """두 메모를 시스템 프롬프트에 넣는다. 조립 함수가 memory_backend 로 /memories/ 경로를 잇는다.
-    저장하지 않고 '기억했다'고 끝낸 답은, 도구 없이 기억할 줄만 받아 me.md 에 덧붙이는 write_file 호출로 바꾼다
-    (기억을 고칠 수 있는 실행에서만). 그 호출은 그래프가 보통 툴처럼 실행하고, 모델이 그 결과를 보고 다시 답한다."""
+    실행이 끝나면(after_agent) 직원이 기억해 달라고 했는데 모델이 메모를 고치지 않은 차례에서 기억할 줄을 뽑아 서버가 저장한다.
+    extractor 는 사내 모델(memory.extract_model)을 만드는 함수다. None 이면 뽑지 않는다."""
 
-    def __init__(self, backend: UserMemoryBackend) -> None:
+    def __init__(self, backend: UserMemoryBackend, extractor: Callable[[], BaseChatModel] | None = None) -> None:
         super().__init__(backend=backend, sources=list(SOURCES), system_prompt=backend.config.system_prompt)
         self.memory_backend = backend
-
-    def _unsaved_claim(self, request: ModelRequest, response: ModelResponse) -> bool:
-        config = self.memory_backend.config
-        context = request.runtime.context if request.runtime else None
-        if not config.extract_prompt or not isinstance(context, RunContext) or context.memory != "write":
-            return False
-        said = next((m for m in reversed(request.messages) if isinstance(m, HumanMessage)), None)
-        if said is None or not any(pattern.search(said.text) for pattern in config.requests):
-            return False
-        reply = next((m for m in reversed(response.result) if isinstance(m, AIMessage)), None)
-        if reply is None or reply.tool_calls or not config.claims_saved(reply.text):
-            return False
-        return not memory_written(request.messages) and not _server_called(request.messages)
-
-    def _extract(self, request: ModelRequest) -> ModelRequest | None:
-        """기억할 줄만 받는 요청: 도구 없이, 이번 사람 말 하나만."""
-        said = next((m for m in reversed(request.messages) if isinstance(m, HumanMessage)), None)
-        if said is None:
-            return None
-        memo = (request.state.get("memory_contents") or {}).get(SOURCES[0]) or ""
-        prompt = self.memory_backend.config.extract_prompt.format(memo=memo or "(없음)")
-        return request.override(system_message=SystemMessage(prompt), messages=[HumanMessage(said.text)], tools=[])
-
-    def _save_call(self, request: ModelRequest, extracted: ModelResponse) -> ModelResponse | None:
-        """받은 줄을 me.md 에 덧붙이는 write_file 호출. 기억할 것이 없으면 None."""
-        reply = next((m for m in reversed(extracted.result) if isinstance(m, AIMessage)), None)
-        lines = [line.strip() for line in (reply.text if reply else "").splitlines() if line.strip()]
-        config = self.memory_backend.config
-        if not lines or (config.none_answer and lines[0].strip("'\" .") == config.none_answer):
-            return None
-        memo = ((request.state.get("memory_contents") or {}).get(SOURCES[0]) or "").rstrip()
-        content = "\n".join([memo, *lines] if memo else lines)
-        call = {"name": "write_file", "args": {"file_path": SOURCES[0], "content": content},
-                "id": f"{SERVER_CALL}{uuid.uuid4().hex[:12]}", "type": "tool_call"}
-        return ModelResponse(result=[AIMessage(content="", tool_calls=[call])])
+        self.extractor = extractor
 
     def _hide_paths(self, response: ModelResponse) -> ModelResponse:
         """직원에게 갈 답(도구 호출 없는 글)에서 메모 파일 경로를 지운다."""
@@ -358,14 +333,37 @@ class UserMemoryMiddleware(MemoryMiddleware):
         return response
 
     def wrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]) -> ModelResponse:
-        response = super().wrap_model_call(request, handler)
-        if not self._unsaved_claim(request, response) or (extract := self._extract(request)) is None:
-            return self._hide_paths(response)
-        return self._save_call(request, handler(extract)) or self._hide_paths(response)
+        return self._hide_paths(super().wrap_model_call(request, handler))
 
     async def awrap_model_call(self, request: ModelRequest,
                                handler: Callable[[ModelRequest], Awaitable[ModelResponse]]) -> ModelResponse:
-        response = await super().awrap_model_call(request, handler)
-        if not self._unsaved_claim(request, response) or (extract := self._extract(request)) is None:
-            return self._hide_paths(response)
-        return self._save_call(request, await handler(extract)) or self._hide_paths(response)
+        return self._hide_paths(await super().awrap_model_call(request, handler))
+
+    def _said(self, state: Mapping[str, Any], context: Any) -> str | None:
+        """뽑아야 하는 차례면 직원의 이번 말, 아니면 None."""
+        config = self.memory_backend.config
+        if self.extractor is None or not config.extract_prompt or not isinstance(context, RunContext) or context.memory != "write":
+            return None
+        messages = state.get("messages") or []
+        said = next((m for m in reversed(messages) if isinstance(m, HumanMessage)), None)
+        if said is None or not config.asked(said.text) or memory_written(messages):
+            return None
+        return said.text
+
+    async def aafter_agent(self, state: Mapping[str, Any], runtime: Runtime) -> dict[str, Any] | None:
+        if (said := self._said(state, runtime.context)) is None:
+            return None
+        config = self.memory_backend.config
+        memo = (state.get("memory_contents") or {}).get(SOURCES[0]) or ""
+        try:
+            reply = await self.extractor().ainvoke([SystemMessage(config.extract_prompt.format(memo=memo or "(없음)")),
+                                                    HumanMessage(said)])
+        except Exception:  # 뽑지 못해도 답은 이미 나갔다. 저장만 건너뛴다
+            log.exception("기억할 줄을 뽑지 못했습니다")
+            return None
+        lines = [line.strip() for line in reply.text.splitlines() if line.strip().startswith("-")]
+        if not lines or reply.text.strip().strip("'\" .") == config.none_answer:
+            return None
+        if problem := await self.memory_backend.amerge(lines):
+            log.info("기억을 저장하지 않았습니다: %s", problem)
+        return None

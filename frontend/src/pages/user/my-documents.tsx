@@ -182,7 +182,7 @@ function UploadDocumentDialog({ open, onOpenChange, onUploaded }: {
     mutationFn: meApi.documentUploads.upload,
     onSuccess: () => {
       setFile(null)
-      toast.success(t('문서를 올렸어요. 파싱 상태는 내 문서에서 확인할 수 있어요.'))
+      toast.success(t('문서를 올렸어요. 문서 읽기 상태는 내 문서에서 확인할 수 있어요.'))
       void qc.invalidateQueries({ queryKey: ['library'] })
       void qc.invalidateQueries({ queryKey: ['attachments'] })
       onUploaded()
@@ -236,7 +236,7 @@ function DepartmentDocumentsDialog({ open, onOpenChange }: { open: boolean; onOp
       {query.data?.items.map((d: ManagedDoc) => <li key={d.id} className="flex flex-wrap items-center gap-3 p-3">
         <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{d.title}</p><p className="text-xs text-muted-foreground">{d.owner_dept} · {UPLOAD_STATUS[d.status as keyof typeof UPLOAD_STATUS] ?? d.status} · {t('등급')} {d.security_grade}{d.delete_requested ? ` · ${t('관리자 삭제 확인 대기')}` : ''}</p></div>
         <a className="text-sm underline" href={documentsApi.deptDocs.fileUrl(d.id)} download>{t('원본 받기')}</a>
-        {d.status === 'failed' || d.status === 'partial' ? <Button size="sm" variant="outline" disabled={retry.isPending} onClick={() => retry.mutate(d.id)}>{t('다시 파싱')}</Button> : null}
+        {d.status === 'failed' || d.status === 'partial' ? <Button size="sm" variant="outline" disabled={retry.isPending} onClick={() => retry.mutate(d.id)}>{t('다시 읽기')}</Button> : null}
         {d.delete_requested ? <Button size="sm" variant="outline" disabled={setEnabled.isPending} onClick={() => setEnabled.mutate({ id: d.id, enabled: true })}>{t('삭제 요청 취소')}</Button> : <>
           <Button size="sm" variant="outline" disabled={setEnabled.isPending} onClick={() => setEnabled.mutate({ id: d.id, enabled: !d.enabled })}>{d.enabled ? t('검색에서 숨기기') : t('검색에 다시 공개')}</Button>
           <Button size="sm" variant="destructive" disabled={requestDelete.isPending} onClick={() => requestDelete.mutate(d.id)}>{t('관리자에게 삭제 요청')}</Button>
@@ -248,7 +248,7 @@ function DepartmentDocumentsDialog({ open, onOpenChange }: { open: boolean; onOp
   </DialogContent></Dialog>
 }
 
-const UPLOAD_STATUS = { processing: '처리 중', ready: '처리 완료', partial: '일부만 읽힘', failed: '처리 실패' }
+const UPLOAD_STATUS = { processing: '문서 읽는 중', ready: '처리 완료', partial: '일부만 읽힘', failed: '문서 읽기 실패' }
 
 function Row({ item: d, checked, onCheck, onRemove, inside }: { item: LibraryItem; checked?: boolean; onCheck?: (on: boolean) => void; onRemove?: () => void; inside?: string[] }) {
   const [ask, askDialog] = useConfirm()

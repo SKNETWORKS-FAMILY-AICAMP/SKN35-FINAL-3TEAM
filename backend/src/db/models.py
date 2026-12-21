@@ -732,11 +732,11 @@ class MailArchive(Base):
 class Notification(Base):
     """직원 알림함. 받는 사람만 연다. 지우면 deleted_at 만 채운다."""
     __tablename__ = "notification"
-    __table_args__ = (CheckConstraint("kind IN ('maturity_alert', 'notice_result', 'workflow', 'agent_reminder')",
+    __table_args__ = (CheckConstraint("kind IN ('maturity_alert', 'notice_result', 'workflow', 'agent_reminder', 'share_request', 'share_result')",
                                       name="ck_notification_kind"),)
     id: Mapped[int] = _id()
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    kind: Mapped[str] = mapped_column(String(30), nullable=False)  # maturity_alert | notice_result | workflow | agent_reminder
+    kind: Mapped[str] = mapped_column(String(30), nullable=False)  # maturity_alert | notice_result | workflow | agent_reminder | share_request | share_result
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     body: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
     body_dropped: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))

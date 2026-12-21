@@ -164,6 +164,8 @@ export interface AgentDetail extends AgentSummary {
   versions: AgentVersionSummary[] // 최신이 앞
   has_unpublished_changes: boolean // 초안이 최신 버전과 다른지
   can_edit?: boolean
+  can_manage?: boolean
+  edit_block_reason?: string | null
   can_request_share?: boolean
 }
 
@@ -200,6 +202,7 @@ export interface AgentTemplate {
   spec: AgentSpec
   enabled: boolean // 끄면 사용자 목록에서 빠진다
   ready: boolean // 서버가 계산: spec 의 모델·도구·서브에이전트가 모두 등록돼 있으면 true, 아니면 '준비 중'
+  ready_reasons?: string[]
   updated_at: ISODate
   updated_by: UserRef | null
 }
@@ -226,13 +229,13 @@ export interface InboxItem {
   created_at: string
   read_at: string | null
   counts?: Record<string, number>
-  payload?: { thread_id?: string; approval_id?: number }
+  payload?: { thread_id?: string; approval_id?: number; share_request_id?: number }
 }
 
 export interface InboxDetail extends InboxItem {
   summary: string
   summary_dropped: boolean
-  payload?: { thread_id?: string; approval_id?: number } // 에이전트 결과는 대화로, 승인 알림은 승인 화면으로 연결한다
+  payload?: { thread_id?: string; approval_id?: number; share_request_id?: number } // 알림 종류에 따라 대화·승인·공유 요청으로 이동한다
 }
 export type ScreenAccess = 'read' | 'write' | 'none'
 export type ScreenPermissions = Partial<Record<Screen, ScreenAccess>>
@@ -326,7 +329,16 @@ export interface ChatMessage {
   steps?: RunStep[]
   approval_ids?: number[] // 이 답 중에 생긴 승인 요청
   memory_updated?: boolean // 이 답 중에 에이전트가 내 기억을 고쳤다
+  documents?: MadeDocument[] // 이 답 중에 도구가 만들어 내 문서에 저장한 문서 (답 아래 내려받기 카드)
   created_at: ISODate
+}
+
+// 도구가 만든 문서: 양식 문서·리포트는 PDF·DOCX 로, 원본 파일(file_name 이 있거나 kind 가 file)은 그대로 받는다 (GET /api/documents/:id/download)
+export interface MadeDocument {
+  document_id: string
+  title: string
+  file_name?: string
+  kind?: string // 지난 대화를 읽을 때 내 문서함의 종류를 붙인다 (form · market_report · file)
 }
 
 // 내 기억: GET /api/me/memories, PUT·DELETE /api/me/memories/common · /api/me/memories/agents/:agent_id
@@ -560,6 +572,7 @@ export type StreamEvent =
   | { type: 'approval_required'; message_id: string | null; approval: Approval }
   | { type: 'node'; node_id: string; status: 'running' | 'done' | 'waiting' | 'failed' | 'skipped'; output?: Record<string, unknown> } // 워크플로 노드
   | { type: 'memory_updated'; message_id: string } // 이 답 중에 에이전트가 내 기억을 고쳤다
+  | { type: 'documents'; message_id: string; documents: MadeDocument[] } // 이 답 중에 도구가 만든 문서
   | { type: 'run_finished'; status: 'completed' | 'waiting' | 'failed' | 'cancelled'; error?: string }
 
 // ── 관리자 ──

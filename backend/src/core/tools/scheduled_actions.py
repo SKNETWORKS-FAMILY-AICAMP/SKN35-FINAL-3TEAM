@@ -95,8 +95,8 @@ class ScheduleNotificationTool:
     def __init__(self, *, sessions: SessionFactory = session_scope, holiday_path: Path | None = None):
         self.holiday_path = holiday_path or config_dir() / "holidays.json"  # 영업일 계산용 공휴일 (today 도구와 같은 파일)
         self.spec = ToolSpec(
-            name="schedule_notification", display_name="알림 예약", effect="write", domain="예약",
-            description="사용자 알림함에 알림을 예약합니다. '기한 N영업일 전'이면 trigger=before_deadline, deadline, business_days_before 를 넘깁니다 (주말·공휴일은 도구가 뺍니다). 정해진 날짜·시각에 알리려면 trigger=at_time과 notify_at을 씁니다 (분을 직접 계산하지 않습니다). trigger=after_minutes면 delay_minutes 뒤에 알립니다. trigger=run_complete면 현재 에이전트 또는 워크플로 실행이 끝난 뒤 결과와 함께 알립니다. 현재 실행이 5분 안에 끝나지 않으면 결과가 준비될 때 알려줍니다.",
+            name="schedule_notification", display_name="알림 예약", effect="write", domain="예약", requires_approval=True,
+            description="사용자 알림함에 알림을 예약합니다. 실행 전 승인이 필요합니다. '기한 N영업일 전'이면 trigger=before_deadline, deadline, business_days_before 를 넘깁니다 (주말·공휴일은 도구가 뺍니다). 정해진 날짜·시각에 알리려면 trigger=at_time과 notify_at을 씁니다 (분을 직접 계산하지 않습니다). trigger=after_minutes면 delay_minutes 뒤에 알립니다. trigger=run_complete면 현재 에이전트 또는 워크플로 실행이 끝난 뒤 결과와 함께 알립니다. 현재 실행이 5분 안에 끝나지 않으면 결과가 준비될 때 알려줍니다. 내부 예약 ID는 사용자 답변에 표시하지 않습니다.",
             parameters=NotificationArgs.model_json_schema(),
         )
         self.sessions = sessions
@@ -166,7 +166,7 @@ class ScheduleNotificationTool:
             summary = f"{notify_at.astimezone(settings().timezone):%Y-%m-%d %H:%M}에 알림함에 알려드리겠습니다."
         else:
             summary = f"{args.delay_minutes}분 뒤 알림함에 알려드리겠습니다."
-        return ToolResult(call.call_id, True, f"{summary} 예약 ID: {result['scheduled_action_id']}", data=result)
+        return ToolResult(call.call_id, True, summary, data=result)
 
 
 class ScheduleMailTool:
@@ -208,7 +208,7 @@ class ScheduleMailTool:
                       "status": row.status, "subject": row.payload["subject"]}
             await session.commit()
         return ToolResult(call.call_id, True,
-                          f"{send_at.astimezone(settings().timezone):%Y-%m-%d %H:%M}에 메일을 예약했습니다. 예약 ID: {result['scheduled_action_id']}",
+                          f"{send_at.astimezone(settings().timezone):%Y-%m-%d %H:%M}에 메일을 예약했습니다.",
                           data=result)
 
 

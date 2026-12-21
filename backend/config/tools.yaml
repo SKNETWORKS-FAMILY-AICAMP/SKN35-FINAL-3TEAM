@@ -6,6 +6,11 @@
 
 approval_required_effects: [write, send]
 
+# 에이전트가 아니라 서버 기능이 직접 쓰는 메일 도구 ID (app/main.py 예약 메일 일꾼, 워크플로 메일 알림 칸)
+platform_mail:
+  send: send_mail          # 워크플로 메일 알림 칸이 부르는 발송 도구. 꺼져 있으면 예약 메일도 보내지 않는다
+  schedule: schedule_mail  # 이 도구가 켜져 있을 때만 예약 메일 일꾼이 Gmail 서버에 붙는다
+
 tools:
   # 사내 문서·첨부·서식
   search_doc:
@@ -51,19 +56,20 @@ tools:
     mcp_server: gmail
   send_mail:
     display_name: 메일 발송
-    effect: send
+    effect: write
+    requires_approval: true
     enabled: true
     implementation: core.tools.gmail:GmailTool
     mcp_server: gmail
   schedule_mail:
     display_name: 메일 예약 발송
-    effect: send
+    effect: write
     enabled: true
     implementation: core.tools.scheduled_actions:ScheduleMailTool
     mcp_server: gmail
   schedule_notification:
     display_name: 알림 예약
-    effect: write
+    effect: approval
     enabled: true
     implementation: core.tools.scheduled_actions:ScheduleNotificationTool
   list_scheduled_actions:

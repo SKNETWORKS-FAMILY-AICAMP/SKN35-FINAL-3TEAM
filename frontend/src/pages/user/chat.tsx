@@ -1,8 +1,9 @@
 // 채팅 (피그마 시안 U03): 왼쪽 대화 목록(검색·날짜 묶음), 오른쪽 배포된 에이전트와의 대화
 // 목록 위 '선택'을 누르면 대화마다 체크칸이 생기고, 고른 대화를 한 번에 지운다 (POST /api/chat/sessions/delete).
+// 대화 줄의 휴지통은 목록에서 바로 빼고 '되돌리기' 알림을 띄운 뒤, UNDO_MS 가 지나면 서버에서 지운다.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus, Search, Trash2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
 import { toast } from 'sonner'
 import { api } from '@/api/client'
@@ -17,6 +18,8 @@ import { AgentIcon } from '@/features/chat/agent-icon'
 import { ChatPanel } from '@/features/chat/chat-panel'
 import { cn, errorMessage } from '@/lib/utils'
 import { useConfirm } from '@/components/confirm-dialog'
+
+const UNDO_MS = 5000 // 줄의 휴지통으로 지운 뒤 되돌릴 수 있는 시간
 
 const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
 
@@ -37,6 +40,12 @@ function shortTime(iso: string, now: Date) {
   if (g === '어제') return '어제'
   if (g === '이번 주') return d.toLocaleDateString('ko-KR', { weekday: 'short' })
   return d.toLocaleDateString('ko-KR', { month: 'numeric', day: 'numeric' })
+}
+
+const without = (set: Set<string>, id: string) => {
+  const next = new Set(set)
+  next.delete(id)
+  return next
 }
 
 function groupSessions(list: ChatSession[], now: Date) {
@@ -95,13 +104,42 @@ export default function ChatPage() {
       qc.removeQueries({ queryKey: ['chat-messages', id] })
       void qc.invalidateQueries({ queryKey: ['chat-sessions'] })
       void qc.invalidateQueries({ queryKey: ['approvals'] })
-      toast.success('대화를 삭제했어요.')
     },
-    onError: (error) => toast.error(errorMessage(error)),
+    onError: (error, id) => {
+      setHidden((cur) => without(cur, id)) // 답을 만드는 중(409) 등으로 못 지우면 목록에 되살린다
+      toast.error(errorMessage(error))
+    },
   })
 
+  // 줄의 휴지통: 목록에서 바로 빼고, 되돌리기 시간이 지나면 지운다. 화면을 떠나면 남은 것을 그때 지운다
+  const [hidden, setHidden] = useState<Set<string>>(new Set())
+  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
+  const removeNow = remove.mutate
+  const removeLater = (s: ChatSession) => {
+    setHidden((cur) => new Set(cur).add(s.id))
+    if (sessionId === s.id) navigate('/chat', { replace: true })
+    timers.current.set(s.id, setTimeout(() => { timers.current.delete(s.id); removeNow(s.id) }, UNDO_MS))
+    toast.success(`‘${s.title ?? '새 대화'}’ 대화를 삭제했어요.`, {
+      duration: UNDO_MS,
+      action: {
+        label: '되돌리기', onClick: () => {
+          clearTimeout(timers.current.get(s.id))
+          timers.current.delete(s.id)
+          setHidden((cur) => without(cur, s.id))
+        },
+      },
+    })
+  }
+  useEffect(() => () => {
+    for (const [id, timer] of timers.current) {
+      clearTimeout(timer)
+      void api.chat.remove(id).finally(() => qc.invalidateQueries({ queryKey: ['chat-sessions'] }))
+    }
+  }, [qc])
+
   const q = search.trim()
-  const shown = q ? sessions.filter((s) => (s.title ?? '').includes(q) || (s.agent_name ?? '').includes(q)) : sessions
+  const kept = sessions.filter((s) => !hidden.has(s.id))
+  const shown = q ? kept.filter((s) => (s.title ?? '').includes(q) || (s.agent_name ?? '').includes(q)) : kept
 
   // 선택 삭제: 지금 목록에 보이는 대화 중 고른 것만 지운다 (검색으로 가려진 대화는 고른 적이 있어도 안 지운다)
   const [selecting, setSelecting] = useState(false)
@@ -133,13 +171,15 @@ export default function ChatPage() {
     onError: (error) => toast.error(errorMessage(error)),
   })
 
+  const canRemoveRow = can('chat.delete') && !selecting
+
   return (
     <div className="grid h-full grid-cols-[284px_minmax(0,1fr)]">
       <div className="flex min-h-0 flex-col border-r bg-sidebar">
         <div className="flex items-center justify-between gap-2 px-3.5 pt-4 pb-3">
           <h1 className="text-base font-bold tracking-tight">작업 채팅</h1>
           <div className="flex items-center gap-1">
-            {can('chat.delete') && (selecting || sessions.length > 0) && (
+            {can('chat.delete') && (selecting || kept.length > 0) && (
               <Button size="sm" variant="ghost" aria-pressed={selecting} onClick={() => (selecting ? stopSelecting() : setSelecting(true))}>
                 {selecting ? '취소' : '선택'}
               </Button>
@@ -175,7 +215,7 @@ export default function ChatPage() {
                       <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] gap-0.5">
                         <span className="flex min-w-0 items-baseline gap-2">
                           <strong className="min-w-0 flex-1 truncate text-sm font-semibold" title={s.title ?? undefined}>{s.title ?? '새 대화'}</strong>
-                          <small className="shrink-0 text-xs text-muted-foreground tabular-nums">{shortTime(s.updated_at, now)}</small>
+                          <small className={cn('shrink-0 text-xs text-muted-foreground tabular-nums', canRemoveRow && 'group-hover:invisible group-focus-within:invisible')}>{shortTime(s.updated_at, now)}</small>
                         </span>
                         <span className="truncate text-xs text-muted-foreground">
                           {s.agent_name ?? '삭제된 에이전트'}
@@ -185,7 +225,7 @@ export default function ChatPage() {
                   )
                   const row = 'flex items-start gap-2.5 rounded-[10px] border border-transparent px-2.5 py-2.5 hover:bg-surface-2'
                   return (
-                    <li key={s.id}>
+                    <li key={s.id} className="group relative">
                       {selecting ? (
                         <label className={cn(row, 'cursor-pointer', selected.has(s.id) && 'border-border bg-card shadow-xs hover:bg-card')}>
                           <Checkbox className="mt-2.5" checked={selected.has(s.id)} onCheckedChange={() => toggle(s.id)} />
@@ -195,6 +235,11 @@ export default function ChatPage() {
                         <Link to={`/chat/${s.id}`} className={cn(row, s.id === sessionId && 'border-border bg-card shadow-xs hover:bg-card')}>
                           {body}
                         </Link>
+                      )}
+                      {canRemoveRow && (
+                        <Button type="button" variant="ghost" size="icon-sm" aria-label="대화 삭제" title="대화 삭제"
+                          className="absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                          onClick={() => removeLater(s)}><Trash2 /></Button>
                       )}
                     </li>
                   )
@@ -231,7 +276,9 @@ export default function ChatPage() {
             </div>
             {can('chat.delete') && <Button type="button" variant="ghost" size="icon" aria-label="대화 삭제"
               title="대화 삭제" disabled={remove.isPending} onClick={async () => {
-                if (await ask({ title: `‘${session.title ?? '새 대화'}’의 대화 기록을 삭제할까요?` })) remove.mutate(session.id)
+                if (await ask({ title: `‘${session.title ?? '새 대화'}’의 대화 기록을 삭제할까요?` })) {
+                  remove.mutate(session.id, { onSuccess: () => toast.success('대화를 삭제했어요.') })
+                }
               }}><Trash2 /></Button>}
           </div>
           <div className="min-h-0 flex-1">

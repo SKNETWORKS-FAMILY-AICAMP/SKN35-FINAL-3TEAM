@@ -218,7 +218,7 @@ export default function McpServersPage() {
                 </div>
                 <div className="mt-2 flex flex-wrap gap-1.5">
                   {s.tools.slice(0, 6).map((x) => (
-                    <span key={x.id} title={x.display_name} className={cn('rounded-full border bg-surface-2 px-2.5 py-0.5 font-mono text-xs', !x.enabled && 'line-through opacity-60')}>{x.name}</span>
+                    <span key={x.id} title={x.display_name} className={cn('rounded-full border bg-surface-2 px-2.5 py-0.5 text-xs', !x.enabled && 'line-through opacity-60')}>{x.display_name}</span>
                   ))}
                   {s.tools.length > 6 && <span className="px-1 text-xs text-muted-foreground">+{s.tools.length - 6}</span>}
                   {!s.tools.length && <span className="text-xs text-muted-foreground">{t('받은 도구가 없어요.')}</span>}

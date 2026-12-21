@@ -12,7 +12,9 @@ import threading
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 
-HARD_LIMIT_SECONDS = 5 * 3600  # 파서 자체 제한(최대 1시간, 다시 읽기 3시간)으로도 안 끝나면 멈춘 것으로 본다
+# 파서 자체 제한으로도 안 끝나면 멈춘 것으로 본다. 첫 읽기 최대 1시간(pipeline.TIMEOUT_CAP) + 다시 읽기 3시간(× RETRY_FACTOR)
+# + 여유 1시간. pipeline 을 여기서 불러오면 큰 모델 라이브러리가 부모 프로세스에도 올라가서 숫자로 적는다
+HARD_LIMIT_SECONDS = 5 * 3600
 RETRY_FACTOR = 3               # 시간이 모자라 일부만 읽었으면 제한 시간을 이만큼 늘려 한 번 더 읽는다
 
 _parser = None
