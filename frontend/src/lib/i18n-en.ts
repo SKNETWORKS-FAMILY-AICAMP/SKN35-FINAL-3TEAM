@@ -140,7 +140,6 @@ const BASE: Record<string, string> = {
   '개인': 'Personal',
   '부서': 'Department',
   '전사': 'Company',
-  '허용': 'Allow',
   '승인 필요': 'Needs approval',
   '거부': 'Deny',
   '대기': 'Pending',

@@ -210,8 +210,16 @@ async def test_workflow_and_chat_run_in_background_and_stream_events(db_sessions
             assert next(row["status"] for row in recorded if row["id"] == str(queued.id)) == "cancelled"
             assert (await client.delete(f"/api/workflows/{wid}")).status_code == 204
             assert (await client.get(f"/api/workflows/{wid}")).status_code == 404
-            assert (await client.delete(f"/api/chat/sessions/{chat['id']}")).status_code == 204
+            assert (await client.delete(f"/api/chat/sessions/{fresh['id']}")).status_code == 204
+            assert (await client.get(f"/api/chat/sessions/{fresh['id']}/messages")).status_code == 404
+            other = (await client.post("/api/chat/sessions", json={"agent_id": agents[1].id})).json()
+            stranger = str(uuid4())  # 내 대화가 아닌 id 는 건너뛴다
+            picked = await client.post("/api/chat/sessions/delete", json={"ids": [chat["id"], other["id"], stranger]})
+            assert picked.status_code == 200
+            assert sorted(picked.json()["deleted"]) == sorted([chat["id"], other["id"]]) and picked.json()["running"] == []
             assert (await client.get(f"/api/chat/sessions/{chat['id']}/messages")).status_code == 404
+            assert {s["id"] for s in (await client.get("/api/chat/sessions")).json()} & {chat["id"], other["id"]} == set()
+            assert (await client.post("/api/chat/sessions/delete", json={"ids": []})).status_code == 422
     finally:
         app.dependency_overrides.pop(get_session)
         app.state.live_runs = None

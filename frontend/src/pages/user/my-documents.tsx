@@ -5,7 +5,7 @@ import { ArrowLeft, Download, FileText, Info, Layers, ListPlus, Plus, Search, Sh
 import { useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { toast } from 'sonner'
-import { formatDate, documentsApi, LIBRARY_SCOPE_LABEL, LIBRARY_SCOPES, type DocCollection, type LibraryItem, type LibraryScope } from '@/api/documents'
+import { formatDate, documentsApi, LIBRARY_SCOPE_LABEL, LIBRARY_SCOPES, type DocCollection, type LibraryItem, type LibraryScope, type ManagedDoc } from '@/api/documents'
 import { ATTACHMENT_LIMIT, meApi } from '@/api/me'
 import { PageHeader, Panel, QueryStatus } from '@/components/layout'
 import { useCrumb } from '@/components/shell'
@@ -43,6 +43,7 @@ export default function MyDocumentsPage() {
   const [view, setView] = useState<View>('all')
   const [uploadOpen, setUploadOpen] = useState(false)
   const [deptUpload, setDeptUpload] = useState(false)
+  const [manageDept, setManageDept] = useState(false)
   const [sharesOpen, setSharesOpen] = useState(false)
   const head = !!useMe().data?.roles.includes('dept_head') // 부서장은 우리 부서 문서를 올릴 수 있다 (서버 DEPT_HEAD 역할)
   const library = useQuery({ queryKey: ['library', text.trim()], queryFn: () => documentsApi.library.list(text.trim()),
@@ -59,10 +60,12 @@ export default function MyDocumentsPage() {
         description={t('직접 올린 문서, 에이전트가 만든 문서, 읽을 수 있는 사내 문서를 한곳에서 봐요.')}>
         <Button variant="outline" onClick={() => setSharesOpen(true)}><Users />{t('공유 현황')}</Button>
         {head && <Button variant="outline" onClick={() => setDeptUpload(true)}><Upload />{t('부서 문서 올리기')}</Button>}
+        {head && <Button variant="outline" onClick={() => setManageDept(true)}><FileText />{t('부서 문서 관리')}</Button>}
         <Button onClick={() => setUploadOpen(true)}><Upload />{t('문서 올리기')}</Button>
       </PageHeader>
       <SharesOverviewDialog open={sharesOpen} onOpenChange={setSharesOpen} />
       {head && <UploadKnowledgeDialog scope="dept" open={deptUpload} onOpenChange={setDeptUpload} />}
+      {head && <DepartmentDocumentsDialog open={manageDept} onOpenChange={setManageDept} />}
       <UploadDocumentDialog open={uploadOpen} onOpenChange={setUploadOpen} onUploaded={() => {
         setUploadOpen(false)
         setText('')
@@ -215,6 +218,36 @@ function UploadDocumentDialog({ open, onOpenChange, onUploaded }: {
   </Dialog>
 }
 
+function DepartmentDocumentsDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  const t = useT()
+  const qc = useQueryClient()
+  const query = useQuery({ queryKey: ['dept-docs-managed'], queryFn: () => documentsApi.deptDocs.list() , enabled: open,
+    refetchInterval: (q) => q.state.data?.items.some((d) => d.status === 'processing') ? 3000 : false })
+  const setEnabled = useMutation({ mutationFn: ({ id, enabled }: { id: number; enabled: boolean }) => documentsApi.deptDocs.setEnabled(id, enabled),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['dept-docs-managed'] }); void qc.invalidateQueries({ queryKey: ['library'] }) } })
+  const retry = useMutation({ mutationFn: (id: number) => documentsApi.deptDocs.retry(id),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['dept-docs-managed'] }) })
+  const requestDelete = useMutation({ mutationFn: (id: number) => documentsApi.deptDocs.requestDelete(id),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['dept-docs-managed'] }); void qc.invalidateQueries({ queryKey: ['library'] }) } })
+  return <Dialog open={open} onOpenChange={onOpenChange}><DialogContent className="max-w-3xl">
+    <DialogHeader><DialogTitle>{t('부서 문서 관리')}</DialogTitle><DialogDescription>{t('관리하는 부서에 올라온 문서의 처리 상태와 공개 여부를 확인해요.')}</DialogDescription></DialogHeader>
+    <QueryStatus query={query} />
+    <ul className="max-h-[60vh] divide-y overflow-auto rounded-lg border">
+      {query.data?.items.map((d: ManagedDoc) => <li key={d.id} className="flex flex-wrap items-center gap-3 p-3">
+        <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{d.title}</p><p className="text-xs text-muted-foreground">{d.owner_dept} · {UPLOAD_STATUS[d.status as keyof typeof UPLOAD_STATUS] ?? d.status} · {t('등급')} {d.security_grade}{d.delete_requested ? ` · ${t('관리자 삭제 확인 대기')}` : ''}</p></div>
+        <a className="text-sm underline" href={documentsApi.deptDocs.fileUrl(d.id)} download>{t('원본 받기')}</a>
+        {d.status === 'failed' || d.status === 'partial' ? <Button size="sm" variant="outline" disabled={retry.isPending} onClick={() => retry.mutate(d.id)}>{t('다시 파싱')}</Button> : null}
+        {d.delete_requested ? <Button size="sm" variant="outline" disabled={setEnabled.isPending} onClick={() => setEnabled.mutate({ id: d.id, enabled: true })}>{t('삭제 요청 취소')}</Button> : <>
+          <Button size="sm" variant="outline" disabled={setEnabled.isPending} onClick={() => setEnabled.mutate({ id: d.id, enabled: !d.enabled })}>{d.enabled ? t('검색에서 숨기기') : t('검색에 다시 공개')}</Button>
+          <Button size="sm" variant="destructive" disabled={requestDelete.isPending} onClick={() => requestDelete.mutate(d.id)}>{t('관리자에게 삭제 요청')}</Button>
+        </>}
+      </li>)}
+      {query.data && !query.data.items.length && <li className="p-8 text-center text-sm text-muted-foreground">{t('관리할 부서 문서가 없어요.')}</li>}
+    </ul>
+    <DialogFooter><Button variant="outline" onClick={() => onOpenChange(false)}>{t('닫기')}</Button></DialogFooter>
+  </DialogContent></Dialog>
+}
+
 const UPLOAD_STATUS = { processing: '처리 중', ready: '처리 완료', partial: '일부만 읽힘', failed: '처리 실패' }
 
 function Row({ item: d, checked, onCheck, onRemove, inside }: { item: LibraryItem; checked?: boolean; onCheck?: (on: boolean) => void; onRemove?: () => void; inside?: string[] }) {
@@ -263,12 +296,12 @@ function Row({ item: d, checked, onCheck, onRemove, inside }: { item: LibraryIte
         {canShare && !onRemove && (
           <Button size="icon-sm" variant="ghost" title={t('공유')} onClick={() => setSharing(true)}><Share2 /></Button>
         )}
-        {(d.source === 'generated' || d.upload) && (
+        {(d.source === 'generated' || d.upload || (d.source === 'knowledge' && d.scope === 'dept')) && (
           <>
             <Button size="icon-sm" variant="ghost" asChild title={d.upload ? t('원본 내려받기') : d.file ? t('파일 내려받기') : t('PDF로 내려받기')}>
-              <a href={d.upload ? meApi.documentUploads.downloadUrl(d.upload.id) : documentsApi.library.downloadUrl(String(d.id), 'pdf')} download><Download /></a>
+              <a href={d.upload ? meApi.documentUploads.downloadUrl(d.upload.id) : d.source === 'knowledge' && d.scope === 'dept' ? documentsApi.deptDocs.libraryFileUrl(Number(d.id)) : documentsApi.library.downloadUrl(String(d.id), 'pdf')} download><Download /></a>
             </Button>
-            {!onRemove && (
+            {!onRemove && d.source !== 'knowledge' && (
               <Button size="icon-sm" variant="ghost" title={t('지우기')} disabled={remove.isPending}
                 onClick={async () => { if (await ask({ title: t("'{title}'을(를) 지울까요? 묶음집에서도 빠져요.", { title: d.title }) })) remove.mutate() }}><Trash2 /></Button>
             )}

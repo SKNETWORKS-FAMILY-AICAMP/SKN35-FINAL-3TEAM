@@ -4,7 +4,7 @@
 // 서버가 '누가 어떤 역할인지' 목록은 아직 주지 않아서, 역할별 인원 수(GET /api/admin/roles)만 보여 준다.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Copy, KeyRound, Search, UserMinus, UserPlus, X } from 'lucide-react'
-import { useDeferredValue, useState } from 'react'
+import { useDeferredValue, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { adminApi, type PasswordResetIssued } from '@/api/admin'
 import { api } from '@/api/client'
@@ -26,6 +26,13 @@ export function UserAccessPanel({ customRoles, label }: { customRoles: ScreenRol
   const [user, setUser] = useState<UserRef | null>(null)
   const [role, setRole] = useState('')
   const [issued, setIssued] = useState<(PasswordResetIssued & { for: string }) | null>(null)
+  const departments = useQuery({ queryKey: ['user-departments', user?.id], queryFn: () => adminApi.userDepartments(user!.id), enabled: !!user })
+  const [departmentIds, setDepartmentIds] = useState<number[]>([])
+  const [departmentGrades, setDepartmentGrades] = useState<Record<number, number>>({})
+  useEffect(() => { if (departments.data) { setDepartmentIds(departments.data.department_ids); setDepartmentGrades(departments.data.department_grades) } }, [departments.data])
+  const saveDepartments = useMutation({ mutationFn: () => adminApi.setUserDepartments(user!.id, departmentIds, departmentGrades),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['user-departments', user?.id] }); toast.success(t('부서 소속을 저장했어요.')) },
+    onError: (e) => toast.error(errorMessage(e)) })
 
   const pick = (u: UserRef) => { setUser(u); setIssued(null) }
   const changed = () => qc.invalidateQueries({ queryKey: ['admin-roles'] })
@@ -93,6 +100,27 @@ export function UserAccessPanel({ customRoles, label }: { customRoles: ScreenRol
                 <div className="text-xs text-muted-foreground">{user.dept_name ?? t('부서 없음')} · id {user.id}</div>
               </div>
               <Button size="icon-sm" variant="ghost" aria-label={t('선택 해제')} onClick={() => { setUser(null); setIssued(null) }}><X /></Button>
+            </div>
+
+            <div className="grid gap-2 border-t pt-4">
+              <Label className="text-xs">{t('부서 소속')}</Label>
+              {departments.data?.departments.map((dept) => <label key={dept.id} className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={departmentIds.includes(dept.id)} disabled={dept.id === departments.data?.primary_department_id}
+                  onChange={(e) => { setDepartmentIds((ids) => e.target.checked ? [...ids, dept.id] : ids.filter((id) => id !== dept.id));
+                    setDepartmentGrades((grades) => { if (!e.target.checked) { const next = { ...grades }; delete next[dept.id]; return next }
+                      return { ...grades, [dept.id]: grades[dept.id] ?? departments.data?.primary_security_grade ?? 1 } }) }} />
+                <span className="flex-1">{dept.name}{dept.id === departments.data?.primary_department_id ? ` · ${t('기본 부서')} · ${t('{n}등급', { n: departments.data.primary_security_grade })}` : ''}</span>
+                {departmentIds.includes(dept.id) && dept.id !== departments.data?.primary_department_id && <select aria-label={t('{name} 보안 등급', { name: dept.name })}
+                  className="rounded-md border bg-background px-2 py-1 text-xs" value={departmentGrades[dept.id] ?? 1}
+                  onChange={(e) => setDepartmentGrades((grades) => ({ ...grades, [dept.id]: Number(e.target.value) }))}>
+                  {[1, 2, 3, 4, 5].map((grade) => <option key={grade} value={grade}>{t('{n}등급', { n: grade })}</option>)}
+                </select>}
+              </label>)}
+              <Button className="w-fit" size="sm" variant="outline" disabled={!departments.data || saveDepartments.isPending ||
+                departmentIds.slice().sort().join(',') === departments.data.department_ids.slice().sort().join(',') &&
+                JSON.stringify(Object.fromEntries(Object.entries(departmentGrades).sort())) === JSON.stringify(Object.fromEntries(Object.entries(departments.data.department_grades).sort()))} onClick={() => saveDepartments.mutate()}>
+                {t('부서 소속 저장')}
+              </Button>
             </div>
 
             <div className="grid gap-1.5">

@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from db.models import LoginSession, User, UserRole
+from db.models import LoginSession, User, UserAdditionalDept, UserRole
 from permission.contracts import Principal
 
 COOKIE = "argus_session"
@@ -60,5 +60,10 @@ async def user_for_session(session: AsyncSession, token: str) -> User | None:
 async def principal_for(session: AsyncSession, user: User) -> Principal:
     """권한 검사에 쓰는 실행자 정보. 실행·이어 가기 모두 처음 실행한 사람 것으로 만든다."""
     roles = tuple((await session.scalars(select(UserRole.role).where(UserRole.user_id == user.id))).all())
-    return Principal(user.login_id, roles, {"dept_id": user.dept_id, "position": user.position,
+    additional = (await session.execute(select(UserAdditionalDept.dept_id, UserAdditionalDept.security_grade).where(
+        UserAdditionalDept.user_id == user.id))).all()
+    dept_ids = tuple(dict.fromkeys([user.dept_id, *(dept_id for dept_id, _ in additional)]))
+    dept_grades = {user.dept_id: user.security_grade, **{dept_id: grade for dept_id, grade in additional}}
+    return Principal(user.login_id, roles, {"dept_id": user.dept_id, "dept_ids": dept_ids,
+                                            "dept_grades": dept_grades, "position": user.position,
                                             "security_grade": user.security_grade})

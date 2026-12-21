@@ -86,6 +86,7 @@ export type McpStatus = 'connected' | 'unreachable' | 'unconfigured' | 'disabled
 export interface SubagentOption {
   id: string // subagents.yaml 의 키
   label: string
+  icon?: string | null // 카드 아이콘 키 (template_icons.yaml 의 icons). 없으면 도구 분류로 고른다
   description: string
   tools: string[]
 }
@@ -298,6 +299,11 @@ export interface ChatSession {
 // POST /api/chat/sessions
 export interface CreateChatSessionRequest {
   agent_id: number // 최신 배포 버전으로 시작한다
+}
+
+export interface DeleteChatSessionsResponse {
+  deleted: string[] // 지운 대화 id
+  running: string[] // 답을 만드는 중이라 남긴 대화 id
 }
 
 // 답이 나오기까지의 흐름 한 칸 (서버 services/run_steps.py). stage 가 흐름 그래프의 칸이다.

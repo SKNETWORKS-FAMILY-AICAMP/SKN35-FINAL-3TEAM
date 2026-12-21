@@ -5,7 +5,7 @@
      · 문서 등급 라벨(외부 전송 검사) · 주입 거르기 · URL 검사(사내망·허용 도메인) · 권한 · 읽기 툴 재시도 · 툴 시간 제한
   B. 사용자가 빌더에서 고른 미들웨어 (config/middleware.yaml 의 selectable 안에서만).
      그 뒤에 사용자 기억(core/middleware/memory.py) — memory=True 로 부른 메인 에이전트에만, GuardDeps.memory 가 있을 때 붙는다.
-  C. 답 언어 지시 (always.reply_language) — 맨 안쪽이라 시스템 지시의 맨 끝에 붙는다.
+  C. 답 언어 지시·답 글 군더더기 지우기 (always.reply_language) — 맨 안쪽이라 시스템 지시의 맨 끝에 붙는다.
 B 는 A 안쪽에 붙으므로 A 를 건너뛸 수 없다. 설정 값은 config/middleware.yaml 에서 읽는다 (core/config.py 가 찾는다).
 """
 
@@ -135,8 +135,9 @@ def tool_middleware(config: MiddlewareConfig, deps: GuardDeps, model: ModelSpec 
 
 def reply_language(config: MiddlewareConfig) -> list[AgentMiddleware]:
     """답 언어 지시. 설정 문장이 비어 있으면 붙이지 않는다."""
-    instruction = ((config.always.get("reply_language") or {}).get("instruction") or "").strip()
-    return [ReplyLanguageMiddleware(instruction)] if instruction else []
+    raw = config.always.get("reply_language") or {}
+    instruction, cleanup = (raw.get("instruction") or "").strip(), [tuple(pair) for pair in raw.get("cleanup") or []]
+    return [ReplyLanguageMiddleware(instruction, cleanup)] if instruction or cleanup else []
 
 
 def selected_middleware(config: MiddlewareConfig, choices: Sequence[MiddlewareChoice]) -> list[AgentMiddleware]:

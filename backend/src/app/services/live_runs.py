@@ -35,7 +35,7 @@ from app.services.agent_sharing import ShareNotFound
 from app.services.auth import principal_for
 from agents.workflow.compiler import loop_ids
 from app.services.run_steps import StepLabels, StepTracker, steps_from_messages, workflow_progress
-from app.services.runs import OnUpdate, Runner, RunOutcome, SessionFactory
+from app.services.runs import OnUpdate, Runner, RunOutcome, SessionFactory, run_usage
 from app.services.uploads import split_attachment_context
 from app.services.workflow_execution import PreparedRun, finish_workflow_run, reopen_workflow_run
 from core.middleware.memory import memory_written
@@ -49,12 +49,15 @@ from db.models import (Agent, AgentVersion, ApprovalRequest, AuditLog, ChatSessi
 logger = logging.getLogger(__name__)
 
 
-async def record_agent_run(sessions, user_id: int | None, agent_id: int | None, ok: bool, *, test: bool = False):
+async def record_agent_run(sessions, user_id: int | None, agent_id: int | None, ok: bool, *, test: bool = False,
+                           usage: Mapping[str, Any] | None = None):
+    """usage: 이 실행에서 맡긴 서브에이전트 (services/runs.run_usage) → context 에 남긴다."""
     if user_id is None:
         return
     async with sessions() as session:
         session.add(AuditLog(event_type="agent_test_finished" if test else "agent_run_finished",
-                             user_id=user_id, agent_id=agent_id, executed=True, tool_ok=ok))
+                             user_id=user_id, agent_id=agent_id, executed=True, tool_ok=ok,
+                             context=dict(usage) if usage else None))
         await session.commit()
 
 TEST_PREFIX = "test-"
@@ -419,17 +422,17 @@ class LiveRuns:
                 publish({"type": "run_finished", "status": "cancelled", "error": stopped.get("reason")})
                 return
         elif status == "completed" and ctx is not None:
-            await self._audit_chat(thread_id, ctx, True)
+            await self._audit_chat(thread_id, ctx, True, run_usage(outcome.state))
         if status in ("completed", "failed", "cancelled"):
             await self._complete_scheduled_notifications(thread_id, outcome.reply or "실행 결과가 없습니다.", status)
         publish({"type": "run_finished", "status": status})
 
-    async def _audit_chat(self, thread_id: str, ctx: RunContext, ok: bool):
+    async def _audit_chat(self, thread_id: str, ctx: RunContext, ok: bool, usage: Mapping[str, Any] | None = None):
         try:
             async with self.sessions() as session:
                 user_id = await session.scalar(select(User.id).where(User.login_id == ctx.principal.user_id))
             agent_id = int(ctx.agent_id) if ctx.agent_id is not None else None
-            await record_agent_run(self.sessions, user_id, agent_id, ok, test=thread_id in self.tests)
+            await record_agent_run(self.sessions, user_id, agent_id, ok, test=thread_id in self.tests, usage=usage)
         except Exception:
             logger.exception("Failed to record execution metrics for %s", thread_id)
 

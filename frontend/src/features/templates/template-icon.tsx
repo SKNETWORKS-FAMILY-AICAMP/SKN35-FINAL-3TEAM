@@ -4,13 +4,15 @@
 //    준비 중 템플릿은 핵심 도구가 서버에 없어 남은 보조 도구로 고르면 엉뚱해지므로 기본 아이콘을 쓴다.
 // Gmail 을 쓰는 템플릿은 모델이 고른 것보다 Gmail 마크를 먼저 쓴다 (어떤 서비스와 이어지는지가 더 잘 보인다).
 import {
-  AlarmClock, Banknote, Bell, BookOpenText, Briefcase, Building, Calculator, CalendarDays, ChartColumn, ChartLine, ChartPie,
+  AlarmClock, Banknote, Bell, BookOpenText, Bot, Briefcase, Building, Calculator, CalendarDays, ChartColumn, ChartLine, ChartPie,
   ClipboardCheck, ClipboardList, Clock, Coins, CreditCard, Database, FileSearch, FileText, Files, Globe, GraduationCap,
   Handshake, HardDrive, Headset, HeartPulse, Image, Inbox, Landmark, Languages, LayoutTemplate, Mail, MapPin,
   MessageSquare, Newspaper, PenLine, Phone, PiggyBank, Plug, Presentation, Receipt, Scale, Search, Send, Sheet,
-  ShieldCheck, Sparkles, Table, Target, TrendingUp, Truck, UserCheck, Users, Wallet, Workflow, type LucideIcon,
+  ShieldCheck, Sparkles, Table, Target, TrendingUp, Truck, UserCheck, Users, Wallet, Workflow, Wrench, type LucideIcon,
 } from 'lucide-react'
-import type { AgentTemplate, Catalog } from '@/api/types'
+import { createElement } from 'react'
+import type { AgentTemplate, Catalog, SubagentOption, ToolOption } from '@/api/types'
+import { cn } from '@/lib/utils'
 
 // 아이콘 묶음 키 → 그림. backend/config/template_icons.yaml 의 icons 와 같은 키 (한쪽에 더하면 다른 쪽에도)
 export const TEMPLATE_ICONS: Record<string, LucideIcon> = {
@@ -40,6 +42,30 @@ function GmailMark({ className }: { className?: string }) {
       <path fill="#EA4335" d="M6.5 10.2V5.2L12 9.3l5.5-4.1v5L12 14.3z" />
       <path fill="#C5221F" d="M2 5.6v1.2l4.5 3.4v-5L5.1 4.1C3.8 3.1 2 4 2 5.6z" />
     </svg>
+  )
+}
+
+// 서브에이전트 카드 아이콘: subagents.yaml 의 icon → 없으면 든 도구의 분류 상징 → 기본(로봇)
+export function SubagentIcon({ sub, catalog, className }: { sub: SubagentOption; catalog: Catalog; className?: string }) {
+  const category = sub.tools.map((id) => catalog.tools.find((tool) => tool.id === id)?.category).find((c) => c && DOMAIN_ICON[c])
+  return createElement((sub.icon && TEMPLATE_ICONS[sub.icon]) || (category && DOMAIN_ICON[category]) || Bot, { className, 'aria-hidden': true })
+}
+
+// 도구 카드 칸: MCP 서버 브랜드 마크(gmail 등) → 도구 분류 상징 → 외부 MCP 는 플러그, 그 밖은 렌치.
+// 색은 묶음(MCP 서버, 없으면 분류)마다 하나: 카탈로그에 묶음이 처음 나오는 순서로 고른다 → 같은 분류 도구는 같은 색
+const TOOL_TONES = ['text-tile-blue', 'text-tile-green', 'text-tile-orange', 'text-tile-violet', 'text-tile-pink', 'text-tile-cyan', 'text-tile-teal', 'text-tile-indigo']
+type ToolLike = Pick<ToolOption, 'id'> & Partial<Pick<ToolOption, 'category' | 'mcp_server'>>
+const toolGroup = (tool: ToolLike) => tool.mcp_server || tool.category || ''
+
+export function ToolTile({ tool, catalog, className }: { tool: ToolLike; catalog: Catalog; className?: string }) {
+  const groups = [...new Set(catalog.tools.map(toolGroup))]
+  const tone = TOOL_TONES[Math.max(0, groups.indexOf(toolGroup(tool))) % TOOL_TONES.length]
+  const brand = tool.mcp_server ? BRAND[tool.mcp_server] : undefined
+  const icon = brand ?? ((tool.category && DOMAIN_ICON[tool.category]) || (tool.mcp_server ? Plug : Wrench))
+  return (
+    <span aria-hidden className={cn('grid size-8 shrink-0 place-items-center rounded-lg bg-current/10', tone, className)}>
+      {createElement(icon, { className: 'size-4' })}
+    </span>
   )
 }
 

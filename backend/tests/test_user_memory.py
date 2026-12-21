@@ -153,6 +153,20 @@ class NoMemos(UserMemoryBackend):
         return [FileDownloadResponse(path=p, content=None, error="file_not_found") for p in paths]
 
 
+async def test_reply_does_not_show_memory_paths():
+    from langchain.agents import create_agent
+
+    from core.middleware.memory import UserMemoryMiddleware
+    from permission.contracts import Principal
+
+    model = scripted(AIMessage(content="손채영입니다. (/memories/me.md 에 이름이 저장되어 있어요.) 내 메모(/memories/me.md)에는 부서가 없어요. /memories/agent.md 확인"))
+    agent = create_agent(model=model, tools=[], middleware=[UserMemoryMiddleware(NoMemos(MEMORY, sessions=None))],
+                         context_schema=RunContext)
+    ctx = RunContext(Principal(user_id="G1002"), session_id="t", agent_id="1", run_id="t", memory="write")
+    state = await agent.ainvoke({"messages": [("user", "내 이름이 뭐야?")]}, context=ctx)
+    assert state["messages"][-1].text == "손채영입니다. 내 메모에는 부서가 없어요. 메모 확인"
+
+
 def test_claims_tell_saving_from_not_saving():
     assert MEMORY.claims_saved("선호하신다는 점 메모해 둘게요.") and MEMORY.claims_saved("기억했어요")
     assert not MEMORY.claims_saved("따로 기억해 두지 않을게요.") and not MEMORY.claims_saved("기억할 필요는 없어요")
