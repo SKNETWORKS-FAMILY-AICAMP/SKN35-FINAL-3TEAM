@@ -107,6 +107,30 @@ async def test_agent_writes_reads_and_user_manages_memory(db_sessions):
         common = await session.scalar(select(UserMemory.content).where(UserMemory.user_id == user.id, UserMemory.agent_id.is_(None)))
     assert common == "- 보고서는 표로\n- 결론 먼저"
 
+    # 모델이 말로만 답하면, 끝난 뒤(after_agent) 뽑은 줄을 서버가 DB 에 직접 넣는다 (감사 로그 이름 memory_extract)
+    from core.middleware.memory import EXTRACT_TOOL, UserMemoryMiddleware
+
+    extracted = scripted(AIMessage(content="- 직급: 과장\n- 결론 먼저"))
+
+    def with_extractor(*args, **kwargs):
+        stack = factory(*args, **kwargs)
+        for middleware in stack:
+            if isinstance(middleware, UserMemoryMiddleware):
+                middleware.extractor = lambda: extracted
+        return stack
+
+    graph = build_agent(spec, tools=tools, resolve_model=lambda _: scripted(AIMessage(content="알겠어요")),
+                        middleware=with_extractor, checkpointer=InMemorySaver())
+    ctx = RunContext(principal, session_id="t4", agent_id=str(agent.id), run_id="t4", memory="write")
+    outcome = await runner.start(graph, thread_id="t4", ctx=ctx, inputs={"messages": [("user", "나 과장 됐어. 기억해 줘")]})
+    assert outcome.reply == "알겠어요"
+    async with db_sessions() as session:
+        common = await session.scalar(select(UserMemory.content).where(UserMemory.user_id == user.id, UserMemory.agent_id.is_(None)))
+        last = await session.scalar(select(AuditLog).where(AuditLog.event_type == "memory_write", AuditLog.user_id == user.id,
+                                                           AuditLog.id > audit_start).order_by(AuditLog.id.desc()).limit(1))
+    assert common == "- 보고서는 표로\n- 결론 먼저\n- 직급: 과장"
+    assert (last.tool_name, last.executed) == (EXTRACT_TOOL, True)
+
     # 내 기억 화면: 보고, 고치고(개인정보는 422), 지운다
     async def test_session():
         async with db_sessions() as session:
@@ -118,7 +142,7 @@ async def test_agent_writes_reads_and_user_manages_memory(db_sessions):
             assert (await client.post("/api/auth/login", json={"login_id": "G1002", "password": password})).status_code == 200
             listed = (await client.get("/api/me/memories")).json()
             assert [(m["agent"], m["content"]) for m in listed] == [
-                (None, "- 보고서는 표로\n- 결론 먼저"), ({"id": agent.id, "name": "기억 시험"}, "- 금액은 원 단위")]
+                (None, "- 보고서는 표로\n- 결론 먼저\n- 직급: 과장"), ({"id": agent.id, "name": "기억 시험"}, "- 금액은 원 단위")]
             put = await client.put("/api/me/memories/common", json={"content": "- 표로, 짧게"})
             assert (put.status_code, put.json()["content"], put.json()["updated_via"]) == (200, "- 표로, 짧게", "user")
             assert (await client.put("/api/me/memories/common", json={"content": "a@b.com"})).status_code == 422
@@ -167,55 +191,64 @@ async def test_reply_does_not_show_memory_paths():
     assert state["messages"][-1].text == "손채영입니다. 내 메모에는 부서가 없어요. 메모 확인"
 
 
-def test_claims_tell_saving_from_not_saving():
-    assert MEMORY.claims_saved("선호하신다는 점 메모해 둘게요.") and MEMORY.claims_saved("기억했어요")
-    assert not MEMORY.claims_saved("따로 기억해 두지 않을게요.") and not MEMORY.claims_saved("기억할 필요는 없어요")
+def test_merge_lines_replaces_same_item_and_appends_the_rest():
+    from core.middleware.memory import merge_lines
+
+    memo = "- 이름: 김수신\n- 직급: 대리"
+    assert merge_lines(memo, ["- 직급: 과장", "- 답 형식: 표"]) == "- 이름: 김수신\n- 직급: 과장\n- 답 형식: 표"
+    assert merge_lines(memo, ["- 이름: 김수신"]) == memo  # 이미 있는 줄은 넘긴다
+    assert merge_lines("", ["- 표로 받기"]) == "- 표로 받기"
 
 
-async def test_reply_that_claims_memory_without_saving_gets_a_server_save_call():
+async def test_after_agent_extracts_and_saves_when_asked_and_model_did_not_save():
     from langchain.agents import create_agent
-    from langchain_core.tools import StructuredTool, ToolException, tool
+    from langchain_core.tools import tool
 
     from core.middleware.memory import SOURCES, UserMemoryMiddleware
     from permission.contracts import Principal
+
+    class Saved(NoMemos):
+        """저장 대신 받은 줄을 모은다."""
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.merged: list[list[str]] = []
+
+        async def amerge(self, lines):
+            self.merged.append(list(lines))
 
     @tool
     def write_file(file_path: str, content: str) -> str:
         """deepagents 파일 도구 대신: 받은 것만 돌려준다."""
         return f"Updated file {file_path}"
 
-    async def run(memory: str, *answers: str, said: str = "표로 받는 걸 좋아해. 기억해 줘"):
-        model = scripted(*(AIMessage(content=a) for a in answers))
-        agent = create_agent(model=model, tools=[write_file], middleware=[UserMemoryMiddleware(NoMemos(MEMORY, sessions=None))],
-                             context_schema=RunContext)
+    async def run(answers, extracted="- 답 형식: 표", *, said="표로 받는 걸 좋아해. 기억해 줘", memory="write", fail=False):
+        backend = Saved(MEMORY, sessions=None)
+        extractor = scripted(AIMessage(content=extracted))
+        calls = []
+
+        def make():
+            calls.append(1)
+            if fail:
+                raise RuntimeError("모델 서버 꺼짐")
+            return extractor
+
+        agent = create_agent(model=scripted(*answers), tools=[write_file],
+                             middleware=[UserMemoryMiddleware(backend, extractor=make)], context_schema=RunContext)
         ctx = RunContext(Principal(user_id="G1002"), session_id="t", agent_id="1", run_id="t", memory=memory)
         state = await agent.ainvoke({"messages": [("user", said)]}, context=ctx)
-        calls = [c for m in state["messages"] if isinstance(m, AIMessage) for c in m.tool_calls]
-        return state["messages"][-1].text, calls, len(list(model.messages))
+        return state["messages"][-1].text, backend.merged, len(calls)
 
-    # 저장 없이 '메모해 둘게요' → 도구 없이 기억할 줄을 받아 서버가 me.md 저장 호출을 만든다. 저장 뒤 모델이 다시 답한다
-    reply, calls, left = await run("write", "메모해 둘게요.", "- 표로 받기", "기억했어요.", "남는 답")
-    assert reply == "기억했어요." and left == 1
-    assert [(c["name"], c["args"]) for c in calls] == [("write_file", {"file_path": SOURCES[0], "content": "- 표로 받기"})]
-    # 기억할 것이 없다고 하면 처음 답을 그대로 쓴다
-    assert (await run("write", "메모해 둘게요.", MEMORY.none_answer, "남는 답"))[::2] == ("메모해 둘게요.", 1)
-
-    # 서버 저장 호출이 막혀도(개인정보 등) 같은 차례에 또 만들지 않는다
-    def blocked(file_path: str, content: str) -> str:
-        """막히는 저장."""
-        raise ToolException(MEMORY.blocked_text)
-
-    refused = StructuredTool.from_function(blocked, name="write_file", handle_tool_error=True)
-
-    model = scripted(AIMessage(content="메모해 둘게요."), AIMessage(content="- 연락처"), AIMessage(content="기억했어요."), AIMessage(content="남는 답"))
-    agent = create_agent(model=model, tools=[refused], middleware=[UserMemoryMiddleware(NoMemos(MEMORY, sessions=None))],
-                         context_schema=RunContext)
-    ctx = RunContext(Principal(user_id="G1002"), session_id="t", agent_id="1", run_id="t", memory="write")
-    state = await agent.ainvoke({"messages": [("user", "연락처 기억해 줘")]}, context=ctx)
-    assert state["messages"][-1].text == "기억했어요." and len(list(model.messages)) == 1
-    # 기억을 못 고치는 실행(시험 대화)이나 기억했다는 말이 없으면 따로 부르지 않는다
-    assert (await run("read", "메모해 둘게요.", "남는 답"))[::2] == ("메모해 둘게요.", 1)
-    assert (await run("write", "따로 기억해 두지 않을게요.", "남는 답"))[::2] == ("따로 기억해 두지 않을게요.", 1)
-    # 기억해 달라는 말이 없으면 ('파일을 저장했어요' 같은 답이어도) 저장하지 않는다
-    assert (await run("write", "엑셀 파일을 내 문서에 저장했어요.", "남는 답", said="실적 엑셀 표 만들어줘"))[::2] == (
-        "엑셀 파일을 내 문서에 저장했어요.", 1)
+    # 기억해 달라고 했는데 모델이 말로만 답함 → 끝난 뒤 뽑아서 서버가 저장. 직원에게 간 답은 그대로
+    assert await run([AIMessage(content="알겠습니다.")]) == ("알겠습니다.", [["- 답 형식: 표"]], 1)
+    # 뽑을 것이 없다고 하면 저장하지 않는다
+    assert (await run([AIMessage(content="알겠습니다.")], extracted=MEMORY.none_answer))[1] == []
+    # 모델이 이번 차례에 직접 저장했으면 뽑지 않는다
+    saved = [AIMessage(content="", tool_calls=[{"name": "write_file", "args": {"file_path": SOURCES[0], "content": "- 표"},
+                                                 "id": "w1", "type": "tool_call"}]), AIMessage(content="기억해 둘게요.")]
+    assert (await run(saved))[1:] == ([], 0)
+    # 기억해 달라는 말이 없거나, 기억을 고칠 수 없는 실행(시험 대화)이면 뽑지 않는다
+    assert (await run([AIMessage(content="엑셀 파일을 저장했어요.")], said="실적 엑셀 표 만들어줘"))[1:] == ([], 0)
+    assert (await run([AIMessage(content="알겠습니다.")], memory="read"))[1:] == ([], 0)
+    # 추출 모델이 실패해도 실행은 끝난다 (저장만 건너뜀)
+    assert await run([AIMessage(content="알겠습니다.")], fail=True) == ("알겠습니다.", [], 1)

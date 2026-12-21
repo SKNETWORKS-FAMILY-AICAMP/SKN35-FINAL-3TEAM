@@ -198,11 +198,16 @@ def test_user_memory_is_always_on_for_main_agent_only():
     from core.middleware.memory import UserMemoryBackend, UserMemoryMiddleware, memory_config
 
     memory = UserMemoryBackend(memory_config(CONFIG.memory, CONFIG.always["pii"]), sessions=None)
-    build = middleware_factory(CONFIG, dataclasses.replace(deps(), memory=memory), test_catalog())
+    config = dataclasses.replace(CONFIG, memory={**CONFIG.memory, "extract_model": "main"})
+    build = middleware_factory(config, dataclasses.replace(deps(), memory=memory), test_catalog())
     def has_memory(stack):
         return any(isinstance(m, UserMemoryMiddleware) for m in stack)
     assert has_memory(build(None, [], memory=True))
     assert not has_memory(build(None, []))  # 서브에이전트·참조 에이전트·워크플로 칸
+    # 기억할 줄을 뽑는 모델은 사내 모델만: 직원의 말이 회사 밖으로 나가지 않게
+    external = dataclasses.replace(CONFIG, memory={**CONFIG.memory, "extract_model": "ext"})
+    with pytest.raises(ValueError, match="사내 모델"):
+        middleware_factory(external, dataclasses.replace(deps(), memory=memory), test_catalog())
     # 예전에 빌더에서 고르던 키가 저장된 spec 에 남아 있어도 오류 없이 건너뛴다
     assert not has_memory(build(None, [MiddlewareChoice(CONFIG.memory["former_choice"])]))
     assert "user_memory" not in CONFIG.selectable
