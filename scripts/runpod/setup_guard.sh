@@ -23,11 +23,12 @@ if [ ! -f "$GGUF" ]; then
 fi
 KEY=(); [ -s /workspace/raon_api_key ] && KEY=(--api-key-file /workspace/raon_api_key)   # Raon 서버와 같은 키
 # RunPod 템플릿의 nginx 가 이미 8081 을 잡고 내부 8080(Raon)으로 넘긴다. 검사 서버는 내부 8082 에 켜고,
-# nginx 의 8081 이 8082 로 넘기게 바꾼다 (바꾸지 않으면 8081 로 부른 판정을 Raon 이 대신 답한다)
+# nginx 의 8081 이 8082 로 넘기게 바꾼다 (바꾸지 않으면 8081 로 부른 판정을 Raon 이 대신 답한다).
+# location / 의 것만 바꾼다 (setup_siren.sh 가 넣은 location /siren/ 은 8083 그대로)
 INNER=8082
 NGINX=/etc/nginx/nginx.conf
 if grep -q "listen 8081;" "$NGINX"; then
-  perl -0pi -e 's/(listen 8081;.*?proxy_pass http:\/\/localhost:)\d+/${1}'$INNER'/s' "$NGINX" && nginx -s reload \
+  perl -0pi -e 's/(listen 8081;.*?location \/ \{.*?proxy_pass http:\/\/localhost:)\d+/${1}'$INNER'/s' "$NGINX" && nginx -s reload \
     && say "nginx 8081 → $INNER" || { say "nginx 설정 바꾸기 실패"; exit 1; }
 fi
 pkill -f -- "--port $INNER" ; sleep 2

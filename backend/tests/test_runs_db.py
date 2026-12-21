@@ -96,7 +96,8 @@ async def test_approve_or_reject_then_resume(sessions, outcome, sent, reply):
     assert (done.status, done.reply, executed) == ("completed", reply, sent)
     assert (await approval_rows(sessions, "th-1"))[0][2:] == (outcome, "메일 보내기 실행 승인", "send_mail", True)
     async with sessions() as s:
-        audit = (await s.execute(text("SELECT approval, executed FROM audit_log WHERE tool_name = 'send_mail'"))).all()
+        audit = (await s.execute(text("SELECT approval, executed FROM audit_log WHERE tool_name = 'send_mail' "
+                                    "AND user_id = (SELECT id FROM users WHERE login_id = 't-alice')"))).all()
     assert [tuple(r) for r in audit] == [(outcome, outcome == "approved")]
 
 
