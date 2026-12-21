@@ -52,6 +52,26 @@ def spec_ready(spec: Mapping[str, Any], tools: Mapping[str, BaseTool], models: M
                     and all(t in tools for t in presets[item].spec.tools) for item in spec.get("subagents") or []))
 
 
+def spec_ready_reasons(spec: Mapping[str, Any], tools: Mapping[str, BaseTool], models: ModelCatalog) -> list[str]:
+    """Explain which unavailable model, tool, or subagent blocks a template."""
+    presets = load_subagents()
+    reasons: list[str] = []
+    model_id = spec.get("model_id")
+    if model_id and model_id not in models.models:
+        reasons.append(f"등록되지 않은 모델: {model_id}")
+    for name in spec.get("tools") or []:
+        if name not in tools:
+            reasons.append(f"등록되지 않은 도구: {name}")
+    for item in spec.get("subagents") or []:
+        if not isinstance(item, str) or item not in presets:
+            reasons.append(f"등록되지 않은 하위 에이전트: {item}")
+            continue
+        missing = [name for name in presets[item].spec.tools if name not in tools]
+        if missing:
+            reasons.append(f"하위 에이전트 '{item}'에 없는 도구: {', '.join(missing)}")
+    return reasons
+
+
 def is_agent_ref(item: Any) -> bool:
     """서브에이전트 항목이 게시된 에이전트 참조인지 ({agent_id, version_no, …})."""
     return isinstance(item, Mapping) and "agent_id" in item

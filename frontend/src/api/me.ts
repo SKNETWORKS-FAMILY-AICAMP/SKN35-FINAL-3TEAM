@@ -28,7 +28,7 @@ export interface Attachment {
 export const ATTACHMENT_LIMIT = {
   maxBytes: 20 * 1024 * 1024,
   maxPerMessage: 5,
-  extensions: ['.hwp', '.hwpx', '.pdf', '.docx', '.xlsx', '.pptx', '.html', '.htm', '.eml', '.csv', '.tsv', '.md', '.markdown',
+  extensions: ['.hwp', '.hwpx', '.pdf', '.docx', '.xlsx', '.pptx', '.html', '.htm', '.eml', '.csv', '.tsv', '.txt', '.md', '.markdown',
     '.png', '.jpg', '.jpeg', '.tif', '.tiff', '.gif', '.bmp'],
 }
 

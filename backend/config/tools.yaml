@@ -51,19 +51,20 @@ tools:
     mcp_server: gmail
   send_mail:
     display_name: 메일 발송
-    effect: send
+    effect: write
+    requires_approval: true
     enabled: true
     implementation: core.tools.gmail:GmailTool
     mcp_server: gmail
   schedule_mail:
     display_name: 메일 예약 발송
-    effect: send
+    effect: write
     enabled: true
     implementation: core.tools.scheduled_actions:ScheduleMailTool
     mcp_server: gmail
   schedule_notification:
     display_name: 알림 예약
-    effect: write
+    effect: approval
     enabled: true
     implementation: core.tools.scheduled_actions:ScheduleNotificationTool
   list_scheduled_actions:

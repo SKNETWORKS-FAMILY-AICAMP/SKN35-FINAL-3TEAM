@@ -31,7 +31,7 @@ _SPEC_RE = re.compile(r"^\s*([a-z][a-z0-9_-]*)\s*(?:\[([^\]]*)\])?\s*=\s*(\S+)\s
 _MAX_RESULT_CHARS = 12000  # LLM 에 돌려줄 결과 길이 상한 (긴 웹 페이지 등)
 
 
-_READ_NAMES = {"add_business_days"}  # 이름은 add 로 시작하지만 날짜 계산만 한다
+_READ_NAMES = {"add_business_days", "count_business_days", "is_business_day", "next_business_day", "previous_business_day", "country_rule"}
 
 # 화면·LLM 에 보일 한글 이름과 설명 ("서버__도구" 기준). 없는 도구는 MCP 서버가 준 영어 설명을 그대로 쓴다
 KO_LABELS: dict[str, tuple[str, str]] = {
@@ -43,7 +43,7 @@ KO_LABELS: dict[str, tuple[str, str]] = {
     "excel__create_chart": ("엑셀 차트 넣기", "시트의 데이터 범위로 막대·선·원형 등 차트를 만들어 넣습니다."),
     "bizdays__add_business_days": ("영업일 더하기", "기준 날짜에 영업일 수를 더하거나 뺍니다. 나라별 주말·공휴일을 반영합니다 (한국: KR)."),
     "bizdays__count_business_days": ("영업일 수 세기", "두 날짜 사이의 영업일 수를 셉니다. 주말·공휴일은 뺍니다."),
-    "bizdays__is_business_day": ("영업일인지 확인", "그 날짜가 영업일인지, 아니면 주말·공휴일인지 알려 줍니다."),
+    "bizdays__is_business_day": ("영업일인지 확인", "특정 날짜가 영업일인지 묻는 질문(예: '그날 영업일이야?')에는 이 도구를 호출해 확인합니다. 주말·공휴일 여부를 알려 줍니다."),
     "bizdays__next_business_day": ("다음 영업일", "그 날짜 다음에 오는 첫 영업일을 찾습니다."),
     "bizdays__previous_business_day": ("이전 영업일", "그 날짜 앞의 가장 가까운 영업일을 찾습니다."),
     "bizdays__country_rule": ("나라별 영업일 규칙", "그 나라의 주말 요일과 공휴일 반영 여부를 봅니다."),

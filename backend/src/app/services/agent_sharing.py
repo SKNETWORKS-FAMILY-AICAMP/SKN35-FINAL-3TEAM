@@ -10,11 +10,25 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agents.deep.subagents import load_subagents
 from core.safeguard import Judge, load_config
-from db.models import Agent, AgentAssignment, AgentShareRequest, AgentVersion, Dept, User, UserRole
+from db.models import Agent, AgentAssignment, AgentShareRequest, AgentVersion, Dept, Notification, User, UserRole
 from permission.contracts import ADMIN, DEPT_HEAD
 
 Scope = Literal["dept", "company"]
 SHARE_TARGETS = {"personal": ("dept", "company"), "dept": ("company",)}
+
+
+def _person_label(user: User) -> str:
+    return f"{user.name} ({user.position})" if user.position else user.name
+
+
+def _share_notice(session: AsyncSession, *, user_id: int, kind: str, title: str, body: str,
+                  request: AgentShareRequest, agent: Agent, status: str) -> None:
+    """Queue a durable inbox notification in the caller's share-request transaction."""
+    session.add(Notification(
+        user_id=user_id, kind=kind, title=title[:200], body=body,
+        payload={"key": f"share:{request.id}:{status}:{user_id}", "share_request_id": request.id,
+                 "agent_id": agent.id, "status": status},
+    ))
 
 
 class ShareError(ValueError):
@@ -218,6 +232,11 @@ async def request_share(
     )
     session.add(request)
     await session.flush()
+    dept_name = await session.scalar(select(Dept.name).where(Dept.id == requester.dept_id)) or "소속 부서"
+    scope_label = "부서" if scope == "dept" else "전사"
+    _share_notice(session, user_id=approver, kind="share_request", title="에이전트 공유 요청",
+                  body=f"{_person_label(requester)} 님이 '{agent.name}' 에이전트의 {scope_label} 공유를 요청했습니다. 부서 {dept_name}.",
+                  request=request, agent=agent, status="pending")
     return request
 
 
@@ -257,6 +276,12 @@ async def decide_share(
         if request.requested_scope == "dept":
             session.add(AgentAssignment(agent_id=agent.id, dept_id=requester.dept_id, assigned_by=actor.id))
     await session.flush()
+    outcome = "승인" if approved else "반려"
+    scope_label = "부서" if request.requested_scope == "dept" else "전사"
+    note = f"\n의견: {comment.strip()}" if comment and comment.strip() else ""
+    _share_notice(session, user_id=request.requester_id, kind="share_result", title=f"에이전트 공유 요청 {outcome}",
+                  body=f"{_person_label(actor)} 님이 '{agent.name}' 에이전트의 {scope_label} 공유 요청을 {outcome}했습니다.{note}",
+                  request=request, agent=agent, status=request.status)
     return request
 
 

@@ -39,7 +39,7 @@ MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 MAX_ATTACHMENTS = 5
 ALLOWED_EXTENSIONS = {
     ".hwp", ".hwpx", ".pdf", ".docx", ".xlsx", ".pptx", ".html", ".htm", ".eml",
-    ".csv", ".tsv", ".md", ".markdown", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".gif", ".bmp",
+    ".csv", ".tsv", ".txt", ".md", ".markdown", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".gif", ".bmp",
 }
 
 

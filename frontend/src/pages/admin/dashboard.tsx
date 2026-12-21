@@ -118,7 +118,8 @@ function DailyLine({ d }: { d: AdminDashboard }) {
   const sum = rows.reduce((n, r) => n + r.total, 0)
   const sumFailed = rows.reduce((n, r) => n + r.agentFailed + r.wfFailed, 0)
   const { success_rate: rate, previous_total } = d.executions
-  const change = previous_total ? (d.executions.completed + d.executions.failed - previous_total) / previous_total : null
+  const currentTotal = rows.reduce((n, r) => n + r.total, 0)
+  const previousDifference = previous_total == null ? null : currentTotal - previous_total
   const label = (date: string) => { const [, m, dd] = date.split('-'); return `${Number(m)}/${Number(dd)}` }
 
   // 축: 0부터, 눈금 4칸이 모두 정수가 되게
@@ -229,7 +230,7 @@ function DailyLine({ d }: { d: AdminDashboard }) {
         {[
           t('합계 {sum}회 · 실패 {failed}회', { sum: sum.toLocaleString(), failed: sumFailed.toLocaleString() }),
           rate !== null && `${t('실행 성공률')} ${(rate * 100).toFixed(1)}%`,
-          change === null ? t('지난 기간 기록 없음') : t('지난 기간보다 {pct}%', { pct: `${change >= 0 ? '+' : ''}${Math.round(change * 100)}` }),
+          previousDifference === null ? t('지난 기간 기록 없음') : t('지난 기간 대비 실행 수 {diff}회', { diff: `${previousDifference >= 0 ? '+' : ''}${previousDifference.toLocaleString()}` }),
         ].filter(Boolean).join(' · ')}
       </p>
     </div>

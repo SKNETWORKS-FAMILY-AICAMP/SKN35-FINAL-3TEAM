@@ -3,7 +3,8 @@
 // 화면 모양은 피그마 시안 A02 기준: 왼쪽 요청 카드, 오른쪽 검토 안내·최근 처리.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bot, Check, ChevronRight } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
+import { useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { api } from '@/api/client'
 import type { ShareRequest } from '@/api/types'
@@ -42,10 +43,20 @@ export default function SharesPage() {
   const [tab, setTab] = useState<Tab>('pending')
   const [deciding, setDeciding] = useState<{ req: ShareRequest; outcome: 'approved' | 'rejected' } | null>(null)
   const [comment, setComment] = useState('')
+  const [searchParams] = useSearchParams()
+  const requestedId = searchParams.get('request_id')
   const pending = useQuery({ queryKey: ['share-requests', 'pending'], queryFn: () => api.admin.shareRequests('pending') })
   const done = useQuery({ queryKey: ['share-requests', 'done'], queryFn: () => api.admin.shareRequests('done') })
-  const q = tab === 'pending' ? pending : done
-  const rows = tab === 'pending' ? pending.data ?? [] : (done.data ?? []).filter((r) => r.status === tab)
+  const linkedRequest = requestedId ? [...(pending.data ?? []), ...(done.data ?? [])].find((item) => String(item.id) === requestedId) : undefined
+  const activeTab = linkedRequest ? (linkedRequest.status === 'pending' ? 'pending' : linkedRequest.status) : tab
+  const q = activeTab === 'pending' ? pending : done
+  const rows = activeTab === 'pending' ? pending.data ?? [] : (done.data ?? []).filter((r) => r.status === activeTab)
+
+  useEffect(() => {
+    if (!requestedId || !pending.isSuccess || !done.isSuccess) return
+    if (!linkedRequest) return
+    window.setTimeout(() => document.getElementById(`share-request-${requestedId}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 0)
+  }, [requestedId, pending.isSuccess, done.isSuccess, linkedRequest])
 
   const decide = useMutation({
     mutationFn: () => api.admin.decideShare(deciding!.req.id, { outcome: deciding!.outcome, comment: comment || undefined }),
@@ -66,8 +77,8 @@ export default function SharesPage() {
       <PageHeader title={t('공유 요청 승인')} description={t('직원이 만든 에이전트를 부서·전사에 공유하기 전에 검토해요.')} />
       <nav role="tablist" aria-label={t('요청 상태')} className="mx-8 flex gap-6 border-b">
         {([['pending', '대기', pending.data?.length], ['approved', '승인함'], ['rejected', '거절함']] as [Tab, string, number?][]).map(([key, label, n]) => (
-          <button key={key} type="button" role="tab" aria-selected={tab === key} onClick={() => setTab(key)}
-            className={cn('-mb-px flex h-10 items-center border-b-2 text-sm', tab === key ? 'border-primary font-semibold text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground')}>
+          <button key={key} type="button" role="tab" aria-selected={activeTab === key} onClick={() => setTab(key)}
+            className={cn('-mb-px flex h-10 items-center border-b-2 text-sm', activeTab === key ? 'border-primary font-semibold text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground')}>
             {t(label, undefined, '탭')}{count(n)}
           </button>
         ))}
@@ -77,7 +88,7 @@ export default function SharesPage() {
         <div className="grid content-start gap-3">
           <QueryStatus query={q} kind="cards" />
           {rows.map((r) => (
-            <article key={r.id} className="rounded-xl border bg-card p-5">
+            <article id={`share-request-${r.id}`} key={r.id} className="rounded-xl border bg-card p-5">
               <div className="flex flex-wrap items-start gap-3">
                 <span aria-hidden className={cn('grid size-10 shrink-0 place-items-center rounded-[10px] text-white', tile(r.agent.id))}><Bot className="size-5" /></span>
                 <div className="min-w-0 flex-1">
@@ -125,7 +136,7 @@ export default function SharesPage() {
           ))}
           {q.isSuccess && !rows.length && (
             <p className="rounded-xl border bg-card py-12 text-center text-sm text-muted-foreground">
-              {tab === 'pending' ? t('검토할 공유 요청이 없어요.') : tab === 'approved' ? t('승인한 요청이 없어요.') : t('거절한 요청이 없어요.')}
+            {activeTab === 'pending' ? t('검토할 공유 요청이 없어요.') : activeTab === 'approved' ? t('승인한 요청이 없어요.') : t('거절한 요청이 없어요.')}
             </p>
           )}
         </div>

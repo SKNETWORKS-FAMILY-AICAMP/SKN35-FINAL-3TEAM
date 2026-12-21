@@ -22,7 +22,7 @@ async def list_inbox(user: CurrentUser, request: Request):
         payload = alert.get("payload") or {}
         result.append({key: alert[key] for key in ("alert_id", "kind", "title", "created_at", "read_at")}
                       | {"counts": payload.get("counts", {}),
-                         "payload": {key: payload[key] for key in ("thread_id", "approval_id") if payload.get(key)}})
+                         "payload": {key: payload[key] for key in ("thread_id", "approval_id", "share_request_id") if payload.get(key)}})
     return result
 
 

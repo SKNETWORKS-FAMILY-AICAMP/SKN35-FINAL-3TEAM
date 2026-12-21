@@ -56,10 +56,11 @@ def upgrade() -> None:
     op.execute("""
         INSERT INTO policy_rule (policy_rule_id, priority, tool, roles, conditions, decision, reason, enabled, mode)
         VALUES
-          ('system-schedule_notification', 10, 'schedule_notification', ARRAY[]::varchar[], '[]'::jsonb, 'allow', NULL, true, 'enforce'),
+          ('system-schedule_notification', 10, 'schedule_notification', ARRAY[]::varchar[], '[]'::jsonb, 'ask', '알림 예약을 실행하기 전에 승인이 필요합니다.', true, 'enforce'),
           ('system-list_scheduled_actions', 10, 'list_scheduled_actions', ARRAY[]::varchar[], '[]'::jsonb, 'allow', NULL, true, 'enforce'),
           ('system-cancel_scheduled_action', 10, 'cancel_scheduled_action', ARRAY[]::varchar[], '[]'::jsonb, 'allow', NULL, true, 'enforce')
-        ON CONFLICT (policy_rule_id) DO NOTHING
+        ON CONFLICT (policy_rule_id) DO UPDATE SET priority = EXCLUDED.priority, decision = EXCLUDED.decision,
+          reason = EXCLUDED.reason, enabled = EXCLUDED.enabled, mode = EXCLUDED.mode
     """)
 
 

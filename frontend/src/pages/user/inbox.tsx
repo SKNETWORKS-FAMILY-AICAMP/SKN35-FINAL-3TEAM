@@ -15,6 +15,7 @@ import { useConfirm } from '@/components/confirm-dialog'
 
 const KIND_LABEL: Record<string, string> = {
   maturity_alert: '만기 알림', notice_result: '안내 발송 결과', workflow: '워크플로', agent_reminder: '에이전트 알림',
+  share_request: '에이전트 공유 요청', share_result: '공유 요청 결과',
 }
 const kindLabel = (kind: string, t: T) => KIND_LABEL[kind] ? t(KIND_LABEL[kind], undefined, '하나') : kind
 

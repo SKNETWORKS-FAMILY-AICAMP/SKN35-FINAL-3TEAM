@@ -1,5 +1,5 @@
 // 관리자: 화면 권한. 행 = 화면, 열 = 역할. 칸마다 쓰기(보기·쓰기)·보기만·못 봄을 고른다.
-// 한 사람이 역할을 여럿 가지면 가장 좁은 권한이 적용된다. 정하지 않은 칸은 제한 없음.
+// 한 사람이 역할을 여럿 가지면 가장 좁은 권한이 적용된다. 화면 권한을 정하지 않은 칸은 로그인 역할의 기본 권한으로 결정된다.
 // 바꾼 칸은 표시해 두었다가 역할별로 한 번에 저장한다.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, Plus, RotateCcw, Save, ShieldAlert } from 'lucide-react'
@@ -34,7 +34,7 @@ const CELL: Record<string, string> = {
   unset: 'border-dashed border-input bg-transparent text-muted-foreground dark:bg-transparent',
 }
 const UNSET = 'unset'
-const LEVELS: [ScreenAccess | typeof UNSET, string][] = [[UNSET, '제한 없음'], ['write', '쓰기'], ['read', '보기만'], ['none', '못 봄']]
+const LEVELS: [ScreenAccess | typeof UNSET, string][] = [[UNSET, '기본 권한'], ['write', '쓰기'], ['read', '보기만'], ['none', '못 봄']]
 const ROLE_LABEL: Record<string, string> = { admin: '관리자', member: '직원', dept_head: '부서장' }
 
 export default function PermissionsPage() {
@@ -144,7 +144,7 @@ export default function PermissionsPage() {
         )}
         <p className="mt-3 flex items-center gap-2 text-[13px] text-muted-foreground">
           <ShieldAlert aria-hidden className="size-4 shrink-0 text-warning" />
-          {t('한 사람이 역할을 여럿 가지면 가장 좁은 권한이 적용돼요. 정하지 않은 칸은 제한 없음이에요.')}
+          {t('한 사람이 역할을 여럿 가지면 가장 좁은 권한이 적용돼요. 기본 권한은 로그인 역할과 해당 화면의 서버 설정을 따릅니다.')}
         </p>
         {q.data && <UserAccessPanel customRoles={customRoles} label={roleLabel} />}
       </div>

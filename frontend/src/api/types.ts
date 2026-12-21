@@ -164,6 +164,8 @@ export interface AgentDetail extends AgentSummary {
   versions: AgentVersionSummary[] // 최신이 앞
   has_unpublished_changes: boolean // 초안이 최신 버전과 다른지
   can_edit?: boolean
+  can_manage?: boolean
+  edit_block_reason?: string | null
   can_request_share?: boolean
 }
 
@@ -200,6 +202,7 @@ export interface AgentTemplate {
   spec: AgentSpec
   enabled: boolean // 끄면 사용자 목록에서 빠진다
   ready: boolean // 서버가 계산: spec 의 모델·도구·서브에이전트가 모두 등록돼 있으면 true, 아니면 '준비 중'
+  ready_reasons?: string[]
   updated_at: ISODate
   updated_by: UserRef | null
 }
@@ -226,13 +229,13 @@ export interface InboxItem {
   created_at: string
   read_at: string | null
   counts?: Record<string, number>
-  payload?: { thread_id?: string; approval_id?: number }
+  payload?: { thread_id?: string; approval_id?: number; share_request_id?: number }
 }
 
 export interface InboxDetail extends InboxItem {
   summary: string
   summary_dropped: boolean
-  payload?: { thread_id?: string; approval_id?: number } // 에이전트 결과는 대화로, 승인 알림은 승인 화면으로 연결한다
+  payload?: { thread_id?: string; approval_id?: number; share_request_id?: number } // 알림 종류에 따라 대화·승인·공유 요청으로 이동한다
 }
 export type ScreenAccess = 'read' | 'write' | 'none'
 export type ScreenPermissions = Partial<Record<Screen, ScreenAccess>>

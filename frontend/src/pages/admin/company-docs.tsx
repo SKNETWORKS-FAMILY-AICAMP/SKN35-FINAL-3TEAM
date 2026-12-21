@@ -20,8 +20,8 @@ import { cn, errorMessage } from '@/lib/utils'
 const ALL = 'all'
 // 서버 doc_version.status 값의 표시 이름 (모르는 값은 그대로 보인다)
 const PARSE: Record<string, { label: string; tone: 'ok' | 'busy' | 'warn' | 'bad' }> = {
-  processing: { label: '처리 중', tone: 'busy' }, ready: { label: '검색 반영', tone: 'ok' },
-  partial: { label: '일부만 읽힘', tone: 'warn' }, failed: { label: '처리 실패', tone: 'bad' },
+  processing: { label: '문서 읽는 중', tone: 'busy' }, ready: { label: '검색 반영', tone: 'ok' },
+  partial: { label: '일부만 읽힘', tone: 'warn' }, failed: { label: '문서 읽기 실패', tone: 'bad' },
 }
 const parse = (s: string) => PARSE[s] ?? { label: s, tone: 'busy' as const }
 
@@ -67,7 +67,7 @@ export default function CompanyDocsPage() {
           <Stat icon={Loader} tile="bg-tile-orange" label={t('처리 중')} value={count((d) => d.status === 'processing')} hint={t('읽고 나누는 중이에요')} />
           <Stat icon={TriangleAlert} tile="bg-tile-pink" label={t('확인 필요')} value={count((d) => d.status === 'failed' || d.status === 'partial')} danger hint={t('처리 실패·일부만 읽힌 문서')} />
         </div>
-        {q.hasNextPage && <p className="-mt-2 text-xs text-muted-foreground">{t('숫자는 지금까지 불러온 문서 기준이에요.')}</p>}
+        {q.data && <p className="-mt-2 text-xs text-muted-foreground">{t('전사 문서 {n}건', { n: q.data.pages[0]?.total_count ?? all.length })}</p>}
 
         <div className="flex flex-wrap items-center gap-2">
           {categories.length > 0 && (
@@ -75,7 +75,7 @@ export default function CompanyDocsPage() {
               {[ALL, ...categories].map((c) => (
                 <button key={c} type="button" onClick={() => setCategory(c)}
                   className={cn('rounded-lg px-3 py-1.5 text-[13px] text-strong hover:text-foreground', category === c && 'bg-card font-semibold text-foreground shadow-sm')}>
-                  {c === ALL ? t('전체') : c} <span className="ml-0.5 text-xs font-normal text-muted-foreground">{c === ALL ? all.length : count((d) => d.category === c)}</span>
+                  {c === ALL ? t('전체') : c} <span className="ml-0.5 text-xs font-normal text-muted-foreground">{c === ALL ? (q.data?.pages[0]?.total_count ?? all.length) : count((d) => d.category === c)}</span>
                 </button>
               ))}
             </div>
@@ -160,7 +160,7 @@ function DepartmentDeleteQueue({ open, onOpenChange }: { open: boolean; onOpenCh
       {query.data?.items.map((doc) => <li key={doc.id} className="flex items-center gap-3 p-3">
         <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{doc.title}</p><p className="text-xs text-muted-foreground">{doc.owner_dept} · {doc.file_name} · {t('{n}등급', { n: doc.security_grade })}</p></div>
         <Button size="sm" variant="destructive" disabled={finalize.isPending} onClick={() => {
-          if (window.confirm(t("'{name}' 문서의 원본과 파싱 데이터를 최종 삭제할까요?", { name: doc.title }))) finalize.mutate(doc.id)
+          if (window.confirm(t("'{name}' 문서의 원본과 처리 결과를 최종 삭제할까요?", { name: doc.title }))) finalize.mutate(doc.id)
         }}>{t('최종 삭제')}</Button>
       </li>)}
       {query.data && !query.data.items.length && <li className="p-8 text-center text-sm text-muted-foreground">{t('대기 중인 삭제 요청이 없어요.')}</li>}
@@ -270,7 +270,7 @@ function Detail({ doc: row }: { doc: ManagedDoc }) {
       <div className="grid grid-cols-2 gap-2">
         <Button variant="outline" asChild><a href={documentsApi.companyDocs.fileUrl(doc.id, 'original')} download><Download />{t('원본')}</a></Button>
         <Button variant="outline" disabled={!['ready', 'partial'].includes(doc.status)} asChild={['ready', 'partial'].includes(doc.status)}>
-          {['ready', 'partial'].includes(doc.status) ? <a href={documentsApi.companyDocs.fileUrl(doc.id, 'parsed')} download><Download />{t('파싱 결과')}</a> : <span><Download />{t('파싱 결과')}</span>}
+          {['ready', 'partial'].includes(doc.status) ? <a href={documentsApi.companyDocs.fileUrl(doc.id, 'parsed')} download><Download />{t('문서 읽기 결과')}</a> : <span><Download />{t('문서 읽기 결과')}</span>}
         </Button>
       </div>
       <Button variant={doc.enabled ? 'outline' : 'default'} disabled={toggle.isPending} onClick={() => toggle.mutate(!doc.enabled)}>

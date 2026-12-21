@@ -63,7 +63,7 @@ export interface ManagedDoc {
     finished_at: string | null
   } | null
 }
-export interface ManagedDocPage { items: ManagedDoc[]; next_before_id: number | null }
+export interface ManagedDocPage { items: ManagedDoc[]; next_before_id: number | null; total_count?: number }
 export interface ManagedDocQuery { q?: string; category?: string; status?: string; enabled?: boolean; before_id?: number; limit?: number }
 
 export interface DocUpload { file: File; title?: string; category: string; security_grade: number; department_id?: number }

@@ -57,6 +57,7 @@
 | Gmail·Drive 계정 | `GET /api/connections`으로 본인의 연결 상태 확인. `POST /api/connections/{provider}/connect`의 `url`을 열어 조직 포털에서 연결한다. 서버 설정은 `ARGUS_GMAIL_CONNECTION_PORTAL`, `ARGUS_DRIVE_CONNECTION_PORTAL`이며 포털은 자체 로그인과 Google 승인을 처리해야 한다. 계정 상태 확인에는 업데이트된 Gmail·Drive MCP 서버가 필요하다. |
 | 채팅 첨부 | `POST /api/attachments`에 멀티파트 `file`을 보내고 응답의 정수 `id`를 보관한다. `GET /api/attachments/{id}`에서 `ready`를 확인한 뒤 `POST /api/chat/sessions/{id}/messages` 본문에 `attachment_ids`를 최대 5개 보낸다. `partial`은 소유자가 `POST /api/attachments/{id}/accept-partial`로 확인할 수 있다. 파일당 20MB다. |
 | 에이전트별 주간 활동 | `GET /api/agents`의 `weekly_runs`, `weekly_tests`. 현재 사용자 기준 최근 7일간 종료한 실행을 집계한다. 새 실행 기록부터 반영된다. |
+| 공유 요청 알림 | 공유 요청을 만들면 지정 승인자에게 `share_request`, 승인·반려되면 요청자에게 `share_result` 알림을 PostgreSQL `notification`에 같은 트랜잭션으로 기록한다. 알림에서 `/shares?request_id=…`로 이동하며 마이그레이션 `0017`이 필요하다. |
 | 워크플로 통계 | `GET /api/workflows/stats`에 최근 7일 실행 상태·성공률·평균 및 최대 소요 시간, 직전 7일 건수, 대기 승인 건수와 가장 오래된 대기 시각. 시험 실행은 집계에서 제외한다. 목록에는 활성 `triggers` 배열이 있으며 `trigger=manual`, `schedule`, `mail`, `document`로 필터링한다. |
 | 초안·단일 단계 실행 | `POST /api/workflows/{id}/test-runs`에 `inputs`와 선택 `node_id`. 당시 초안을 기록하고 SSE에서 결과를 받는다. 기존 엔진이 실행 가능한 에이전트 노드에 적용한다. 도구·조건·독립 승인 노드는 기존 그래프 실행 제한을 따른다. 시험에서도 에이전트 도구 권한·승인 규칙이 적용된다. |
 | 워크플로 트리거 | `GET /api/workflows/{id}/triggers`, `PUT /api/workflows/{id}/triggers/{kind}`. `schedule`은 서울 시간 `time`(`HH:mm`), 선택 `weekdays`(`0` 월요일부터 `6` 일요일) 또는 `last_day_of_month`. `mail`·`document`는 정확히 일치할 `source`. 공통으로 `enabled`, 고정 `inputs`를 받는다. |
