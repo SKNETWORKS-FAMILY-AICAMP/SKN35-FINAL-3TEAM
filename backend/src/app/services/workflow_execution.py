@@ -22,12 +22,11 @@ from app.services.agent_execution import AGENT_SPEC, AgentExecution
 from app.services.agent_sharing import ShareDenied, ShareNotFound, can_use_agent
 from app.services.auth import principal_for
 from app.services.runs import RunOutcome, SessionFactory
+from core.config import load_yaml
 from core.models import ModelCatalog, load_catalog
 from core.run_context import RunContext, knowledge_of
 from db.engine import session_scope
 from db.models import AgentVersion, MailAccount, Notification, User, Workflow, WorkflowRelease, WorkflowRun
-
-MAIL_TOOL = "send_mail"  # 메일 알림 칸이 부르는 툴 (config/tools.yaml)
 
 UnsupportedGraph = GraphError  # 라우터가 422 로 돌려준다
 
@@ -49,6 +48,7 @@ class _Resolver:
     async def compile(self, workflow_id: UUID, spec: Mapping[str, Any], *, depth: int = 0, seen: tuple[UUID, ...] = (),
                       nested: bool = False) -> CompiledStateGraph:
         graph = EditorGraph.parse(spec)
+        mail_tool = load_yaml("tools.yaml")["platform_mail"]["send"]  # 메일 알림 칸이 부르는 발송 도구
         parts = Parts(
             agents={node.id: await self._agent(node) for node in graph.of_type("agent", "loop")},
             approvers={node.id: await self._login(node, node.data.approver_user_id) for node in graph.of_type("approval")},
@@ -58,7 +58,7 @@ class _Resolver:
                           for node in graph.of_type("subworkflow")},
             recipients={node.id: await self._recipients(node) for node in graph.of_type("notify")
                         if node.data.channel == "inbox"},
-            mail={node.id: (self._tool(node, MAIL_TOOL), await self._emails(node)) for node in graph.of_type("notify")
+            mail={node.id: (self._tool(node, mail_tool), await self._emails(node)) for node in graph.of_type("notify")
                   if node.data.channel == "mail"},
             notifier=self._notify,
         )
