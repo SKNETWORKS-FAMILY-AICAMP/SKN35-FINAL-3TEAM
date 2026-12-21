@@ -36,10 +36,12 @@ function UploadForm({ scope, onClose }: { scope: Scope; onClose: () => void }) {
   const [title, setTitle] = useState('')
   const [category, setCategory] = useState('')
   const [grade, setGrade] = useState('')
+  const [departmentId, setDepartmentId] = useState('')
   const categories = useQuery({ queryKey: ['doc-categories'], queryFn: documentsApi.categories, staleTime: Infinity })
+  const departments = useQuery({ queryKey: ['managed-departments'], queryFn: documentsApi.deptDocs.departments, enabled: scope === 'dept' })
   const upload = useMutation({
     mutationFn: () => (scope === 'company' ? documentsApi.companyDocs : documentsApi.deptDocs)
-      .upload({ file: file!, title, category, security_grade: Number(grade) }),
+      .upload({ file: file!, title, category, security_grade: Number(grade), department_id: scope === 'dept' ? Number(departmentId) : undefined }),
     onSuccess: () => {
       toast.success(t(copy.done))
       for (const key of ['company-docs', 'company-doc', 'library', 'documents']) void qc.invalidateQueries({ queryKey: [key] })
@@ -47,7 +49,7 @@ function UploadForm({ scope, onClose }: { scope: Scope; onClose: () => void }) {
     },
     onError: (e) => toast.error(errorMessage(e)),
   })
-  const ready = !!file && !!category && Number(grade) >= 1
+  const ready = !!file && !!category && Number.isInteger(Number(grade)) && Number(grade) >= 1 && Number(grade) <= 5 && (scope !== 'dept' || !!departmentId)
   const submit = (e: FormEvent) => {
     e.preventDefault()
     if (ready && !upload.isPending) upload.mutate()
@@ -76,9 +78,16 @@ function UploadForm({ scope, onClose }: { scope: Scope; onClose: () => void }) {
         </div>
         <div className="grid gap-1.5">
           <Label htmlFor="doc-grade">{t('보안 등급')}</Label>
-          <Input id="doc-grade" type="number" min={1} step={1} value={grade} onChange={(e) => setGrade(e.target.value)} />
+          <Input id="doc-grade" type="number" min={1} max={5} step={1} value={grade} onChange={(e) => setGrade(e.target.value)} />
         </div>
       </div>
+      {scope === 'dept' && <div className="grid gap-1.5">
+        <Label>{t('관리 부서')}</Label>
+        <Select value={departmentId} onValueChange={setDepartmentId}>
+          <SelectTrigger className="w-full"><SelectValue placeholder={t('부서 고르기')} /></SelectTrigger>
+          <SelectContent>{departments.data?.map((d) => <SelectItem key={d.id} value={String(d.id)}>{d.name}</SelectItem>)}</SelectContent>
+        </Select>
+      </div>}
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onClose}>{t('취소')}</Button>
         <Button type="submit" disabled={!ready || upload.isPending}>{upload.isPending ? t('올리는 중…') : t('올리기')}</Button>

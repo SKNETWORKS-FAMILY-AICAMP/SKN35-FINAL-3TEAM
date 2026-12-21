@@ -135,7 +135,8 @@ class _PinnedScope:
     def _personal(call: ToolCall, access):
         """실행자가 볼 수 있는 개인 문서 조건 (내 문서 + 나에게 공유된 것. 내 채팅 첨부는 빼고 parse_doc 으로만 읽는다)."""
         from app.services.attachments import knowledge_docs
-        return knowledge_docs(call.principal.user_id, access.dept_id, access.security_grade)
+        return knowledge_docs(call.principal.user_id, access.dept_id, access.security_grade, access.dept_ids,
+                              dict(access.dept_grades))
 
 
 class DbSearchDocsTool(_PinnedScope):

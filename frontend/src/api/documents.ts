@@ -40,6 +40,7 @@ export interface ManagedDoc {
   security_grade: number
   owner_dept: string
   enabled: boolean
+  delete_requested?: boolean
   version: number
   file_name: string
   registered_at: string
@@ -56,7 +57,7 @@ export interface ManagedDoc {
 export interface ManagedDocPage { items: ManagedDoc[]; next_before_id: number | null }
 export interface ManagedDocQuery { q?: string; category?: string; status?: string; enabled?: boolean; before_id?: number; limit?: number }
 
-export interface DocUpload { file: File; title?: string; category: string; security_grade: number }
+export interface DocUpload { file: File; title?: string; category: string; security_grade: number; department_id?: number }
 
 // 내 문서함 한 줄. generated = 에이전트가 만든 내 문서, knowledge = 사내 문서
 export type LibraryScope = 'mine' | 'dept' | 'company'
@@ -92,12 +93,22 @@ function uploadDoc(path: string, scope: 'company' | 'dept', b: DocUpload) {
   form.append('security_grade', String(b.security_grade))
   form.append('category', b.category)
   if (b.title?.trim()) form.append('title', b.title.trim())
+  if (b.department_id) form.append('department_id', String(b.department_id))
   return http.post<{ id: number; title: string; status: string }>(path, form)
 }
 
 export const documentsApi = {
-  categories: () => http.get<{ categories: string[] }>('/knowledge/documents/categories'), // 올릴 때 고를 분류 (app.yaml doc_categories)
-  deptDocs: { upload: (b: DocUpload) => uploadDoc('/knowledge/documents', 'dept', b) }, // 부서장: 우리 부서 문서 올리기
+  categories: () => http.get<{ categories: string[] }>('/document-library/categories'), // 올릴 때 고를 분류 (app.yaml doc_categories)
+  deptDocs: {
+    departments: () => http.get<{ id: number; name: string }[]>('/dept-documents/departments'),
+    list: (q = '') => http.get<ManagedDocPage>(`/dept-documents${http.qs({ q })}`),
+    upload: (b: DocUpload) => uploadDoc('/dept-documents', 'dept', b),
+    setEnabled: (id: number, enabled: boolean) => http.patch<ManagedDoc>(`/dept-documents/${id}`, { enabled }),
+    retry: (id: number) => http.post<ManagedDoc>(`/dept-documents/${id}/retry`, {}),
+    requestDelete: (id: number) => http.post<ManagedDoc>(`/dept-documents/${id}/delete-request`, {}),
+    fileUrl: (id: number) => apiUrl(`/dept-documents/${id}/original`),
+    libraryFileUrl: (id: number) => apiUrl(`/dept-documents/library/${id}/original`),
+  },
   dashboard: (days: number) => http.get<AdminDashboard>(`/admin/dashboard${http.qs({ days })}`),
   dashboardCsvUrl: (days: number) => apiUrl(`/admin/dashboard${http.qs({ days, export_csv: true })}`),
 
@@ -111,13 +122,17 @@ export const documentsApi = {
     acceptPartial: (id: number) => http.post<ManagedDoc>(`${ADMIN_DOCS}/${id}/accept-partial`, {}),
     fileUrl: (id: number, kind: 'original' | 'parsed') => apiUrl(`${ADMIN_DOCS}/${id}/files/${kind}`),
   },
+  departmentDeleteRequests: {
+    list: () => http.get<{ items: ManagedDoc[] }>(`${ADMIN_DOCS}/delete-requests`),
+    finalize: (id: number) => http.post<void>(`${ADMIN_DOCS}/${id}/finalize-delete`, {}),
+  },
 
-  // 내 문서함: 내 문서(/api/documents) + 읽을 수 있는 사내 문서(/api/knowledge/documents)를 합친다
+  // 내 문서함: 내 문서(/api/documents) + documents 화면 권한으로 읽는 사내 문서
   library: {
     list: async (q: string): Promise<{ items: LibraryItem[] }> => {
       const [mine, shared, uploads] = await Promise.all([
         http.get<{ items: GeneratedRow[] }>(`/documents${http.qs({ q, limit: 100 })}`),
-        http.get<KnowledgeRow[]>(`/knowledge/documents${http.qs({ q })}`),
+        http.get<KnowledgeRow[]>(`/document-library/knowledge${http.qs({ q })}`),
         meApi.documentUploads.list(q),
       ])
       const visible = shared.filter((d) => d.scope !== 'personal')
