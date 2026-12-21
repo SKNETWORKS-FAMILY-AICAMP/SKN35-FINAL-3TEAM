@@ -63,8 +63,17 @@ always:
   # 개인정보 가리기. apply_when: external = 외부 모델(models.yaml 의 external: true)일 때만, always = 항상
   pii:
     apply_when: external
-    strategy: redact          # redact | mask | hash | block
-    apply_to_input: true      # 사용자 입력
+    # placeholder: 모델에 보내는 글에서만 [이메일_1] 같은 번호 붙인 가림말로 바꾸고, 모델 답의 도구 인자·글은 진짜 값으로 되돌린다
+    #   (외부 모델은 진짜 값을 못 보고, 메일은 진짜 주소로 나간다. core/middleware/pii.py). 시스템 지시·사람 말·도구 결과를 모두 가린다
+    # redact | mask | hash | block: LangChain PIIMiddleware. 대화 상태의 값을 영구히 바꿔 발송 도구에도 가린 값이 들어간다
+    strategy: placeholder
+    placeholder: '[{label}_{n}]'
+    labels: {email: 이메일, credit_card: 카드번호, resident_id: 주민번호, phone: 전화번호}
+    # 가린 것이 있을 때 시스템 지시 끝에 붙이는 안내 (없으면 모델이 가림말을 '값이 없다'로 읽는다)
+    notice: |-
+      개인정보는 [이메일_1]·[전화번호_1] 같은 가림말로 보인다. 가림말은 진짜 값을 대신하는 것이니 값이 없다고 보지 않는다.
+      도구 인자에 가림말을 그대로 적으면 서버가 진짜 값으로 바꿔 실행한다. 가림말을 지어내거나 고치지 않는다.
+    apply_to_input: true      # LangChain 방식에서만: 사용자 입력
     apply_to_tool_results: true
     types:                    # LangChain 기본 탐지기
       - email

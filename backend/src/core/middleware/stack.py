@@ -34,6 +34,7 @@ from core.middleware.injection_guard import InjectionGuard, InjectionGuardMiddle
 from core.middleware.label import DocGrades, DocLabelMiddleware
 from core.middleware.memory import UserMemoryBackend, UserMemoryMiddleware
 from core.middleware.permission import PermissionMiddleware
+from core.middleware.pii import PiiPlaceholderMiddleware, detectors
 from core.middleware.reply_language import ReplyLanguageMiddleware
 from core.middleware.tool_timeout import ToolTimeoutMiddleware
 from core.middleware.url_guard import UrlGuardMiddleware, UrlPolicy
@@ -79,6 +80,8 @@ class GuardDeps:
 def _pii(cfg: Mapping[str, Any], model: ModelSpec) -> list[AgentMiddleware]:
     if cfg["apply_when"] == "external" and not model.external:
         return []
+    if cfg["strategy"] == "placeholder":  # 번호 붙인 가림말로 보내고 도구·답에서 되돌린다 (core/middleware/pii.py)
+        return [PiiPlaceholderMiddleware(detectors(cfg), cfg["placeholder"], cfg.get("notice") or "")]
     common = {
         "strategy": cfg["strategy"],
         "apply_to_input": cfg["apply_to_input"],
