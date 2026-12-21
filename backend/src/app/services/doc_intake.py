@@ -28,11 +28,11 @@ async def read_upload(file: UploadFile) -> tuple[str, bytes]:
 
 
 async def register(session: AsyncSession, owner: User, filename: str, data: bytes, *, scope: str, category: str,
-                   security_grade: int, title: str | None = None) -> Doc:
+                   security_grade: int, title: str | None = None, owner_dept_id: int | None = None) -> Doc:
     """문서·버전·원본·작업을 한 트랜잭션에 넣는다. 커밋은 부르는 쪽이 한다."""
     digest = await asyncio.to_thread(lambda: hashlib.sha256(data).hexdigest())
     mime = (mimetypes.guess_type(filename)[0] or "application/octet-stream")[:100]
-    doc = Doc(owner_user_id=owner.id, owner_dept_id=owner.dept_id, title=title or Path(filename).stem, category=category,
+    doc = Doc(owner_user_id=owner.id, owner_dept_id=owner_dept_id or owner.dept_id, title=title or Path(filename).stem, category=category,
               scope=scope, security_grade=security_grade)
     session.add(doc)
     await session.flush()

@@ -41,7 +41,8 @@ async def _readable_keys(session: Database, user: CurrentUser, store: Store, key
         principal = await principal_for(session, user)
         access = principal_access(principal)
         if access is not None:  # 나에게 공유된 개인 문서도 담을 수 있다 (내 문서함의 '공유받은 문서')
-            personal = knowledge_docs(principal.user_id, access.dept_id, access.security_grade)
+            personal = knowledge_docs(principal.user_id, access.dept_id, access.security_grade, access.dept_ids,
+                                      dict(access.dept_grades))
             ids = await session.scalars(select(Doc.id).join(DocVersion, DocVersion.doc_id == Doc.id).where(
                 *doc_conditions(**access._asdict(), doc_ids=knowledge_ids, personal=personal), Doc.deleted_at.is_(None),
             ))

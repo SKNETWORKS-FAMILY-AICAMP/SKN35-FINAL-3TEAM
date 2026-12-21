@@ -16,7 +16,7 @@ from app.services.screen_access import screen_permissions
 from app.settings import settings
 from db.models import (
     Agent, AgentShareRequest, ApprovalRequest, AuditLog, Dept, PasswordReset, PolicyRule, ScreenRole,
-    ScreenRoleAssignment, User, UserRole, WorkflowRun,
+    ScreenRoleAssignment, User, UserAdditionalDept, UserRole, WorkflowRun,
 )
 from permission.checker import validate_rules
 from permission.contracts import ADMIN, BUILTIN_ROLES, ConditionOp
@@ -139,6 +139,57 @@ async def issue_password_reset(user_id: int, actor: CurrentUser, session: Databa
     await session.commit()
     response.headers["Cache-Control"] = "no-store"
     return {"token": token, "expires_at": expires}
+
+
+@router.get("/admin/users/{user_id}/departments")
+async def user_departments(user_id: int, session: Database):
+    user = await session.get(User, user_id)
+    if user is None:
+        raise HTTPException(404, "사용자를 찾을 수 없습니다.")
+    additional = (await session.execute(select(UserAdditionalDept.dept_id, UserAdditionalDept.security_grade).where(
+        UserAdditionalDept.user_id == user_id))).all()
+    rows = (await session.execute(select(Dept.id, Dept.name).order_by(Dept.name))).all()
+    return {"primary_department_id": user.dept_id, "primary_security_grade": user.security_grade,
+            "department_ids": [user.dept_id, *(dept_id for dept_id, _ in additional)],
+            "department_grades": {dept_id: grade for dept_id, grade in additional},
+            "departments": [{"id": row.id, "name": row.name} for row in rows]}
+
+
+class UserDepartmentsIn(BaseModel):
+    department_ids: list[int] = Field(max_length=100)
+    department_grades: dict[int, int] = Field(default_factory=dict)
+
+
+@router.put("/admin/users/{user_id}/departments")
+async def set_user_departments(user_id: int, body: UserDepartmentsIn, actor: CurrentUser, session: Database):
+    user = await session.get(User, user_id, with_for_update=True)
+    if user is None or not user.is_active:
+        raise HTTPException(404, "활성 사용자를 찾을 수 없습니다.")
+    wanted = set(body.department_ids) - {user.dept_id}
+    if len(wanted) != len(body.department_ids) - (1 if user.dept_id in body.department_ids else 0):
+        raise HTTPException(422, "부서를 중복해서 선택할 수 없습니다.")
+    known = set((await session.scalars(select(Dept.id).where(Dept.id.in_(wanted)))).all()) if wanted else set()
+    if known != wanted:
+        raise HTTPException(422, "선택한 부서가 없습니다.")
+    if set(body.department_grades) != wanted or any(type(grade) is not int or not 1 <= grade <= 5
+                                                   for grade in body.department_grades.values()):
+        raise HTTPException(422, "추가 부서마다 1~5 등급을 지정해 주세요.")
+    current = (await session.scalars(select(UserAdditionalDept).where(UserAdditionalDept.user_id == user.id))).all()
+    current_by_dept = {row.dept_id: row for row in current}
+    for dept_id, row in current_by_dept.items():
+        if dept_id not in wanted:
+            await session.delete(row)
+    for dept_id in sorted(wanted):
+        if dept_id in current_by_dept:
+            current_by_dept[dept_id].security_grade = body.department_grades[dept_id]
+        else:
+            session.add(UserAdditionalDept(user_id=user.id, dept_id=dept_id,
+                                           security_grade=body.department_grades[dept_id]))
+    session.add(AuditLog(event_type="user_departments_changed", user_id=actor.id, target_type="user",
+                         target_id=user.id, context={"department_ids": sorted({user.dept_id, *wanted})}))
+    await session.commit()
+    return {"primary_department_id": user.dept_id, "department_ids": [user.dept_id, *sorted(wanted)],
+            "department_grades": body.department_grades}
 
 
 @router.get("/admin/policy-rules")

@@ -29,6 +29,7 @@ export interface PasswordResetIssued {
   token: string
   expires_at: ISODate
 }
+export interface UserDepartments { primary_department_id: number; primary_security_grade: number; department_ids: number[]; department_grades: Record<number, number>; departments: { id: number; name: string }[] }
 
 // POST /api/auth/admin/login: 로그인한 사람 (세션은 쿠키로 받는다)
 export interface LoginOut {
@@ -45,6 +46,8 @@ export const adminApi = {
   revokeRole: (role: string, userId: number) => http.del(`/admin/screen-roles/${enc(role)}/users/${userId}`),
   mcpHistory: (id: string, limit = 50) => http.get<McpProbe[]>(`/admin/mcp-servers/${enc(id)}/history${http.qs({ limit })}`),
   issuePasswordReset: (userId: number) => http.post<PasswordResetIssued>(`/admin/users/${userId}/password-reset`, {}),
+  userDepartments: (userId: number) => http.get<UserDepartments>(`/admin/users/${userId}/departments`),
+  setUserDepartments: (userId: number, department_ids: number[], department_grades: Record<number, number>) => http.put<{ primary_department_id: number; department_ids: number[]; department_grades: Record<number, number> }>(`/admin/users/${userId}/departments`, { department_ids, department_grades }),
 }
 
 export const authApi = {

@@ -37,12 +37,15 @@ class Access(NamedTuple):
     """사용자가 문서를 볼 수 있는지 정하는 속성 (Principal.attributes 에서)."""
     dept_id: int | None
     security_grade: int
+    dept_ids: tuple[int, ...] = ()
+    dept_grades: tuple[tuple[int, int], ...] = ()
 
 
-def _scope(model, *, dept_id: int | None):
+def _scope(model, *, dept_id: int | None, dept_ids: Iterable[int] = ()):
     allowed = [model.scope == "company"]
-    if dept_id is not None:
-        allowed.append(and_(model.scope == "dept", model.owner_dept_id == dept_id))
+    ids = tuple(dict.fromkeys(([dept_id] if dept_id is not None else []) + list(dept_ids)))
+    if ids:
+        allowed.append(and_(model.scope == "dept", model.owner_dept_id.in_(ids)))
     return or_(*allowed)
 
 
@@ -51,8 +54,20 @@ def _live() -> list:
     return [Doc.scope != "personal", DocVersion.is_current.is_(True), DocVersion.status == "ready", Doc.status == "active"]
 
 
-def _company(*, dept_id: int | None, security_grade: int):
-    return and_(*_live(), Doc.security_grade <= security_grade, _scope(Doc, dept_id=dept_id))
+def _department_grade_conditions(model, *, dept_id: int | None, security_grade: int,
+                                 dept_ids: Iterable[int] = (), dept_grades: Iterable[tuple[int, int]] = ()):
+    ids = tuple(dict.fromkeys(([dept_id] if dept_id is not None else []) + list(dept_ids)))
+    grades = dict(dept_grades)
+    return [and_(model.scope == "dept", model.owner_dept_id == value,
+                 model.security_grade <= grades.get(value, security_grade)) for value in ids]
+
+
+def _company(*, dept_id: int | None, security_grade: int, dept_ids: Iterable[int] = (),
+             dept_grades: Iterable[tuple[int, int]] = ()):
+    allowed = [and_(Doc.scope == "company", Doc.security_grade <= security_grade)]
+    allowed.extend(_department_grade_conditions(Doc, dept_id=dept_id, security_grade=security_grade,
+                                                dept_ids=dept_ids, dept_grades=dept_grades))
+    return and_(*_live(), or_(*allowed))
 
 
 def _personal(personal):
@@ -61,20 +76,25 @@ def _personal(personal):
 
 
 def doc_conditions(*, dept_id: int | None, security_grade: int,
-                   doc_ids: Iterable[int] | None = None, personal=None) -> list:
+                   doc_ids: Iterable[int] | None = None, personal=None, dept_ids: Iterable[int] = (),
+                   dept_grades: Iterable[tuple[int, int]] = ()) -> list:
     """사용자가 볼 수 있는 문서 조건 (권한 + 문서 상태). doc_ids 를 주면 그 문서 안에서만.
     personal(개인 문서 조건)을 주면 그 개인 문서도 넣는다."""
-    allowed = _company(dept_id=dept_id, security_grade=security_grade)
+    allowed = _company(dept_id=dept_id, security_grade=security_grade, dept_ids=dept_ids, dept_grades=dept_grades)
     if personal is not None:
         allowed = or_(allowed, _personal(personal))
     return [allowed, *([Doc.id.in_(list(doc_ids))] if doc_ids is not None else [])]
 
 
 def readable_conditions(*, dept_id: int | None, security_grade: int,
-                        doc_ids: Iterable[int] | None = None, personal=None) -> list:
+                        doc_ids: Iterable[int] | None = None, personal=None, dept_ids: Iterable[int] = (),
+                        dept_grades: Iterable[tuple[int, int]] = ()) -> list:
     """사용자가 볼 수 있는 청크 조건 (권한 + 문서 상태). 검색과 원문 열람이 같은 조건을 쓴다."""
-    allowed = and_(_company(dept_id=dept_id, security_grade=security_grade),
-                   Chunk.security_grade <= security_grade, _scope(Chunk, dept_id=dept_id))
+    chunk_scopes = [and_(Chunk.scope == "company", Chunk.security_grade <= security_grade)]
+    chunk_scopes.extend(_department_grade_conditions(Chunk, dept_id=dept_id, security_grade=security_grade,
+                                                     dept_ids=dept_ids, dept_grades=dept_grades))
+    allowed = and_(_company(dept_id=dept_id, security_grade=security_grade, dept_ids=dept_ids,
+                            dept_grades=dept_grades), or_(*chunk_scopes))
     if personal is not None:
         allowed = or_(allowed, _personal(personal))
     return [allowed, *([Doc.id.in_(list(doc_ids))] if doc_ids is not None else []),
@@ -89,11 +109,12 @@ def _base_select(*extra):
 
 
 def build_query(qvec: list[float], *, dept_id: int | None, security_grade: int, k: int,
-                doc_ids: Iterable[int] | None = None, personal=None):
+                doc_ids: Iterable[int] | None = None, personal=None, dept_ids: Iterable[int] = (),
+                dept_grades: Iterable[tuple[int, int]] = ()):
     """검색 SQL (권한·문서 상태 조건 포함). 테스트에서 SQL 모양을 확인할 수 있게 따로 둔다."""
     dist = Chunk.embedding.cosine_distance(qvec).label("distance")
     conditions = readable_conditions(dept_id=dept_id, security_grade=security_grade, doc_ids=doc_ids,
-                                     personal=personal)
+                                     personal=personal, dept_ids=dept_ids, dept_grades=dept_grades)
     return (_base_select(dist)
             .where(Chunk.embedding.is_not(None), *conditions)
             .order_by(dist)
@@ -111,7 +132,8 @@ def _row(r, score: float | None = None) -> dict:
 
 async def search_chunks(session: AsyncSession, query: str | list[float], *, dept_id: int | None, security_grade: int,
                         k: int = 5, embedder=None, iterative_scan: bool = True,
-                        doc_ids: Iterable[int] | None = None, personal=None) -> list[dict]:
+                        doc_ids: Iterable[int] | None = None, personal=None, dept_ids: Iterable[int] = (),
+                        dept_grades: Iterable[tuple[int, int]] = ()) -> list[dict]:
     """질문(글 또는 이미 만든 벡터) → 볼 수 있는 청크 상위 k개. score = 1 - 코사인 거리.
     doc_ids: 에이전트에 고정한 문서 (None 이면 볼 수 있는 문서 전체). personal: 실행자가 볼 수 있는 개인 문서 조건."""
     if isinstance(query, str):
@@ -123,7 +145,7 @@ async def search_chunks(session: AsyncSession, query: str | list[float], *, dept
     if iterative_scan:
         await session.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
     query_sql = build_query(qvec, dept_id=dept_id, security_grade=security_grade, k=k, doc_ids=doc_ids,
-                            personal=personal)
+                            personal=personal, dept_ids=dept_ids, dept_grades=dept_grades)
     rows = (await session.execute(query_sql)).mappings().all()
     return [_row(r, 1.0 - float(r["distance"])) for r in rows]
 
@@ -175,12 +197,13 @@ def index_text(row) -> str:
 
 async def hybrid_search(session: AsyncSession, query: str, qvec: list[float], *, dept_id: int | None,
                         security_grade: int, k: int = 5, iterative_scan: bool = True,
-                        doc_ids: Iterable[int] | None = None, personal=None) -> list[dict]:
+                        doc_ids: Iterable[int] | None = None, personal=None, dept_ids: Iterable[int] = (),
+                        dept_grades: Iterable[tuple[int, int]] = ()) -> list[dict]:
     """벡터 순위와 낱말 순위를 합친 상위 k개. 낱말 색인은 사내 문서만 담는다 (개인 문서는 벡터 순위로만). 결과 모양·권한 조건·score(코사인)는 search_chunks 와 같다."""
     doc_ids = list(doc_ids) if doc_ids is not None else None
     vector_rows = await search_chunks(session, qvec, dept_id=dept_id, security_grade=security_grade,
                                       k=max(k, VECTOR_POOL), iterative_scan=iterative_scan, doc_ids=doc_ids,
-                                      personal=personal)
+                                      personal=personal, dept_ids=dept_ids, dept_grades=dept_grades)
     index = await keyword_cache.get(session)
     # 무게가 0 이면 낱말 순위는 합쳐도 영향이 없으니 찾지 않는다 (낱말로만 찾은 청크를 DB 에서 다시 읽는 일도 줄어든다)
     keyword_ids = ([chunk_id for chunk_id, _ in index.search(query, KEYWORD_POOL, doc_ids=doc_ids)]
@@ -195,7 +218,7 @@ async def hybrid_search(session: AsyncSession, query: str, qvec: list[float], *,
     if missing:   # 낱말로만 찾은 청크: 같은 권한 조건으로 다시 읽고 코사인 점수도 붙인다
         dist = Chunk.embedding.cosine_distance(qvec).label("distance")
         conditions = readable_conditions(dept_id=dept_id, security_grade=security_grade, doc_ids=doc_ids,
-                                         personal=personal)
+                                         personal=personal, dept_ids=dept_ids, dept_grades=dept_grades)
         rows = (await session.execute(_base_select(dist).where(Chunk.id.in_(missing), *conditions))).mappings().all()
         for r in rows:
             by_id[r["id"]] = _row(r, 1.0 - float(r["distance"]) if r["distance"] is not None else 0.0)
@@ -222,10 +245,11 @@ async def search_for_principal(session: AsyncSession, query: str, principal, **k
 
 
 async def get_chunk(session: AsyncSession, chunk_id: int, *, dept_id: int | None, security_grade: int,
-                    doc_ids: Iterable[int] | None = None, personal=None) -> dict | None:
+                    doc_ids: Iterable[int] | None = None, personal=None, dept_ids: Iterable[int] = (),
+                    dept_grades: Iterable[tuple[int, int]] = ()) -> dict | None:
     """청크 하나를 같은 권한 조건으로 읽는다. 없거나 볼 수 없으면 None (둘을 구분하지 않음)."""
     conditions = readable_conditions(dept_id=dept_id, security_grade=security_grade, doc_ids=doc_ids,
-                                     personal=personal)
+                                     personal=personal, dept_ids=dept_ids, dept_grades=dept_grades)
     q = _base_select().where(Chunk.id == chunk_id, *conditions)
     r = (await session.execute(q)).mappings().first()
     return _row(r) if r is not None else None
@@ -237,4 +261,13 @@ def principal_access(principal) -> Access | None:
     dept = principal.attributes.get("dept_id")
     if type(grade) is not int:
         return None
-    return Access(dept if type(dept) is int else None, grade)
+    dept_ids = principal.attributes.get("dept_ids", ())
+    if not isinstance(dept_ids, (tuple, list)):
+        dept_ids = ()
+    dept_grades = principal.attributes.get("dept_grades", {})
+    if not isinstance(dept_grades, dict):
+        dept_grades = {}
+    return Access(dept if type(dept) is int else None, grade,
+                  tuple(value for value in dept_ids if type(value) is int),
+                  tuple((key, value) for key, value in dept_grades.items()
+                        if type(key) is int and type(value) is int and 1 <= value <= 5))
