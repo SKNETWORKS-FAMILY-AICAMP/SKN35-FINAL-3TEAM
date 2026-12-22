@@ -7,20 +7,29 @@
   (deepagents 는 메인 미들웨어를 isolated 서브에이전트에 물려주지 않는다).
 - deepagents 가 자동으로 만드는 general-purpose 서브에이전트도 같은 이름으로 덮어써서 가드를 꽂는다.
 - 서브에이전트 툴은 항상 명시한다 (비우면 메인 툴을 전부 물려받기 때문).
+- 사용자 기억을 고르면 메인 에이전트에만 붙이고, /memories/ 경로를 그 저장소로 잇는다 (나머지 파일은 대화 안에만).
+- 게시된 에이전트를 서브에이전트로 쓸 때(AgentRefSpec)는 그 버전 spec 으로 에이전트를 통째로 조립해
+  CompiledSubAgent 로 붙인다 (자기 서브에이전트·가드까지). 참조는 한 단계만: 참조한 에이전트가 또 참조를 가지면 거절.
+  버전 spec 은 실행 전에 채워 둔다 (app/services/agent_drafts.resolve_agent_refs — DB·권한 확인).
+- 가드마다 실행 주체(actor: 메인·서브에이전트·참조 에이전트)를 넘겨 감사 기록·승인 카드에 남긴다.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from deepagents import SubAgent, create_deep_agent
-from deepagents.middleware.subagents import GENERAL_PURPOSE_SUBAGENT
+from deepagents.backends import CompositeBackend, StateBackend
+from deepagents.middleware.subagents import GENERAL_PURPOSE_SUBAGENT, CompiledSubAgent
+from langchain.agents.structured_output import ToolStrategy
 from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph.state import CompiledStateGraph
 
+from core.middleware.memory import UserMemoryMiddleware
 from core.middleware.stack import MiddlewareChoice, MiddlewareFactory
 from core.run_context import RunContext
 
@@ -41,8 +50,30 @@ class AgentSpec:
     system_prompt: str
     model_id: str | None = None  # None 이면 모델 목록의 default
     tools: tuple[str, ...] = ()
-    subagents: tuple[SubAgentSpec, ...] = ()
+    subagents: tuple[SubAgentSpec | AgentRefSpec, ...] = ()
     middleware: tuple[MiddlewareChoice, ...] = ()
+
+
+@dataclass(frozen=True)
+class AgentRefSpec:
+    """게시된 에이전트를 서브에이전트로 쓰기. 버전은 고정한다 (워크플로 칸과 같은 약속)."""
+
+    agent_id: int
+    version_no: int
+    name: str  # 메인 모델이 task 툴로 부를 이름
+    description: str  # 메인 모델이 언제 맡길지 정하는 설명
+    spec: AgentSpec | None = None  # 그 버전의 spec. 실행 전에 채운다 (저장할 때는 비운다)
+
+
+def model_ids(spec: AgentSpec) -> list[str | None]:
+    """이 에이전트가 쓰는 모델 id 모두 (서브에이전트·참조 에이전트 포함). None 은 모델 목록의 default."""
+    found = [spec.model_id]
+    for sub in spec.subagents:
+        if isinstance(sub, AgentRefSpec):
+            found += model_ids(sub.spec) if sub.spec is not None else []
+        else:
+            found.append(sub.model_id or spec.model_id)
+    return found
 
 
 ModelResolver = Callable[[str | None], BaseChatModel]
@@ -62,10 +93,19 @@ def build_agent(
     resolve_model: ModelResolver,
     middleware: MiddlewareFactory,
     checkpointer: BaseCheckpointSaver | None = None,
+    response_format: type | None = None,
+    actor: Mapping[str, Any] | None = None,
+    user_memory: bool = True,
 ) -> CompiledStateGraph:
-    """AgentSpec 하나를 실행 가능한 그래프로 만든다. 실행할 때 context=RunContext(...) 를 넘긴다."""
+    """AgentSpec 하나를 실행 가능한 그래프로 만든다. 실행할 때 context=RunContext(...) 를 넘긴다.
+    response_format: 워크플로 칸이 받을 구조화 출력 (pydantic 모델). 결과는 state["structured_response"].
+    actor: 이 에이전트의 실행 주체 (감사 기록용). 비우면 메인 에이전트.
+    user_memory: 메인 에이전트에 사용자 기억을 붙일지. 서브에이전트에는 붙이지 않는다 (참조 에이전트·워크플로 칸은 False)."""
+    actor = dict(actor or {"kind": "main", "name": spec.name})
     main_model = resolve_model(spec.model_id)
     main_tools = _pick_tools(spec.tools, tools)
+    main_middleware = middleware(spec.model_id, spec.middleware, actor=actor, memory=user_memory)
+    memory = next((m for m in main_middleware if isinstance(m, UserMemoryMiddleware)), None)
 
     subagents: list[SubAgent] = [
         SubAgent(
@@ -74,12 +114,18 @@ def build_agent(
             system_prompt=GENERAL_PURPOSE_SUBAGENT["system_prompt"],
             model=main_model,
             tools=main_tools,
-            middleware=middleware(spec.model_id, spec.middleware),
+            middleware=middleware(spec.model_id, spec.middleware, actor=_sub_actor(GENERAL_PURPOSE_SUBAGENT["name"], actor)),
         )
     ]
+    names = [sub.name for sub in spec.subagents]
+    if len(names) != len(set(names)):
+        raise ValueError("서브에이전트 이름이 겹칩니다")
     for sub in spec.subagents:
         if sub.name == GENERAL_PURPOSE_SUBAGENT["name"]:
             raise ValueError(f"서브에이전트 이름 {sub.name} 은 예약된 이름입니다")
+        if isinstance(sub, AgentRefSpec):
+            subagents.append(_compiled(sub, tools, resolve_model, middleware))
+            continue
         sub_model_id = sub.model_id or spec.model_id
         subagents.append(
             SubAgent(
@@ -88,7 +134,7 @@ def build_agent(
                 system_prompt=sub.system_prompt,
                 model=resolve_model(sub.model_id) if sub.model_id else main_model,
                 tools=_pick_tools(sub.tools, tools),
-                middleware=middleware(sub_model_id, sub.middleware),
+                middleware=middleware(sub_model_id, sub.middleware, actor=_sub_actor(sub.name, actor)),
             )
         )
 
@@ -96,9 +142,32 @@ def build_agent(
         model=main_model,
         tools=main_tools,
         system_prompt=spec.system_prompt,
-        middleware=middleware(spec.model_id, spec.middleware),
+        middleware=main_middleware,
         subagents=subagents,
+        backend=CompositeBackend(default=StateBackend(), routes={"/memories/": memory.memory_backend}) if memory else None,
         context_schema=RunContext,
+        response_format=ToolStrategy(response_format) if response_format else None,
         checkpointer=checkpointer,
         name=spec.name,
     )
+
+
+def _sub_actor(name: str, owner: Mapping[str, Any]) -> dict[str, Any]:
+    """서브에이전트의 실행 주체. 참조 에이전트 안의 서브에이전트면 어느 참조 안인지(in)도 남긴다."""
+    found: dict[str, Any] = {"kind": "subagent", "name": name}
+    if owner.get("kind") != "main":
+        found["in"] = dict(owner)
+    return found
+
+
+def _compiled(ref: AgentRefSpec, tools: Mapping[str, BaseTool], resolve_model: ModelResolver,
+              middleware: MiddlewareFactory) -> CompiledSubAgent:
+    if ref.spec is None:
+        raise ValueError(f"서브에이전트 {ref.name}: 게시 에이전트의 버전을 불러오지 않았습니다")
+    if any(isinstance(sub, AgentRefSpec) for sub in ref.spec.subagents):
+        raise ValueError(f"서브에이전트 {ref.name}: 게시 에이전트를 쓰는 에이전트는 서브에이전트로 쓸 수 없습니다 (한 단계만)")
+    # 체크포인터는 주지 않는다: 부모 것 하나로 승인(interrupt) 뒤 이어 간다
+    graph = build_agent(ref.spec, tools=tools, resolve_model=resolve_model, middleware=middleware,
+                        actor={"kind": "agent_ref", "name": ref.name, "agent_id": ref.agent_id,
+                               "version_no": ref.version_no}, user_memory=False)
+    return CompiledSubAgent(name=ref.name, description=ref.description, runnable=graph)

@@ -6,6 +6,7 @@ import pytest
 import yaml
 from mcp import Client
 
+from app.services.mcp_servers import HIDDEN_TOOLS
 from gmail_mcp.server import build_server
 
 MANIFEST = yaml.safe_load((Path(__file__).resolve().parents[1] / "manifest.yaml").read_text(encoding="utf-8"))
@@ -17,8 +18,9 @@ def server(svc):
 
 
 async def list_tools(server):
+    """에이전트에 주는 도구만. 플랫폼만 부르는 숨김 도구(HIDDEN_TOOLS)는 manifest 대상이 아니다."""
     async with Client(server) as c:
-        return {t.name: t for t in (await c.list_tools()).tools}
+        return {t.name: t for t in (await c.list_tools()).tools if t.name not in HIDDEN_TOOLS}
 
 
 async def test_tools_match_manifest(server):

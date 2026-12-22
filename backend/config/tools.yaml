@@ -2,8 +2,14 @@
 # enabled는 전역 등록 스위치이며, 권한 정책은 실행 시 별도로 적용합니다.
 # 같은 구현 클래스를 쓰는 도구는 도구 ID로 구분합니다.
 # MCP 주소·토큰은 환경변수로 설정합니다.
+# 여기는 업종과 무관한 공통 도구만 둡니다. 업종 도구는 profiles/<이름>/tools.yaml 에 두고 합쳐집니다 (core/config.py).
 
 approval_required_effects: [write, send]
+
+# 에이전트가 아니라 서버 기능이 직접 쓰는 메일 도구 ID (app/main.py 예약 메일 일꾼, 워크플로 메일 알림 칸)
+platform_mail:
+  send: send_mail          # 워크플로 메일 알림 칸이 부르는 발송 도구. 꺼져 있으면 예약 메일도 보내지 않는다
+  schedule: schedule_mail  # 이 도구가 켜져 있을 때만 예약 메일 일꾼이 Gmail 서버에 붙는다
 
 tools:
   # 사내 문서·첨부·서식
@@ -11,39 +17,29 @@ tools:
     display_name: 내규·지침 검색
     effect: read
     enabled: true
-    implementation: core.tools.search_doc:SearchDocsTool
-    db_implementation: core.tools.db_docs:DbSearchDocsTool
+    implementation: core.tools.db_docs:DbSearchDocsTool
   get_doc_chunk:
     display_name: 내규 조문 열람
     effect: read
     enabled: true
-    implementation: core.tools.read_doc:ReadDocTool
-    db_implementation: core.tools.db_docs:DbReadDocTool
+    implementation: core.tools.db_docs:DbReadDocTool
   parse_doc:
     display_name: 첨부서류 판독
     effect: read
     enabled: true
     implementation: core.tools.parse_doc:ParseDocTool
+    db_implementation: core.tools.attachment:DbAttachmentTool
   fill_document:
     display_name: 업무서식 작성
     effect: write
     enabled: true
     implementation: core.tools.fill_document:FillDocumentTool
-  search_report_templates:
-    display_name: 보고서 서식 검색
-    effect: read
-    enabled: true
-    implementation: core.tools.market:LocalReportTool
-  get_report_template:
-    display_name: 보고서 서식 열람
-    effect: read
-    enabled: true
-    implementation: core.tools.market:LocalReportTool
-  save_morning_report:
-    display_name: 일일 시장동향 보고 등록
+  save_file_to_documents:
+    display_name: 만든 파일 내 문서에 저장
     effect: write
     enabled: true
-    implementation: core.tools.market:LocalReportTool
+    implementation: core.tools.user_files:SaveFileTool
+    mcp_server: extra
 
   # 메일·드라이브
   search_mail:
@@ -60,10 +56,32 @@ tools:
     mcp_server: gmail
   send_mail:
     display_name: 메일 발송
-    effect: send
+    effect: write
+    requires_approval: true
     enabled: true
     implementation: core.tools.gmail:GmailTool
     mcp_server: gmail
+  schedule_mail:
+    display_name: 메일 예약 발송
+    effect: write
+    enabled: true
+    implementation: core.tools.scheduled_actions:ScheduleMailTool
+    mcp_server: gmail
+  schedule_notification:
+    display_name: 알림 예약
+    effect: approval
+    enabled: true
+    implementation: core.tools.scheduled_actions:ScheduleNotificationTool
+  list_scheduled_actions:
+    display_name: 예약 작업 확인
+    effect: read
+    enabled: true
+    implementation: core.tools.scheduled_actions:ListScheduledActionsTool
+  cancel_scheduled_action:
+    display_name: 예약 작업 취소
+    effect: write
+    enabled: true
+    implementation: core.tools.scheduled_actions:CancelScheduledActionTool
   search_drive:
     display_name: Drive 검색
     effect: read
@@ -110,54 +128,6 @@ tools:
     enabled: true
     implementation: core.tools.today:TodayTool
 
-  # 여신·심사
-  loans_maturing:
-    display_name: 만기도래 여신 조회
-    effect: read
-    enabled: true
-    implementation: core.tools.loans:LoansMaturingTool
-  send_maturity_alert:
-    display_name: 만기도래 알림 등록
-    effect: write
-    enabled: true
-    implementation: core.tools.maturity_alert:SendMaturityAlertTool
-  prepare_maturity_notices:
-    display_name: 만기 안내문 작성
-    effect: read
-    enabled: true
-    implementation: core.tools.maturity_notice:PrepareMaturityNoticesTool
-  send_maturity_notice:
-    display_name: 만기 안내문 발송
-    effect: send
-    enabled: true
-    implementation: core.tools.maturity_notice:SendMaturityNoticeTool
-    requires_tools:
-    - send_mail
-  get_review_case:
-    display_name: 여신심사 진행 조회
-    effect: read
-    enabled: true
-    implementation: core.tools.get_review_case:GetReviewCaseTool
-  submit_review_request:
-    display_name: 여신심사 의뢰
-    effect: send
-    enabled: true
-    implementation: core.tools.submit_review_request:SubmitReviewRequestTool
-
-  # 시장 데이터
-  market_snapshot:
-    display_name: 고시환율·기준금리 조회
-    effect: read
-    enabled: true
-    implementation: core.tools.market:MarketTool
-    mcp_server: market
-  market_history:
-    display_name: 환율·기준금리 기간 추이 조회
-    effect: read
-    enabled: true
-    implementation: core.tools.market:MarketTool
-    mcp_server: market
-
   # 일정 도구는 구현 후 등록합니다.
   list_calendar_events:
     display_name: 일정 조회
@@ -171,20 +141,35 @@ tools:
     implementation: null
 
 # 고정 도구는 tools에서 등록하고, extra는 설정된 서버에서 도구를 발견합니다.
+# 기본 서버의 external·max_doc_grade 는 반출 검사(core/middleware/egress.py)에 쓴다. 화면에서 바꾸지 않고 여기서만 바꾼다.
+#   external       회사 밖으로 데이터가 나가는 서버
+#   max_doc_grade  보낼 수 있는 최고 문서 등급 (1~5). null 이면 사내 문서를 읽은 실행에서는 이 서버 툴을 못 쓴다
 mcp_servers:
   gmail:
     enabled: true
     url_env: GMAIL_MCP_URL
     token_env: GMAIL_MCP_TOKEN
+    external: true
+    max_doc_grade: null
   drive:
     enabled: true
     url_env: GDRIVE_MCP_URL
     token_env: GDRIVE_MCP_TOKEN
-  market:
-    enabled: true
-    url_env: MARKET_MCP_URL
-    token_env: MARKET_MCP_TOKEN
+    external: true
+    max_doc_grade: null
   extra:
     enabled: true
     discovery_env: EXTRA_MCP_URLS
     implementation: core.tools.extra_mcp:build_extra_mcp_tools
+
+# 직원별 폴더를 쓰는 외부 MCP (core/tools/user_files.py). 키는 EXTRA_MCP_URLS·관리자 등록의 서버 이름.
+# 그 서버 도구의 파일 경로 인자를 <dir_env 폴더>/<사번>/ 안으로 고정한다. 백엔드와 MCP 서버가 같은 폴더를 봐야 한다.
+user_folders:
+  excel:
+    dir_env: EXCEL_MCP_DIR
+    path_args: [path, csv_path, image_path]  # 있으면 직원 폴더 안으로
+    folder_args: [directory]  # 비어 있어도 직원 폴더로 (목록이 남의 파일을 보지 않게)
+    file_types:  # save_file_to_documents 로 내 문서에 저장할 수 있는 파일
+      .xlsx: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+      .csv: text/csv
+saved_file_max_mb: 20

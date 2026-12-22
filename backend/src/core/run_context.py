@@ -5,8 +5,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from permission.contracts import Principal
 
@@ -19,3 +20,15 @@ class RunContext:
     run_id: str | None = None
     workflow_role: Literal["lookup", "maker", "checker", "executor"] | None = None
     verification_held: bool = False
+    # 사용자 기억(core/middleware/memory.py): write = 읽고 고침(채팅), read = 읽기만(빌더 시험), off = 안 씀(워크플로)
+    memory: Literal["off", "read", "write"] = "off"
+    # 에이전트에 고정한 지식 문서(spec.knowledge). 문서 검색·열람 툴이 이 안에서만 찾는다. None = 볼 수 있는 문서 전체
+    knowledge: tuple[int, ...] | None = None
+    # 이번 차례 사용자 말(첨부 목록 뺀 글). 첨부 읽기(core/tools/attachment.py)가 query 없이 불리면 이 말과 가까운 문단부터 준다
+    question: str | None = None
+
+
+def knowledge_of(spec: Mapping[str, Any]) -> tuple[int, ...] | None:
+    """실행하는 spec(초안·게시 버전)의 고정 문서. 비어 있으면 None (고정 안 함)."""
+    ids = tuple(int(i) for i in spec.get("knowledge") or [])
+    return ids or None

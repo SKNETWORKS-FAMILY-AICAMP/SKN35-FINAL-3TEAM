@@ -1,4 +1,4 @@
-"""목차 점선 지우기 (parsers/pdf/leaders.py). 청커가 탭 목차 줄을 알아보는지는 청커를 옮길 때 같이 옮긴다."""
+"""목차 점선 지우기 (parsers/pdf/leaders.py) + 청커가 탭 목차 줄을 알아보는지."""
 from types import SimpleNamespace
 
 from knowledge.ingestion.parsers.pdf.leaders import strip_leaders, strip_leaders_text
@@ -33,4 +33,3 @@ def test_strip_leaders_in_table_cells():
     doc = SimpleNamespace(texts=[], tables=[SimpleNamespace(data=SimpleNamespace(table_cells=[cell]))])
     log = strip_leaders(doc)
     assert cell.text == "3. 금융자산의 분포\t7" and log["cells"] == 1
-

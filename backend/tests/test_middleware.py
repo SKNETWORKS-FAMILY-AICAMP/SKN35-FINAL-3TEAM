@@ -13,6 +13,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 import asyncio
 
 from agents.deep.builder import AgentSpec, SubAgentSpec, build_agent
+from core.middleware.egress import EGRESS_BLOCKED, MODEL_EGRESS, Destination, EgressPolicy, EgressTexts
 from core.middleware.injection_guard import (
     REDACTED,
     UNCHECKED,
@@ -23,6 +24,7 @@ from core.middleware.injection_guard import (
 )
 from core.middleware.label import result_doc_ids
 from core.middleware.permission import PermissionMiddleware
+from core.middleware.call_limit import hit_call_limit
 from core.middleware.stack import (
     GuardDeps,
     MiddlewareChoice,
@@ -54,10 +56,10 @@ def guard(**kw) -> InjectionGuard:
     return InjectionGuard(classify=kw.pop("classify", fake_classify), **kw)
 
 
-def deps(tools=None, injection_guard=None, doc_grades=None, checker=None) -> GuardDeps:
+def deps(tools=None, injection_guard=None, doc_grades=None, checker=None, egress=None, content_check=None) -> GuardDeps:
     return GuardDeps(checker=checker or TableChecker({}, default=Decision.ALLOW), audit=ListAudit(),
                      tools=tools if tools is not None else make_tools([]), injection_guard=injection_guard,
-                     doc_grades=doc_grades)
+                     doc_grades=doc_grades, egress=egress, content_check=content_check)
 
 
 # ── 주입 거르기 (옛 테스트에서 옮김) ─────────────────────────
@@ -150,8 +152,8 @@ def names(stack) -> list[str]:
 def test_always_order_and_pii_only_for_external_model():
     internal = names(always_middleware(CONFIG, deps(injection_guard=guard()), test_catalog().get("main")))
     external = names(always_middleware(CONFIG, deps(injection_guard=guard()), test_catalog().get("ext")))
-    assert "PIIMiddleware" not in internal
-    assert "PIIMiddleware" in external
+    assert "PiiPlaceholderMiddleware" not in internal
+    assert "PiiPlaceholderMiddleware" in external
     # 라벨 → 주입 거르기 → 권한 → 읽기 툴 재시도 → 시간 제한 순서 (앞이 바깥)
     order = ["DocLabelMiddleware", "InjectionGuardMiddleware", "PermissionMiddleware", "ToolRetryMiddleware",
              "ToolTimeoutMiddleware"]
@@ -192,6 +194,25 @@ def test_selected_come_after_guards():
     assert any(isinstance(m, PermissionMiddleware) for m in stack)
 
 
+def test_user_memory_is_always_on_for_main_agent_only():
+    from core.middleware.memory import UserMemoryBackend, UserMemoryMiddleware, memory_config
+
+    memory = UserMemoryBackend(memory_config(CONFIG.memory, CONFIG.always["pii"]), sessions=None)
+    config = dataclasses.replace(CONFIG, memory={**CONFIG.memory, "extract_model": "main"})
+    build = middleware_factory(config, dataclasses.replace(deps(), memory=memory), test_catalog())
+    def has_memory(stack):
+        return any(isinstance(m, UserMemoryMiddleware) for m in stack)
+    assert has_memory(build(None, [], memory=True))
+    assert not has_memory(build(None, []))  # 서브에이전트·참조 에이전트·워크플로 칸
+    # 기억할 줄을 뽑는 모델은 사내 모델만: 직원의 말이 회사 밖으로 나가지 않게
+    external = dataclasses.replace(CONFIG, memory={**CONFIG.memory, "extract_model": "ext"})
+    with pytest.raises(ValueError, match="사내 모델"):
+        middleware_factory(external, dataclasses.replace(deps(), memory=memory), test_catalog())
+    # 예전에 빌더에서 고르던 키가 저장된 spec 에 남아 있어도 오류 없이 건너뛴다
+    assert not has_memory(build(None, [MiddlewareChoice(CONFIG.memory["former_choice"])]))
+    assert "user_memory" not in CONFIG.selectable
+
+
 # ── 실제로 돌려 보기 ────────────────────────────────────────
 
 
@@ -206,13 +227,13 @@ def make_reader(text: str):
 
 
 async def run_once(tools, model_id, config=CONFIG, injection_guard=None, model=None, doc_grades=None, checker=None,
-                   spec=None):
+                   spec=None, egress=None, content_check=None):
     model = model or scripted(call_tool("read_mail", {}, "c1"), AIMessage(content="끝"))
     agent = build_agent(
         spec or AgentSpec(name="m", system_prompt="", model_id=model_id, tools=tuple(tools)),
         tools=tools,
         resolve_model=lambda _: model,
-        middleware=middleware_factory(config, deps(tools, injection_guard, doc_grades, checker), test_catalog()),
+        middleware=middleware_factory(config, deps(tools, injection_guard, doc_grades, checker, egress, content_check), test_catalog()),
         checkpointer=InMemorySaver(),
     )
     return await agent.ainvoke({"messages": [{"role": "user", "content": "메일 읽어줘"}]},
@@ -231,10 +252,25 @@ async def test_agent_hides_attack_from_model():
     assert ATTACK not in text and NORMAL in text
 
 
+def recording(seen: list[str], *messages: AIMessage):
+    """정해 둔 답을 내면서, 모델이 받은 글을 seen 에 남기는 가짜 모델."""
+    from tests.fakes import ScriptedChatModel
+
+    class Recording(ScriptedChatModel):
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            seen.append("\n".join(str(m.content) for m in messages))
+            return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+
+    return Recording(messages=iter(messages))
+
+
 @pytest.mark.parametrize(("model_id", "hidden"), [("ext", True), ("main", False)])
-async def test_pii_redacted_only_for_external_model(model_id, hidden):
-    state = await run_once(make_reader(f"고객 주민번호 {RESIDENT_ID}"), model_id)
-    assert (RESIDENT_ID not in tool_text(state)) is hidden
+async def test_pii_hidden_from_external_model_only(model_id, hidden):
+    seen: list[str] = []
+    model = recording(seen, call_tool("read_mail", {}, "c1"), AIMessage(content="끝"))
+    state = await run_once(make_reader(f"고객 주민번호 {RESIDENT_ID}"), model_id, model=model)
+    assert all(RESIDENT_ID not in text for text in seen) is hidden  # 모델이 받은 글
+    assert RESIDENT_ID in tool_text(state)  # 대화 상태에는 진짜 값 (도구·승인 카드가 쓴다)
 
 
 async def test_model_call_limit_stops_loop():
@@ -249,8 +285,10 @@ async def test_model_call_limit_stops_loop():
 
     ping.metadata = {"effect": "read"}
     loop = scripted(*[call_tool("ping", {}, f"c{i}") for i in range(5)], AIMessage(content="끝"))
-    await run_once({"ping": ping}, None, config=limited, model=loop)
+    state = await run_once({"ping": ping}, None, config=limited, model=loop)
     assert len(executed) == 2
+    last = state["messages"][-1]  # 영어 문장 대신 한국어 안내, 워크플로가 알아보게 표시를 남긴다
+    assert hit_call_limit(last) and "멈췄어요" in last.text and "limit" not in last.text
 
 
 # ── 문서 등급 라벨 · 외부 전송 검사 ─────────────────────────
@@ -361,3 +399,146 @@ def test_registry_carries_tool_timeout():
 
     assert "timeout" not in as_langchain_tool(Plain()).metadata
     assert as_langchain_tool(Parse()).metadata["timeout"] == 600.0
+
+
+# ── 반출 검사: 외부 모델 사용 권한 · 외부 MCP · 기록 (core/middleware/egress.py) ─────────────
+
+TEXTS = EgressTexts(**CONFIG.always["egress"])
+
+
+def egress_policy(table=None, destinations=None) -> EgressPolicy:
+    return EgressPolicy(TableChecker(table or {}, default=Decision.ALLOW), ListAudit(), destinations or {}, TEXTS)
+
+
+def events(policy) -> list[tuple[str, str]]:
+    return [(r.event_type, r.call.tool_name) for r in policy.audit.records]
+
+
+def test_egress_is_outermost_tool_guard():
+    stack = names(always_middleware(CONFIG, deps(egress=egress_policy()), test_catalog().get("ext")))
+    assert stack.index("EgressMiddleware") < stack.index("DocLabelMiddleware") < stack.index("PermissionMiddleware")
+    assert stack.index("ModelRetryMiddleware") < stack.index("EgressMiddleware")  # 다시 보낼 때마다 판정·기록
+
+
+async def test_external_model_denied_without_rule():
+    policy = egress_policy({"model:ext": Decision.DENY})
+    executed: list[str] = []
+    state = await run_once({**make_reader("x"), **make_tools(executed)}, "ext", egress=policy)
+    answer = state["messages"][-1]
+    assert answer.content == TEXTS.model_denied.format(model="", reason="test: model:ext")
+    assert not any(isinstance(m, ToolMessage) for m in state["messages"]) and executed == []
+    assert events(policy) == [(EGRESS_BLOCKED, "model:ext")]
+
+
+async def test_ask_rule_counts_as_denied_for_models():
+    policy = egress_policy({"model:ext": Decision.ASK})
+    await run_once(make_reader("x"), "ext", egress=policy)
+    assert [r.result.decision for r in policy.audit.records] == [Decision.DENY]
+
+
+async def test_allowed_external_model_is_recorded_per_call():
+    policy = egress_policy()
+    await run_once(make_reader(DOC), "ext3", doc_grades=grades, egress=policy)
+    assert events(policy) == [(MODEL_EGRESS, "model:ext3")] * 2  # 툴 부르기 전·후 두 번 불렀다
+    first, second = (r.call.context for r in policy.audit.records)
+    assert first["pii"]["masked"] is True and first["model"] == {"id": "ext3", "external": True, "max_doc_grade": 3}
+    assert first["envelope"]["label"] is None and second["envelope"] == {"label": 3, "sources": ["d1", "d2"]}
+    assert policy.audit.records[0].call.arguments == {}  # 프롬프트 본문은 남기지 않는다
+
+
+async def test_internal_model_is_not_checked():
+    policy = egress_policy({"model:main": Decision.DENY})
+    state = await run_once(make_reader("x"), "main", egress=policy)
+    assert state["messages"][-1].content == "끝" and policy.audit.records == []
+
+
+async def test_withheld_result_is_recorded():
+    policy = egress_policy()
+    await run_once(make_reader(DOC), "ext", doc_grades=grades, egress=policy)
+    assert (EGRESS_BLOCKED, "model:ext") in events(policy)
+
+
+@pytest.mark.parametrize(("reader", "limit", "blocked"), [
+    (DOC, None, True),        # 문서를 읽은 뒤 외부 서버: 상한이 없으면 막는다
+    (DOC, 2, True),           # 읽은 최고 등급 3 > 상한 2
+    (DOC, 3, False),          # 상한 3 까지는 보낸다
+    ("문서 아닌 결과", None, False),  # 문서를 읽지 않았으면 막지 않는다
+])
+async def test_external_mcp_tool_blocked_by_doc_grade(reader, limit, blocked):
+    executed: list[str] = []
+    policy = egress_policy(destinations={"send_mail": Destination("gmail", True, limit)})
+    model = scripted(call_tool("read_mail", {}, "c1"), call_tool("send_mail", {"to": "x"}, "c2"), AIMessage(content="끝"))
+    state = await run_once({**make_reader(reader), **make_tools(executed)}, "main", model=model, doc_grades=grades,
+                           egress=policy)
+    sent = [m for m in state["messages"] if isinstance(m, ToolMessage) and m.name == "send_mail"][0]
+    assert ("send_mail" not in executed) is blocked
+    assert (sent.content == TEXTS.tool_blocked.format(server="gmail", grade="3")) is blocked
+    assert ((EGRESS_BLOCKED, "send_mail") in events(policy)) is blocked
+
+
+async def test_internal_mcp_server_is_not_blocked_and_reaches_permission_context():
+    executed: list[str] = []
+    checker = TableChecker({}, default=Decision.ALLOW)
+    policy = egress_policy(destinations={"send_mail": Destination("market", False, None)})
+    model = scripted(call_tool("read_mail", {}, "c1"), call_tool("send_mail", {"to": "x"}, "c2"), AIMessage(content="끝"))
+    await run_once({**make_reader(DOC), **make_tools(executed)}, "main", model=model, doc_grades=grades,
+                   checker=checker, egress=policy)
+    assert "send_mail" in executed
+    sent = next(c for c in checker.calls if c.tool_name == "send_mail")
+    assert sent.context["destination"] == {"server": "market", "external": False, "max_doc_grade": None}
+
+
+async def test_reply_language_goes_last_in_system_prompt():
+    """답 언어 지시는 설정 문장을 시스템 지시 맨 끝에 붙인다 (비우면 붙이지 않는다)."""
+    from langchain.agents.middleware import ModelRequest, ModelResponse
+    from langchain_core.messages import AIMessage, SystemMessage
+
+    from core.middleware.reply_language import ReplyLanguageMiddleware
+    from core.middleware.stack import MiddlewareConfig, load_middleware_config, reply_language
+
+    assert [m.name for m in reply_language(load_middleware_config())] == ["reply_language"]
+    assert reply_language(MiddlewareConfig(always={"reply_language": {"instruction": " "}}, selectable={})) == []
+
+    seen = []
+
+    async def handler(request):
+        seen.append(request.system_prompt)
+        return ModelResponse(result=[AIMessage(content="<answer>\n답이에요.\n</answer>")])
+
+    request = ModelRequest(model=None, messages=[], system_message=SystemMessage("기본 지시"))
+    await ReplyLanguageMiddleware("한국어로 답한다.").awrap_model_call(request, handler)
+    assert seen == ["기본 지시\n\n한국어로 답한다."]
+
+    # 답 글의 <answer> 태그는 지운다 (설정 cleanup)
+    middleware = reply_language(load_middleware_config())[0]
+    response = await middleware.awrap_model_call(request, handler)
+    assert response.result[0].content == "답이에요."
+
+
+async def test_external_model_sees_placeholders_but_tools_get_real_values():
+    """외부 모델에는 [이메일_1] 같은 가림말만 가고, 도구 실행·직원에게 보이는 답은 진짜 값으로 되돌린다."""
+    from langchain.agents import create_agent
+
+    from core.middleware.pii import PiiPlaceholderMiddleware, detectors
+
+    seen: list[str] = []
+    executed: list[str] = []
+    send_mail = make_tools(executed)["send_mail"]
+    model = recording(seen, call_tool("send_mail", {"to": "[이메일_1]"}, "m1"),
+                      AIMessage(content="[이메일_1] 에게 보냈어요. [이메일_9] 는 모르는 주소예요."))
+    pii = CONFIG.always["pii"]
+    agent = create_agent(model=model, tools=[send_mail],
+                         middleware=[PiiPlaceholderMiddleware(detectors(pii), pii["placeholder"])])
+    said = "kim@example.com 에게 회의 자료 보내줘. 내 번호는 010-1234-5678, 참고로 lee@example.com 도 있어"
+    state = await agent.ainvoke({"messages": [("user", said)]})
+
+    # 모델이 받은 글: 진짜 값 없음, 번호 붙인 가림말만. 도구 결과도 가려서 보낸다
+    assert all("kim@example.com" not in s and "010-1234-5678" not in s for s in seen)
+    assert "[이메일_1]" in seen[0] and "[이메일_2]" in seen[0] and "[전화번호_1]" in seen[0]
+    assert "[이메일_1] 에게 보냄" in seen[1]
+    # 도구는 진짜 주소로 실행, 대화 상태·답도 진짜 값 (지어낸 가림말은 그대로)
+    assert executed == ["send_mail"]
+    call = next(m for m in state["messages"] if isinstance(m, AIMessage) and m.tool_calls).tool_calls[0]
+    assert call["args"] == {"to": "kim@example.com"}
+    assert state["messages"][-1].text == "kim@example.com 에게 보냈어요. [이메일_9] 는 모르는 주소예요."
+    assert state["messages"][0].text == said

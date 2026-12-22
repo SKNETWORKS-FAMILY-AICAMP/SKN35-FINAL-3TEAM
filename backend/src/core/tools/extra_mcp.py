@@ -31,15 +31,11 @@ _SPEC_RE = re.compile(r"^\s*([a-z][a-z0-9_-]*)\s*(?:\[([^\]]*)\])?\s*=\s*(\S+)\s
 _MAX_RESULT_CHARS = 12000  # LLM 에 돌려줄 결과 길이 상한 (긴 웹 페이지 등)
 
 
-_READ_NAMES = {"add_business_days"}  # 이름은 add 로 시작하지만 날짜 계산만 한다
+_READ_NAMES = {"add_business_days", "count_business_days", "is_business_day", "next_business_day", "previous_business_day", "country_rule"}
 
 # 화면·LLM 에 보일 한글 이름과 설명 ("서버__도구" 기준). 없는 도구는 MCP 서버가 준 영어 설명을 그대로 쓴다
 KO_LABELS: dict[str, tuple[str, str]] = {
     "fetch__fetch": ("웹 페이지 읽기", "인터넷 주소(URL)의 웹 페이지를 읽어 본문을 마크다운 텍스트로 가져옵니다."),
-    "memory__create_entities": ("기억 항목 만들기", "고객·업무 같은 항목을 새로 만들고 메모를 붙여 저장합니다."),
-    "memory__add_observations": ("기억에 메모 추가", "이미 저장한 항목에 새 메모를 덧붙입니다."),
-    "memory__search_nodes": ("기억 검색", "저장한 항목을 이름·종류·메모 내용으로 검색합니다."),
-    "memory__open_nodes": ("기억 항목 열기", "이름으로 항목을 찾아 메모와 연결 관계를 모두 읽습니다."),
     "excel__create_workbook": ("엑셀 파일 만들기", "빈 엑셀 파일(xlsx)을 새로 만듭니다."),
     "excel__list_workbooks": ("엑셀 파일 목록", "엑셀 작업 폴더에 있는 파일 목록과 크기를 봅니다."),
     "excel__write_range": ("엑셀에 값 쓰기", "지정한 시트·칸부터 표 형태의 값을 씁니다. 기존 값은 덮어씁니다."),
@@ -47,7 +43,7 @@ KO_LABELS: dict[str, tuple[str, str]] = {
     "excel__create_chart": ("엑셀 차트 넣기", "시트의 데이터 범위로 막대·선·원형 등 차트를 만들어 넣습니다."),
     "bizdays__add_business_days": ("영업일 더하기", "기준 날짜에 영업일 수를 더하거나 뺍니다. 나라별 주말·공휴일을 반영합니다 (한국: KR)."),
     "bizdays__count_business_days": ("영업일 수 세기", "두 날짜 사이의 영업일 수를 셉니다. 주말·공휴일은 뺍니다."),
-    "bizdays__is_business_day": ("영업일인지 확인", "그 날짜가 영업일인지, 아니면 주말·공휴일인지 알려 줍니다."),
+    "bizdays__is_business_day": ("영업일인지 확인", "특정 날짜가 영업일인지 묻는 질문(예: '그날 영업일이야?')에는 이 도구를 호출해 확인합니다. 주말·공휴일 여부를 알려 줍니다."),
     "bizdays__next_business_day": ("다음 영업일", "그 날짜 다음에 오는 첫 영업일을 찾습니다."),
     "bizdays__previous_business_day": ("이전 영업일", "그 날짜 앞의 가장 가까운 영업일을 찾습니다."),
     "bizdays__country_rule": ("나라별 영업일 규칙", "그 나라의 주말 요일과 공휴일 반영 여부를 봅니다."),
@@ -118,7 +114,7 @@ async def build_extra_mcp_tools() -> list:
         except Exception as exc:
             log.warning("외부 MCP '%s' 도구 목록을 받지 못해 건너뜀: %s", name, type(exc).__name__)
             continue
-        picked = [t for t in listed if only is None or t.name in only]
+        picked = [t for t in listed if t.name != "account_connection_status" and (only is None or t.name in only)]
         tools += [ExtraMCPTool(name, server, t.name, t.description or "", t.input_schema, getattr(t, "title", None),
                                getattr(getattr(t, "annotations", None), "read_only_hint", None)) for t in picked]
         log.info("외부 MCP '%s': 도구 %d개 등록", name, len(picked))

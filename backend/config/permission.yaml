@@ -1,4 +1,4 @@
-# 권한 검사·감사 로그 설정. permission/store.py 가 읽는다 (PERMISSION_CONFIG 로 위치 변경).
+# 권한 검사·감사 로그 설정. permission/store.py 가 읽는다.
 # 정책 규칙 자체는 DB 표 policy_rule 에 있다 (관리자 화면에서 바꾼다).
 
 # 맞는 규칙이 없을 때의 결정: allow | deny | ask

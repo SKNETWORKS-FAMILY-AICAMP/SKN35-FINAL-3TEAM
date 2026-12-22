@@ -9,7 +9,7 @@ from gmail_mcp.convert import (
     record_hash,
     to_record,
 )
-from gmail_mcp.fake import CHOI, KIM, PARK, make_message, ts
+from fakes import CHOI, KIM, PARK, make_message, ts
 
 
 def b64(s: str) -> str:

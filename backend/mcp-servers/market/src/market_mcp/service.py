@@ -3,7 +3,7 @@
 저장은 store 에 맡긴다 (write(kind, payload) / read(kind, ident, owner)).
 - 시장 MCP 서버: store 없음. 시장 DB 조회만 하고 아무것도 저장하지 않는다.
 - 플랫폼 API: 이 클래스를 라이브러리로 써서 양식 검색·리포트 작성·저장을 하고, store 는 API 문서 저장소다
-  (apps/api/src/tools/market.py). 모든 서류의 저장·내려받기를 API 한 곳에 모은다.
+  (backend/src/core/tools/market.py). 모든 서류의 저장·내려받기를 API 한 곳에 모은다.
 """
 
 from __future__ import annotations
@@ -12,14 +12,14 @@ import asyncio
 import os
 import re
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from .ecos import SERIES, MarketError
+from .report_documents import document_text, fill_document, report_values
 from .report_templates import ReportTemplateCatalog
-from .report_documents import fill_document, report_values, document_text
 
 SOURCE = "한국은행 경제통계시스템(ECOS)"
 FOOTER = "시장 기준 통계이며 개별 은행이 고시하는 고객 환율·금리와 다릅니다."
@@ -127,7 +127,7 @@ class MarketService:
     def __init__(self, provider, *, store=None, today=None, templates_dir: Path | None = None) -> None:
         self.provider, self.store = provider, store
         self.today = today or (lambda: datetime.now(ZoneInfo("Asia/Seoul")).date())
-        self.templates = ReportTemplateCatalog(templates_dir or Path(os.environ.get("REPORT_TEMPLATES_DIR", "config/report_templates")))
+        self.templates = ReportTemplateCatalog(templates_dir or Path(os.environ.get("REPORT_TEMPLATES_DIR", "config/profiles/bank/report_templates")))
         self.default_template = os.environ.get("REPORT_DEFAULT_TEMPLATE", "market-daily")
 
     async def search_report_templates(self, requester_id: str, query: str = "") -> dict:
@@ -208,7 +208,8 @@ class MarketService:
         if all(isinstance(result, Exception) for result in results):
             raise MarketError("시장 DB를 조회하지 못했습니다. 잠시 후 다시 시도하거나 관리자에게 문의해 주세요.")
         if all(row.get("missing") for row in fx + rates):
-            raise MarketError("시장 DB에 수집된 값이 없습니다. 관리자에게 아침 수집 상태를 확인해 달라고 요청해 주세요.")
+            reason = getattr(self.provider, "error", None)
+            raise MarketError("시장 DB에 값이 없습니다." + (f" {reason}." if reason else "") + " 잠시 뒤 다시 시도하거나 관리자에게 문의해 주세요.")
         snapshot = {"id": uuid4().hex, "owner_user_id": requester_id, "base_date": end.isoformat(),
                     "mode": self.provider.mode, "fetched_at": datetime.now(timezone.utc).isoformat(),
                     "fx": fx, "rates": rates, "warnings": warnings}

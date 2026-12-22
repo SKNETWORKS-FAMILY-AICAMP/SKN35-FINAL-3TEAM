@@ -1,18 +1,22 @@
 // 화면 목록과 앱 틀. 메뉴 묶음·이름·아이콘·주소를 여기 한 곳에서 정하고, 왼쪽 메뉴·위쪽 경로 줄·라우트가 모두 이 목록을 읽는다.
 // 관리자 콘솔(/admin/*)은 메뉴 묶음 전체를 관리자용으로 바꿔 끼운다.
 import type { LucideIcon } from 'lucide-react'
-import { Bot, KeyRound, LayoutTemplate, ListChecks, MessageSquare, Plug, Share2, ShieldCheck, Sparkles, Stamp, Workflow } from 'lucide-react'
+import { Bot, KeyRound, LayoutTemplate, ListChecks, MessageSquare, Plug, Share2, ShieldCheck, Workflow } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
+import { CircleCheck, FileText, House, LayoutDashboard } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { matchPath, Navigate, Route, Routes, useLocation } from 'react-router'
 import { toast } from 'sonner'
 import { api, ApiRequestError } from '@/api/client'
-import { useCan, useMe, usePendingApprovals } from '@/api/hooks'
+import { useCan, useMe, usePendingApprovals, useSharesToDecide } from '@/api/hooks'
 import type { Me } from '@/api/types'
 import { QueryStatus } from '@/components/layout'
 import { Shell } from '@/components/shell'
-import { config } from '@/config'
+import { KoreanOnly, useT } from '@/lib/i18n'
 import { errorMessage } from '@/lib/utils'
 import AuditPage from '@/pages/admin/audit'
+import CompanyDocsPage from '@/pages/admin/company-docs'
+import DashboardPage from '@/pages/admin/dashboard'
 import McpServersPage from '@/pages/admin/mcp-servers'
 import PermissionsPage from '@/pages/admin/permissions'
 import PoliciesPage from '@/pages/admin/policies'
@@ -22,58 +26,69 @@ import AgentBuilderPage from '@/pages/user/agent-builder'
 import AgentsPage from '@/pages/user/agents'
 import ApprovalsPage from '@/pages/user/approvals'
 import ChatPage from '@/pages/user/chat'
-import LoginPage from '@/pages/login'
+import HomePage from '@/pages/user/home'
+import LandingPage from '@/pages/landing'
+import MemoriesPage from '@/pages/user/memories'
+import MyDocumentsPage from '@/pages/user/my-documents'
 import NewPage from '@/pages/user/new'
+import TemplatesPage from '@/pages/user/templates'
 import WorkflowEditorPage from '@/pages/user/workflow-editor'
 import WorkflowsPage from '@/pages/user/workflows'
 
 // icon 이 없는 화면은 메뉴에 안 나오는 상세 화면. 경로 줄에는 목록 이름 뒤에 상세 화면이 useCrumb 으로 준 이름이 붙는다
-// perm 은 화면 권한 키 (GET /api/page-permissions). 권한이 없으면 메뉴에서 빠지고 주소로 와도 막힌다. 관리자 화면은 is_admin 으로만 가른다
+// perm 은 화면 권한 키 (/auth/me 의 screen_permissions). 권한이 없으면 메뉴에서 빠지고 주소로 와도 막힌다. 관리자 화면은 is_admin 으로만 가른다
 type Screen = { path: string; route?: string; name: string; icon?: LucideIcon; perm?: string; element: ReactNode }
 type Group = { title: string; screens: Screen[] }
 
-const BRAND = '에이전트 빌더'
+const BRAND = 'Agent Argus'
 
+// 메뉴 순서·묶음은 피그마 시안 기준 (사용자: 한 줄 목록 / 관리자: 개요·운영·연결·보안·기록)
 const USER_GROUPS: Group[] = [
   { title: '업무', screens: [
-    { path: '/chat', route: '/chat/:sessionId?', name: '작업 채팅', icon: MessageSquare, perm: 'chat', element: <ChatPage /> },
-    { path: '/approvals', name: '승인함', icon: Stamp, perm: 'approvals', element: <ApprovalsPage /> },
-    // 실서버: 팀장이 부서·전사 공유 요청을 결정하는 곳 (목업에선 관리자 화면에만 있다)
-    ...(config.useMock ? [] : [{ path: '/shares', name: '공유 요청', icon: Share2, perm: 'approvals', element: <SharesPage /> }]),
-  ] },
-  { title: '에이전트', screens: [
-    { path: '/new', name: '새로 만들기', icon: Sparkles, perm: 'new', element: <NewPage /> },
-    { path: '/agents', name: '에이전트 목록', icon: Bot, perm: 'agents', element: <AgentsPage /> },
-    { path: '/agents/:agentId', name: '에이전트 목록', perm: 'agents', element: <AgentBuilderPage /> },
+    { path: '/home', name: '홈', icon: House, element: <HomePage /> },
+    { path: '/chat', route: '/chat/:sessionId?', name: '작업 채팅', icon: MessageSquare, perm: 'chat', element: <KoreanOnly><ChatPage /></KoreanOnly> }, // 채팅은 언제나 한국어
+    { path: '/documents', name: '내 문서함', icon: FileText, perm: 'documents', element: <MyDocumentsPage /> },
+    { path: '/approvals', name: '승인함', icon: CircleCheck, perm: 'approvals', element: <ApprovalsPage /> },
+    { path: '/shares', name: '공유 요청', icon: Share2, perm: 'approvals', element: <SharesPage /> }, // 팀장이 부서·전사 공유 요청을 결정하는 곳
+    { path: '/agents', name: '에이전트', icon: Bot, perm: 'agents', element: <AgentsPage /> },
+    { path: '/agents/:agentId', name: '에이전트', perm: 'agents', element: <AgentBuilderPage /> },
     { path: '/workflows', name: '워크플로', icon: Workflow, perm: 'workflows', element: <WorkflowsPage /> },
     { path: '/workflows/:workflowId', name: '워크플로', perm: 'workflows', element: <WorkflowEditorPage /> },
+    { path: '/templates', name: '템플릿', icon: LayoutTemplate, perm: 'templates', element: <TemplatesPage /> },
+    { path: '/new', name: '새 에이전트', perm: 'new', element: <NewPage /> }, // 왼쪽 위 '새 에이전트' 단추로 연다
+    { path: '/memories', name: '내 기억', element: <MemoriesPage /> }, // 왼쪽 아래 내 이름에서 연다
   ] },
 ]
 
 const ADMIN_GROUPS: Group[] = [
-  { title: '에이전트 운영', screens: [
+  { title: '개요', screens: [{ path: '/admin/dashboard', name: '대시보드', icon: LayoutDashboard, element: <DashboardPage /> }] }, // 관리자 첫 화면
+  { title: '운영', screens: [
     { path: '/admin/shares', name: '공유 요청 승인', icon: Share2, element: <SharesPage /> },
+    { path: '/admin/documents', name: '전사 문서', icon: FileText, element: <CompanyDocsPage /> },
     { path: '/admin/templates', name: '추천 템플릿', icon: LayoutTemplate, element: <TemplatesAdminPage /> },
-    { path: '/admin/mcp', name: 'MCP 서버', icon: Plug, element: <McpServersPage /> },
   ] },
-  { title: '보안·감사', screens: [
-    { path: '/admin/permissions', name: '화면 권한', icon: KeyRound, element: <PermissionsPage /> },
+  { title: '연결·보안', screens: [
+    { path: '/admin/mcp', name: 'MCP 서버', icon: Plug, element: <McpServersPage /> },
     { path: '/admin/policies', name: '정책 규칙', icon: ShieldCheck, element: <PoliciesPage /> },
+    { path: '/admin/permissions', name: '화면 권한', icon: KeyRound, element: <PermissionsPage /> },
+  ] },
+  { title: '기록', screens: [
     { path: '/admin/audit', name: '감사 로그', icon: ListChecks, element: <AuditPage /> },
   ] },
 ]
 
 const ADMIN_HOME = ADMIN_GROUPS[0].screens[0].path
 
-const menu = (groups: Group[]) =>
-  groups.map((g) => ({ title: g.title, pages: g.screens.flatMap((s) => (s.icon ? [{ path: s.path, name: s.name, icon: s.icon }] : [])) }))
+// 메뉴·경로 줄 이름은 고른 언어로 바꿔 보여 준다 (lib/i18n.ts). 목록 안의 이름은 한국어 원문 그대로 둔다
+const menu = (groups: Group[], t: (ko: string) => string) =>
+  groups.map((g) => ({ title: t(g.title), pages: g.screens.flatMap((s) => (s.icon ? [{ path: s.path, name: t(s.name), icon: s.icon }] : [])) }))
 
 const screens = (groups: Group[]) => groups.flatMap((g) => g.screens.map((s) => ({ ...s, group: g.title })))
 
 export function App() {
   const query = useMe()
-  if (!config.useMock && !query.data) {
-    if (query.error instanceof ApiRequestError && query.error.status === 401) return <LoginPage />
+  if (!query.data) {
+    if (query.error instanceof ApiRequestError && query.error.status === 401) return <LandingPage />
     return <QueryStatus query={query} kind="page" className="m-8" />
   }
   return <Workspace me={query.data} />
@@ -81,42 +96,45 @@ export function App() {
 
 function Workspace({ me }: { me?: Me }) {
   const { ready, can } = useCan()
+  const t = useT()
   const pending = usePendingApprovals().data?.length ?? 0
+  const shares = useSharesToDecide(ready).data ?? 0 // 내가 결정할 공유 요청 (부서장·관리자)
   const { pathname } = useLocation()
   const admin = !!me?.is_admin && pathname.startsWith('/admin')
-  const liveAdminPages = ['/admin/shares', '/admin/policies', '/admin/audit']
-  const allowed = (s: Screen) => (config.useMock || !s.path.startsWith('/admin') || liveAdminPages.includes(s.path))
-    && (!s.perm || can(s.perm))
+  const unread = useQuery({ queryKey: ['inbox', 'unread'], queryFn: api.inbox.unread,
+    enabled: ready && !admin && can('inbox'), refetchInterval: 30000 }).data?.unread ?? 0
+  const allowed = (s: Screen) => !s.perm || can(s.perm)
   const userGroups = USER_GROUPS.map((g) => ({ ...g, screens: g.screens.filter(allowed) })).filter((g) => g.screens.length)
   const adminGroups = ADMIN_GROUPS.map((g) => ({ ...g, screens: g.screens.filter(allowed) })).filter((g) => g.screens.length)
   const visible = [...screens(USER_GROUPS), ...(me?.is_admin ? screens(ADMIN_GROUPS) : [])]
   const current = visible.find((s) => matchPath(s.route ?? s.path, pathname))
-  const userHome = config.useMock ? userGroups[0]?.screens[0].path ?? '/' : '/agents'
+  const userHome = userGroups[0]?.screens[0].path ?? '/' // 시안: 첫 화면은 홈
 
   return (
     <Shell
-      brand={BRAND}
-      subtitle={admin ? '관리자 콘솔' : '사내 업무 에이전트'}
+      admin={admin} // 시안: 관리자 콘솔은 위쪽 줄 없이 왼쪽 메뉴만
       home={admin ? ADMIN_HOME : userHome}
-      groups={menu(admin ? adminGroups : userGroups)}
-      counts={can('approvals') ? { '/approvals': pending } : {}}
-      switchTo={me?.is_admin ? (admin ? { to: userHome, label: '업무 화면으로' } : { to: ADMIN_HOME, label: '관리자 콘솔' }) : undefined}
-      crumbs={current ? [current.group, current.name] : [BRAND]}
+      groups={menu(admin ? adminGroups : userGroups, t)}
+      counts={{ ...(can('approvals') && { '/approvals': pending, '/shares': shares }), ...(can('inbox') && { '/inbox': unread }),
+        ...(me?.is_admin && { '/admin/shares': shares }) }}
+      switchTo={me?.is_admin ? (admin ? { to: userHome, label: t('업무 화면으로') } : { to: ADMIN_HOME, label: t('관리자 콘솔') }) : undefined}
+      crumbs={current ? [t(current.group), t(current.name)] : [BRAND]}
       me={me}
-      onLogout={config.useMock ? undefined : () => {
+      onLogout={() => {
         void api.logout().then(() => window.location.assign('/login')).catch((error) => toast.error(errorMessage(error)))
       }}
     >
       {ready && (
         <Routes>
-          <Route path="/" element={userHome === '/' ? <Notice text="쓸 수 있는 화면이 없어요. 관리자에게 화면 권한을 요청해 주세요." /> : <Navigate to={!config.useMock && me?.is_admin ? ADMIN_HOME : userHome} replace />} />
-          {!config.useMock && <Route path="/login" element={<Navigate to={me?.is_admin ? ADMIN_HOME : userHome} replace />} />}
+          <Route path="/" element={userHome === '/' ? <Notice text={t('쓸 수 있는 화면이 없어요. 관리자에게 화면 권한을 요청해 주세요.')} /> : <Navigate to={me?.is_admin ? ADMIN_HOME : userHome} replace />} />
+          <Route path="/login" element={<Navigate to={me?.is_admin ? ADMIN_HOME : userHome} replace />} />
+          <Route path="/inbox" element={<Navigate to={userHome} replace />} />
           {me?.is_admin && <Route path="/admin" element={<Navigate to={ADMIN_HOME} replace />} />}
           {visible.map((s) => (
             <Route key={s.path} path={s.route ?? s.path}
-              element={allowed(s) ? s.element : <Notice text={`'${s.name}' 화면을 쓸 권한이 없어요. 필요하면 관리자에게 요청해 주세요.`} />} />
+              element={allowed(s) ? s.element : <Notice text={t("'{name}' 화면을 쓸 권한이 없어요. 필요하면 관리자에게 요청해 주세요.", { name: t(s.name) })} />} />
           ))}
-          <Route path="*" element={<Notice text="없는 화면이에요." />} />
+          <Route path="*" element={<Notice text={t('없는 화면이에요.')} />} />
         </Routes>
       )}
     </Shell>

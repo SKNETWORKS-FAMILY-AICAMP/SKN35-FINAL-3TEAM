@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 import pytest
 
 from gmail_mcp.config import Settings
-from gmail_mcp.fake import CHOI, CHOI_ID, KIM, KIM_ID, LEE, PARK, FakeGmailClient, make_message, ts
+from fakes import CHOI, CHOI_ID, KIM, KIM_ID, LEE, PARK, FakeGmailClient, make_message, ts
 from gmail_mcp.google_auth import AccountNotConnected
 from gmail_mcp.service import MailService
 from gmail_mcp.store import MailStore
@@ -100,4 +100,4 @@ def clients(boxes):
 
 @pytest.fixture
 def svc(store, clients) -> MailService:
-    return MailService(store, clients, Settings(adapter="fake"))
+    return MailService(store, clients, Settings())

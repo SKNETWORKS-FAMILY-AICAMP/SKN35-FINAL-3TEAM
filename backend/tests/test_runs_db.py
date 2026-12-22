@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 
 import pytest
@@ -95,7 +96,8 @@ async def test_approve_or_reject_then_resume(sessions, outcome, sent, reply):
     assert (done.status, done.reply, executed) == ("completed", reply, sent)
     assert (await approval_rows(sessions, "th-1"))[0][2:] == (outcome, "메일 보내기 실행 승인", "send_mail", True)
     async with sessions() as s:
-        audit = (await s.execute(text("SELECT approval, executed FROM audit_log WHERE tool_name = 'send_mail'"))).all()
+        audit = (await s.execute(text("SELECT approval, executed FROM audit_log WHERE tool_name = 'send_mail' "
+                                    "AND user_id = (SELECT id FROM users WHERE login_id = 't-alice')"))).all()
     assert [tuple(r) for r in audit] == [(outcome, outcome == "approved")]
 
 
@@ -152,3 +154,52 @@ async def test_postgres_checkpointer_resumes_on_new_graph_instance(sessions):
             assert [m.type for m in done.state["messages"]] == ["human", "ai", "tool", "ai"]
         finally:
             await saver.adelete_thread(thread)
+
+
+@needs_db
+async def test_wait_and_approval_deadline_expire_and_resume(sessions):
+    """대기 칸은 시각이 되면, 승인 칸은 기한이 지나면(반려 갈래) 서버가 이어 간다. 대기는 사람이 결정할 수 없다."""
+    from agents.workflow.compiler import EditorGraph, Parts, WorkflowConfig, compile_workflow
+
+    def node(node_id, kind, **data):
+        return {"id": node_id, "type": kind, "data": {"label": node_id, **data}}
+
+    raw = {"inputs": [], "nodes": [
+        node("s", "start"), node("w", "wait", mode="duration", minutes=0),
+        node("ap", "approval", message="확인", timeout_hours=1),
+        node("ok", "transform", assignments=[{"key": "v", "value": "ok"}]),
+        node("no", "transform", assignments=[{"key": "v", "value": "no"}])],
+        "edges": [{"source": "s", "target": "w"}, {"source": "w", "target": "ap"},
+                  {"source": "ap", "target": "ok", "branch": "approved"},
+                  {"source": "ap", "target": "no", "branch": "rejected"}]}
+    config = WorkflowConfig(recursion_limit=50, max_subworkflow_depth=1, max_loop_items=1, sweep_seconds=1, schedule_seconds=1)
+    graph = compile_workflow(EditorGraph.parse(raw), Parts(), config=config, checkpointer=InMemorySaver())
+    store = DbApprovalStore(sessions)
+    runner = Runner(store)
+
+    first = await runner.start(graph, thread_id="wf-1", ctx=ALICE, inputs={"inputs": {}})
+    [wait_id] = first.approvals
+    with pytest.raises(ApprovalError, match="찾을 수 없습니다"):
+        await store.decide(wait_id, "t-alice", "approved")  # 대기는 사람이 결정하지 않는다
+    # 대기 시각은 앱 시계로 정하고 지났는지는 DB 시계로 본다. 두 시계가 몇 초 어긋날 수 있어 (서버의 sweep 처럼) 다시 본다
+    for _ in range(20):
+        if found := await store.expire_due():
+            break
+        await asyncio.sleep(0.5)
+    [due] = found
+    second = await runner.resume(graph, thread_id="wf-1", ctx=ALICE, decisions=due.resume)
+    [approval_id] = second.approvals
+    assert second.status == "waiting" and await store.expire_due() == []  # 기한(1시간) 전
+
+    async with sessions() as s:
+        kind, due_at = (await s.execute(text("SELECT kind, due_at FROM approval_request WHERE id = :i"),
+                                        {"i": approval_id})).one()
+        assert kind == "workflow_step" and due_at is not None
+        await s.execute(text("UPDATE approval_request SET due_at = clock_timestamp() - interval '1 minute' WHERE id = :i"),
+                        {"i": approval_id})
+        await s.commit()
+    [due] = await store.expire_due()
+    assert list(due.resume.values()) == [{"outcome": "timeout"}]
+    done = await runner.resume(graph, thread_id="wf-1", ctx=ALICE, decisions=due.resume)
+    assert done.status == "completed" and "no" in done.state["values"] and "ok" not in done.state["values"]
+    assert [row[2] for row in await approval_rows(sessions, "wf-1")] == ["timeout", "timeout"]

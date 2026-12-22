@@ -103,7 +103,7 @@ class MailThread(BaseModel):
 class SendResult(BaseModel):
     message_id: str
     thread_id: str
-    status: str = Field(default="sent", description="sent(실제 발송) / simulated(가상 메일함, 발송 안 됨)")
+    status: str = Field(default="sent", description="sent (발송됨)")
     to: list[str]
     cc: list[str] = []
 

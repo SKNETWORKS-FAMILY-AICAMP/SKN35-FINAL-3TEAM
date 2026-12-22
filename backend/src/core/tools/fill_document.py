@@ -118,10 +118,8 @@ class FillDocumentTool:
         return {
             "created": True, "document_id": record["document_id"], "document_title": document["title"],  # "title" 이면 채팅이 참고 문서로 착각한다 (services/chat.sources)
             "dropped": dropped,
-            "facts": {k: data[k] for k in ("as_of", "total", "counts") if k in data}
-            | ({"first_look": [{k: i[k] for k in ("customer", "maturity_date", "follow_up")} for i in data["first_look_items"]]}
-               if "first_look_items" in data else {}),
-            "message": "문서를 만들었습니다. 사용자는 채팅 화면의 PDF·DOCX 버튼으로 받습니다."
+            "facts": {k: data[k] for k in ("as_of", "total", "counts") if k in data},
+            "message": "문서를 만들었습니다. 사용자는 채팅 답 아래 카드의 PDF·DOCX 버튼이나 내 문서함에서 받습니다."
             + (" 일부 문장 칸은 조회 결과에 없는 숫자가 있어 비웠습니다." if dropped else ""),
         }
 

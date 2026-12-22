@@ -1,8 +1,9 @@
 // 워크플로를 위에서 아래로 읽는 단계 목록으로 보여 준다. 캔버스와 같은 그래프(WorkflowGraph)를 다른 모양으로 그릴 뿐이다.
 // 순서: 시작 노드부터 선을 따라간다 (갈래가 여럿이면 노드에 적힌 갈래 순서대로). 메모는 빼고, 단계 사이에는 앞 단계가 넘겨주는 값을 칩으로 보인다.
 import type { FieldDef, WorkflowGraph, WorkflowNode } from '@/api/types'
+import { useT } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
-import { branchesOf, kindOf, STATUS_LABEL, type RunStatus } from './nodes'
+import { branchesOf, kindOf, STATUS_LABEL, TILE, type RunStatus } from './nodes'
 
 const STATUS_RING: Record<RunStatus, string> = {
   running: 'ring-2 ring-primary animate-pulse',
@@ -35,9 +36,10 @@ export function orderSteps(g: WorkflowGraph): WorkflowNode[] {
 type Chip = Pick<FieldDef, 'key' | 'type'> & { description?: string }
 
 function Chips({ fields }: { fields: Chip[] }) {
+  const t = useT()
   return (
     <div className="ml-[37px] flex flex-wrap items-center gap-1 border-l-2 border-dashed border-border py-2.5 pl-6 text-xs text-muted-foreground">
-      {fields.length > 0 && <span className="mr-1">넘겨주는 것</span>}
+      {fields.length > 0 && <span className="mr-1">{t('넘겨주는 것')}</span>}
       {fields.map((f) => <span key={f.key} className="rounded-md bg-card px-2 py-0.5 text-foreground/70">{f.type === 'file' ? '📄 ' : ''}{f.description || f.key}</span>)}
     </div>
   )
@@ -47,8 +49,9 @@ export function StepList({ graph, captions, selectedId, status, onSelect }: {
   graph: WorkflowGraph; captions: Record<string, string | undefined>; selectedId: string | null
   status: Record<string, RunStatus>; onSelect: (id: string | null) => void
 }) {
+  const t = useT()
   const order = orderSteps(graph)
-  const label = (id: string | undefined) => graph.nodes.find((n) => n.id === id)?.data.label ?? '여기서 끝'
+  const label = (id: string | undefined) => graph.nodes.find((n) => n.id === id)?.data.label ?? t('여기서 끝')
   const target = (n: WorkflowNode, b?: string) => label(graph.edges.find((e) => e.source === n.id && (e.branch ?? undefined) === b)?.target)
   const agentNo = new Map(order.filter((n) => n.type === 'agent').map((n, i) => [n.id, i + 1]))
 
@@ -57,26 +60,26 @@ export function StepList({ graph, captions, selectedId, status, onSelect }: {
       {order.map((n, i) => {
         const k = kindOf(n.type)
         const Icon = k.icon
-        const branches = branchesOf(n)
+        const branches = branchesOf(n, t)
         const s = status[n.id]
         const orphan = n.type !== 'start' && !graph.edges.some((e) => e.target === n.id)
         const passes: Chip[] = n.type === 'start' ? graph.inputs : (k.outputs?.(n.data) ?? [])
         return (
           <div key={n.id}>
             <button type="button" onClick={() => onSelect(n.id)}
-              className={cn('flex w-full items-start gap-3.5 rounded-xl border bg-card px-4 py-3.5 text-left transition hover:border-input',
+              className={cn('flex w-full items-start gap-3.5 rounded-xl border bg-card px-4 py-3.5 text-left shadow-xs transition hover:border-input',
                 selectedId === n.id && 'border-primary ring-3 ring-ring/20 hover:border-primary', s && STATUS_RING[s])}>
-              <span className={cn('grid size-10 shrink-0 place-items-center rounded-[10px] text-base font-extrabold [&_svg]:size-5', k.tone)}>
+              <span className={cn('grid size-9 shrink-0 place-items-center rounded-lg text-sm font-bold text-white [&_svg]:size-[18px]', TILE[n.type])}>
                 {n.type === 'agent' ? agentNo.get(n.id) : <Icon />}
               </span>
               <span className="min-w-0 flex-1">
-                <span className="flex items-center gap-2 text-[15px] font-bold">
+                <span className="flex items-center gap-2 text-[15px] font-medium">
                   {n.data.label}
-                  <span className="text-xs font-medium text-muted-foreground">{s ? STATUS_LABEL[s] : k.label}</span>
+                  <span className="text-xs font-medium text-muted-foreground">{s ? t(STATUS_LABEL[s]) : t(k.label, undefined, '노드')}</span>
                 </span>
                 <span className="mt-0.5 line-clamp-1 block text-xs text-muted-foreground">
-                  {k.summary({ ...n.data, caption: captions[n.id] })}
-                  {n.type === 'start' && ` · 입력 ${graph.inputs.length ? graph.inputs.map((f) => f.description || f.key).join(', ') : '없음'}`}
+                  {k.summary({ ...n.data, caption: captions[n.id] }, t)}
+                  {n.type === 'start' && ` · ${t('입력 {list}', { list: graph.inputs.length ? graph.inputs.map((f) => f.description || f.key).join(', ') : t('없음') })}`}
                 </span>
                 {branches.length > 1 && (
                   <span className="mt-1.5 flex flex-wrap gap-1.5 text-xs">
@@ -89,7 +92,7 @@ export function StepList({ graph, captions, selectedId, status, onSelect }: {
                 )}
               </span>
             </button>
-            {orphan && <p className="mt-1 pl-4 text-xs text-destructive">앞 단계와 이어지지 않았어요</p>}
+            {orphan && <p className="mt-1 pl-4 text-xs text-destructive">{t('앞 단계와 이어지지 않았어요')}</p>}
             {i < order.length - 1 && <Chips fields={passes} />}
           </div>
         )

@@ -2,7 +2,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from secrets import token_urlsafe
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -14,15 +14,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.main import app
 from app.services.agent_execution import AgentExecution
 from app.services.auth import hash_password
-from app.services.live_runs import LiveRuns, ThreadEvents
+from app.services.live_runs import LiveRuns, ThreadEvents, notify_approvers
 from app.services.runs import DbApprovalStore, Runner
-from app.services.workflow_execution import UnsupportedGraph, engine_graph, workflow_message
 from core.middleware.stack import GuardDeps, load_middleware_config, middleware_factory
 from core.models import load_catalog
 from core.tools.registry import tool_registry
 from db.engine import get_session
-from db.models import Agent, AgentVersion, User, WorkflowRun
-from db.seed_demo_org import seed_demo_org
+from db.models import Agent, AgentVersion, ApprovalRequest, Notification, User, WorkflowRun
+from db.seed_org import seed_org
 from db.seed_department_policy import seed_department_policy
 from permission.store import build_permission_stores, load_permission_config
 from tests.conftest import needs_db
@@ -42,29 +41,8 @@ def editor_graph(*middle: dict, edges: list[tuple[str, str]]) -> dict:
 
 def agent_node(node_id: str, agent_id: int) -> dict:
     return {"id": node_id, "type": "agent", "position": {"x": 0, "y": 0},
-            "data": {"label": node_id, "agent_id": agent_id, "version_no": 1, "task": "", "outputs": []}}
-
-
-def test_editor_graph_becomes_sequential_engine_graph():
-    graph = editor_graph(agent_node("n2", 2), agent_node("n1", 1),
-                         edges=[("start", "n1"), ("n1", "n2"), ("n2", "end")])
-    assert [(n.id, n.agent_id) for n in engine_graph(graph).ordered_nodes()] == [("n1", 1), ("n2", 2)]
-
-
-def test_engine_rejects_nodes_it_cannot_run_yet():
-    branch = {"id": "c", "type": "condition", "position": {"x": 0, "y": 0}, "data": {"label": "c", "match": "all", "rules": []}}
-    with pytest.raises(UnsupportedGraph, match="condition"):
-        engine_graph(editor_graph(agent_node("n1", 1), branch, edges=[("start", "n1"), ("n1", "c")]))
-    with pytest.raises(UnsupportedGraph, match="순차"):
-        engine_graph(editor_graph(agent_node("n1", 1), agent_node("n2", 2), agent_node("n3", 3),
-                                  edges=[("n1", "n2"), ("n1", "n3")]))
-    with pytest.raises(UnsupportedGraph, match="에이전트"):
-        engine_graph(editor_graph(edges=[("start", "end")]))
-
-
-def test_workflow_message_from_inputs():
-    assert workflow_message({"month": "2027-01"}) == "2027-01"
-    assert workflow_message({"a": 1, "b": "x"}) == "a: 1\nb: x"
+            "data": {"label": node_id, "agent_id": agent_id, "version_no": 1, "task": "{{input.month}} 정리",
+                     "outputs": []}}
 
 
 async def test_thread_events_replay_then_follow_and_reset():
@@ -73,12 +51,37 @@ async def test_thread_events_replay_then_follow_and_reset():
     events.publish("t", {"type": "old"})
     events.publish("t", {"type": "run_started"}, reset=True)  # 새 실행은 기록을 비운다
     stream = events.stream("t")
-    assert await anext(stream) == {"type": "run_started"}
+    first_id, first = await anext(stream)
+    assert first == {"type": "run_started"}
     pending = asyncio.ensure_future(anext(stream))
     await asyncio.sleep(0)
     events.publish("t", {"type": "run_finished"})
-    assert await pending == {"type": "run_finished"}
+    last_id, last = await pending
+    assert last == {"type": "run_finished"} and last_id > first_id
     await stream.aclose()
+
+    # 끝난 실행은 처음 연결에 다시 주지 않고, 다시 연결(after)하면 놓친 것만 준다
+    fresh = events.stream("t")
+    pending = asyncio.ensure_future(anext(fresh))
+    await asyncio.sleep(0)
+    assert not pending.done()
+    pending.cancel()
+    resumed = events.stream("t", after=first_id)
+    assert await anext(resumed) == (last_id, {"type": "run_finished"})
+    await resumed.aclose()
+
+
+async def test_stop_cancels_only_the_requested_thread():
+    live = LiveRuns(None)
+    live._spawn("first", asyncio.sleep(3600))
+    live._spawn("second", asyncio.sleep(3600))
+    try:
+        await live.stop("first")
+        assert not live.running("first")
+        assert live.running("second")
+        assert (await events_until_finished(live, "first"))[-1]["status"] == "cancelled"
+    finally:
+        await live.stop("second")
 
 
 def request_scoped(db_sessions):
@@ -108,9 +111,9 @@ async def events_until_finished(live: LiveRuns, thread_id: str, runs: int = 1) -
     """기록을 처음부터 받아 run_finished 가 runs 번 나올 때까지 모은다."""
     out = []
     async with asyncio.timeout(30):
-        async for event in live.events.stream(thread_id):
-            if event is not None:
-                out.append(event)
+        async for item in live.events.stream(thread_id, after=0):
+            if item is not None:
+                out.append(item[1])
                 if sum(e["type"] == "run_finished" for e in out) == runs:
                     return out
     return out
@@ -121,7 +124,7 @@ async def test_workflow_and_chat_run_in_background_and_stream_events(db_sessions
     login_id = "G1002"
     password = token_urlsafe(24)
     async with db_sessions() as session:
-        await seed_demo_org(session)
+        await seed_org(session)
         await seed_department_policy(session)
         await session.execute(update(User).where(User.login_id == login_id).values(
             password_hash=hash_password(password), failed_login_count=0, locked_until=None))
@@ -151,6 +154,8 @@ async def test_workflow_and_chat_run_in_background_and_stream_events(db_sessions
             created = (await client.post("/api/workflows", json={"name": "월간 보고"})).json()
             wid = created["id"]
             assert created["latest_release_no"] is None and created["draft_graph"]["nodes"] == []
+            again = (await client.post("/api/workflows", json={"name": "월간 보고"})).json()
+            assert again["id"] == wid  # 한 번도 저장하지 않은 빈 초안은 새로 만들지 않고 다시 쓴다
             graph = editor_graph(agent_node("n1", agents[0].id), agent_node("n2", agents[1].id),
                                  edges=[("start", "n1"), ("n1", "n2"), ("n2", "end")])
             saved = await client.put(f"/api/workflows/{wid}", json={"name": "월간 보고", "draft_graph": graph})
@@ -166,15 +171,20 @@ async def test_workflow_and_chat_run_in_background_and_stream_events(db_sessions
             thread = started.json()["thread_id"]
             events = await events_until_finished(live, thread)
             assert events[0]["type"] == "run_started" and events[-1] == {"type": "run_finished", "status": "completed"}
-            assert [e["node_id"] for e in events if e["type"] == "node"] == ["n1", "n2"]
+            nodes = [(e["node_id"], e["status"]) for e in events if e["type"] == "node"]
+            # 도는 동안 칸마다 시작·끝을 차례로 알리고, 끝나면 모든 칸 값을 한 번 더 보낸다
+            assert [node_id for node_id, status in nodes if status == "running"] == ["start", "n1", "n2", "end"]
+            assert nodes[-4:] == [("start", "done"), ("n1", "done"), ("n2", "done"), ("end", "done")]
 
             bad = editor_graph(agent_node("n1", agents[0].id), {"id": "w", "type": "wait", "position": {"x": 0, "y": 0},
                                "data": {"label": "대기", "mode": "duration", "minutes": 1}}, edges=[("start", "n1")])
             await client.put(f"/api/workflows/{wid}", json={"name": "월간 보고", "draft_graph": bad})
             rejected = await client.post(f"/api/workflows/{wid}/releases", json={})
-            assert rejected.status_code == 422 and "wait" in rejected.json()["detail"]
+            assert rejected.status_code == 422 and "대기" in rejected.json()["detail"]
 
             chat = (await client.post("/api/chat/sessions", json={"agent_id": agents[0].id})).json()
+            again = (await client.post("/api/chat/sessions", json={"agent_id": agents[0].id})).json()
+            assert again["id"] == chat["id"]  # 보내기 전 빈 대화는 새로 만들지 않고 다시 쓴다
             sent = await client.post(f"/api/chat/sessions/{chat['id']}/messages", json={"text": "이번 달 정리해 줘"})
             assert sent.status_code == 202
             events = await events_until_finished(live, chat["id"])
@@ -183,11 +193,33 @@ async def test_workflow_and_chat_run_in_background_and_stream_events(db_sessions
             assert [(m["role"], m["content"]) for m in history] == [("user", "이번 달 정리해 줘"), ("assistant", "단계 완료")]
             sessions = (await client.get("/api/chat/sessions")).json()
             assert sessions[0]["title"] == "이번 달 정리해 줘" and sessions[0]["agent_name"] == "정리"
+            fresh = (await client.post("/api/chat/sessions", json={"agent_id": agents[0].id})).json()
+            assert fresh["id"] != chat["id"]  # 한 번 보낸 대화는 다시 쓰지 않는다
             assert (await client.get("/api/approvals?box=to_decide&status=pending")).json() == []
-
-        async with db_sessions() as session:
-            run = await session.get(WorkflowRun, UUID(thread))
-            assert (run.status, run.user_id, run.inputs) == ("completed", user.id, {"month": "2027-01"})
+            async with db_sessions() as session:
+                run = await session.get(WorkflowRun, UUID(thread))
+                assert (run.status, run.user_id, run.inputs) == ("completed", user.id, {"month": "2027-01"})
+                queued = WorkflowRun(workflow_id=UUID(wid), user_id=user.id, release_no=1,
+                                     trigger="schedule", status="queued")
+                session.add(queued)
+                await session.flush()
+                await session.commit()
+            assert (await client.delete(f"/api/workflows/{wid}")).status_code == 409
+            assert (await client.post(f"/api/workflows/{wid}/runs/{queued.id}/stop")).status_code == 204
+            recorded = (await client.get(f"/api/workflows/{wid}/runs")).json()
+            assert next(row["status"] for row in recorded if row["id"] == str(queued.id)) == "cancelled"
+            assert (await client.delete(f"/api/workflows/{wid}")).status_code == 204
+            assert (await client.get(f"/api/workflows/{wid}")).status_code == 404
+            assert (await client.delete(f"/api/chat/sessions/{fresh['id']}")).status_code == 204
+            assert (await client.get(f"/api/chat/sessions/{fresh['id']}/messages")).status_code == 404
+            other = (await client.post("/api/chat/sessions", json={"agent_id": agents[1].id})).json()
+            stranger = str(uuid4())  # 내 대화가 아닌 id 는 건너뛴다
+            picked = await client.post("/api/chat/sessions/delete", json={"ids": [chat["id"], other["id"], stranger]})
+            assert picked.status_code == 200
+            assert sorted(picked.json()["deleted"]) == sorted([chat["id"], other["id"]]) and picked.json()["running"] == []
+            assert (await client.get(f"/api/chat/sessions/{chat['id']}/messages")).status_code == 404
+            assert {s["id"] for s in (await client.get("/api/chat/sessions")).json()} & {chat["id"], other["id"]} == set()
+            assert (await client.post("/api/chat/sessions/delete", json={"ids": []})).status_code == 422
     finally:
         app.dependency_overrides.pop(get_session)
         app.state.live_runs = None
@@ -198,7 +230,7 @@ async def test_chat_waits_for_tool_approval_then_resumes_after_decision(db_sessi
     login_id = "G1002"
     password = token_urlsafe(24)
     async with db_sessions() as session:
-        await seed_demo_org(session)
+        await seed_org(session)
         await session.execute(update(User).where(User.login_id == login_id).values(
             password_hash=hash_password(password), failed_login_count=0, locked_until=None))
         await session.execute(text("""INSERT INTO policy_rule (policy_rule_id, priority, tool, decision, reason)
@@ -248,3 +280,83 @@ async def test_chat_waits_for_tool_approval_then_resumes_after_decision(db_sessi
     finally:
         app.dependency_overrides.pop(get_session)
         app.state.live_runs = None
+
+
+@needs_db
+async def test_draft_test_run_before_publish_with_approval(db_sessions):
+    login_id = "G1002"
+    password = token_urlsafe(24)
+    async with db_sessions() as session:
+        await seed_org(session)
+        await session.execute(update(User).where(User.login_id.in_((login_id, "G1003"))).values(
+            password_hash=hash_password(password), failed_login_count=0, locked_until=None))
+        await session.execute(text("""INSERT INTO policy_rule (policy_rule_id, priority, tool, decision, reason)
+            VALUES ('t-ask-send', 0, 'send_mail', 'ask', '메일은 보내기 전에 확인합니다')"""))
+        user = await session.scalar(select(User).where(User.login_id == login_id))
+        agent = Agent(owner_user_id=user.id, name="메일", draft_spec={  # 배포한 버전 없음
+            "name": "메일", "system_prompt": "", "model_id": None, "tools": ["send_mail"], "subagents": [], "middleware": []})
+        session.add(agent)
+        await session.commit()
+
+    test_session, graph_sessions = request_scoped(db_sessions)
+    executed: list[str] = []
+    tools = make_tools(executed)
+    model = scripted(AIMessage(content="", tool_calls=[{"name": "send_mail", "args": {"to": "x"}, "id": "c1", "type": "tool_call"}]),
+                     AIMessage(content="보냈어요"))
+    stores = build_permission_stores(load_permission_config(), graph_sessions)
+    guards = GuardDeps(checker=stores.checker, audit=stores.audit, tools=tools, doc_grades=stores.doc_grades)
+    execution = AgentExecution(tools, lambda _: model, middleware_factory(load_middleware_config(), guards, load_catalog()),
+                               InMemorySaver(), Runner(DbApprovalStore(graph_sessions)))
+    live = LiveRuns(execution, sessions=graph_sessions)
+    app.dependency_overrides[get_session] = test_session
+    app.state.live_runs, app.state.agent_execution = live, execution
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client, \
+                AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as other:
+            assert (await client.post("/api/auth/login", json={"login_id": login_id, "password": password})).status_code == 200
+            assert (await other.post("/api/auth/login", json={"login_id": "G1003", "password": password})).status_code == 200
+            assert (await other.post(f"/api/agents/{agent.id}/test-runs", json={"message": "x"})).status_code in (403, 404)
+
+            started = await client.post(f"/api/agents/{agent.id}/test-runs", json={"message": "메일 보내"})
+            assert started.status_code == 202
+            thread_id = started.json()["thread_id"]
+            assert thread_id.startswith(f"test-{agent.id}-")
+            events = await events_until_finished(live, thread_id)
+            assert events[-1] == {"type": "run_finished", "status": "waiting"} and executed == []
+            (required,) = [e["approval"] for e in events if e["type"] == "approval_required"]
+            assert required["source"] == {"type": "test", "name": "메일 시험"}
+
+            decided = await client.post(f"/api/approvals/{required['id']}/decision", json={"outcome": "approved"})
+            assert decided.json()["resumed"] is True
+            events = await events_until_finished(live, thread_id, runs=2)
+            assert events[-1] == {"type": "run_finished", "status": "completed"} and executed == ["send_mail"]
+            assert [e["text"] for e in events if e["type"] == "message_delta"][-1] == "보냈어요"
+            assert all(c["agent_id"] != agent.id for c in (await client.get("/api/chat/sessions")).json())  # 대화 목록에 없다
+
+            # 같은 시험 대화를 이어 보내면 같은 스레드, 남이 모르는 id 를 보내면 새 스레드
+            again = await client.post(f"/api/agents/{agent.id}/test-runs", json={"message": "또", "thread_id": thread_id})
+            assert again.json()["thread_id"] == thread_id
+            await events_until_finished(live, thread_id)
+            fresh = await client.post(f"/api/agents/{agent.id}/test-runs", json={"message": "x", "thread_id": "test-1-x"})
+            assert fresh.json()["thread_id"] != "test-1-x"
+            await events_until_finished(live, fresh.json()["thread_id"])
+    finally:
+        app.dependency_overrides.pop(get_session)
+        app.state.live_runs = app.state.agent_execution = None
+
+
+@needs_db
+async def test_workflow_approval_lands_once_in_the_deciders_inbox(db_sessions):
+    async with db_sessions() as session:
+        requester, approver = (await session.scalars(select(User.id).order_by(User.id).limit(2))).all()
+        asks = [ApprovalRequest(kind="workflow_step", thread_id=str(uuid4()), interrupt_id=f"i{n}",
+                                requester_user_id=requester, approver_user_id=who, title="큰 금액 승인",
+                                reason="진행할까요?", status="pending") for n, who in enumerate((approver, None))]
+        session.add_all(asks)
+        await session.flush()
+        await notify_approvers(session, asks)
+        await notify_approvers(session, asks)  # 같은 승인을 다시 받아도 한 번만 알린다
+        sent = (await session.execute(select(Notification.user_id, Notification.title, Notification.payload).where(
+            Notification.payload["approval_id"].as_integer().in_([a.id for a in asks])))).all()
+    assert sorted(sent) == sorted([(approver, "승인 요청 · 큰 금액 승인", {"approval_id": asks[0].id}),
+                                   (requester, "승인 요청 · 큰 금액 승인", {"approval_id": asks[1].id})])

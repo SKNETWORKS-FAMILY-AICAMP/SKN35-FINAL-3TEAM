@@ -1,0 +1,16 @@
+# 워크플로 실행 설정. agents/workflow/compiler.py 가 읽는다.
+
+# 한 실행에서 칸을 거치는 최대 횟수. 되돌아가는 연결(반려 → 다시 작성)이 끝없이 돌지 않게 막는다
+recursion_limit: 200
+
+# 하위 워크플로 칸이 다시 하위 워크플로를 부를 수 있는 깊이
+max_subworkflow_depth: 3
+
+# 반복 칸 하나가 처리할 수 있는 최대 항목 수
+max_loop_items: 50
+
+# 승인 기한(timeout_hours)·대기 칸 시각이 지났는지 확인하는 간격(초)
+sweep_seconds: 30
+
+# 예약 실행(트리거)이 때가 됐는지 확인하는 간격(초)
+schedule_seconds: 30

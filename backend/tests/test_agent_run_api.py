@@ -1,4 +1,3 @@
-import json
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from secrets import token_urlsafe
@@ -17,16 +16,14 @@ from app.services.auth import hash_password
 from app.services.runs import DbApprovalStore, Runner
 from core.middleware.stack import GuardDeps, load_middleware_config, middleware_factory
 from core.models import load_catalog
-from core.tools.get_review_case import GetReviewCaseTool
 from core.tools.registry import tool_registry
-from core.tools.review_store import ReviewStore
 from db.engine import get_session
 from db.models import Agent, AgentVersion, AuditLog, ChatSession, User
-from db.seed_demo_org import seed_demo_org
+from db.seed_org import seed_org
 from db.seed_department_policy import seed_department_policy
 from permission.store import build_permission_stores, load_permission_config
 from tests.conftest import needs_db
-from tests.fakes import call_tool, scripted
+from tests.fakes import CaseLookupTool, call_tool, scripted
 
 
 @needs_db
@@ -35,7 +32,7 @@ async def test_shared_agent_runs_with_callers_department(db_sessions, tmp_path):
     other_login = "H1002"
     password = token_urlsafe(24)
     async with db_sessions() as session:
-        await seed_demo_org(session)
+        await seed_org(session)
         await seed_department_policy(session)
         await session.execute(update(User).where(User.login_id.in_((creator_login, other_login))).values(
             password_hash=hash_password(password), failed_login_count=0, locked_until=None,
@@ -47,7 +44,7 @@ async def test_shared_agent_runs_with_callers_department(db_sessions, tmp_path):
         unpublished = Agent(owner_user_id=creator.id, name="게시 전", scope="company", draft_spec={})
         session.add_all([shared, private, unpublished])
         await session.flush()
-        published = {"name": "review", "system_prompt": "심사 건을 조회하세요.", "tools": ["get_review_case"]}
+        published = {"name": "review", "system_prompt": "심사 건을 조회하세요.", "tools": ["lookup_case"]}
         session.add_all([
             AgentVersion(agent_id=shared.id, version_no=1, spec={"name": "old"}),
             AgentVersion(agent_id=shared.id, version_no=2, spec=published),
@@ -55,13 +52,7 @@ async def test_shared_agent_runs_with_callers_department(db_sessions, tmp_path):
         ])
         await session.commit()
 
-    cases = tmp_path / "review_cases.json"
-    cases.write_text(json.dumps([{
-        "case_id": "REVIEW-TEST", "applicant_name": "company", "product_name": "credit",
-        "requested_amount": 100, "status": "review", "dept_id": creator.dept_id,
-        "security_grade": 2, "submitted_docs": [], "missing_docs": [],
-    }]), encoding="utf-8")
-    tools = tool_registry([GetReviewCaseTool(ReviewStore(cases, tmp_path / "requests.sqlite3"))])
+    tools = tool_registry([CaseLookupTool()])
 
     # HTTP dependencies and the graph use the same rollback transaction in this test.
     request_db: ContextVar[AsyncSession] = ContextVar("request_db")
@@ -82,7 +73,7 @@ async def test_shared_agent_runs_with_callers_department(db_sessions, tmp_path):
     catalog = load_catalog()
     guards = GuardDeps(checker=stores.checker, audit=stores.audit, tools=tools, doc_grades=stores.doc_grades)
     execution = AgentExecution(
-        tools, lambda _: scripted(call_tool("get_review_case", {"case_id": "REVIEW-TEST"}, "lookup"),
+        tools, lambda _: scripted(call_tool("lookup_case", {"case_id": "REVIEW-TEST"}, "lookup"),
                                   AIMessage(content="처리 완료")),
         middleware_factory(load_middleware_config(), guards, catalog),
         InMemorySaver(), Runner(DbApprovalStore(graph_sessions)),

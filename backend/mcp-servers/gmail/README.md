@@ -7,7 +7,7 @@
 |---|---|---|
 | **MCP 툴** (에이전트가 사용) | `search_mail` · `read_mail` · `send_mail` | `uv run --package gmail-mcp gmail-mcp` |
 | **동기화** (선택 · 스케줄러가 실행, LLM 툴 아님) | 보관용: 직원별 메일함 → `mail_message` 테이블, 삭제 감지. 툴 검색 · 읽기는 이 표를 쓰지 않음 | `uv run --package gmail-mcp gmail-sync --user <사번>` / `--all` |
-| **계정 연결** (직원별 1회) | 직원이 자기 Google 계정으로 로그인 | `uv run --package gmail-mcp gmail-mcp-auth --user <사번>` |
+| **계정 연결** (직원별 1회) | 직원이 자기 Google 계정으로 로그인. Gmail·Drive 를 한 번에 연결 | `uv run --package gmail-mcp google-auth --user <사번>` (Gmail 만: `gmail-mcp-auth`) |
 
 > ⚠ 기획서 NFR-01("문서·대화를 외부 API로 보내지 않음") 기준으로 Gmail 은 외부 서비스입니다 (팀에서 임시 사용으로 수용).
 > `client.py` 의 `GmailClient` 인터페이스만 맞추면 사내 메일 시스템 어댑터로 교체할 수 있습니다.
@@ -25,8 +25,6 @@
 | 7 | Inspector | Tools 탭 → 툴 선택 → `requester_id` 에 2단계 사번 입력 → Execute Tool | 결과 표시 |
 | 8 | 각 터미널 | `Ctrl+C` | 종료 |
 
-- 가상 메일함으로 띄우려면 PowerShell 에서 `$env:GMAIL_ADAPTER="fake"; uv run --package gmail-mcp gmail-mcp` (가상 사번: `E1001`, `E2002`).
-  이 값은 터미널을 닫을 때까지 남으므로, 실제 모드로 띄울 때는 `Remove-Item Env:GMAIL_ADAPTER` 후 실행합니다.
 - 사내망 인증서 오류로 Inspector 가 안 뜨면 `$env:NODE_OPTIONS="--use-system-ca"; npx @modelcontextprotocol/inspector`.
 
 ## 권한 원칙
@@ -43,30 +41,12 @@
 
 ## FastAPI · React에서 사용
 
-저장소 루트에서 `uv sync --all-packages --extra hwp`로 설치합니다. `hwp`는 바이너리 HWP 파싱용 선택 의존성입니다. MCP 서버는 8001, FastAPI는 8000을 사용합니다.
+플랫폼(FastAPI)은 `.env` 의 `GMAIL_MCP_URL`(예: `http://127.0.0.1:8001/mcp`)로 이 서버에 붙습니다. 실행 명령은 저장소 맨 위 README 에 있습니다.
+`GMAIL_MCP_URL` 을 비우면 메일 도구를 등록하지 않습니다. `GMAIL_MCP_USER_MAP` 은 플랫폼 user_id ↔ 연결한 사번 매핑이며, LLM 입력에는 `requester_id` 가 없습니다.
 
-가상 메일함을 사용하는 Windows CMD 예시입니다. 첫 번째 창에서 MCP 서버를 실행합니다.
+`send_mail` 은 승인 화면에서 확인한 뒤 실행됩니다. 연결 실패 시 발송을 자동 재시도하지 않습니다. 응답 유실 뒤 중복 발송을 피하려면 보낸편지함을 먼저 확인합니다.
 
-```cmd
-set "GMAIL_ADAPTER=fake"
-uv run --package gmail-mcp gmail-mcp
-```
-
-두 번째 CMD에서 FastAPI를 실행합니다.
-
-```cmd
-set "GMAIL_MCP_URL=http://127.0.0.1:8001/mcp"
-set GMAIL_MCP_USER_MAP={"kim":"E1001","park":"E2002"}
-set "LLM_PROVIDER=openai"
-set "LLM_MODEL=qwen3:8b"
-uv run python -m uvicorn main:app --app-dir apps/api/src
-```
-
-React의 도구 목록에 `search_mail`, `read_mail`, `send_mail`이 기본으로 표시됩니다. 기본 MCP 주소는 `http://127.0.0.1:8001/mcp`이며 에이전트에 필요한 도구를 선택하고 새 대화에서 사용합니다. 도구를 실행하려면 MCP 서버도 실행되어 있어야 합니다. `GMAIL_MCP_URL`을 명시적으로 빈 값으로 설정하면 메일 도구 등록을 끕니다. `GMAIL_MCP_USER_MAP`은 서버 설정이며, LLM 입력에는 `requester_id`가 없습니다. 실제 계정 연결을 `kim`으로 했다면 매핑 없이 `kim`이 사용됩니다.
-
-`send_mail`은 관리자도 기존 승인 화면에서 확인한 뒤 실행됩니다. fake 모드의 결과는 `status=simulated`이며 실제 메일은 발송되지 않습니다. 연결 실패 시 발송을 자동 재시도하지 않습니다. 응답 유실 뒤 중복 발송을 피하려면 보낸편지함을 먼저 확인합니다.
-
-실제 Gmail은 첫 번째 CMD에서 `GMAIL_ADAPTER=google`로 설정하고 해당 사용자 ID로 계정을 연결해야 합니다. MCP 프로세스와 FastAPI 프로세스 양쪽에 같은 `GMAIL_MCP_TOKEN`을 설정하면 `/mcp` 요청에 Bearer 토큰 검사가 적용됩니다. Inspector에도 같은 Authorization 헤더가 필요합니다. 토큰은 비밀 값으로 관리합니다.
+MCP 프로세스와 FastAPI 프로세스 양쪽에 같은 `GMAIL_MCP_TOKEN`을 설정하면 `/mcp` 요청에 Bearer 토큰 검사가 적용됩니다. Inspector에도 같은 Authorization 헤더가 필요합니다. 토큰은 비밀 값으로 관리합니다.
 
 ### 로그인 담당자와 연결할 부분
 
@@ -109,14 +89,13 @@ app = create_app(build=lambda: build_from_env(gmail_account_resolver=resolve_gma
 
 통합 확인: 서로 다른 두 사용자로 발송 계정이 나뉘는지, 미연결/연결 해제 계정이 차단되는지,
 다른 사용자 연결 정보를 반환하면 거절되는지, 실제 모드에서 발송 결과가 `sent`로 오는지를 확인합니다.
-가상 테스트의 `simulated`는 실제 Gmail 전송 성공을 뜻하지 않습니다.
 
 파서 도구 `parse_doc`도 같은 플랫폼 목록에 등록됩니다. 해당 도구를 선택한 에이전트의 작업 채팅에서 클립 버튼으로 문서를 첨부하고 요청을 전송합니다. 파일은 `UPLOAD_DIR`(기본 `data/uploads`)에 임의 ID로 저장하고 SQLite 메타데이터로 소유자를 검사합니다. 폴더에 수동 복사한 파일은 등록된 첨부가 아니므로 채팅에서 다시 업로드해야 합니다. PDF·스캔은 사전에 준비한 모델 경로를 `PARSER_MODELS_DIR`로 지정해야 하며 실행 중 모델을 다운로드하지 않습니다.
 
-검증 명령입니다. 실제 Gmail 계정 대신 가상 메일함을 사용합니다.
+검증 명령입니다 (backend 폴더에서). 실제 Gmail 계정 대신 시험용 가상 메일함(`tests/fakes.py`)을 씁니다.
 
-```cmd
-uv run --all-packages python -X utf8 -m pytest tests mcp-servers/gmail/tests -q
+```bash
+uv run pytest mcp-servers/gmail/tests -q
 ```
 
 ## Google Cloud 설정 (플랫폼 담당자 1회)
@@ -127,12 +106,22 @@ uv run --all-packages python -X utf8 -m pytest tests mcp-servers/gmail/tests -q
    → 토큰은 `.secrets/tokens/<사번>.json`, 사번 ↔ 메일 주소는 DB `mail_account` 에 기록
 
 > 테스트 상태 OAuth 앱의 리프레시 토큰은 7일 뒤 만료됩니다. 만료되면 `--force` 로 다시 연결합니다.
+> 앱을 프로덕션으로 게시하면 7일 만료가 없어집니다 (검증 전에는 로그인 때 경고 화면, 사용자 100명 제한).
+
+### Gmail·Drive 한 번에 연결 (`google-auth`)
+```powershell
+uv run --env-file ../.env --package gmail-mcp google-auth --user E1001 [--email 본인@gmail.com] [--force]
+```
+- 동의 화면 한 번으로 `gmail.readonly` · `gmail.send` · `drive.readonly` 를 함께 받습니다. **모든 항목을 선택**해야 저장됩니다.
+- 같은 토큰을 `GMAIL_TOKENS_DIR/<사번>.json` 과 `GDRIVE_TOKENS_DIR/<사번>.json` 에 저장하고, 메일 주소를 `mail_account` 와 Drive `<사번>.account` 에 기록합니다. 두 서버는 자기 권한 범위로만 토큰을 씁니다.
+- OAuth 클라이언트는 `GMAIL_CREDENTIALS_FILE` 을 씁니다. 같은 Google Cloud 프로젝트에서 Drive API 도 사용 설정돼 있어야 합니다.
+- 로그인한 계정이 `--email` 과 다르거나 다른 사번에 이미 연결된 계정이면 아무것도 저장하지 않습니다 (공용 계정은 `--allow-shared`).
+- drive-mcp 패키지가 함께 설치돼 있어야 합니다 (`uv sync --all-packages`).
 > 웹 화면이 생기면 같은 흐름을 웹 OAuth(로그인 후 리디렉트)로 바꾸고, 토큰은 암호화해 DB 에 보관합니다.
 
 환경변수 (`.env`)
 | 변수 | 기본값 | 설명 |
 |---|---|---|
-| `GMAIL_ADAPTER` | `google` | `fake` 면 가상 메일함 (실제 계정 없이 시연·테스트) |
 | `GMAIL_CREDENTIALS_FILE` | `mcp-servers/gmail/.secrets/credentials.json` | 플랫폼 OAuth 클라이언트 |
 | `GMAIL_TOKENS_DIR` | `mcp-servers/gmail/.secrets/tokens` | 직원별 토큰 `<사번>.json` |
 | `GMAIL_DB_PATH` | `data/db/mail.sqlite3` | 계정 연결 · 보관용 메일 DB (개발용 SQLite) |
@@ -144,7 +133,7 @@ uv run --all-packages python -X utf8 -m pytest tests mcp-servers/gmail/tests -q
 | `GMAIL_MCP_TOKEN` | — | 플랫폼 → MCP 서버 접속 토큰 (manifest 의 `auth_token_env`) |
 
 ## 저장 구조 (관계형 DB)
-표 5개는 플랫폼 ERD 에 추가돼 있습니다 (`alembic/versions/0011_mail_tables.py` **[초안, DB 담당 확인 전]**, `apps/api/src/db/models.py`, `docs/architecture/erd.sql`). 읽기용 사본: [`sql/mail_schema.sql`](sql/mail_schema.sql) (PostgreSQL 문법).
+표 5개는 플랫폼 ERD 에 추가돼 있습니다 (`backend/src/db/models.py`). 읽기용 사본: [`sql/mail_schema.sql`](sql/mail_schema.sql) (PostgreSQL 문법).
 
 | 쓰는 곳 | 설정 | 저장소 |
 |---|---|---|
@@ -223,10 +212,9 @@ gmail/
 │   ├── accounts.py      사번 → 그 직원의 메일함 클라이언트
 │   ├── google_auth.py   직원별 OAuth (gmail-mcp-auth --user)
 │   ├── client.py        Gmail API 계층 (GoogleGmailClient / 인터페이스)
-│   ├── fake.py          가상 메일함 (테스트 · 시연)
 │   ├── convert.py       Gmail 원본 → MailMessage · 본문 추출 · 해시
 │   ├── sync.py          (보관용) 증분 동기화 · 메일 ID 목록
 │   ├── runner.py        동기화 실행기 (gmail-sync)
 │   └── models.py, config.py, status_page.py
-└── tests/
+└── tests/               fakes.py = 시험용 가상 메일함
 ```

@@ -37,7 +37,7 @@ class SendMailInput(MailInput):
 MAIL_TOOLS = {
     "search_mail": ("메일함 검색", "연결된 본인 메일함을 검색합니다. 계정 미연결이면 연결 안내를 반환합니다.", SearchMailInput),
     "read_mail": ("메일 열람", "검색에서 받은 thread_id로 본인 메일의 본문을 읽습니다.", ReadMailInput),
-    "send_mail": ("메일 발송", "본인 계정으로 메일을 보냅니다. 사용자가 발송을 요청한 경우에만 호출하며 승인 후 발송됩니다. 결과 status가 simulated이면 시험 발송이라 실제로 나가지 않은 것입니다.", SendMailInput),
+    "send_mail": ("메일 발송", "본인 계정으로 메일을 보냅니다. 사용자가 발송을 요청한 경우에만 호출하며 승인 후 발송됩니다.", SendMailInput),
 }
 
 
@@ -55,17 +55,7 @@ class GmailTool:
 
     async def requester_id_for(self, principal: Principal) -> str | None:
         """로그인 사용자의 연결만 조회한다. resolver가 있으면 개발용 매핑으로 대체하지 않는다."""
-        if self._account_resolver is not None:
-            link = await self._account_resolver(principal.user_id)
-            if link is None:
-                return None
-        else:
-            link = GmailAccountLink(principal.user_id, self.user_map.get(principal.user_id, principal.user_id))
-        if (not isinstance(link, GmailAccountLink) or link.platform_user_id != principal.user_id
-                or not isinstance(link.mailbox_user_id, str)
-                or re.fullmatch(r"[A-Za-z0-9_-]{1,64}", link.mailbox_user_id) is None):
-            raise ValueError("로그인 사용자와 Gmail 계정 연결 정보가 맞지 않습니다.")
-        return link.mailbox_user_id
+        return await resolve_gmail_requester_id(principal, self.user_map, self._account_resolver)
 
     async def run(self, call: ToolCall) -> ToolResult:
         try:
@@ -104,3 +94,19 @@ def build_gmail_tools(*, account_resolver: GmailAccountResolver | None = None) -
         return []
     user_map = user_map_from_env("GMAIL_MCP_USER_MAP")
     return [GmailTool(name, server, user_map=user_map, account_resolver=account_resolver) for name in MAIL_TOOLS]
+
+
+async def resolve_gmail_requester_id(principal: Principal, user_map: dict[str, str],
+                                     account_resolver: GmailAccountResolver | None = None) -> str | None:
+    """인증된 플랫폼 로그인에 연결된 Gmail MCP 사용자 키를 확인한다."""
+    if account_resolver is not None:
+        link = await account_resolver(principal.user_id)
+        if link is None:
+            return None
+    else:
+        link = GmailAccountLink(principal.user_id, user_map.get(principal.user_id, principal.user_id))
+    if (not isinstance(link, GmailAccountLink) or link.platform_user_id != principal.user_id
+            or not isinstance(link.mailbox_user_id, str)
+            or re.fullmatch(r"[A-Za-z0-9_-]{1,64}", link.mailbox_user_id) is None):
+        raise ValueError("로그인 사용자와 Gmail 계정 연결 정보가 맞지 않습니다.")
+    return link.mailbox_user_id

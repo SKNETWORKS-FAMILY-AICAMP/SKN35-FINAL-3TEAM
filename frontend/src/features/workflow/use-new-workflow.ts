@@ -5,16 +5,24 @@ import { toast } from 'sonner'
 import { api } from '@/api/client'
 import { errorMessage } from '@/lib/utils'
 
-const DEFAULT_NAME = '새 워크플로'
+const nextDraftName = (workflows: Array<{ name: string }> | undefined) => {
+  const used = new Set((workflows ?? []).map((workflow) => workflow.name))
+  let number = 1
+  while (used.has(`새 워크플로 ${number}`)) number += 1
+  return `새 워크플로 ${number}`
+}
 
 export function useNewWorkflow() {
   const navigate = useNavigate()
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: () => api.workflows.create(DEFAULT_NAME),
+    mutationFn: async () => {
+      const cached = qc.getQueryData<Array<{ name: string }>>(['workflows'])
+      return api.workflows.create(nextDraftName(cached))
+    },
     onSuccess: (w) => {
       qc.invalidateQueries({ queryKey: ['workflows'] })
-      navigate(`/workflows/${w.id}?view=canvas`)
+      navigate(`/workflows/${w.id}`, { state: { fresh: true } }) // 편집기가 이름 칸을 골라 둔다
     },
     onError: (e) => toast.error(errorMessage(e)),
   })

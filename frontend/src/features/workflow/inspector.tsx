@@ -1,96 +1,187 @@
 // 고른 노드의 설정 패널. 노드 종류마다 칸이 다르다. 아무 노드도 안 골랐으면 사용법을 보인다.
+// 자주 쓰는 칸만 펼쳐 두고, 버전 고정·실패 처리·기한 같은 칸은 '고급 설정'에 접어 둔다.
+// 이름 칸(입력·출력 변수, 결과 값)은 추가할 때 기본 이름(value·result …)을 채워 둔다.
 import { useQuery } from '@tanstack/react-query'
-import { Plus, Trash2, X } from 'lucide-react'
+import { ChevronRight, Plus, Trash2, X } from 'lucide-react'
 import { api } from '@/api/client'
-import type { AgentSummary, ConditionOp, FieldDef, KeyValue, RunPolicy, ToolOption, Trigger, UserRef, WorkflowSummary } from '@/api/types'
+import type { AgentNodeData, AgentSummary, ConditionOp, FieldDef, KeyValue, LoopNodeData, RunPolicy, ToolOption, ToolParam, UserRef, WorkflowSummary } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
+import { ValueText } from './value-text'
 import { Textarea } from '@/components/ui/textarea'
-import { kindOf, OPS, TRIGGER, type FlowNode } from './nodes'
+import { useT } from '@/lib/i18n'
+import { cn } from '@/lib/utils'
+import { kindOf, OPS, type FlowNode } from './nodes'
+import { ToolPicker } from './tool-picker'
 
 const FIELD_TYPES: Record<FieldDef['type'], string> = { string: '글', number: '숫자', boolean: '참/거짓', file: '공유 파일' }
 const SELF = 'self' // 승인자·받는 사람 = 실행한 사람
-const ON_ERROR = { stop: '실행 멈춤', continue: '다음 노드로 계속' } as const
+const ON_ERROR = { stop: '실행 멈춤', continue: '다음 단계로 계속' } as const
 const CHANNELS = { inbox: '알림함', mail: '메일' } as const
+// 도구 인자 타입마다 무엇을 적으면 되는지 (글은 따로 안내하지 않는다)
+const PARAM_HINT: Record<string, string> = {
+  number: '숫자', integer: '정수', boolean: 'true 또는 false', array: '여러 개는 쉼표나 줄바꿈으로 나눠요', object: '묶음 · 예: {"이름": "값"}',
+}
 export type Var = { path: string; label: string; type: FieldDef['type'] }
 
-function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+const ITEM = '{{item}}' // 반복할 때 지금 항목이 들어갈 자리
+const NO_TASK = '시킬 일을 적어 주세요. 비어 있으면 워크플로를 실행할 수 없어요.'
+
+// 이미 쓴 이름과 겹치지 않는 기본 이름: result, result2, result3 …
+function nextKey(base: string, keys: string[]) {
+  if (!keys.includes(base)) return base
+  let i = 2
+  while (keys.includes(`${base}${i}`)) i++
+  return `${base}${i}`
+}
+
+// error 가 있으면 이름을 빨갛게 하고 안내 아래에 오류를 덧붙인다 (안내는 늘 보여 무엇을 적을지 알 수 있게)
+function Field({ label, hint, error, children }: { label: React.ReactNode; hint?: string; error?: string; children: React.ReactNode }) {
+  const t = useT()
   return (
-    <div className="space-y-1">
-      <Label className="text-xs">{label}</Label>
+    <div className="space-y-1.5">
+      <Label className={cn('text-xs', error && 'text-destructive')}>{typeof label === 'string' ? t(label) : label}{error && <span aria-hidden> *</span>}</Label>
       {children}
-      {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
+      {hint && <p className="text-xs text-muted-foreground">{t(hint)}</p>}
+      {error && <p role="alert" className="text-xs text-destructive">{t(error)}</p>}
     </div>
   )
 }
 
-// {{변수}} 를 넣을 수 있는 글 칸. 오른쪽 위 고르개로 앞 노드 값을 끼워 넣는다
-function Template({ value, onChange, vars, rows, placeholder }: { value: string; onChange: (v: string) => void; vars: Var[]; rows?: number; placeholder?: string }) {
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  const t = useT()
   return (
-    <div className="space-y-1">
-      {rows ? <Textarea rows={rows} value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
-        : <Input className="h-8" value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />}
-      {vars.length > 0 && (
-        <Select value="" onValueChange={(p) => onChange(`${value}{{${p}}}`)}>
-          <SelectTrigger size="sm" className="h-6 w-auto gap-1 border-dashed px-2 text-xs text-muted-foreground"><SelectValue placeholder="+ 변수 넣기" /></SelectTrigger>
-          <SelectContent>{vars.map((v) => <SelectItem key={v.path} value={v.path}>{v.label}</SelectItem>)}</SelectContent>
-        </Select>
+    <section className="space-y-3 border-t px-4 py-4 first:border-t-0">
+      <h3 className="text-xs font-semibold text-strong">{t(title)}</h3>
+      {children}
+    </section>
+  )
+}
+
+// 접어 두는 고급 설정 (기본은 닫힘)
+function Advanced({ children }: { children: React.ReactNode }) {
+  const t = useT()
+  return (
+    <details className="group border-t">
+      <summary className="flex cursor-pointer list-none items-center gap-1 px-4 py-3 text-xs font-semibold text-muted-foreground hover:text-foreground">
+        <ChevronRight className="size-3.5 transition group-open:rotate-90" />{t('고급 설정')}
+      </summary>
+      <div className="space-y-4 px-4 pb-4">{children}</div>
+    </details>
+  )
+}
+
+// {{변수}} 를 넣을 수 있는 글 칸. 앞 단계 값은 칩으로 보이고, '{' 나 아래 버튼으로 골라 넣는다
+function Template({ value, onChange, vars, rows, placeholder, invalid }: { value: string; onChange: (v: string) => void; vars: Var[]; rows?: number; placeholder?: string; invalid?: boolean }) {
+  return <ValueText value={value} onChange={onChange} options={vars} rows={rows} placeholder={placeholder} invalid={invalid} />
+}
+
+const keyOf = (s: string) => s.replace(/\W/g, '_')
+
+function FieldsEditor({ fields, onChange, base, addLabel = '추가' }: { fields: FieldDef[]; onChange: (f: FieldDef[]) => void; base: string; addLabel?: string }) {
+  const t = useT()
+  const set = (i: number, f: Partial<FieldDef>) => onChange(fields.map((x, j) => (j === i ? { ...x, ...f } : x)))
+  return (
+    <div className="space-y-2">
+      {fields.map((f, i) => (
+        <div key={i} className="space-y-1 rounded-lg border bg-background p-2">
+          <div className="flex gap-1">
+            <Input className="h-7 font-mono text-xs" aria-label={t('이름 (영문)')} placeholder={t('이름 (영문)')} value={f.key} onChange={(e) => set(i, { key: keyOf(e.target.value) })} />
+            <Select value={f.type} onValueChange={(v) => set(i, { type: v as FieldDef['type'] })}>
+              <SelectTrigger size="sm" className="w-28"><SelectValue /></SelectTrigger>
+              <SelectContent>{Object.entries(FIELD_TYPES).map(([k, v]) => <SelectItem key={k} value={k}>{t(v)}</SelectItem>)}</SelectContent>
+            </Select>
+            <Button size="icon-sm" variant="ghost" aria-label={t('빼기')} onClick={() => onChange(fields.filter((_, j) => j !== i))}><X /></Button>
+          </div>
+          <Input className="h-7" placeholder={t('무슨 값인지 (예: 고객 문의 내용)')} value={f.description} onChange={(e) => set(i, { description: e.target.value })} />
+        </div>
+      ))}
+      <Button size="sm" variant="outline" onClick={() => onChange([...fields, { key: nextKey(base, fields.map((f) => f.key)), type: 'string', description: '' }])}>
+        <Plus /> {t(addLabel)}
+      </Button>
+    </div>
+  )
+}
+
+// 이름 = 값(템플릿) 목록
+function PairsEditor<P extends KeyValue>({ pairs, onChange, vars, make, extra, base }: {
+  pairs: P[]; onChange: (p: P[]) => void; vars: Var[]; make: (key: string) => P; extra?: (p: P, set: (x: Partial<P>) => void) => React.ReactNode; base: string
+}) {
+  const t = useT()
+  const set = (i: number, x: Partial<P>) => onChange(pairs.map((p, j) => (j === i ? { ...p, ...x } : p)))
+  return (
+    <div className="space-y-2">
+      {pairs.map((p, i) => (
+        <div key={i} className="space-y-1 rounded-lg border bg-background p-2">
+          <div className="flex gap-1">
+            <Input className="h-7 font-mono text-xs" aria-label={t('이름 (영문)')} placeholder={t('이름 (영문)')} value={p.key} onChange={(e) => set(i, { key: keyOf(e.target.value) } as Partial<P>)} />
+            {extra?.(p, (x) => set(i, x))}
+            <Button size="icon-sm" variant="ghost" aria-label={t('빼기')} onClick={() => onChange(pairs.filter((_, j) => j !== i))}><X /></Button>
+          </div>
+          <Template value={p.value} onChange={(value) => set(i, { value } as Partial<P>)} vars={vars} placeholder={t('값을 적거나 앞 단계 값을 넣어요')} />
+        </div>
+      ))}
+      <Button size="sm" variant="outline" onClick={() => onChange([...pairs, make(nextKey(base, pairs.map((p) => p.key)))])}><Plus /> {t('추가')}</Button>
+    </div>
+  )
+}
+
+// 도구 인자: 도구가 받는 인자마다 이름이 정해진 칸을 보인다 (필수 먼저). 값만 채우면 되고, 비운 선택 인자는 넘기지 않는다.
+function ToolArgs({ tool, args, vars, onChange }: { tool: ToolOption; args: KeyValue[]; vars: Var[]; onChange: (a: KeyValue[]) => void }) {
+  const t = useT()
+  const params = [...(tool.params ?? [])].sort((a, b) => Number(b.required) - Number(a.required))
+  const known = new Set(params.map((p) => p.name))
+  const others = args.filter((a) => !known.has(a.key)) // 도구가 모르는 인자 (예전에 적은 것)
+  const valueOf = (name: string) => args.find((a) => a.key === name)?.value ?? ''
+  const setValue = (name: string, value: string) => onChange([
+    ...params.map((p) => ({ key: p.name, value: p.name === name ? value : valueOf(p.name) })).filter((a) => a.value !== ''),
+    ...others,
+  ])
+  if (!tool.params) return <PairsEditor pairs={args} vars={vars} onChange={onChange} make={(key) => ({ key, value: '' })} base="arg" />
+  if (!params.length && !others.length) return <p className="text-xs text-muted-foreground">{t('이 도구는 넘길 값이 없어요.')}</p>
+  const label = (p: ToolParam) => (
+    <span className="flex items-baseline gap-1.5">
+      <span className="font-mono">{p.name}</span>
+      <span className="font-normal text-muted-foreground">{p.required ? t('필수') : t('선택')}</span>
+    </span>
+  )
+  const hint = (p: ToolParam) => [p.description, PARAM_HINT[p.type] && t(PARAM_HINT[p.type])].filter(Boolean).join(' · ')
+  return (
+    <div className="space-y-3">
+      {params.map((p) => (
+        <Field key={p.name} label={label(p)} hint={hint(p)} error={p.required && !valueOf(p.name).trim() ? '꼭 채워야 해요.' : undefined}>
+          {p.enum?.length ? (
+            <Select value={valueOf(p.name)} onValueChange={(v) => setValue(p.name, v)}>
+              <SelectTrigger size="sm" className="w-full"><SelectValue placeholder={t('고르기')} /></SelectTrigger>
+              <SelectContent>{p.enum.map((v) => <SelectItem key={String(v)} value={String(v)}>{String(v)}</SelectItem>)}</SelectContent>
+            </Select>
+          ) : (
+            <Template value={valueOf(p.name)} vars={vars} onChange={(v) => setValue(p.name, v)} rows={p.type === 'array' || p.type === 'object' ? 2 : undefined}
+              invalid={p.required && !valueOf(p.name).trim()} />
+          )}
+        </Field>
+      ))}
+      {others.length > 0 && (
+        <Field label="도구가 모르는 인자" hint="이 도구에 없는 이름이라 실행할 때 오류가 날 수 있어요. 필요 없으면 빼 주세요.">
+          <PairsEditor pairs={others} vars={vars} base="arg" make={(key) => ({ key, value: '' })}
+            onChange={(next) => onChange([...params.map((p) => ({ key: p.name, value: valueOf(p.name) })).filter((a) => a.value !== ''), ...next])} />
+        </Field>
       )}
     </div>
   )
 }
 
-function FieldsEditor({ fields, onChange }: { fields: FieldDef[]; onChange: (f: FieldDef[]) => void }) {
-  const set = (i: number, f: Partial<FieldDef>) => onChange(fields.map((x, j) => (j === i ? { ...x, ...f } : x)))
-  return (
-    <div className="space-y-2">
-      {fields.map((f, i) => (
-        <div key={i} className="space-y-1 rounded-md border p-2">
-          <div className="flex gap-1">
-            <Input className="h-7" placeholder="key" value={f.key} onChange={(e) => set(i, { key: e.target.value.replace(/\W/g, '_') })} />
-            <Select value={f.type} onValueChange={(v) => set(i, { type: v as FieldDef['type'] })}>
-              <SelectTrigger size="sm" className="w-28"><SelectValue /></SelectTrigger>
-              <SelectContent>{Object.entries(FIELD_TYPES).map(([k, v]) => <SelectItem key={k} value={k}>{v}</SelectItem>)}</SelectContent>
-            </Select>
-            <Button size="icon-sm" variant="ghost" onClick={() => onChange(fields.filter((_, j) => j !== i))}><X /></Button>
-          </div>
-          <Input className="h-7" placeholder="설명" value={f.description} onChange={(e) => set(i, { description: e.target.value })} />
-        </div>
-      ))}
-      <Button size="sm" variant="outline" onClick={() => onChange([...fields, { key: '', type: 'string', description: '' }])}><Plus /> 추가</Button>
-    </div>
-  )
-}
-
-// 이름 = 값(템플릿) 목록. fixedKeys 가 있으면 이름은 고정 (하위 워크플로 입력)
-function PairsEditor<P extends KeyValue>({ pairs, onChange, vars, make, extra, keyPlaceholder = 'key' }: {
-  pairs: P[]; onChange: (p: P[]) => void; vars: Var[]; make: () => P; extra?: (p: P, set: (x: Partial<P>) => void) => React.ReactNode; keyPlaceholder?: string
-}) {
-  const set = (i: number, x: Partial<P>) => onChange(pairs.map((p, j) => (j === i ? { ...p, ...x } : p)))
-  return (
-    <div className="space-y-2">
-      {pairs.map((p, i) => (
-        <div key={i} className="space-y-1 rounded-md border p-2">
-          <div className="flex gap-1">
-            <Input className="h-7" placeholder={keyPlaceholder} value={p.key} onChange={(e) => set(i, { key: e.target.value.replace(/\W/g, '_') } as Partial<P>)} />
-            {extra?.(p, (x) => set(i, x))}
-            <Button size="icon-sm" variant="ghost" onClick={() => onChange(pairs.filter((_, j) => j !== i))}><X /></Button>
-          </div>
-          <Template value={p.value} onChange={(value) => set(i, { value } as Partial<P>)} vars={vars} placeholder="값 또는 {{변수}}" />
-        </div>
-      ))}
-      <Button size="sm" variant="outline" onClick={() => onChange([...pairs, make()])}><Plus /> 추가</Button>
-    </div>
-  )
-}
-
 function ValuePicker({ value, vars, onChange, placeholder = '값 고르기' }: { value: string; vars: Var[]; onChange: (v: string) => void; placeholder?: string }) {
+  const t = useT()
+  // 목록에 없는 값(예: 툴 결과 안쪽 경로)도 고른 값이 비어 보이지 않게 그대로 보여 준다
+  const shown = value && !vars.some((f) => f.path === value) ? [...vars, { path: value, label: value, type: 'string' as const }] : vars
   return (
     <Select value={value} onValueChange={onChange}>
-      <SelectTrigger size="sm" className="w-full"><SelectValue placeholder={placeholder} /></SelectTrigger>
-      <SelectContent>{vars.map((f) => <SelectItem key={f.path} value={f.path}>{f.label}</SelectItem>)}</SelectContent>
+      <SelectTrigger size="sm" className="w-full"><SelectValue placeholder={t(placeholder)} /></SelectTrigger>
+      <SelectContent>{shown.map((f) => <SelectItem key={f.path} value={f.path}>{f.label}</SelectItem>)}</SelectContent>
     </Select>
   )
 }
@@ -98,256 +189,275 @@ function ValuePicker({ value, vars, onChange, placeholder = '값 고르기' }: {
 const asValue = (s: string) => (s !== '' && !Number.isNaN(Number(s)) ? Number(s) : s)
 
 function OpValue({ op, value, onOp, onValue }: { op: ConditionOp; value: unknown; onOp: (o: ConditionOp) => void; onValue: (v: string | number) => void }) {
+  const t = useT()
   return (
     <>
       <Select value={op} onValueChange={(v) => onOp(v as ConditionOp)}>
         <SelectTrigger size="sm" className="w-32"><SelectValue /></SelectTrigger>
-        <SelectContent>{Object.entries(OPS).map(([k, v]) => <SelectItem key={k} value={k}>{v}</SelectItem>)}</SelectContent>
+        <SelectContent>{Object.entries(OPS).map(([k, v]) => <SelectItem key={k} value={k}>{t(v)}</SelectItem>)}</SelectContent>
       </Select>
-      <Input className="h-7" value={String(value)} onChange={(e) => onValue(asValue(e.target.value))} />
+      <Input className="h-7" placeholder={t('비교할 값')} value={String(value)} onChange={(e) => onValue(asValue(e.target.value))} />
     </>
   )
 }
 
 function RunPolicyFields({ data, onChange }: { data: RunPolicy; onChange: (p: RunPolicy) => void }) {
+  const t = useT()
   return (
-    <Field label="실패했을 때" hint="다시 해도 안 되면 정한 대로 해요.">
+    <Field label="실패했을 때" hint="정한 횟수만큼 다시 해 보고, 그래도 안 되면 고른 대로 해요.">
       <div className="flex gap-1">
-        <Input type="number" min={0} className="h-8 w-24" value={data.retry ?? 0} onChange={(e) => onChange({ retry: Math.max(0, Number(e.target.value)) })} />
-        <span className="self-center text-xs text-muted-foreground whitespace-nowrap">번 다시</span>
+        <Input type="number" min={0} className="h-8 w-20" value={data.retry ?? 0} onChange={(e) => onChange({ retry: Math.max(0, Number(e.target.value)) })} />
+        <span className="self-center text-xs whitespace-nowrap text-muted-foreground">{t('번 다시')}</span>
         <Select value={data.on_error ?? 'stop'} onValueChange={(v) => onChange({ on_error: v as RunPolicy['on_error'] })}>
           <SelectTrigger size="sm" className="flex-1"><SelectValue /></SelectTrigger>
-          <SelectContent>{Object.entries(ON_ERROR).map(([k, v]) => <SelectItem key={k} value={k}>{v}</SelectItem>)}</SelectContent>
+          <SelectContent>{Object.entries(ON_ERROR).map(([k, v]) => <SelectItem key={k} value={k}>{t(v)}</SelectItem>)}</SelectContent>
         </Select>
       </div>
     </Field>
   )
 }
 
-export function Inspector({ node, inputs, agents, users, tools, workflows, vars, onNode, onInputs, onDelete }: {
-  node: FlowNode | null
+export function Inspector({ node, inputs, agents, users, tools, workflows, vars, triggers, onNode, onConvert, onInputs, onDelete }: {
+  node: FlowNode
   inputs: FieldDef[]
   agents: AgentSummary[]
   users: UserRef[]
   tools: ToolOption[]
-  workflows: WorkflowSummary[] // 하위 워크플로로 부를 수 있는 것 (지금 워크플로 제외, 배포된 것)
+  workflows: WorkflowSummary[] // 하위 워크플로로 부를 수 있는 것 (지금 워크플로 제외, 게시된 것)
   vars: Var[] // 이 노드 앞에서 만들어진 값 (실행 입력 + 앞 노드 출력)
+  triggers: React.ReactNode // 시작 노드에 보일 트리거 설정
   onNode: (data: FlowNode['data']) => void
+  onConvert: (type: 'agent' | 'loop', data: AgentNodeData | LoopNodeData) => void // 에이전트 단계 ↔ 반복 (같은 칸, 반복 스위치)
   onInputs: (f: FieldDef[]) => void
   onDelete: () => void
 }) {
+  const t = useT()
   const agentId = node?.type === 'agent' || node?.type === 'loop' ? node.data.agent_id : null
   const versions = useQuery({ queryKey: ['agent-versions', agentId], queryFn: () => api.agents.versions(agentId!), enabled: !!agentId }).data ?? []
   const subId = node?.type === 'subworkflow' ? node.data.workflow_id : ''
   const sub = useQuery({ queryKey: ['workflow', subId], queryFn: () => api.workflows.get(subId), enabled: !!subId }).data
 
-  if (!node) {
-    return (
-      <div className="space-y-3 p-4 text-sm">
-        <p className="text-muted-foreground">노드를 누르면 그 노드 설정이 나와요. 실행 방식과 입력 변수는 <b className="text-foreground">시작</b> 노드에서 정해요.</p>
-        <ul className="space-y-1 text-xs text-muted-foreground">
-          <li>Ctrl/⌘ + Z · Shift + Z 실행 취소 · 다시 실행</li>
-          <li>Ctrl/⌘ + C · V · D 복사 · 붙여넣기 · 복제</li>
-          <li>Delete 지우기 · Shift + 끌기 여러 개 고르기</li>
-          <li>노드·빈 곳 오른쪽 클릭 메뉴</li>
-        </ul>
-      </div>
-    )
-  }
-
   const k = kindOf(node.type)
   const set = (p: Partial<FlowNode['data']>) => onNode({ ...node.data, ...p } as FlowNode['data'])
   const comparable = vars.filter((v) => v.type !== 'file')
 
-  const agentFields = (d: { agent_id: number; version_no: number }) => (
-    <>
-      <Field label="에이전트">
-        <Select value={String(d.agent_id)} onValueChange={(v) => {
-          const a = agents.find((x) => x.id === Number(v))!
-          set({ agent_id: a.id, version_no: a.latest_version_no! })
-        }}>
-          <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-          <SelectContent>{agents.map((a) => <SelectItem key={a.id} value={String(a.id)}>{a.name}</SelectItem>)}</SelectContent>
-        </Select>
-      </Field>
-      <Field label="버전" hint="고정한 버전으로만 돌아요. 에이전트를 새로 배포해도 여기서 바꾸기 전까지는 그대로예요.">
-        <Select value={String(d.version_no)} onValueChange={(v) => set({ version_no: Number(v) })}>
-          <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            {(versions.length ? versions : [{ version_no: d.version_no, note: null }]).map((v) => (
-              <SelectItem key={v.version_no} value={String(v.version_no)}>v{v.version_no}{v.note ? ` · ${v.note}` : ''}</SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </Field>
-    </>
+  const agentPicker = (d: { agent_id: number }) => (
+    <Field label="에이전트" hint="게시된 에이전트만 고를 수 있어요.">
+      <Select value={String(d.agent_id)} onValueChange={(v) => {
+        const a = agents.find((x) => x.id === Number(v))!
+        set({ agent_id: a.id, version_no: a.latest_version_no!, label: a.name })
+      }}>
+        <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+        <SelectContent>{agents.map((a) => <SelectItem key={a.id} value={String(a.id)}>{a.name}</SelectItem>)}</SelectContent>
+      </Select>
+    </Field>
   )
+  const versionPicker = (d: { version_no: number }) => (
+    <Field label="에이전트 버전" hint="고른 버전으로만 돌아요. 에이전트를 새로 게시해도 여기서 바꾸기 전까지는 그대로예요.">
+      <Select value={String(d.version_no)} onValueChange={(v) => set({ version_no: Number(v) })}>
+        <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          {(versions.length ? versions : [{ version_no: d.version_no, note: null }]).map((v) => (
+            <SelectItem key={v.version_no} value={String(v.version_no)}>v{v.version_no}{v.note ? ` · ${v.note}` : ''}</SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </Field>
+  )
+  const tool = node.type === 'tool' ? tools.find((o) => o.id === node.data.tool_id) : undefined
 
   return (
-    <div className="space-y-4 p-4">
-      <p className="text-xs text-muted-foreground">{k.hint}</p>
-      <Field label="노드 이름">
-        <Input value={node.data.label} onChange={(e) => set({ label: e.target.value })} />
-      </Field>
+    <div className="pb-4">
+      <Section title="기본">
+        <p className="text-xs text-muted-foreground">{t(k.hint)}</p>
+        <Field label="단계 이름" hint="캔버스와 실행 결과에 보이는 이름이에요.">
+          <Input value={node.data.label} onChange={(e) => set({ label: e.target.value })} />
+        </Field>
+      </Section>
 
       {node.type === 'start' && (
         <>
-          <Field label="실행 방식" hint={node.data.trigger.type === 'chat' ? '채팅에서 이 워크플로를 불러 실행해요.' : undefined}>
-            <Select value={node.data.trigger.type} onValueChange={(v) => set({ trigger: (v === 'schedule' ? { type: v, cron: '' } : { type: v }) as Trigger })}>
-              <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-              <SelectContent>{Object.entries(TRIGGER).map(([t, l]) => <SelectItem key={t} value={t}>{l}</SelectItem>)}</SelectContent>
-            </Select>
-          </Field>
-          {node.data.trigger.type === 'schedule' && (
-            <Field label="예약 (cron)" hint="분 시 일 월 요일. 예: 0 9 * * 1-5 = 평일 오전 9시">
-              <Input className="font-mono" value={node.data.trigger.cron} onChange={(e) => set({ trigger: { type: 'schedule', cron: e.target.value } })} />
-            </Field>
-          )}
-          <Field label="입력 변수" hint="실행할 때 받을 값이에요. 뒤 노드에서 {{input.key}} 로 써요.">
-            <FieldsEditor fields={inputs} onChange={onInputs} />
-          </Field>
+          <Section title="실행할 때 받을 값">
+            <p className="text-xs text-muted-foreground">{t('실행할 때마다 바뀌는 값을 정해요 (예: 문의 내용, 기준일). 뒤 단계에서 앞 단계 값 넣기로 골라 써요.')}</p>
+            <FieldsEditor fields={inputs} onChange={onInputs} base="value" addLabel="받을 값 추가" />
+          </Section>
+          <Section title="언제 실행할까요">
+            <p className="text-xs text-muted-foreground">{t('켜 둔 트리거가 없으면 실행 버튼으로만 돌아요.')}</p>
+            {triggers}
+          </Section>
         </>
       )}
 
       {node.type === 'end' && (
-        <Field label="결과 값" hint="워크플로 결과로 내보내요. 하위 워크플로로 불리면 부른 쪽이 받아요.">
-          <PairsEditor pairs={node.data.outputs} vars={vars} onChange={(outputs) => set({ outputs })} make={() => ({ key: '', value: '' })} />
-        </Field>
+        <Section title="결과로 내보낼 값">
+          <p className="text-xs text-muted-foreground">{t('워크플로 결과예요. 하위 워크플로로 불리면 부른 쪽이 이 값을 받아요.')}</p>
+          <PairsEditor pairs={node.data.outputs} vars={vars} onChange={(outputs) => set({ outputs })} make={(key) => ({ key, value: '' })} base="result" />
+        </Section>
       )}
 
-      {node.type === 'agent' && (
-        <>
-          {agentFields(node.data)}
-          <Field label="프롬프트" hint="공유 파일은 경로가 들어가요.">
-            <Template rows={4} value={node.data.task} vars={vars} onChange={(task) => set({ task })} />
-          </Field>
-          <Field label="출력 변수 (구조화 출력)" hint="짧은 값은 글·숫자로, 긴 산출물은 공유 파일로 넘겨요.">
-            <FieldsEditor fields={node.data.outputs} onChange={(outputs) => set({ outputs })} />
-          </Field>
-          <RunPolicyFields data={node.data} onChange={set} />
-        </>
-      )}
+      {(node.type === 'agent' || node.type === 'loop') && (() => {
+        // 반복은 에이전트 단계의 스위치 하나다. 켜면 반복 칸(loop)으로, 끄면 에이전트 칸으로 바꾼다
+        const looping = node.type === 'loop'
+        const base = { label: node.data.label, agent_id: node.data.agent_id, version_no: node.data.version_no, outputs: node.data.outputs,
+          retry: node.data.retry, on_error: node.data.on_error }
+        const toggle = (on: boolean) => on
+          ? onConvert('loop', { ...base, items: '', concurrency: 1, task: node.data.task.includes(ITEM) ? node.data.task : `${node.data.task}${node.data.task ? '\n\n' : ''}${t('항목')}: ${ITEM}` })
+          : onConvert('agent', { ...base, task: node.data.task })
+        return (
+          <>
+            <Section title="에이전트에게 시킬 일">
+              {agentPicker(node.data)}
+              <div className="flex items-start gap-3 rounded-lg border bg-background p-3">
+                <div className="grid flex-1 gap-0.5">
+                  <Label htmlFor={`loop-${node.id}`} className="text-xs">{t('목록 항목마다 반복')}</Label>
+                  <p className="text-xs text-muted-foreground">{t('앞 단계의 목록을 받아 항목마다 이 에이전트를 실행하고 결과를 목록(results)으로 모아요.')}</p>
+                </div>
+                <Switch id={`loop-${node.id}`} checked={looping} onCheckedChange={toggle} />
+              </div>
+              {node.type === 'loop' && (
+                <Field label="반복할 목록" error={node.data.items ? undefined : '반복할 목록을 골라 주세요.'}>
+                  <ValuePicker value={node.data.items} vars={vars} onChange={(items) => set({ items })} placeholder="목록 값 고르기" />
+                </Field>
+              )}
+              <Field label={looping ? '항목마다 시킬 일' : '시킬 일'} error={node.data.task.trim() ? undefined : NO_TASK}
+                hint={looping ? '{{item}} 자리에 지금 항목이 들어가요.' : '공유 파일 값은 파일 경로로 들어가요.'}>
+                <Template rows={5} value={node.data.task} invalid={!node.data.task.trim()} onChange={(task) => set({ task })}
+                  vars={looping ? [{ path: 'item', label: t('지금 항목 (item)'), type: 'string' }, ...vars] : vars}
+                  placeholder="예: 아래 문의에 내규를 근거로 답해 줘. 문의: (앞 단계 값 넣기로 고르기)" />
+              </Field>
+            </Section>
+            <Section title={looping ? '항목 하나에서 넘길 값' : '다음 단계로 넘길 값'}>
+              <p className="text-xs text-muted-foreground">{looping
+                ? t('항목마다 에이전트 답에서 뽑을 값이에요. 뒤 단계는 results(항목별 결과 목록)와 count 를 써요.')
+                : t('에이전트 답에서 따로 뽑아 뒤 단계가 쓸 값이에요. 답 전체는 늘 reply 로 넘어가요. 긴 산출물은 공유 파일로 넘겨요.')}</p>
+              <FieldsEditor fields={node.data.outputs} onChange={(outputs) => set({ outputs })} base="result" addLabel="넘길 값 추가" />
+            </Section>
+            <Advanced>
+              {versionPicker(node.data)}
+              {node.type === 'loop' && (
+                <Field label="동시에 실행할 개수">
+                  <Input type="number" min={1} max={10} className="h-8" value={node.data.concurrency} onChange={(e) => set({ concurrency: Math.min(10, Math.max(1, Number(e.target.value))) })} />
+                </Field>
+              )}
+              <RunPolicyFields data={node.data} onChange={set} />
+            </Advanced>
+          </>
+        )
+      })()}
 
       {node.type === 'approval' && (
         <>
-          <Field label="승인자">
-            <Select value={node.data.approver_user_id == null ? SELF : String(node.data.approver_user_id)}
-              onValueChange={(v) => set({ approver_user_id: v === SELF ? null : Number(v) })}>
-              <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value={SELF}>실행한 사람</SelectItem>
-                {users.map((u) => <SelectItem key={u.id} value={String(u.id)}>{u.name} · {u.dept_name}</SelectItem>)}
-              </SelectContent>
-            </Select>
-          </Field>
-          <Field label="승인자에게 보일 설명">
-            <Template rows={3} value={node.data.message} vars={vars} onChange={(message) => set({ message })} />
-          </Field>
-          <Field label="결정 기한 (시간)" hint="비우면 기한 없음. 지나면 반려로 처리해요.">
-            <Input type="number" min={1} className="h-8" value={node.data.timeout_hours ?? ''} onChange={(e) => set({ timeout_hours: e.target.value ? Number(e.target.value) : null })} />
-          </Field>
+          <Section title="누가 승인할까요">
+            <Field label="승인자">
+              <Select value={node.data.approver_user_id == null ? SELF : String(node.data.approver_user_id)}
+                onValueChange={(v) => set({ approver_user_id: v === SELF ? null : Number(v) })}>
+                <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={SELF}>{t('실행한 사람')}</SelectItem>
+                  {users.map((u) => <SelectItem key={u.id} value={String(u.id)}>{u.name} · {u.dept_name}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </Field>
+            <Field label="승인자에게 보일 설명" hint="무엇을 보고 결정하면 되는지 적어요.">
+              <Template rows={3} value={node.data.message} vars={vars} onChange={(message) => set({ message })} />
+            </Field>
+          </Section>
+          <Advanced>
+            <Field label="결정 기한 (시간)" hint="비우면 기한 없음. 지나면 반려로 처리해요.">
+              <Input type="number" min={1} className="h-8" value={node.data.timeout_hours ?? ''} onChange={(e) => set({ timeout_hours: e.target.value ? Number(e.target.value) : null })} />
+            </Field>
+          </Advanced>
         </>
       )}
 
       {node.type === 'condition' && (
-        <>
+        <Section title="어떤 조건으로 나눌까요">
+          <p className="text-xs text-muted-foreground">{t("예전 조건 분기예요. 새로 넣을 때는 '분기'를 써요.")}</p>
           <Field label="맞는 기준">
             <Select value={node.data.match} onValueChange={(v) => set({ match: v as 'all' | 'any' })}>
               <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">모두 충족하면 IF (AND)</SelectItem>
-                <SelectItem value="any">하나라도 충족하면 IF (OR)</SelectItem>
+                <SelectItem value="all">{t('모두 충족하면 IF (AND)')}</SelectItem>
+                <SelectItem value="any">{t('하나라도 충족하면 IF (OR)')}</SelectItem>
               </SelectContent>
             </Select>
           </Field>
-          <Field label="규칙" hint="IF·ELSE 갈래는 노드 아래쪽 점에서 이어요.">
+          <Field label="규칙" hint="IF·ELSE 갈래는 단계 오른쪽 점에서 이어요.">
             <div className="space-y-2">
               {node.data.rules.map((r, i) => {
                 const rules = node.data.rules
                 const setRule = (p: Partial<typeof r>) => set({ rules: rules.map((x, j) => (j === i ? { ...x, ...p } : x)) })
                 return (
-                  <div key={i} className="space-y-1 rounded-md border p-2">
+                  <div key={i} className="space-y-1 rounded-lg border bg-background p-2">
                     <ValuePicker value={r.attr} vars={comparable} onChange={(attr) => setRule({ attr })} />
                     <div className="flex gap-1">
                       <OpValue op={r.op} value={r.value} onOp={(op) => setRule({ op })} onValue={(value) => setRule({ value })} />
-                      <Button size="icon-sm" variant="ghost" onClick={() => set({ rules: rules.filter((_, j) => j !== i) })}><X /></Button>
+                      <Button size="icon-sm" variant="ghost" aria-label={t('빼기')} onClick={() => set({ rules: rules.filter((_, j) => j !== i) })}><X /></Button>
                     </div>
                   </div>
                 )
               })}
               <Button size="sm" variant="outline" onClick={() => set({ rules: [...node.data.rules, { attr: comparable[0]?.path ?? '', op: 'eq', value: '' }] })}>
-                <Plus /> 규칙 추가
+                <Plus /> {t('규칙 추가')}
               </Button>
             </div>
           </Field>
-        </>
+        </Section>
       )}
 
-      {node.type === 'switch' && (
-        <>
-          <Field label="비교할 값">
-            <ValuePicker value={node.data.attr} vars={comparable} onChange={(attr) => set({ attr })} />
-          </Field>
-          <Field label="갈래" hint="위에서부터 처음 맞는 갈래로 가요. 안 맞으면 '그 외'.">
-            <div className="space-y-2">
-              {node.data.cases.map((c, i) => {
-                const cases = node.data.cases
-                const setCase = (p: Partial<typeof c>) => set({ cases: cases.map((x, j) => (j === i ? { ...x, ...p } : x)) })
-                return (
-                  <div key={c.id} className="flex gap-1">
-                    <OpValue op={c.op} value={c.value} onOp={(op) => setCase({ op })} onValue={(value) => setCase({ value })} />
-                    <Button size="icon-sm" variant="ghost" onClick={() => set({ cases: cases.filter((_, j) => j !== i) })}><X /></Button>
-                  </div>
-                )
-              })}
-              <Button size="sm" variant="outline" onClick={() => {
-                const ids = node.data.cases.map((c) => Number(c.id.slice(1)) || 0)
-                set({ cases: [...node.data.cases, { id: `c${Math.max(0, ...ids) + 1}`, op: 'eq', value: '' }] })
-              }}><Plus /> 갈래 추가</Button>
-            </div>
-          </Field>
-        </>
-      )}
+      {node.type === 'switch' && (() => {
+        // 분기 하나로 조건(맞으면/아니면)과 여러 갈래를 다 한다. 갈래마다 비교할 값을 따로 고를 수 있다
+        const cases = node.data.cases
+        const one = cases.length === 1
+        const setCase = (i: number, p: Partial<(typeof cases)[number]>) => set({ cases: cases.map((x, j) => (j === i ? { ...x, ...p } : x)) })
+        return (
+          <Section title="어떻게 나눌까요">
+            <p className="text-xs text-muted-foreground">{one
+              ? t("맞으면 '맞으면' 선으로, 아니면 '아니면' 선으로 가요. 갈래를 더하면 여러 갈래로 나눠요.")
+              : t("위에서부터 처음 맞는 갈래로 가요. 하나도 안 맞으면 '그 외' 선으로 가요.")}</p>
+            {cases.map((c, i) => (
+              <div key={c.id} className="space-y-1.5 rounded-lg border bg-background p-2">
+                <div className="flex items-center justify-between text-xs font-medium">
+                  {one ? t('맞으면') : t('갈래 {n}', { n: i + 1 })}
+                  {!one && <Button size="icon-sm" variant="ghost" aria-label={t('빼기')} onClick={() => set({ cases: cases.filter((_, j) => j !== i) })}><X /></Button>}
+                </div>
+                <ValuePicker value={c.attr || node.data.attr} vars={comparable} onChange={(attr) => setCase(i, { attr })} placeholder="비교할 값 고르기" />
+                {!(c.attr || node.data.attr) && <p role="alert" className="text-xs text-destructive">{t('비교할 값을 골라 주세요.')}</p>}
+                <div className="flex gap-1"><OpValue op={c.op} value={c.value} onOp={(op) => setCase(i, { op })} onValue={(value) => setCase(i, { value })} /></div>
+              </div>
+            ))}
+            <Button size="sm" variant="outline" onClick={() => {
+              const ids = cases.map((c) => Number(c.id.slice(1)) || 0)
+              const last = cases[cases.length - 1]
+              set({ cases: [...cases, { id: `c${Math.max(0, ...ids) + 1}`, attr: last?.attr || node.data.attr, op: 'eq', value: '' }] })
+            }}><Plus /> {t('갈래 추가')}</Button>
+            <p className="text-xs text-muted-foreground">{one ? t('아니면: 위 조건에 안 맞을 때') : t('그 외: 위 갈래에 하나도 안 맞을 때')}</p>
+          </Section>
+        )
+      })()}
 
       {node.type === 'merge' && (
-        <Field label="기다리는 방식">
-          <Select value={node.data.wait} onValueChange={(v) => set({ wait: v as 'all' | 'any' })}>
-            <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">모든 갈래가 끝나면</SelectItem>
-              <SelectItem value="any">먼저 끝난 갈래로 바로</SelectItem>
-            </SelectContent>
-          </Select>
-        </Field>
-      )}
-
-      {node.type === 'loop' && (
-        <>
-          <Field label="목록" hint="이 목록의 항목마다 실행해요. 결과는 {{노드id.results}} 로 모여요.">
-            <ValuePicker value={node.data.items} vars={vars} onChange={(items) => set({ items })} placeholder="목록 값 고르기" />
+        <Section title="어떻게 모을까요">
+          <Field label="기다리는 방식">
+            <Select value={node.data.wait} onValueChange={(v) => set({ wait: v as 'all' | 'any' })}>
+              <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{t('모든 갈래가 끝나면')}</SelectItem>
+                <SelectItem value="any">{t('먼저 끝난 갈래로 바로')}</SelectItem>
+              </SelectContent>
+            </Select>
           </Field>
-          {agentFields(node.data)}
-          <Field label="항목마다 할 일 (프롬프트)" hint="{{item}} 이 지금 항목이에요.">
-            <Template rows={3} value={node.data.task} vars={[{ path: 'item', label: '지금 항목 (item)', type: 'string' }, ...vars]} onChange={(task) => set({ task })} />
-          </Field>
-          <Field label="동시에 실행할 개수">
-            <Input type="number" min={1} className="h-8" value={node.data.concurrency} onChange={(e) => set({ concurrency: Math.max(1, Number(e.target.value)) })} />
-          </Field>
-          <Field label="항목 하나의 출력 변수">
-            <FieldsEditor fields={node.data.outputs} onChange={(outputs) => set({ outputs })} />
-          </Field>
-          <RunPolicyFields data={node.data} onChange={set} />
-        </>
+        </Section>
       )}
 
       {node.type === 'wait' && (
-        <>
+        <Section title="얼마나 기다릴까요">
           <Field label="기다리는 방식">
             <Select value={node.data.mode} onValueChange={(v) => set((v === 'duration' ? { mode: v, minutes: 60 } : { mode: v, until: '' }) as Partial<FlowNode['data']>)}>
               <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
               <SelectContent>
-                <SelectItem value="duration">정한 시간만큼</SelectItem>
-                <SelectItem value="until">정한 시각까지</SelectItem>
+                <SelectItem value="duration">{t('정한 시간만큼')}</SelectItem>
+                <SelectItem value="until">{t('정한 시각까지')}</SelectItem>
               </SelectContent>
             </Select>
           </Field>
@@ -356,60 +466,75 @@ export function Inspector({ node, inputs, agents, users, tools, workflows, vars,
               <Input type="number" min={1} className="h-8" value={node.data.minutes} onChange={(e) => set({ minutes: Math.max(1, Number(e.target.value)) })} />
             </Field>
           ) : (
-            <Field label="시각" hint="예: 2027-01-02T09:00 또는 {{input.due}}">
+            <Field label="시각" hint="예: 2027-01-02T09:00, 또는 앞 단계 값">
               <Template value={node.data.until} vars={vars} onChange={(until) => set({ until })} />
             </Field>
           )}
-        </>
+        </Section>
       )}
 
       {node.type === 'tool' && (
         <>
-          <Field label="도구">
-            <Select value={node.data.tool_id} onValueChange={(tool_id) => set({ tool_id, label: tools.find((t) => t.id === tool_id)?.display_name ?? node.data.label })}>
-              <SelectTrigger className="w-full"><SelectValue placeholder="도구 고르기" /></SelectTrigger>
-              <SelectContent>
-                {tools.map((t) => <SelectItem key={t.id} value={t.id}>{t.display_name}{t.category ? ` · ${t.category}` : ''}{t.needs_approval ? ' · 승인' : ''}</SelectItem>)}
-              </SelectContent>
-            </Select>
-          </Field>
-          {tools.find((t) => t.id === node.data.tool_id)?.needs_approval && (
-            <p className="rounded-md bg-warning/10 px-2 py-1.5 text-xs text-warning">쓰기·발송 도구라 실행 전에 승인을 받아요.</p>
+          <Section title="어떤 도구를 쓸까요">
+            <ToolPicker tools={tools} value={node.data.tool_id} onChange={(o) => set({ tool_id: o.id, label: o.display_name, args: [] })} />
+            {tool?.needs_approval && <p className="rounded-md bg-warning/10 px-2 py-1.5 text-xs text-warning">{t('쓰기·발송 도구라 실행 전에 승인을 받아요.')}</p>}
+          </Section>
+          {tool && (
+            <Section title="도구에 넘길 값">
+              <p className="text-xs text-muted-foreground">{t('값을 직접 적거나 앞 단계 값을 넣어요. 도구 결과는 뒤 단계에서 이 단계의 result 로 써요.')}</p>
+              <ToolArgs tool={tool} args={node.data.args} vars={vars} onChange={(args) => set({ args })} />
+            </Section>
           )}
-          <Field label="인자" hint="도구에 넘길 값이에요. 결과는 {{노드id.result}} 로 써요.">
-            <PairsEditor pairs={node.data.args} vars={vars} onChange={(args) => set({ args })} make={() => ({ key: '', value: '' })} keyPlaceholder="인자 이름" />
-          </Field>
-          <RunPolicyFields data={node.data} onChange={set} />
+          <Advanced><RunPolicyFields data={node.data} onChange={set} /></Advanced>
         </>
       )}
 
       {node.type === 'transform' && (
-        <Field label="변수" hint="뒤 노드에서 {{노드id.key}} 로 써요.">
-          <PairsEditor pairs={node.data.assignments} vars={vars} onChange={(assignments) => set({ assignments })}
-            make={() => ({ key: '', value: '', type: 'string' as const })}
+        <Section title="만들 값">
+          <p className="text-xs text-muted-foreground">{t('앞 단계 값으로 새 값을 만들어요. 뒤 단계에서 앞 단계 값 넣기로 골라 써요.')}</p>
+          <PairsEditor pairs={node.data.assignments} vars={vars} onChange={(assignments) => set({ assignments })} base="value"
+            make={(key) => ({ key, value: '', type: 'string' as const })}
             extra={(p, setP) => (
               <Select value={p.type} onValueChange={(v) => setP({ type: v as FieldDef['type'] })}>
                 <SelectTrigger size="sm" className="w-24"><SelectValue /></SelectTrigger>
-                <SelectContent>{Object.entries(FIELD_TYPES).map(([t, l]) => <SelectItem key={t} value={t}>{l}</SelectItem>)}</SelectContent>
+                <SelectContent>{Object.entries(FIELD_TYPES).map(([k2, l]) => <SelectItem key={k2} value={k2}>{t(l)}</SelectItem>)}</SelectContent>
               </Select>
             )} />
-        </Field>
+        </Section>
       )}
 
       {node.type === 'subworkflow' && (
         <>
-          <Field label="워크플로" hint="배포된 워크플로만 부를 수 있어요.">
-            <Select value={node.data.workflow_id} onValueChange={(id) => {
-              const w = workflows.find((x) => x.id === id)!
-              set({ workflow_id: w.id, release_no: w.latest_release_no!, label: w.name, inputs: [] })
-            }}>
-              <SelectTrigger className="w-full"><SelectValue placeholder="워크플로 고르기" /></SelectTrigger>
-              <SelectContent>{workflows.map((w) => <SelectItem key={w.id} value={w.id}>{w.name}</SelectItem>)}</SelectContent>
-            </Select>
-          </Field>
-          {node.data.workflow_id && (
-            <>
-              <Field label="버전" hint="고정한 버전으로만 돌아요.">
+          <Section title="어떤 워크플로를 부를까요">
+            <Field label="워크플로" hint="게시된 워크플로만 부를 수 있어요.">
+              <Select value={node.data.workflow_id} onValueChange={(id) => {
+                const w = workflows.find((x) => x.id === id)!
+                set({ workflow_id: w.id, release_no: w.latest_release_no!, label: w.name, inputs: [] })
+              }}>
+                <SelectTrigger className="w-full"><SelectValue placeholder={t('워크플로 고르기')} /></SelectTrigger>
+                <SelectContent>{workflows.map((w) => <SelectItem key={w.id} value={w.id}>{w.name}</SelectItem>)}</SelectContent>
+              </Select>
+            </Field>
+            {node.data.workflow_id && (
+              <Field label="넘길 값" hint={sub && !sub.draft_graph.inputs.length ? '이 워크플로는 받는 값이 없어요.' : undefined}>
+                <div className="space-y-2">
+                  {sub?.draft_graph.inputs.map((f) => {
+                    const cur = node.data.inputs.find((p) => p.key === f.key)?.value ?? ''
+                    const others = node.data.inputs.filter((p) => p.key !== f.key)
+                    return (
+                      <div key={f.key} className="space-y-1">
+                        <div className="text-xs"><span className="font-mono">{f.key}</span> <span className="text-muted-foreground">{f.description}</span></div>
+                        <Template value={cur} vars={vars} onChange={(value) => set({ inputs: [...others, { key: f.key, value }] })} />
+                      </div>
+                    )
+                  })}
+                </div>
+              </Field>
+            )}
+          </Section>
+          <Advanced>
+            {node.data.workflow_id && (
+              <Field label="워크플로 버전" hint="고른 버전으로만 돌아요.">
                 <Select value={String(node.data.release_no)} onValueChange={(v) => set({ release_no: Number(v) })}>
                   <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                   <SelectContent>
@@ -419,32 +544,18 @@ export function Inspector({ node, inputs, agents, users, tools, workflows, vars,
                   </SelectContent>
                 </Select>
               </Field>
-              <Field label="넘길 입력" hint={sub && !sub.draft_graph.inputs.length ? '이 워크플로는 입력 변수가 없어요.' : undefined}>
-                <div className="space-y-2">
-                  {sub?.draft_graph.inputs.map((f) => {
-                    const cur = node.data.inputs.find((p) => p.key === f.key)?.value ?? ''
-                    const others = node.data.inputs.filter((p) => p.key !== f.key)
-                    return (
-                      <div key={f.key} className="space-y-1">
-                        <div className="text-xs">{f.key} <span className="text-muted-foreground">{f.description}</span></div>
-                        <Template value={cur} vars={vars} onChange={(value) => set({ inputs: [...others, { key: f.key, value }] })} />
-                      </div>
-                    )
-                  })}
-                </div>
-              </Field>
-            </>
-          )}
-          <RunPolicyFields data={node.data} onChange={set} />
+            )}
+            <RunPolicyFields data={node.data} onChange={set} />
+          </Advanced>
         </>
       )}
 
       {node.type === 'notify' && (
-        <>
+        <Section title="누구에게 어떻게 알릴까요">
           <Field label="채널" hint={node.data.channel === 'mail' ? '메일은 발송이라 정책에 따라 승인을 받아요.' : undefined}>
             <Select value={node.data.channel} onValueChange={(v) => set({ channel: v as keyof typeof CHANNELS })}>
               <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-              <SelectContent>{Object.entries(CHANNELS).map(([c, l]) => <SelectItem key={c} value={c}>{l}</SelectItem>)}</SelectContent>
+              <SelectContent>{Object.entries(CHANNELS).map(([c, l]) => <SelectItem key={c} value={c}>{t(l)}</SelectItem>)}</SelectContent>
             </Select>
           </Field>
           <Field label="받는 사람" hint="아무도 안 고르면 실행한 사람에게 보내요.">
@@ -453,12 +564,12 @@ export function Inspector({ node, inputs, agents, users, tools, workflows, vars,
                 {node.data.to_user_ids.map((id) => (
                   <span key={id} className="inline-flex items-center gap-1 rounded-md bg-muted px-2 py-0.5 text-xs">
                     {users.find((u) => u.id === id)?.name ?? id}
-                    <button type="button" onClick={() => set({ to_user_ids: node.data.to_user_ids.filter((x) => x !== id) })}><X className="size-3" /></button>
+                    <button type="button" aria-label={t('빼기')} onClick={() => set({ to_user_ids: node.data.to_user_ids.filter((x) => x !== id) })}><X className="size-3" /></button>
                   </span>
                 ))}
               </div>
               <Select value="" onValueChange={(v) => set({ to_user_ids: [...node.data.to_user_ids, Number(v)] })}>
-                <SelectTrigger size="sm" className="w-full"><SelectValue placeholder="+ 받는 사람 추가" /></SelectTrigger>
+                <SelectTrigger size="sm" className="w-full"><SelectValue placeholder={t('+ 받는 사람 추가')} /></SelectTrigger>
                 <SelectContent>
                   {users.filter((u) => !node.data.to_user_ids.includes(u.id)).map((u) => <SelectItem key={u.id} value={String(u.id)}>{u.name} · {u.dept_name}</SelectItem>)}
                 </SelectContent>
@@ -471,16 +582,20 @@ export function Inspector({ node, inputs, agents, users, tools, workflows, vars,
           <Field label="내용">
             <Template rows={3} value={node.data.message} vars={vars} onChange={(message) => set({ message })} />
           </Field>
-        </>
+        </Section>
       )}
 
       {node.type === 'note' && (
-        <Field label="메모">
+        <Section title="메모">
           <Textarea rows={5} value={node.data.text} onChange={(e) => set({ text: e.target.value })} />
-        </Field>
+        </Section>
       )}
 
-      {node.type !== 'start' && <Button variant="destructive" size="sm" onClick={onDelete}><Trash2 /> 노드 삭제</Button>}
+      {node.type !== 'start' && (
+        <div className="border-t px-4 pt-4">
+          <Button variant="ghost" size="sm" className="text-destructive hover:bg-destructive/10 hover:text-destructive" onClick={onDelete}><Trash2 /> {t('이 단계 삭제')}</Button>
+        </div>
+      )}
     </div>
   )
 }

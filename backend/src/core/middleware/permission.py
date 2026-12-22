@@ -7,7 +7,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from dataclasses import asdict
 from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware, ToolCallRequest
@@ -15,6 +16,7 @@ from langchain_core.messages import ToolMessage
 from langgraph.types import Command, interrupt
 
 from core.run_context import RunContext
+from core.safeguard import ContentCheck
 from permission.contracts import (
     ApprovalOutcome,
     AuditLogger,
@@ -49,11 +51,16 @@ def _outcome(resume: Any) -> ApprovalOutcome:
 class PermissionMiddleware(AgentMiddleware):
     name = "permission"
 
-    def __init__(self, checker: PermissionChecker, audit: AuditLogger, guarded_tools: Iterable[str]) -> None:
+    def __init__(self, checker: PermissionChecker, audit: AuditLogger, guarded_tools: Iterable[str],
+                 destinations: Mapping[str, Any] | None = None, actor: Mapping[str, Any] | None = None,
+                 content_check: ContentCheck | None = None) -> None:
         super().__init__()
         self.checker = checker
         self.audit = audit
         self.guarded_tools = frozenset(guarded_tools)
+        self.destinations = destinations if destinations is not None else {}  # 툴 → MCP 서버 (egress.Destination)
+        self.actor = dict(actor) if actor else None  # 실행 주체 (메인·서브에이전트·참조 에이전트)
+        self.content_check = content_check  # 발송 전 검사 (Kanana Siren). 결과는 context["content"]
 
     async def awrap_tool_call(
         self,
@@ -69,10 +76,12 @@ class PermissionMiddleware(AgentMiddleware):
             raise RuntimeError("RunContext 없이 우리 툴을 실행할 수 없습니다 (권한 검사 주체를 알 수 없음)")
 
         tool_meta = (request.tool.metadata or {}) if request.tool else {}
+        args = dict(request.tool_call["args"])
+        content = await self.content_check.context(tool_meta.get("effect"), args) if self.content_check else None
         call = ToolCall(
             call_id=request.tool_call["id"],
             tool_name=name,
-            arguments=dict(request.tool_call["args"]),
+            arguments=args,
             principal=ctx.principal,
             session_id=ctx.session_id,
             agent_id=ctx.agent_id,
@@ -84,9 +93,18 @@ class PermissionMiddleware(AgentMiddleware):
                              "sources": request.state.get("doc_sources") or [],
                              "held": ctx.verification_held},
                 "agent": {"role": ctx.workflow_role, "effects": ROLE_EFFECTS.get(ctx.workflow_role)},
+                **({"destination": asdict(dest)} if (dest := self.destinations.get(name)) is not None else {}),
+                **({"actor": self.actor} if self.actor else {}),
+                **({"content": content} if content is not None else {}),  # 보낼 글의 위험 분류 (content.risk)
             },
         )
         result = await self.checker.check(call)
+        supplemental = getattr(self.checker, "supplemental_rules", None)
+        matches = await supplemental(call) if supplemental is not None else ()
+        for mode, rule in matches:
+            if mode == "observe":
+                observation = PermissionResult(rule.decision, rule.reason, rule_id=rule.id)
+                await self.audit.log(AuditRecord(call=call, result=observation, event_type="policy_observed"))
 
         if result.decision is Decision.DENY:
             await self.audit.log(AuditRecord(call=call, result=result))
@@ -105,6 +123,12 @@ class PermissionMiddleware(AgentMiddleware):
         response = await handler(request)
         ok = not (isinstance(response, ToolMessage) and response.status == "error")
         await self.audit.log(AuditRecord(call=call, result=result, approval=approval, executed=True, tool_ok=ok))
+        masked = next((rule for mode, rule in matches if mode == "mask"), None)
+        if isinstance(response, ToolMessage) and masked is not None:
+            await self.audit.log(AuditRecord(call=call, result=PermissionResult(
+                Decision.ALLOW, masked.reason, rule_id=masked.id), event_type="policy_masked"))
+            return response.model_copy(update={"content": "정책에 따라 도구 응답을 가렸습니다.", "artifact": None,
+                                               "additional_kwargs": {}, "response_metadata": {}})
         return response
 
     @staticmethod
@@ -117,6 +141,8 @@ class PermissionMiddleware(AgentMiddleware):
             "arguments": call.arguments,
             "reason": result.reason,
             "approver": result.approver,
+            "actor": call.context.get("actor"),  # 서브에이전트가 요청했으면 승인 카드에 누가 요청했는지 보인다
+            "content": call.context.get("content"),  # 보낼 글의 위험 분류 (Kanana Siren). 승인 카드에 경고로 보인다
         }
 
     @staticmethod

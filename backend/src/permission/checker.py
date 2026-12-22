@@ -12,12 +12,12 @@ import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from typing import Any
 
-from permission.contracts import Condition, Decision, PermissionResult, PolicyRule, ToolCall
+from permission.contracts import MODEL_RULE_PREFIX, Condition, Decision, PermissionResult, PolicyRule, ToolCall
 
 _MISSING = object()
 _ROOTS = ("principal", "args")
 # ToolCall.context 에서 읽는 경로 (contracts.ToolCall.context 참고)
-CONTEXT_ROOTS = ("tool", "agent", "envelope", "recipient", "env")
+CONTEXT_ROOTS = ("tool", "agent", "envelope", "recipient", "env", "model", "destination", "content")
 
 
 def _compare(op: Callable[[Any, Any], bool]) -> Callable[[Any, Any], bool]:
@@ -117,7 +117,10 @@ def condition_holds(cond: Condition, call: ToolCall) -> bool:
 
 
 def rule_matches(rule: PolicyRule, call: ToolCall) -> bool:
-    if rule.tool != "*" and rule.tool != call.tool_name:
+    if rule.tool == "*":
+        if call.tool_name.startswith(MODEL_RULE_PREFIX):  # 모델 판정은 'model:<id>' 규칙만 본다
+            return False
+    elif rule.tool != call.tool_name:
         return False
     if rule.roles and not set(rule.roles) & set(call.principal.roles):
         return False
@@ -142,11 +145,6 @@ class AbacChecker:
 
     async def check(self, call: ToolCall) -> PermissionResult:
         return decide(self.rules, self.default, call)
-
-
-def create_checker(*, rules: list[PolicyRule], default: Decision) -> AbacChecker:
-    """contracts.CheckerFactory."""
-    return AbacChecker(rules, default)
 
 
 RuleSource = Callable[[], Awaitable[list[PolicyRule]]]

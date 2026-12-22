@@ -136,3 +136,74 @@ def test_unknown_tool_and_reserved_name_rejected():
     bad = AgentSpec(name="m", system_prompt="", subagents=(SubAgentSpec(name="general-purpose", description="", system_prompt=""),))
     with pytest.raises(ValueError):
         build(bad, models, {}, [])
+
+
+# ── 게시 에이전트를 서브에이전트로 (CompiledSubAgent) · 실행 주체 기록 ─────────────
+
+from agents.deep.builder import AgentRefSpec, model_ids  # noqa: E402
+from app.services.runs import ticket_from_interrupt  # noqa: E402
+
+CHILD = AgentSpec(name="mailer", system_prompt="메일 담당", tools=("send_mail",), model_id="sub")
+REF = AgentRefSpec(agent_id=12, version_no=3, name="mail_agent", description="메일 보내기", spec=CHILD)
+REF_ACTOR = {"kind": "agent_ref", "name": "mail_agent", "agent_id": 12, "version_no": 3}
+
+
+@pytest.mark.parametrize(("outcome", "runs"), [("approved", True), ("rejected", False)])
+async def test_published_agent_subagent_asks_and_records_actor(outcome, runs):
+    executed: list[str] = []
+    spec = AgentSpec(name="main", system_prompt="", subagents=(REF,))
+    models = {
+        None: scripted(call_tool("task", {"subagent_type": "mail_agent", "description": "x 에게 메일"}, "c1"),
+                       AIMessage(content="끝")),
+        "sub": scripted(call_tool("send_mail", {"to": "x"}, "s1"), AIMessage(content="서브 끝")),
+    }
+    agent, checker, audit = build(spec, models, {"send_mail": Decision.ASK}, executed)
+
+    first = await run(agent, {"messages": [{"role": "user", "content": "메일 보내"}]})
+    [pending] = first["__interrupt__"]
+    assert pending.value["actor"] == REF_ACTOR  # 승인 카드에 누가 요청했는지
+    ticket = ticket_from_interrupt(pending, "t1", RunContext(principal=PRINCIPAL, session_id="s1"))
+    assert ticket.title.endswith("(mail_agent)")
+    final = await run(agent, Command(resume={"outcome": outcome}))
+
+    assert executed == (["send_mail"] if runs else [])
+    assert final["messages"][-1].content == "끝"
+    assert checker.calls[0].context["actor"] == REF_ACTOR
+    assert audit.records[-1].call.context["actor"] == REF_ACTOR and audit.records[-1].approval == outcome
+
+
+async def test_named_subagent_send_is_recorded_with_actor():
+    executed: list[str] = []
+    spec = AgentSpec(name="main", system_prompt="", subagents=(
+        SubAgentSpec(name="mailer", description="메일 담당", system_prompt="", tools=("send_mail",), model_id="sub"),))
+    models = {None: scripted(call_tool("task", {"subagent_type": "mailer", "description": "메일"}, "c1"),
+                             AIMessage(content="끝")),
+              "sub": scripted(call_tool("send_mail", {"to": "x"}, "s1"), AIMessage(content="서브 끝"))}
+    agent, _, audit = build(spec, models, {"send_mail": Decision.ALLOW}, executed)
+    await run(agent, {"messages": [{"role": "user", "content": "메일 보내"}]})
+    assert executed == ["send_mail"]
+    assert audit.records[-1].call.context["actor"] == {"kind": "subagent", "name": "mailer"}
+
+
+async def test_main_agent_calls_are_recorded_as_main():
+    executed: list[str] = []
+    models = {None: scripted(call_tool("search_doc", {"query": "q"}, "c1"), AIMessage(content="끝"))}
+    agent, checker, _ = build(SPEC, models, {"search_doc": Decision.ALLOW}, executed)
+    await run(agent, {"messages": [{"role": "user", "content": "찾아"}]})
+    assert checker.calls[0].context["actor"] == {"kind": "main", "name": "main"}
+
+
+@pytest.mark.parametrize("ref", [
+    AgentRefSpec(agent_id=1, version_no=1, name="unloaded", description="버전 spec 을 안 채움"),
+    AgentRefSpec(agent_id=1, version_no=1, name="nested", description="참조를 또 가진 에이전트",
+                 spec=AgentSpec(name="n", system_prompt="", subagents=(REF,))),
+])
+def test_published_agent_refs_must_be_loaded_and_one_level(ref):
+    with pytest.raises(ValueError):
+        build(AgentSpec(name="main", system_prompt="", subagents=(ref,)), {None: scripted()}, {}, [])
+
+
+def test_model_ids_include_published_agent_models():
+    spec = AgentSpec(name="main", system_prompt="", model_id="main", subagents=(
+        SubAgentSpec(name="a", description="", system_prompt="", tools=("search_doc",)), REF))
+    assert model_ids(spec) == ["main", "main", "sub"]

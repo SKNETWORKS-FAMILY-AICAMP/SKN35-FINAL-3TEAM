@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import os
 import re
 import uuid
 from collections.abc import Callable, Mapping
@@ -16,15 +15,14 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-import yaml
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.config import load_yaml
 from db.models import AuditLog, Doc, PolicyRule as PolicyRuleRow
-from permission.checker import CachedPolicyChecker
+from permission.checker import CachedPolicyChecker, rule_matches
 from permission.contracts import AuditRecord, Condition, Decision, PermissionResult, PolicyRule, ToolCall
 
-DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "permission.yaml"
 SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
 
 
@@ -44,8 +42,7 @@ class PermissionConfig:
 
 
 def load_permission_config(path: str | Path | None = None) -> PermissionConfig:
-    path = Path(path or os.environ.get("PERMISSION_CONFIG") or DEFAULT_CONFIG_PATH)
-    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    raw = load_yaml("permission.yaml", path)
     audit = raw["audit"]
     return PermissionConfig(
         default_decision=Decision(raw["default_decision"]),
@@ -73,11 +70,15 @@ def db_rule_source(sessions: SessionFactory = _default_sessions):
     async def load() -> list[PolicyRule]:
         async with sessions() as session:
             rows = await session.scalars(
-                select(PolicyRuleRow).where(PolicyRuleRow.enabled)
+                select(PolicyRuleRow).where(PolicyRuleRow.enabled, PolicyRuleRow.mode == "enforce")
                 .order_by(PolicyRuleRow.priority, PolicyRuleRow.policy_rule_id))
             return [rule_from_row(r) for r in rows]
 
     return load
+
+
+STRICTNESS = {Decision.ALLOW: 0, Decision.ASK: 1, Decision.DENY: 2}
+SUPERVISED_RULES = {"org-internal-mail", "org-credit-submit"}  # 이 규칙의 승인은 상급 승인자가 본다
 
 
 class DepartmentPolicyChecker(CachedPolicyChecker):
@@ -87,9 +88,33 @@ class DepartmentPolicyChecker(CachedPolicyChecker):
         super().__init__(db_rule_source(sessions), config.default_decision, config.policy_cache_seconds)
         self.sessions = sessions
 
+    async def _matching(self, call: ToolCall, modes: tuple[str, ...]) -> list[tuple[str, PolicyRule]]:
+        async with self.sessions() as session:
+            rows = await session.scalars(select(PolicyRuleRow).where(
+                PolicyRuleRow.enabled, PolicyRuleRow.mode.in_(modes),
+            ).order_by(PolicyRuleRow.priority, PolicyRuleRow.policy_rule_id))
+            matches = [(row.mode, rule_from_row(row)) for row in rows]
+        return [(mode, rule) for mode, rule in matches if rule_matches(rule, call)]
+
+    async def supplemental_rules(self, call: ToolCall) -> list[tuple[str, PolicyRule]]:
+        return await self._matching(call, ("observe", "mask"))
+
+    async def _escalate(self, call: ToolCall, result: PermissionResult) -> tuple[PermissionResult, bool]:
+        """올리기(escalate) 규칙: 적용 규칙으로 정한 결정을 더 엄하게만 바꾼다 (예: 보낼 글의 Siren 위험 분류).
+        거부는 그대로, 허용은 그 규칙의 결정으로, 승인은 승인 흐름(수신자 확인·상급 승인자)을 그대로 두고 사유만 덧붙인다.
+        돌려주는 bool: 올리기 규칙이 결정을 바꿨는지 (바꾼 승인은 상급 승인자가 본다)."""
+        raised = False
+        for _, rule in await self._matching(call, ("escalate",)):
+            if STRICTNESS[rule.decision] <= STRICTNESS[result.decision]:
+                if rule.decision is Decision.ASK and result.decision is Decision.ASK and rule.reason not in result.reason:
+                    result = replace(result, reason=f"{result.reason} {rule.reason}".strip())
+                continue
+            result, raised = PermissionResult(rule.decision, rule.reason, rule.id), True
+        return result, raised
+
     async def check(self, call: ToolCall) -> PermissionResult:
-        result = await super().check(call)
-        if result.decision is not Decision.ASK or result.rule_id not in {"org-internal-mail", "org-credit-submit"}:
+        result, raised = await self._escalate(call, await super().check(call))
+        if result.decision is not Decision.ASK or not (raised or result.rule_id in SUPERVISED_RULES):
             return result
         async with self.sessions() as session:
             if result.rule_id == "org-internal-mail":
@@ -177,7 +202,7 @@ class DbAuditLogger:
     def row(self, record: AuditRecord, user_pk: int) -> dict[str, Any]:
         call, p = record.call, record.call.principal
         return {
-            "event_type": "tool_call",
+            "event_type": record.event_type,
             "call_id": call.call_id,
             "session_id": _as_uuid(call.session_id),
             "run_id": _as_uuid(call.run_id),

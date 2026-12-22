@@ -34,6 +34,7 @@ from pathlib import Path
 
 from docling_core.types.doc import DoclingDocument, TableCell, TableData, TableItem, TextItem
 
+from knowledge.ingestion.parsers.pdf.boxes import inter, iou
 from knowledge.ingestion.parsers.pdf.thresholds import (ABSORB, EXTRA_MAX, INSERT_MIN_COLS as MIN_COLS,  # 고르기 기준 (5단계)
                                                        INSERT_MIN_ROWS as MIN_ROWS, INSERT_OVERLAP_MAX as OVERLAP_MAX,
                                                        KEEP_CHARS, NEIGHBOR_PAGES, PAIR_IOU, PAIR_TXT, TEXT_ABSORB,
@@ -69,13 +70,6 @@ def kordoc_table_data(tb: dict) -> TableData | None:
 
 def _chars(s: str) -> Counter:
     return Counter("".join(s.split()))
-
-
-def _iou(a, b):
-    x0, y0, x1, y1 = max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])
-    i = max(0.0, x1 - x0) * max(0.0, y1 - y0)
-    u = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - i
-    return i / u if u > 0 else 0.0
 
 
 def load_kordoc_tables(path: str | Path, doc: DoclingDocument) -> list[dict]:
@@ -122,7 +116,7 @@ def clip_choice(doc: DoclingDocument, t, cands: list, used: set, tables: list, w
         if j in used or k.page != p.page_no:
             continue
         if k.box is not None:
-            s, h = _iou(box, k.box), "위치"
+            s, h = iou(box, k.box), "위치"
             if s < PAIR_IOU:
                 continue
         else:
@@ -228,7 +222,7 @@ def _split_choice(doc: DoclingDocument, t, box, cands: list, used: set, words, i
     js.sort(key=lambda j: (cands[j].box[1], cands[j].box[0]))     # 위 → 아래 (같은 높이면 왼 → 오른)
     hull = (min(cands[j].box[0] for j in js), min(cands[j].box[1] for j in js),
             max(cands[j].box[2] for j in js), max(cands[j].box[3] for j in js))
-    if _iou(box, hull) < PAIR_IOU:
+    if iou(box, hull) < PAIR_IOU:
         return None
     before = _region_chars(doc, t, words)
     theirs = sum((_chars(" ".join(c.text for c in cands[j].get_data().table_cells)) for j in js), Counter())
@@ -336,7 +330,7 @@ def _insert_unpaired(doc: DoclingDocument, cands: list[dict], used: set, tables:
         if d.num_rows < MIN_ROWS or d.num_cols < MIN_COLS:
             continue                                            # 머리 상자·글상자: 기록하지 않는다 (흔해서 log 가 길어짐)
         area = max(1e-6, (box[2] - box[0]) * (box[3] - box[1]))
-        if any(_inter(box, o) / area > OVERLAP_MAX for o in taken_boxes.get(pg, [])):
+        if any(inter(box, o) / area > OVERLAP_MAX for o in taken_boxes.get(pg, [])):
             continue                                            # 이미 표가 있는 자리
         theirs = _chars(" ".join(c.text for c in d.table_cells))
         ws = (words or {}).get(pg) or []
@@ -380,8 +374,3 @@ def _insert_unpaired(doc: DoclingDocument, cands: list[dict], used: set, tables:
         log.replaced.append(rec)
         log.items.append(new_t)
     return gone_all
-
-
-def _inter(a, b) -> float:
-    x0, y0, x1, y1 = max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])
-    return max(0.0, x1 - x0) * max(0.0, y1 - y0)

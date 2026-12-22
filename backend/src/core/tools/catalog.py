@@ -1,54 +1,44 @@
 """Assemble the practice tools using paths and services owned by the backend."""
 
-from collections.abc import Iterable
-from datetime import date
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
-import yaml
 from langchain_core.tools import BaseTool
 
 from app.services.bundles import BundleRecordingTool, RecordBundleStore
-from app.services.customer_notices import NoticeLog
 from app.services.documents import DocumentStore, load_forms
-from app.services.inbox import InboxStore
 from app.services.mail_accounts import GmailAccountResolver
 from app.services.uploads import UploadStore
+from core.config import config_path, load_yaml
 from core.tools.arithmetic import arithmetic_tools
 from core.tools.calculate import CalculateTool
 from core.tools.contracts import Tool
 from core.tools.drive import build_drive_tools
 from core.tools.extra_mcp import build_extra_mcp_tools
 from core.tools.fill_document import FillDocumentTool
-from core.tools.get_review_case import GetReviewCaseTool
 from core.tools.gmail import build_gmail_tools
-from core.tools.loans import LoanStore, LoansMaturingTool
 from core.tools.market import build_market_tools, report_service
-from core.tools.maturity_alert import SendMaturityAlertTool
-from core.tools.maturity_notice import PrepareMaturityNoticesTool, SendMaturityNoticeTool
 from core.tools.parse_doc import ParseDocTool
-from core.tools.read_doc import ReadDocTool
+from core.tools.scheduled_actions import build_scheduled_action_tools
 from core.tools.registry import tool_registry
-from core.tools.review_store import ReviewStore
-from core.tools.search_doc import SearchDocsTool
-from core.tools.submit_review_request import SubmitReviewRequestTool
+from core.config import config_dir
 from core.tools.today import TodayTool
-
-CONFIG = Path(__file__).resolve().parents[3] / "config"
+from core.tools.user_files import SaveFileTool, user_folders, wrap_user_folder
+from knowledge.ingestion.parser_process import ParserProcess
 
 
 async def build_tools(
     data_dir: Path,
     *,
     doc_tools: Iterable[Tool] | None = None,
-    config_dir: Path = CONFIG,
+    attachment_tool: Tool | None = None,
     gmail_accounts: GmailAccountResolver | None = None,
-    loan_as_of: date | None = None,
+    expose_wrap: Callable[[Callable[[Tool], Tool]], None] | None = None,
+    documents: DocumentStore | None = None,
 ) -> dict[str, BaseTool]:
-    """Build once at app startup. Business datasets are supplied by the caller."""
-    registry_path = config_dir / "tools.yaml"
-    if not registry_path.is_file():
-        registry_path = CONFIG / "tools.yaml"
-    registry_config = yaml.safe_load(registry_path.read_text(encoding="utf-8"))
+    """Build once at app startup. Business datasets are supplied by the caller.
+    expose_wrap: 서버가 도는 중에 붙이는 툴(관리자가 등록한 MCP)도 같은 감싸기를 쓰도록 넘겨받는다."""
+    registry_config = load_yaml("tools.yaml")
     tool_settings = registry_config["tools"]
     mcp_settings = registry_config["mcp_servers"]
 
@@ -59,38 +49,32 @@ async def build_tools(
         server = entry.get("mcp_server")
         return entry["enabled"] and (server is None or mcp_settings[server]["enabled"])
 
-    fixtures = data_dir / "fixtures"
     upload_dir = data_dir / "uploads"
-    parser = ParseDocTool(upload_dir, uploads=UploadStore(upload_dir), keep_original=True)
-    loans = LoanStore(fixtures / "loans_demo.json", as_of=loan_as_of, follow_today=True)
-    reviews = ReviewStore(fixtures / "review_cases.json", data_dir / "review_requests.sqlite3")
-    notices = NoticeLog(data_dir / "customer_notices.sqlite3")
-    inbox = InboxStore(data_dir / "inbox.sqlite3")
-    documents = DocumentStore(data_dir / "documents.sqlite3", load_forms(config_dir / "document_forms"))
+    attachments = attachment_tool or ParseDocTool(upload_dir, uploads=UploadStore(upload_dir), keep_original=True)
+    if documents is None:
+        documents = DocumentStore(data_dir / "documents.sqlite3", load_forms(config_path("document_forms")))
     bundles = RecordBundleStore(documents)
-    fill = FillDocumentTool(
-        documents, {"loans_maturing": lambda principal, params: loans.maturing(principal, params["days"])}, bundles
-    )
+    fill = FillDocumentTool(documents, {}, bundles)
 
-    gmail = build_gmail_tools(account_resolver=gmail_accounts) if mcp_settings["gmail"]["enabled"] else []
-    mailer = next((tool for tool in gmail if tool.spec.name == "send_mail"), None)
-    docs = list(doc_tools) if doc_tools is not None else [
-        SearchDocsTool(fixtures / "doc_chunks.json"),
-        ReadDocTool(fixtures / "doc_chunks.json"),
-    ]
     tools: list[Tool] = [
-        *arithmetic_tools(), CalculateTool(), TodayTool(fixtures / "business_holidays_demo.json"),
-        *docs, parser, GetReviewCaseTool(reviews), SubmitReviewRequestTool(reviews),
-        LoansMaturingTool(loans), SendMaturityAlertTool(loans, inbox),
-        PrepareMaturityNoticesTool(loans, notices), fill,
-        *gmail, *(build_drive_tools(parse=parser.parse_bytes) if mcp_settings["drive"]["enabled"] else []),
-        *build_market_tools(report_service(documents, config_dir / "report_templates")),
+        *arithmetic_tools(), CalculateTool(), TodayTool(holiday_path=config_dir() / "holidays.json"),
+        *(doc_tools or ()), attachments, fill,
+        *(build_gmail_tools(account_resolver=gmail_accounts) if mcp_settings["gmail"]["enabled"] else []),
+        *build_scheduled_action_tools(account_resolver=gmail_accounts),
+        *(build_drive_tools(parse=ParserProcess().parse) if mcp_settings["drive"]["enabled"] else []),
+        *build_market_tools(report_service(documents, config_path("report_templates"))),
         *(await build_extra_mcp_tools() if mcp_settings["extra"]["enabled"] else []),
     ]
-    if mailer is not None and enabled(mailer):
-        tools.append(SendMaturityNoticeTool(loans, mailer, notices, inbox))
+    # 직원별 폴더를 쓰는 외부 MCP(엑셀 등): 파일 경로를 직원 폴더로 고정하고, 만든 파일을 내 문서에 저장하는 도구를 붙인다
+    folders = user_folders(registry_config.get("user_folders") or {}, base=data_dir.parent)
+    if folders and mcp_settings["extra"]["enabled"]:
+        tools.append(SaveFileTool(folders, documents, int(registry_config["saved_file_max_mb"]) * 1024 * 1024))
     tools = [tool for tool in tools if enabled(tool)]
     fill.show_forms({tool.spec.name for tool in tools})
-    return tool_registry(
-        BundleRecordingTool(tool, bundles) if tool.spec.effect == "read" else tool for tool in tools
-    )
+    def wrap(tool: Tool) -> Tool:
+        tool = wrap_user_folder(tool, folders)
+        return BundleRecordingTool(tool, bundles) if tool.spec.effect == "read" else tool
+
+    if expose_wrap is not None:
+        expose_wrap(wrap)
+    return tool_registry(wrap(tool) for tool in tools)

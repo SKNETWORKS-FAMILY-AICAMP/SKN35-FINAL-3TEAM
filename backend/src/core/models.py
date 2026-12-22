@@ -1,7 +1,7 @@
 """채팅 모델 만들기.
 
 모델 목록은 config/models.yaml, 비밀값·주소는 환경변수(.env)에서 읽는다.
-목록 파일 위치는 MODELS_CONFIG 환경변수로 바꿀 수 있다.
+목록 파일은 core/config.py 가 찾는다 (CONFIG_DIR·CONFIG_PROFILE).
 """
 
 from __future__ import annotations
@@ -11,12 +11,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-import yaml
 from langchain_core.language_models import BaseChatModel
 from langchain_openai import ChatOpenAI
 
-DEFAULT_CATALOG_PATH = Path(__file__).resolve().parents[2] / "config" / "models.yaml"
-
+from core.config import load_yaml
 
 @dataclass(frozen=True)
 class ModelSpec:
@@ -45,8 +43,7 @@ class ModelCatalog:
 
 
 def load_catalog(path: str | Path | None = None) -> ModelCatalog:
-    path = Path(path or os.environ.get("MODELS_CONFIG") or DEFAULT_CATALOG_PATH)
-    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    raw = load_yaml("models.yaml", path)
     models = {key: ModelSpec(id=key, **value) for key, value in raw["models"].items()}
     if raw["default"] not in models:
         raise ValueError(f"default 모델이 목록에 없습니다: {raw['default']}")
@@ -62,6 +59,12 @@ def _required(env: Mapping[str, str], name: str) -> str:
 
 def _optional(env: Mapping[str, str], name: str | None) -> str | None:
     return env.get(name) or None if name else None
+
+
+def model_ready(spec: ModelSpec, env: Mapping[str, str] | None = None) -> bool:
+    """모델 이름·키 환경변수가 채워져 있는지 (비어 있으면 그 모델로 실행하면 실패한다)."""
+    env = os.environ if env is None else env
+    return bool(env.get(spec.model_env)) and bool(env.get(spec.api_key_env))
 
 
 def build_chat_model(spec: ModelSpec, env: Mapping[str, str] | None = None) -> BaseChatModel:

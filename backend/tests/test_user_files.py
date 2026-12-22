@@ -1,0 +1,125 @@
+"""직원별 폴더를 쓰는 외부 MCP(엑셀 등): 경로 고정, 결과에서 사번 폴더 숨기기, 내 문서 저장·내려받기."""
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from langchain.messages import AIMessage
+
+from app.main import app
+from app.routers.auth import current_user
+from app.routers.documents import get_store
+from app.routers.screen_roles import enforce_screen
+from app.services.documents import DocumentStore
+from app.services.mcp_servers import EXTRA_DOMAIN
+from core.tools.contracts import ToolResult, ToolSpec
+from core.tools.registry import same_turn_tools
+from core.tools.user_files import (
+    SaveFileTool,
+    UserFolder,
+    user_folders,
+    wrap_user_folder,
+)
+from db.models import User
+from permission.contracts import Principal, ToolCall
+
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def folder(root):
+    return UserFolder("excel", root, ("path", "csv_path"), ("directory",), {".xlsx": XLSX})
+
+
+def call(name, arguments, user="J1003"):
+    return ToolCall("c1", name, arguments, Principal(user_id=user), "s1")
+
+
+class Echo:
+    """MCP 도구 대신: 받은 인자를 그대로 돌려준다."""
+
+    def __init__(self, name, properties):
+        self.spec = ToolSpec(name, "", {"type": "object", "properties": {p: {"type": "string"} for p in properties}})
+        self.seen = None
+
+    async def run(self, c):
+        self.seen = c.arguments
+        return ToolResult(c.call_id, True, f'{{"path": "{c.arguments.get("path")}"}}', data={c.arguments.get("path"): 1})
+
+
+def test_paths_stay_in_the_employee_folder(tmp_path):
+    f = folder(tmp_path)
+    assert f.inside("J1003", "보고서.xlsx") == "J1003/보고서.xlsx"
+    assert f.inside("J1003", "J1003/보고서.xlsx") == "J1003/보고서.xlsx"  # 결과 경로를 그대로 다시 넘겨도 한 번만
+    assert f.inside("J1003", "") == "J1003"
+    for bad in ("../J2000/a.xlsx", "/etc/passwd", "C:\\a.xlsx", "a/../../b.xlsx"):
+        with pytest.raises(ValueError):
+            f.inside("J1003", bad)
+
+
+async def test_wrapped_tool_gets_own_folder_and_hides_it(tmp_path):
+    folders = {"excel": folder(tmp_path)}
+    write = Echo("excel__write_range", ["path", "sheet"])
+    listing = Echo("excel__list_workbooks", ["directory"])
+    other = Echo("fetch__fetch", ["url"])
+    assert wrap_user_folder(other, folders) is other
+
+    result = await wrap_user_folder(write, folders).run(call("excel__write_range", {"path": "a.xlsx", "sheet": "S"}))
+    assert write.seen == {"path": "J1003/a.xlsx", "sheet": "S"}  # 폴더 인자는 받지 않는 도구에 넣지 않는다
+    assert result.content == '{"path": "a.xlsx"}' and result.data == {"a.xlsx": 1}
+    assert (tmp_path / "J1003").is_dir()
+
+    await wrap_user_folder(listing, folders).run(call("excel__list_workbooks", {}))
+    assert listing.seen == {"directory": "J1003"}  # 목록은 비워도 내 폴더만
+
+    refused = await wrap_user_folder(write, folders).run(call("excel__write_range", {"path": "../J2000/a.xlsx"}))
+    assert not refused.ok and write.seen == {"path": "J1003/a.xlsx", "sheet": "S"}  # 막힌 호출은 서버에 가지 않는다
+
+
+def test_folder_comes_from_env_relative_to_repo(tmp_path, monkeypatch):
+    config = {"excel": {"dir_env": "TEST_EXCEL_DIR", "path_args": ["path"], "file_types": {".xlsx": XLSX}}}
+    monkeypatch.delenv("TEST_EXCEL_DIR", raising=False)
+    assert user_folders(config, base=tmp_path) == {}
+    monkeypatch.setenv("TEST_EXCEL_DIR", "data/excel")
+    assert user_folders(config, base=tmp_path)["excel"].root == tmp_path / "data/excel"
+
+
+async def test_saved_file_downloads_as_is_only_for_its_owner(tmp_path, monkeypatch):
+    store = DocumentStore(tmp_path / "documents.sqlite3")
+    save = SaveFileTool({"excel": folder(tmp_path / "excel")}, store, max_bytes=1024)
+    assert save.spec.domain != EXTRA_DOMAIN  # 외부 MCP 영역 도구는 서버가 뜰 때 DB 기준으로 다시 만들며 빠진다
+    (tmp_path / "excel" / "J1003").mkdir(parents=True)
+    (tmp_path / "excel" / "J1003" / "표.xlsx").write_bytes(b"PK-xlsx")
+    (tmp_path / "excel" / "J2000").mkdir()
+    (tmp_path / "excel" / "J2000" / "남.xlsx").write_bytes(b"PK-other")
+    (tmp_path / "excel" / "J1003" / "메모.txt").write_text("x")
+
+    assert not (await save.run(call("save_file_to_documents", {"source": "excel", "path": "../J2000/남.xlsx"}))).ok
+    assert not (await save.run(call("save_file_to_documents", {"source": "excel", "path": "남.xlsx"}))).ok  # 내 폴더엔 없다
+    assert not (await save.run(call("save_file_to_documents", {"source": "excel", "path": "메모.txt"}))).ok
+    racing = ToolCall("c2", "save_file_to_documents", {"source": "excel", "path": "표.xlsx"}, Principal(user_id="J1003"),
+                      "s1", context={"turn_tools": ["excel__format_range"]})
+    refused = await save.run(racing)  # 같은 차례의 서식이 저장 뒤에 끝날 수 있다 → 다음 차례에 다시
+    assert not refused.ok and "excel__format_range" in refused.content
+    saved = await save.run(call("save_file_to_documents", {"source": "excel", "path": "표.xlsx", "title": "월말 표"}))
+    assert saved.ok and saved.data["file_name"] == "표.xlsx"  # 채팅 카드가 원본 받기 버튼을 고른다
+    document_id = saved.data["document_id"]
+
+    monkeypatch.setitem(app.dependency_overrides, enforce_screen, lambda: None)
+    monkeypatch.setitem(app.dependency_overrides, get_store, lambda: store)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        monkeypatch.setitem(app.dependency_overrides, current_user, lambda: User(id=1, login_id="J1003"))
+        listing = (await client.get("/api/documents")).json()["items"]
+        assert [(d["kind"], d["title"]) for d in listing] == [("file", "월말 표")]
+        download = await client.get(f"/api/documents/{document_id}/download")
+        assert download.status_code == 200 and download.content == b"PK-xlsx"
+        assert download.headers["content-type"] == XLSX
+        assert "filename*=UTF-8''%EC%9B%94%EB%A7%90%20%ED%91%9C.xlsx" in download.headers["content-disposition"]
+        monkeypatch.setitem(app.dependency_overrides, current_user, lambda: User(id=2, login_id="J2000"))
+        assert (await client.get(f"/api/documents/{document_id}/download")).status_code == 404
+
+
+def test_same_turn_tools_are_the_other_calls_of_that_answer():
+    answer = AIMessage("", tool_calls=[{"name": "excel__format_range", "args": {}, "id": "a"},
+                                       {"name": "save_file_to_documents", "args": {}, "id": "b"}])
+    state = {"messages": [AIMessage("", tool_calls=[{"name": "excel__write_range", "args": {}, "id": "z"}]), answer]}
+    assert same_turn_tools(state, "b") == ["excel__format_range"]
+    assert same_turn_tools(state, "z") == []
+    assert same_turn_tools({}, "b") == []

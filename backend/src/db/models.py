@@ -18,8 +18,6 @@ from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 EMBEDDING_DIM = 2048  # chunk.embedding 차원 — KURE-v3, halfvec(2048)
-JOBS = ("여신", "수신", "외환", "준법", "감사", "경영지원")  # 직무 (2026-12-03 팀 결정)
-_JOB_LIST = ", ".join(f"'{job}'" for job in JOBS)
 GRADE_CHECK = "security_grade BETWEEN 1 AND 5"
 
 
@@ -51,7 +49,6 @@ class User(Base):
     __tablename__ = "users"
     __table_args__ = (
         CheckConstraint(GRADE_CHECK, name="ck_users_security_grade"),
-        CheckConstraint(f"job IN ({_JOB_LIST})", name="ck_users_job"),
         CheckConstraint("failed_login_count >= 0", name="ck_users_failed_login_count"),
         Index("uq_users_external", "auth_provider", "external_id", unique=True,
               postgresql_where=text("external_id IS NOT NULL")),
@@ -62,7 +59,6 @@ class User(Base):
     dept_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("dept.id"), nullable=False)
     position: Mapped[str | None] = mapped_column(String(50))
     security_grade: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))  # 1~5
-    job: Mapped[str | None] = mapped_column(String(20))  # [0024] 직무 (여신·수신·외환·준법·감사·경영지원)
     # [DB 추가] 사내 통합 로그인(SSO) 연결용. 로그인 방식이 정해지기 전까지 비어 있다.
     auth_provider: Mapped[str | None] = mapped_column(String(30))   # 예: ldap, saml, oidc
     external_id: Mapped[str | None] = mapped_column(String(255))    # SSO 쪽 계정 ID
@@ -76,8 +72,10 @@ class User(Base):
 
 class UserAdditionalDept(Base):
     __tablename__ = "user_additional_dept"
+    __table_args__ = (CheckConstraint(GRADE_CHECK, name="ck_user_additional_dept_security_grade"),)
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     dept_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("dept.id", ondelete="CASCADE"), primary_key=True)
+    security_grade: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
 
 
 class UserRole(Base):
@@ -110,6 +108,7 @@ class Agent(Base):
     __table_args__ = (
         CheckConstraint("scope IN ('personal', 'dept', 'company')", name="ck_agent_scope"),
         CheckConstraint("status IN ('active', 'disabled')", name="ck_agent_status"),
+        Index("uq_agent_default", "is_default", unique=True, postgresql_where=text("is_default")),  # 기본 에이전트는 하나
     )
     id: Mapped[int] = _id()
     owner_user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), nullable=False)
@@ -119,6 +118,8 @@ class Agent(Base):
     scope: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'personal'"))
     status: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'active'"))
     disabled_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    # [0015] 홈에서 고르지 않고 바로 대화하는 기본 에이전트 (config/default_agent.yaml → db/seed_default_agent.py)
+    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
     created_at: Mapped[datetime] = _now()
     updated_at: Mapped[datetime] = _now()
 
@@ -134,6 +135,81 @@ class AgentVersion(Base):
     note: Mapped[str | None] = mapped_column(String(200))
     published_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
     published_at: Mapped[datetime] = _now()
+    safeguard: Mapped[dict | None] = mapped_column(JSONB)  # [0011] 게시 때 지시문 판정 (core/safeguard.py). 없으면 판정 안 함
+
+
+class DocumentCollection(Base):
+    __tablename__ = "document_collection"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    description: Mapped[str | None] = mapped_column(Text)
+    item_keys: Mapped[list[str]] = mapped_column(ARRAY(Text))
+    updated_at: Mapped[datetime] = _now()
+
+
+class UserMemory(Base):
+    """사용자 기억. agent_id 가 비면 모든 에이전트가 읽는 공통 메모, 있으면 그 에이전트 전용 메모.
+    에이전트가 대화 중에 적고(/memories/me.md · agent.md), 사용자는 내 기억 화면에서 보고 고치고 지운다."""
+    __tablename__ = "user_memory"
+    __table_args__ = (
+        Index("uq_user_memory", "user_id", "agent_id", unique=True, postgresql_nulls_not_distinct=True),
+        CheckConstraint("updated_via IN ('agent', 'user')", name="ck_user_memory_updated_via"),
+    )
+    id: Mapped[int] = _id()
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    agent_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("agent.id", ondelete="CASCADE"))
+    content: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
+    updated_via: Mapped[str] = mapped_column(String(10), nullable=False, server_default=text("'agent'"))
+    updated_at: Mapped[datetime] = _now()
+
+
+class AgentTemplate(Base):
+    """관리자가 만든 추천 템플릿. 사용자가 고르면 spec 을 복사해 자기 개인 초안으로 만든다."""
+    __tablename__ = "agent_template"
+    id: Mapped[int] = _id()
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    example: Mapped[str | None] = mapped_column(Text)  # '이렇게 써 보세요' 예시 요청
+    spec: Mapped[dict] = mapped_column(JSONB, nullable=False)  # 초안과 같은 모양 (서브에이전트는 기본 서브에이전트 id)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))  # 끄면 사용자 목록에서 빠진다
+    updated_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    updated_at: Mapped[datetime] = _now()
+    category: Mapped[str | None] = mapped_column(String(50))
+    department_id: Mapped[int | None] = mapped_column(ForeignKey("dept.id"))
+    display_order: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    recommended: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    banner: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    usage_count: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
+
+
+class PasswordReset(Base):
+    __tablename__ = "password_reset"
+    token_hash: Mapped[str] = mapped_column(CHAR(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ScreenRole(Base):
+    __tablename__ = "screen_role"
+    name: Mapped[str] = mapped_column(String(50), primary_key=True)
+    permissions: Mapped[dict] = mapped_column(JSONB, nullable=False)
+
+
+class ScreenRoleAssignment(Base):
+    __tablename__ = "screen_role_assignment"
+    role: Mapped[str] = mapped_column(ForeignKey("screen_role.name", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+
+
+class McpProbe(Base):
+    __tablename__ = "mcp_probe"
+    id: Mapped[int] = _id()
+    server_name: Mapped[str] = mapped_column(String(50), index=True)
+    status: Mapped[str] = mapped_column(String(20))
+    latency_ms: Mapped[int | None] = mapped_column(Integer)
+    checked_at: Mapped[datetime] = _now()
 
 
 class AgentKnowledge(Base):
@@ -166,6 +242,7 @@ class AgentShareRequest(Base):
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     decided_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
     decision_comment: Mapped[str | None] = mapped_column(Text)
+    safeguard: Mapped[dict | None] = mapped_column(JSONB)  # [0011] 제출한 버전의 지시문 판정 (승인자가 본다)
 
 
 class AgentAssignment(Base):
@@ -209,8 +286,9 @@ class WorkflowRun(Base):
     __tablename__ = "workflow_run"
     __table_args__ = (
         Index("idx_workflow_run_list", "workflow_id", "user_id", "started_at"),
-        CheckConstraint("trigger IN ('manual', 'chat', 'schedule')", name="ck_workflow_run_trigger"),
-        CheckConstraint("status IN ('running', 'waiting', 'completed', 'failed', 'cancelled')",
+        CheckConstraint("trigger IN ('manual', 'chat', 'schedule', 'mail', 'document', 'test')",
+                        name="ck_workflow_run_trigger"),
+        CheckConstraint("status IN ('queued', 'running', 'waiting', 'completed', 'failed', 'cancelled')",
                         name="ck_workflow_run_status"),
     )
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
@@ -225,6 +303,23 @@ class WorkflowRun(Base):
     error: Mapped[str | None] = mapped_column(Text)
     started_at: Mapped[datetime] = _now()
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    graph_snapshot: Mapped[dict | None] = mapped_column(JSONB)
+
+
+class WorkflowTrigger(Base):
+    __tablename__ = "workflow_trigger"
+    workflow_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workflow.id", ondelete="CASCADE"), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(20), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    configuration: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class WorkflowEvent(Base):
+    __tablename__ = "workflow_event"
+    workflow_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workflow.id", ondelete="CASCADE"), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(20), primary_key=True)
+    event_id: Mapped[str] = mapped_column(String(150), primary_key=True)
 
 
 # ── 대화 ────────────────────────────────────────────────
@@ -247,12 +342,14 @@ class ChatSession(Base):
 
 class ApprovalRequest(Base):
     """승인 대기함. 툴 승인(권한 미들웨어의 interrupt)과 워크플로 승인 칸이 모두 여기 쌓인다.
-    (thread_id, interrupt_id) 로 멈춘 실행을 찾아 Command(resume=…) 로 이어 간다."""
+    (thread_id, interrupt_id) 로 멈춘 실행을 찾아 Command(resume=…) 로 이어 간다.
+    kind=wait 는 워크플로 대기 칸이다: 사람이 결정하지 않고 due_at 이 지나면 서버가 이어 간다 (승인함에 보이지 않음)."""
     __tablename__ = "approval_request"
     __table_args__ = (
         Index("uq_approval_interrupt", "thread_id", "interrupt_id", unique=True),
         Index("idx_approval_pending", "approver_user_id", "status"),
-        CheckConstraint("kind IN ('tool', 'workflow_step')", name="ck_approval_kind"),
+        Index("idx_approval_due", "due_at", postgresql_where=text("status = 'pending' AND due_at IS NOT NULL")),
+        CheckConstraint("kind IN ('tool', 'workflow_step', 'wait')", name="ck_approval_kind"),
         CheckConstraint("status IN ('pending', 'approved', 'rejected', 'timeout')", name="ck_approval_status"),
     )
     id: Mapped[int] = _id()
@@ -271,6 +368,7 @@ class ApprovalRequest(Base):
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     decided_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
     resumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # 이 결정으로 실행을 이어 간 시각 (두 번 재개 방지)
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # 이때까지 결정이 없으면 timeout (대기 칸은 이때 이어 감)
 
 
 # ── 권한·감사 ───────────────────────────────────────────
@@ -290,6 +388,7 @@ class PolicyRule(Base):
     conditions: Mapped[list | None] = mapped_column(JSONB)  # [{attr, op, value | value_from}, …] 모두 참이어야 맞음
     reason: Mapped[str | None] = mapped_column(Text)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    mode: Mapped[str] = mapped_column(String(10), server_default=text("'enforce'"))
 
 
 class AuditLog(Base):
@@ -323,20 +422,18 @@ class Doc(Base):
     __tablename__ = "doc"
     __table_args__ = (
         CheckConstraint(GRADE_CHECK, name="ck_doc_security_grade"),
-        CheckConstraint(f"domain IN ({_JOB_LIST})", name="ck_doc_domain"),
-        CheckConstraint("scope IN ('dept', 'company', 'job')", name="ck_doc_scope"),
-        CheckConstraint("scope <> 'job' OR domain IS NOT NULL", name="ck_doc_job_scope_domain"),
+        CheckConstraint("scope IN ('dept', 'company', 'personal')", name="ck_doc_scope"),
     )
     id: Mapped[int] = _id()
     owner_user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), nullable=False)
     owner_dept_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("dept.id"), nullable=False)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     category: Mapped[str] = mapped_column(String(30), nullable=False)  # 내규 | 매뉴얼 | 상품 | 법령 | 공문
-    scope: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'company'"))  # dept | company | job
+    scope: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'company'"))  # dept | company | personal(내 문서·채팅 첨부) [0012] job 뺌
     security_grade: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
-    domain: Mapped[str | None] = mapped_column(String(20))  # [0024] 업무 분류 (직무). 비어 있으면 공통
     status: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'active'"))
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_used_at: Mapped[datetime] = _now()  # [0008] 채팅 첨부는 여기서 30일이 지나면 지운다 (누가 쓰든 갱신)
 
 
 class DocVersion(Base):
@@ -357,6 +454,7 @@ class DocVersion(Base):
     effective_date: Mapped[date | None] = mapped_column(Date)
     parse_profile: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'accurate'"))
     parsed_path: Mapped[str | None] = mapped_column(String(500))
+    safeguard: Mapped[dict | None] = mapped_column(JSONB)  # [0011] 적재 때 지시문 판정 요약 (판정·걸림·못 한 조각 수)
     registered_at: Mapped[datetime] = _now()
 
 
@@ -378,7 +476,7 @@ class Chunk(Base):
     __tablename__ = "chunk"
     __table_args__ = (
         CheckConstraint(GRADE_CHECK, name="ck_chunk_security_grade"),
-        CheckConstraint("scope IN ('dept', 'company', 'job')", name="ck_chunk_scope"),
+        CheckConstraint("scope IN ('dept', 'company', 'personal')", name="ck_chunk_scope"),
     )
     id: Mapped[int] = _id()
     doc_version_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("doc_version.id", ondelete="CASCADE"),
@@ -391,6 +489,56 @@ class Chunk(Base):
     security_grade: Mapped[int] = mapped_column(Integer, nullable=False)
     heading_path: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
     embedding: Mapped[list[float] | None] = mapped_column(HALFVEC(EMBEDDING_DIM))  # [0004] vector(1024) → halfvec(2048)
+    flagged: Mapped[str | None] = mapped_column(String(10))  # [0011] 적재 때 지시문 판정에 걸린 분류 (A1·A2). 검색에서 뺀다
+
+
+class IngestJob(Base):
+    """[0004] 파싱·청킹·임베딩 작업. API 는 줄만 넣고 app/ingest_worker.py 가 별도 프로세스에서 처리한다."""
+    __tablename__ = "ingest_job"
+    __table_args__ = (
+        CheckConstraint("status IN ('queued', 'running', 'done', 'failed')", name="ck_ingest_job_status"),
+        Index("idx_ingest_job_queue", "status", "priority", "id"),
+    )
+    id: Mapped[int] = _id()
+    doc_version_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("doc_version.id", ondelete="CASCADE"),
+                                                nullable=False, unique=True)
+    priority: Mapped[int] = mapped_column(Integer, nullable=False)  # 작을수록 먼저. 0 = 채팅 첨부, 10 = 사내 문서
+    status: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'queued'"))
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    pages: Mapped[int | None] = mapped_column(Integer)
+    missing_pages: Mapped[list[int] | None] = mapped_column(ARRAY(Integer))  # 끝까지 못 읽은 쪽
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = _now()
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # 처리 중이라는 신호. 끊기면 다른 워커가 이어받는다
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class DocShare(Base):
+    """[0004] 채팅 첨부 공유. AI 는 등급만 판단하고(ai_grade) 여는지는 코드 규칙이 정한다. 부서장이 보고 취소할 수 있다."""
+    __tablename__ = "doc_share"
+    __table_args__ = (
+        CheckConstraint("status IN ('pending', 'active', 'denied', 'revoked')", name="ck_doc_share_status"),
+        CheckConstraint("num_nonnulls(target_user_id, target_dept_id) = 1", name="ck_doc_share_target"),
+        CheckConstraint("ai_grade BETWEEN 1 AND 5", name="ck_doc_share_ai_grade"),
+        Index("uq_doc_share_user", "doc_id", "target_user_id", unique=True,
+              postgresql_where=text("status IN ('pending', 'active')")),
+        Index("uq_doc_share_dept", "doc_id", "target_dept_id", unique=True,
+              postgresql_where=text("status IN ('pending', 'active')")),
+    )
+    id: Mapped[int] = _id()
+    doc_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("doc.id", ondelete="CASCADE"), nullable=False)
+    requested_by: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), nullable=False)
+    target_user_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    target_dept_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("dept.id"))
+    status: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'pending'"))
+    ai_grade: Mapped[int | None] = mapped_column(Integer)
+    has_customer_info: Mapped[bool | None] = mapped_column(Boolean)
+    reason: Mapped[str | None] = mapped_column(Text)  # 판단 이유 (화면에 보임)
+    created_at: Mapped[datetime] = _now()
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoke_reason: Mapped[str | None] = mapped_column(Text)
 
 
 
@@ -450,6 +598,32 @@ class MailDispatch(Base):
     result: Mapped[dict | None] = mapped_column(JSONB)
     created_at: Mapped[datetime] = _now()
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ScheduledAction(Base):
+    """예약 알림·메일 작업. 외부 발송은 중복 방지를 위해 최대 한 번만 시도한다."""
+    __tablename__ = "scheduled_action"
+    __table_args__ = (
+        CheckConstraint("kind IN ('notification', 'mail')", name="ck_scheduled_action_kind"),
+        CheckConstraint("trigger IN ('time', 'run_complete')", name="ck_scheduled_action_trigger"),
+        CheckConstraint("status IN ('scheduled', 'awaiting_run', 'sending', 'sent', 'failed', 'cancelled', 'unknown')",
+                        name="ck_scheduled_action_status"),
+        Index("idx_scheduled_action_due", "due_at", postgresql_where=text("status = 'scheduled'")),
+        Index("idx_scheduled_action_owner", "user_id", "created_at"),
+        Index("idx_scheduled_action_run", "thread_id", postgresql_where=text("thread_id IS NOT NULL")),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    trigger: Mapped[str] = mapped_column(String(20), nullable=False)
+    thread_id: Mapped[str | None] = mapped_column(String(100))
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    payload: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'scheduled'"))
+    result: Mapped[dict | None] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = _now()
+    updated_at: Mapped[datetime] = _now()
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 class OutputSource(Base):
     __tablename__ = "output_source"
@@ -558,10 +732,11 @@ class MailArchive(Base):
 class Notification(Base):
     """직원 알림함. 받는 사람만 연다. 지우면 deleted_at 만 채운다."""
     __tablename__ = "notification"
-    __table_args__ = (CheckConstraint("kind IN ('maturity_alert', 'notice_result')", name="ck_notification_kind"),)
+    __table_args__ = (CheckConstraint("kind IN ('maturity_alert', 'notice_result', 'workflow', 'agent_reminder', 'share_request', 'share_result')",
+                                      name="ck_notification_kind"),)
     id: Mapped[int] = _id()
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    kind: Mapped[str] = mapped_column(String(30), nullable=False)  # maturity_alert | notice_result
+    kind: Mapped[str] = mapped_column(String(30), nullable=False)  # maturity_alert | notice_result | workflow | agent_reminder | share_request | share_result
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     body: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
     body_dropped: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
@@ -639,3 +814,33 @@ class MarketValue(Base):
     created_at: Mapped[datetime] = _now()
     superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
+
+
+# ── 관리자 설정 ─────────────────────────────────────────
+
+
+
+class McpServerRow(Base):
+    """관리자가 등록한 MCP 서버와 그 도구 목록. 주소·토큰은 저장하지 않는다 (운영자가 정한 환경변수).
+    builtin 은 코드가 있는 서버(gmail·drive·market): tools.yaml 의 url_env 를 쓰고 켜기·도구별 켜기만 바꾼다.
+    나머지는 ARGUS_MCP_PROFILES 의 프로필로 붙는 범용 서버: 도구 이름은 '서버id__도구', 효과는 관리자가 고친다."""
+    __tablename__ = "mcp_server"
+    __table_args__ = (CheckConstraint("status IN ('connected', 'unreachable', 'unconfigured', 'disabled', 'error')",
+                                      name="ck_mcp_server_status"),
+                      CheckConstraint("max_doc_grade BETWEEN 1 AND 5", name="ck_mcp_server_max_doc_grade"))
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    label: Mapped[str] = mapped_column(String(100), nullable=False)
+    profile: Mapped[str | None] = mapped_column(String(50))  # builtin 은 비운다
+    builtin: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    # 반출 검사 (core/middleware/egress.py): 회사 밖 서버인지, 보낼 수 있는 최고 문서 등급 (비우면 문서를 읽은 실행에서는 못 씀)
+    external: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    max_doc_grade: Mapped[int | None] = mapped_column(Integer)
+    tool_settings: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))  # 도구 id → {effect, enabled}
+    tools: Mapped[list] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))  # 마지막으로 받은 도구 목록
+    status: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'disabled'"))
+    error: Mapped[str | None] = mapped_column(Text)
+    latency_ms: Mapped[int | None] = mapped_column(Integer)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
+    updated_at: Mapped[datetime] = _now()

@@ -5,7 +5,7 @@
 - 검색 · 읽기는 요청자 본인 토큰으로 Gmail API 를 바로 호출한다 (본인 메일만 보임).
 - 보관용 DB 동기화는 LLM 툴이 아니라 runner.py(gmail-sync)로 따로 실행한다.
 
-실행:  uv run gmail-mcp      (GMAIL_ADAPTER=fake 면 가상 메일함, 기본은 직원 개인 Gmail)
+실행:  uv run gmail-mcp
 """
 
 from __future__ import annotations
@@ -32,19 +32,11 @@ from .store import open_store
 RequesterId = Annotated[str, Field(description="요청자 사번 (플랫폼이 채움)")]
 
 
-def is_simulated(service: MailService) -> bool:
-    return service.settings.adapter == "fake"
-
-
-def mode_label(service: MailService) -> str:
-    if is_simulated(service):
-        return "가상 메일함(fake) — 실제 Gmail이 아니며 메일이 발송되지 않음"
-    return "직원 개인 Gmail 계정"
+MODE = "직원 개인 Gmail 계정"
 
 
 def build_server(service: MailService) -> MCPServer:
-    mode = mode_label(service)
-    mcp = MCPServer("gmail", version="0.2.0", instructions=f"[{mode}] 내 메일 검색·읽기, 내 계정으로 메일 발송")
+    mcp = MCPServer("gmail", version="0.2.0", instructions=f"[{MODE}] 내 메일 검색·읽기, 내 계정으로 메일 발송")
 
     @mcp.tool()
     async def list_mail_recipients(
@@ -101,11 +93,17 @@ def build_server(service: MailService) -> MCPServer:
         except InvalidRequest as exc:
             raise ToolError(str(exc)) from exc
 
+    @mcp.tool()
+    async def account_connection_status(requester_id: str) -> dict:
+        """Platform-only account status for the authenticated requester."""
+        email = await service.store.get_account_email(requester_id)
+        return {"connected": email is not None}
+
     @mcp.custom_route("/", methods=["GET"])
     async def status_page(request: Request) -> HTMLResponse:
         tools = [(t.name, t.description or "") for t in await mcp.list_tools()]
         return HTMLResponse(render_status_page(
-            name="gmail", mode=mode, simulated=is_simulated(service),
+            name="gmail", mode=MODE,
             mcp_url=f"{str(request.base_url).rstrip('/')}/mcp", tools=tools,
         ))
 
@@ -114,8 +112,7 @@ def build_server(service: MailService) -> MCPServer:
         return JSONResponse({
             "status": "ok",
             "server": "gmail",
-            "adapter": "fake" if is_simulated(service) else "google",
-            "mode": mode,
+            "mode": MODE,
             "connected_accounts": len(await service.store.connected_users()),
         })
 
@@ -146,7 +143,7 @@ def main() -> None:
     settings = Settings.from_env()
     service = MailService(open_store(settings), factory(settings), settings)
     # 어떤 메일함에 붙었는지 시작할 때 분명히 보여준다 (환경변수가 터미널에 남아 있어 헷갈리는 경우 방지)
-    print(f"[gmail-mcp] 모드: {mode_label(service)}  (GMAIL_ADAPTER={settings.adapter})", file=sys.stderr, flush=True)
+    print(f"[gmail-mcp] 모드: {MODE}", file=sys.stderr, flush=True)
     print(f"[gmail-mcp] 메일 DB: {'플랫폼 PostgreSQL' if settings.database_url else settings.db_path}", file=sys.stderr, flush=True)
     print(f"[gmail-mcp] 주소: http://{settings.host}:{settings.port}/mcp", file=sys.stderr, flush=True)
     import uvicorn

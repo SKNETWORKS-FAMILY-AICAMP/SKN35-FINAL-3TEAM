@@ -1,0 +1,42 @@
+# 은행 프로필의 도구. 공통 config/tools.yaml 위에 합쳐진다 (core/config.py).
+# 항목 뜻은 공통 tools.yaml 의 설명과 같다.
+
+tools:
+  # 보고서 서식 (시장동향)
+  search_report_templates:
+    display_name: 보고서 서식 검색
+    effect: read
+    enabled: true
+    implementation: core.tools.market:LocalReportTool
+  get_report_template:
+    display_name: 보고서 서식 열람
+    effect: read
+    enabled: true
+    implementation: core.tools.market:LocalReportTool
+  save_morning_report:
+    display_name: 일일 시장동향 보고 등록
+    effect: write
+    enabled: true
+    implementation: core.tools.market:LocalReportTool
+
+  # 시장 데이터
+  market_snapshot:
+    display_name: 고시환율·기준금리 조회
+    effect: read
+    enabled: true
+    implementation: core.tools.market:MarketTool
+    mcp_server: market
+  market_history:
+    display_name: 환율·기준금리 기간 추이 조회
+    effect: read
+    enabled: true
+    implementation: core.tools.market:MarketTool
+    mcp_server: market
+
+mcp_servers:
+  market:
+    enabled: true
+    url_env: MARKET_MCP_URL
+    token_env: MARKET_MCP_TOKEN
+    external: false
+    max_doc_grade: null

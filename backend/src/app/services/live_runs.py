@@ -1,38 +1,78 @@
 """실행을 요청 밖(뒤)에서 돌리고 진행을 스레드 이벤트로 흘린다. 화면은 GET /api/threads/:id/events (SSE) 로 받는다.
 
-- 스레드 = chat_session.id 또는 workflow_run.id. 이벤트 모양은 프론트 src/api/types.ts 의 StreamEvent.
-- 새 실행을 시작하면 그 스레드의 이벤트 기록을 비우고, 승인 뒤 이어 가면 이어 붙인다. 늦게 연결한 화면도 기록을 처음부터 받는다.
+- 스레드 = chat_session.id 또는 workflow_run.id, 빌더 시험 대화는 test-<에이전트 id>-<임의값> (DB 에 남기지 않음).
+  이벤트 모양은 프론트 src/api/types.ts 의 StreamEvent.
+- 새 실행을 시작하면 그 스레드의 이벤트 기록을 비우고, 승인 뒤 이어 가면 이어 붙인다. 도는 중에 늦게 연결한 화면은 기록을 처음부터 받고,
+  끊겼다 다시 붙은 화면은 마지막으로 받은 id 뒤의 것만 받는다 (SSE id 줄, ?after=).
 - 기록과 구독은 이 서버 프로세스 메모리에 있다. 워커를 여럿 띄우면 Redis 같은 공용 큐로 바꿔야 한다.
-- 지금 실행기(Runner)는 끝난 뒤 결과만 주므로 답은 한 번에(message_delta 하나), 워크플로 노드는 끝난 것만 알린다.
+- 대화는 도는 중에 진행 단계(step: 계획·조회·서브에이전트·작업·승인·답 작성·완료)를 보내고, 답은 끝난 뒤 한 번에(message_delta 하나) 보낸다
+  (services/run_steps.py). 워크플로 칸은 끝난 것만 알린다.
+- sweep(): 승인 기한·대기 칸 시각이 지난 실행을 주기적으로 이어 간다.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextvars
+import itertools
 import logging
+import time
 import uuid
 from collections import defaultdict
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Sequence
-from dataclasses import dataclass, field
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.graph.state import CompiledStateGraph
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.agent_drafts import resolve_agent_refs
 from app.services.agent_execution import AgentExecution
 from app.services.agent_sharing import ShareNotFound
 from app.services.auth import principal_for
-from app.services.runs import Runner, RunOutcome, SessionFactory
+from agents.workflow.compiler import loop_ids
+from app.services.run_steps import StepLabels, StepTracker, steps_from_messages, workflow_progress
+from app.services.runs import OnUpdate, Runner, RunOutcome, SessionFactory, run_usage
+from app.services.uploads import split_attachment_context
 from app.services.workflow_execution import PreparedRun, finish_workflow_run, reopen_workflow_run
-from core.run_context import RunContext
+from core.middleware.memory import memory_written
+from core.tools.attachment import ATTACHMENT_SPEC
+from core.tools.scheduled_actions import complete_scheduled_notifications
+from core.run_context import RunContext, knowledge_of
 from db.engine import session_scope
-from db.models import Agent, AgentVersion, ApprovalRequest, ChatSession, Dept, User, Workflow, WorkflowRun
+from db.models import (Agent, AgentVersion, ApprovalRequest, AuditLog, ChatSession, Dept, Notification, User, Workflow,
+                       WorkflowRun)
 
 logger = logging.getLogger(__name__)
+
+
+async def record_agent_run(sessions, user_id: int | None, agent_id: int | None, ok: bool, *, test: bool = False,
+                           usage: Mapping[str, Any] | None = None):
+    """usage: 이 실행에서 맡긴 서브에이전트 (services/runs.run_usage) → context 에 남긴다."""
+    if user_id is None:
+        return
+    async with sessions() as session:
+        session.add(AuditLog(event_type="agent_test_finished" if test else "agent_run_finished",
+                             user_id=user_id, agent_id=agent_id, executed=True, tool_ok=ok,
+                             context=dict(usage) if usage else None))
+        await session.commit()
+
+TEST_PREFIX = "test-"
+
+
+def new_test_thread(agent_id: int) -> str:
+    """빌더 시험 대화 스레드 id. UUID 가 아니라 작업 파일·감사 기록의 session_id 로는 남지 않는다."""
+    return f"{TEST_PREFIX}{agent_id}-{uuid.uuid4().hex}"
+
+
+def test_agent_id(thread_id: str) -> int | None:
+    if not thread_id.startswith(TEST_PREFIX):
+        return None
+    head = thread_id[len(TEST_PREFIX):].split("-", 1)[0]
+    return int(head) if head.isdigit() else None
 
 MAX_EVENTS = 500  # 스레드마다 남겨 둘 이벤트 수 (늦게 연결한 화면에 다시 보낼 것)
 KEEPALIVE_SECONDS = 15  # 이 시간 동안 이벤트가 없으면 빈 줄을 보내 연결을 살려 둔다
@@ -41,27 +81,40 @@ Event = dict[str, Any]
 
 
 class ThreadEvents:
+    """스레드마다 이벤트 기록과 구독. 이벤트마다 id 를 붙여, 끊겼다 다시 붙은 화면은 놓친 것만 받는다."""
+
     def __init__(self) -> None:
-        self._log: dict[str, list[Event]] = {}
-        self._subs: dict[str, set[asyncio.Queue[Event]]] = defaultdict(set)
+        self._log: dict[str, list[tuple[int, Event]]] = {}
+        self._subs: dict[str, set[asyncio.Queue[tuple[int, Event]]]] = defaultdict(set)
+        # 서버를 다시 켜도 앞서 준 id 보다 커지게 시각(마이크로초)에서 시작한다
+        self._ids = itertools.count(time.time_ns() // 1000)
 
     def publish(self, thread_id: str, event: Event, *, reset: bool = False) -> None:
         log = self._log.setdefault(thread_id, [])
         if reset:
             log.clear()
-        log.append(event)
+        item = (next(self._ids), event)
+        log.append(item)
         del log[:-MAX_EVENTS]
         for queue in self._subs[thread_id]:
-            queue.put_nowait(event)
+            queue.put_nowait(item)
 
-    async def stream(self, thread_id: str) -> AsyncIterator[Event | None]:
-        """기록을 먼저 주고, 이어서 새 이벤트를 준다. None 은 연결 유지용 (보낼 이벤트 없음)."""
-        queue: asyncio.Queue[Event] = asyncio.Queue()
-        backlog = list(self._log.get(thread_id, ()))  # 복사와 구독 사이에 await 가 없어 빠지거나 겹치는 이벤트가 없다
-        self._subs[thread_id].add(queue)
+    async def stream(self, thread_id: str, after: int | None = None) -> AsyncIterator[tuple[int, Event] | None]:
+        """기록 → 새 이벤트 순으로 준다. None 은 연결 유지용 (보낼 이벤트 없음).
+
+        after 가 없으면(처음 연결) 아직 도는 실행의 기록만 다시 준다: 끝난 실행은 대화 내용 API 가 이미 갖고 있다.
+        after 가 있으면(다시 연결) 그 id 뒤의 기록을 모두 준다.
+        """
+        queue: asyncio.Queue[tuple[int, Event]] = asyncio.Queue()
+        log = self._log.get(thread_id, [])
+        if after is None:
+            backlog = list(log) if log and log[-1][1]["type"] != "run_finished" else []
+        else:
+            backlog = [item for item in log if item[0] > after]
+        self._subs[thread_id].add(queue)  # 기록 복사와 구독 사이에 await 가 없어 빠지거나 겹치는 이벤트가 없다
         try:
-            for event in backlog:
-                yield event
+            for item in backlog:
+                yield item
             while True:
                 try:
                     yield await asyncio.wait_for(queue.get(), KEEPALIVE_SECONDS)
@@ -82,6 +135,21 @@ def as_uuid(value: str) -> uuid.UUID | None:
         return None
 
 
+async def notify_approvers(session: AsyncSession, approvals: Sequence[ApprovalRequest]) -> None:
+    """워크플로 승인 단계가 열리면 결정할 사람 알림함에 남긴다. 알림을 열면 바로 승인·거절할 수 있다 (payload.approval_id).
+    같은 승인으로 두 번 알리지 않는다."""
+    asks = [a for a in approvals if a.kind != "wait" and a.status == "pending"]
+    if not asks:
+        return
+    sent = set((await session.scalars(select(Notification.payload["approval_id"].as_integer()).where(
+        Notification.kind == "workflow", Notification.payload["approval_id"].as_integer().in_([a.id for a in asks])))).all())
+    session.add_all([Notification(
+        user_id=a.approver_user_id or a.requester_user_id, kind="workflow", title=f"승인 요청 · {a.title}"[:200],
+        body=a.reason or "", payload={"approval_id": a.id}, run_id=as_uuid(a.thread_id),
+    ) for a in asks if a.id not in sent])
+    await session.commit()
+
+
 async def approvals_out(session: AsyncSession, approvals: Sequence[ApprovalRequest]) -> list[dict]:
     """approval_request → 프론트 Approval (요청자·승인자 이름, 어디서 멈췄는지)."""
     user_ids = {uid for a in approvals for uid in (a.requester_user_id, a.approver_user_id, a.decided_by) if uid}
@@ -96,7 +164,12 @@ async def approvals_out(session: AsyncSession, approvals: Sequence[ApprovalReque
         select(WorkflowRun.id, Workflow.name).join(Workflow, Workflow.id == WorkflowRun.workflow_id)
         .where(WorkflowRun.id.in_(threads)))}
 
+    test_agents = {aid for aid in (test_agent_id(a.thread_id) for a in approvals) if aid}
+    agents = dict((await session.execute(select(Agent.id, Agent.name).where(Agent.id.in_(test_agents)))).all())
+
     def source(thread_id: str) -> dict:
+        if (agent_id := test_agent_id(thread_id)) is not None:
+            return {"type": "test", "name": f"{agents.get(agent_id, '에이전트')} 시험"}
         if thread_id in runs:
             return {"type": "workflow", "name": runs[thread_id]}
         return {"type": "chat", "name": chats.get(thread_id, "대화")}
@@ -109,20 +182,76 @@ async def approvals_out(session: AsyncSession, approvals: Sequence[ApprovalReque
     } for a in approvals]
 
 
-async def chat_history(graph: CompiledStateGraph, session_id: str) -> list[dict]:
-    """대화 그래프 상태(체크포인터) → 프론트 ChatMessage (사람 말과 도구 호출이 없는 AI 답만)."""
+async def chat_history(graph: CompiledStateGraph, session_id: str, labels: StepLabels | None = None, *,
+                       running: bool = False) -> list[dict]:
+    """대화 그래프 상태(체크포인터) → 프론트 ChatMessage (사람 말과 도구 호출이 없는 AI 답만).
+
+    AI 답에는 그 답까지의 흐름(계획·도구·서브에이전트·답 작성·완료)을 진행 단계(steps)로 붙인다 (run_steps.steps_from_messages).
+    running: 지금 도는 중인지. 돌지 않고 승인도 기다리지 않는데 마지막 질문에 답이 없으면(멈춤·실패) 그 자리를 남긴다.
+    """
     snapshot = await graph.aget_state(Runner.config(session_id))
-    messages = (snapshot.values or {}).get("messages") or []
-    at = snapshot.created_at  # 메시지마다 시각이 없어 마지막 저장 시각을 쓴다
-    out = []
+    closed = not running and not snapshot.interrupts
+    return history_out((snapshot.values or {}).get("messages") or [], snapshot.created_at, session_id, labels,
+                       closed=closed)
+
+
+def removed_agent_graph(execution: AgentExecution) -> CompiledStateGraph:
+    """에이전트가 지워진 대화를 읽을 때 쓰는 빈 설정의 에이전트 그래프 (보기 전용, 실행하지 않는다).
+    메시지 칸은 체크포인트에 변경분만 저장되는 DeltaChannel 이라 같은 모양의 그래프가 있어야 다시 조립된다.
+    딥에이전트 그래프는 설정과 상관없이 messages 칸이 같으므로 빈 설정으로 충분하다."""
+    return execution.build({"name": "removed", "system_prompt": ""})
+
+
+UNFINISHED_TEXT = "답을 끝내기 전에 멈췄어요. 필요하면 다시 물어봐 주세요."
+
+
+def documents_made(messages: Sequence[Any]) -> list[dict]:
+    """도구가 만들어 내 문서에 저장한 문서 → 채팅 답 아래 내려받기 카드.
+    약속: 성공한 도구 결과의 data(ToolMessage.artifact)에 document_id·document_title 이 있으면 만든 문서다
+    (fill_document·시장 리포트·save_file_to_documents). 원본 파일이면 file_name 도 준다 (확장자로 받기 버튼)."""
+    found: dict[str, dict] = {}
+    for message in messages:
+        data = message.artifact if isinstance(message, ToolMessage) and message.status != "error" else None
+        if isinstance(data, Mapping) and data.get("document_id"):
+            doc = {"document_id": str(data["document_id"]), "title": str(data.get("document_title") or "문서")}
+            if data.get("file_name"):
+                doc["file_name"] = str(data["file_name"])
+            found[doc["document_id"]] = doc
+    return list(found.values())
+
+
+def last_turn(messages: Sequence[Any]) -> list:
+    """마지막 사람 메시지 뒤의 메시지들 (이번 차례)."""
+    for index in range(len(messages) - 1, -1, -1):
+        if isinstance(messages[index], HumanMessage):
+            return list(messages[index + 1:])
+    return list(messages)
+
+
+def history_out(messages: list, at: Any, session_id: str, labels: StepLabels | None = None, *,
+                closed: bool = False) -> list[dict]:
+    """저장된 메시지 → 프론트 ChatMessage. at: 마지막 저장 시각 (메시지마다 시각이 없어 이것을 쓴다).
+    closed: 실행이 끝났는데(멈춤·실패) 마지막 질문에 답이 없으면, 그때까지 한 단계와 함께 UNFINISHED_TEXT 를 답 자리에 둔다
+    (새로 고침하면 멈춘 답이 통째로 사라져 질문만 남던 것)."""
+    labels = labels or StepLabels()
+    out, turn = [], []
     for index, message in enumerate(messages):
         if isinstance(message, HumanMessage):
-            role = "user"
-        elif isinstance(message, AIMessage) and not message.tool_calls and message.text:
-            role = "assistant"
-        else:
+            content, files = split_attachment_context(message.text)
+            out.append({"id": message.id or f"{session_id}:{index}", "role": "user", "content": content,
+                        "attachments": files, "created_at": at})
+            turn = []
             continue
-        out.append({"id": message.id or f"{session_id}:{index}", "role": role, "content": message.text, "created_at": at})
+        if not (isinstance(message, AIMessage) and not message.tool_calls and message.text):
+            turn.append(message)
+            continue
+        out.append({"id": message.id or f"{session_id}:{index}", "role": "assistant", "content": message.text,
+                    "steps": steps_from_messages([*turn, message], labels), "created_at": at,
+                    **({"documents": docs} if (docs := documents_made(turn)) else {})})
+        turn = []
+    if closed and out and out[-1]["role"] == "user":
+        out.append({"id": f"{session_id}:unfinished", "role": "assistant", "content": UNFINISHED_TEXT,
+                    "steps": steps_from_messages(turn, labels, completed=False) if turn else [], "created_at": at})
     return out
 
 
@@ -131,32 +260,97 @@ async def chat_history(graph: CompiledStateGraph, session_id: str) -> list[dict]
 Kind = Literal["chat", "workflow"]
 
 
+@dataclass(frozen=True)
+class TestThread:
+    """빌더 시험 대화: 누가 어느 에이전트 초안으로 시험하는지. 서버를 다시 켜면 사라진다."""
+    user_id: int
+    agent_id: int
+    ctx: RunContext
+    spec: dict | None = None
+
+
 @dataclass
 class LiveRuns:
     execution: AgentExecution
     events: ThreadEvents = field(default_factory=ThreadEvents)
     sessions: SessionFactory = session_scope
+    tests: dict[str, TestThread] = field(default_factory=dict)
     _tasks: set[asyncio.Task] = field(default_factory=set)
+    _by_thread: dict[str, asyncio.Task] = field(default_factory=dict)
 
-    def _spawn(self, work: Coroutine[Any, Any, None]) -> None:
+    def _spawn(self, thread_id: str, work: Coroutine[Any, Any, None]) -> None:
         # 요청이 끝나도 도는 실행이라 요청의 컨텍스트(요청 DB 세션 등)를 물려받지 않게 빈 컨텍스트로 띄운다
-        task = asyncio.get_running_loop().create_task(work, context=contextvars.Context())
+        task = asyncio.get_running_loop().create_task(work, name=thread_id, context=contextvars.Context())
         self._tasks.add(task)  # 끝나기 전에 가비지 수거되지 않게 잡아 둔다
-        task.add_done_callback(self._tasks.discard)
+        self._by_thread[thread_id] = task
+
+        def finished(done):
+            self._tasks.discard(done)
+            if self._by_thread.get(thread_id) is done:
+                self._by_thread.pop(thread_id)
+
+        task.add_done_callback(finished)
+
+    def running(self, thread_id: str) -> bool:
+        return any(task.get_name() == thread_id and not task.done() for task in self._tasks)
+
+    async def stop(self, thread_id: str) -> None:
+        tasks = [task for task in self._tasks if task.get_name() == thread_id and not task.done()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        await self._complete_scheduled_notifications(thread_id, "실행이 중지되었습니다.", "cancelled")
+        self.events.publish(thread_id, {"type": "run_finished", "status": "cancelled"})
+
+    async def _complete_scheduled_notifications(self, thread_id: str, result_text: str, status: str) -> None:
+        try:
+            await complete_scheduled_notifications(thread_id, result_text, status, sessions=self.sessions)
+        except Exception:
+            logger.exception("예약 알림 완료 처리를 저장하지 못했습니다: %s", thread_id)
 
     def start_chat(self, session_id: str, graph, ctx: RunContext, text: str) -> None:
-        go = lambda: self.execution.runner.start(graph, thread_id=session_id, ctx=ctx,  # noqa: E731
-                                                 inputs={"messages": [("user", text)]})
-        self._spawn(self._drive(session_id, "chat", go, reset=True))
+        ctx = replace(ctx, question=split_attachment_context(text)[0].strip() or None)
+        go = lambda on_update: self.execution.runner.start(graph, thread_id=session_id, ctx=ctx,  # noqa: E731
+                                                           inputs={"messages": [("user", text)]}, on_update=on_update)
+        self._spawn(session_id, self._drive(session_id, "chat", go, reset=True, ctx=ctx))
 
-    def start_workflow(self, prepared: PreparedRun, message: str) -> None:
+    def start_test(self, thread_id: str, test: TestThread, graph, text: str) -> None:
+        """저장한 초안으로 시험 실행. 대화 목록에는 남기지 않고, 이어 갈 때(승인 뒤)도 그때의 초안으로 다시 만든다."""
+        self.tests[thread_id] = test
+        self.start_chat(thread_id, graph, test.ctx, text)
+
+    def test_owner(self, thread_id: str) -> int | None:
+        test = self.tests.get(thread_id)
+        return test.user_id if test else None
+
+    def start_workflow(self, prepared: PreparedRun, inputs: Mapping[str, Any]) -> None:
         thread_id = str(prepared.run_id)
-        go = lambda: self.execution.runner.start(prepared.graph, thread_id=thread_id, ctx=prepared.ctx,  # noqa: E731
-                                                 inputs={"message": message})
-        self._spawn(self._drive(thread_id, "workflow", go, reset=True))
+        go = lambda on_update: self.execution.runner.start(prepared.graph, thread_id=thread_id,  # noqa: E731
+                                                           ctx=prepared.ctx, inputs={"inputs": dict(inputs)},
+                                                           on_update=on_update)
+        self._spawn(thread_id, self._drive(thread_id, "workflow", go, reset=True, loops=loop_ids(prepared.graph)))
 
     def resume(self, thread_id: str, decisions: dict) -> None:
-        self._spawn(self._resume(thread_id, decisions))
+        # An approval may be decided while the initial task publishes its final waiting event.
+        previous = self._by_thread.get(thread_id)
+
+        async def after_previous():
+            if previous is not None:
+                await asyncio.shield(previous)
+            await self._resume(thread_id, decisions)
+
+        self._spawn(thread_id, after_previous())
+
+    async def sweep(self, every_seconds: float) -> None:
+        """기한이 지난 승인(timeout)과 시각이 된 대기 칸을 닫고 그 실행을 이어 간다. 서버가 떠 있는 동안 돈다."""
+        while True:
+            try:
+                for decided in await self.execution.runner.approvals.expire_due():
+                    self.resume(decided.thread_id, dict(decided.resume))
+            except Exception:
+                logger.exception("승인 기한·대기 확인에 실패했습니다")
+            await asyncio.sleep(every_seconds)
 
     async def _resume(self, thread_id: str, decisions: dict) -> None:
         try:
@@ -165,10 +359,20 @@ class LiveRuns:
             logger.exception("이어 갈 실행을 다시 만들지 못했습니다: %s", thread_id)
             self.events.publish(thread_id, {"type": "run_finished", "status": "failed", "error": "이어 갈 실행을 찾지 못했습니다."})
             return
-        go = lambda: self.execution.runner.resume(graph, thread_id=thread_id, ctx=ctx, decisions=decisions)  # noqa: E731
-        await self._drive(thread_id, kind, go)
+        go = lambda on_update: self.execution.runner.resume(graph, thread_id=thread_id, ctx=ctx,  # noqa: E731
+                                                            decisions=decisions, on_update=on_update)
+        await self._drive(thread_id, kind, go, ctx=ctx, loops=loop_ids(graph) if kind == "workflow" else frozenset())
 
     async def _reopen(self, thread_id: str) -> tuple[Kind, Any, RunContext]:
+        if (test := self.tests.get(thread_id)) is not None:
+            if test.spec is not None:
+                return "chat", self.execution.build(test.spec), test.ctx
+            async with self.sessions() as session:
+                agent = await session.get(Agent, test.agent_id)
+                if agent is None:
+                    raise ShareNotFound("시험하던 에이전트가 지워졌습니다.")
+                spec = await resolve_agent_refs(session, agent.draft_spec, test.ctx.principal.user_id)
+            return "chat", self.execution.build(spec), test.ctx
         key = as_uuid(thread_id)
         async with self.sessions() as session:
             is_run = key is not None and await session.get(WorkflowRun, key) is not None
@@ -178,36 +382,95 @@ class LiveRuns:
         graph, ctx = await reopen_chat(thread_id, self.execution, sessions=self.sessions)
         return "chat", graph, ctx
 
-    async def _drive(self, thread_id: str, kind: Kind, go: Callable[[], Awaitable[RunOutcome]], *, reset: bool = False) -> None:
+    def step_labels(self) -> StepLabels:
+        return StepLabels.load(self.execution.tools)
+
+    async def _drive(self, thread_id: str, kind: Kind, go: Callable[[OnUpdate | None], Awaitable[RunOutcome]], *,
+                     reset: bool = False,
+                     ctx: RunContext | None = None,
+                     loops: frozenset[str] = frozenset()) -> None:
+        if kind == "workflow":
+            async with self.sessions() as session:
+                run = await session.get(WorkflowRun, uuid.UUID(thread_id))
+                if run is None or run.status == "cancelled":
+                    return
         publish = lambda event: self.events.publish(thread_id, event)  # noqa: E731
         self.events.publish(thread_id, {"type": "run_started", "thread_id": thread_id}, reset=reset)
+        message_id = uuid.uuid4().hex  # 진행 단계와 답이 같은 말풍선에 붙도록 먼저 정한다
+        steps = StepTracker(lambda step: publish({"type": "step", "message_id": message_id, "step": step}),
+                            self.step_labels()) if kind == "chat" else None
+        # 워크플로는 칸이 시작·끝날 때마다 node 이벤트를 내서 지금 어느 단계인지 보인다
+        on_update = workflow_progress(publish, loops) if kind == "workflow" else steps.feed if steps else None
         try:
-            outcome = await go()
+            outcome = await go(on_update)
         except Exception:
             logger.exception("실행 실패: %s", thread_id)
+            if steps:
+                steps.finish("failed")
             if kind == "workflow":
                 await finish_workflow_run(uuid.UUID(thread_id), None, sessions=self.sessions)
+            elif ctx is not None:
+                await self._audit_chat(thread_id, ctx, False)
+            await self._complete_scheduled_notifications(thread_id, "실행에 실패했습니다. 대화에서 상태를 확인해 주세요.",
+                                                         "failed")
             publish({"type": "run_finished", "status": "failed", "error": "실행에 실패했습니다."})
             return
 
-        message_id = uuid.uuid4().hex
+        if steps:
+            steps.finish(outcome.status)
         if kind == "chat" and outcome.reply:
             publish({"type": "message_delta", "message_id": message_id, "text": outcome.reply})
         if kind == "workflow":
-            for node_id, reply in (outcome.state.get("outputs") or {}).items():
-                publish({"type": "node", "node_id": node_id, "status": "done", "output": {"reply": reply}})
+            for node_id, value in (outcome.state.get("values") or {}).items():
+                failed = isinstance(value, Mapping) and "error" in value
+                publish({"type": "node", "node_id": node_id, "status": "failed" if failed else "done", "output": value})
         async with self.sessions() as session:
             approvals = (await session.scalars(select(ApprovalRequest).where(
                 ApprovalRequest.id.in_(outcome.approvals)))).all() if outcome.approvals else []
             for approval in await approvals_out(session, approvals):
                 publish({"type": "approval_required", "message_id": message_id if kind == "chat" else None,
                          "approval": approval})
-            if kind == "chat" and (chat := await session.get(ChatSession, as_uuid(thread_id))):
+            if kind == "workflow":
+                await notify_approvers(session, approvals)
+            if ctx is not None and ctx.memory == "write" and memory_written(outcome.state.get("messages") or []):
+                publish({"type": "memory_updated", "message_id": message_id})
+            if kind == "chat" and (docs := documents_made(last_turn(outcome.state.get("messages") or []))):
+                publish({"type": "documents", "message_id": message_id, "documents": docs})
+            if kind == "chat" and (key := as_uuid(thread_id)) and (chat := await session.get(ChatSession, key)):
                 chat.updated_at = datetime.now(timezone.utc)
                 await session.commit()
+        status = outcome.status
         if kind == "workflow":
             await finish_workflow_run(uuid.UUID(thread_id), outcome, sessions=self.sessions)
-        publish({"type": "run_finished", "status": outcome.status})
+            if (stopped := outcome.state.get("stopped")) and status == "completed":
+                await self._complete_scheduled_notifications(thread_id, stopped.get("reason") or "실행이 중지되었습니다.",
+                                                             "cancelled")
+                publish({"type": "run_finished", "status": "cancelled", "error": stopped.get("reason")})
+                return
+        elif status == "completed" and ctx is not None:
+            await self._audit_chat(thread_id, ctx, True, run_usage(outcome.state))
+        if status in ("completed", "failed", "cancelled"):
+            await self._complete_scheduled_notifications(thread_id, outcome.reply or "실행 결과가 없습니다.", status)
+        publish({"type": "run_finished", "status": status})
+
+    async def _audit_chat(self, thread_id: str, ctx: RunContext, ok: bool, usage: Mapping[str, Any] | None = None):
+        try:
+            async with self.sessions() as session:
+                user_id = await session.scalar(select(User.id).where(User.login_id == ctx.principal.user_id))
+            agent_id = int(ctx.agent_id) if ctx.agent_id is not None else None
+            await record_agent_run(self.sessions, user_id, agent_id, ok, test=thread_id in self.tests, usage=usage)
+        except Exception:
+            logger.exception("Failed to record execution metrics for %s", thread_id)
+
+
+def with_attachment_reader(spec: dict, tools: Mapping[str, Any]) -> dict:
+    """채팅에서는 어느 에이전트에나 파일(첨부·내 문서)을 붙일 수 있다 → 그 파일을 읽는 도구를 메인 에이전트에 붙인다.
+    서브에이전트에만 있으면 메인이 기본 파일 도구로 없는 경로를 뒤지다 모델 호출 한도를 다 쓴다.
+    읽기 전용이고, 부를 때마다 올린 사람·열린 공유만 읽게 다시 확인한다 (core/tools/attachment.py)."""
+    name, current = ATTACHMENT_SPEC.name, list(spec.get("tools") or [])
+    if name not in tools or name in current:
+        return spec
+    return {**spec, "tools": [*current, name]}
 
 
 async def reopen_chat(session_id: str, execution: AgentExecution, *, sessions: SessionFactory = session_scope):
@@ -221,6 +484,8 @@ async def reopen_chat(session_id: str, execution: AgentExecution, *, sessions: S
         if spec is None:
             raise ShareNotFound("대화에 쓴 에이전트 게시 버전이 없습니다.")
         principal = await principal_for(session, await session.get(User, chat.user_id))
+        spec = await resolve_agent_refs(session, spec, principal.user_id)  # 서브에이전트로 쓴 게시 에이전트 권한 다시 확인
         agent_id = chat.agent_id
-    ctx = RunContext(principal, session_id=session_id, agent_id=str(agent_id), run_id=session_id)
-    return execution.build(spec), ctx
+    ctx = RunContext(principal, session_id=session_id, agent_id=str(agent_id), run_id=session_id, memory="write",
+                     knowledge=knowledge_of(spec))
+    return execution.build(with_attachment_reader(spec, execution.tools)), ctx

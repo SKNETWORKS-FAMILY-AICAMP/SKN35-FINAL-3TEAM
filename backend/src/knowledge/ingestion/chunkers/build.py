@@ -141,9 +141,9 @@ def _unit_drafts(node: Node, path: list, title: str, cfg: Config) -> list[Draft]
 
 def _table_drafts(p: Piece, path: list, title: str, cfg: Config) -> list[Draft]:
     intro = [(q.text, q.el, q.pages, q.kind) for q in p.intro]
-    t, unit = T.peel_unit_row(p.table or {})          # (12-11) 맨 윗줄 '(단위: 배, %)' 는 열 이름이 아니라 표 제목 쪽
-    if unit:
-        intro.append((unit, p.el, p.pages, "caption"))
+    t, top = T.peel_top_rows(p.table or {})           # 맨 위의 표 제목·'(단위: 배, %)' 줄은 열 이름이 아니라 표 제목 쪽
+    if top:
+        intro.append((top, p.el, p.pages, "caption"))
     ctx = (p.context + "\n") if getattr(p, "context", "") else ""   # 표 앞 문장 복사본 → 검색용 글에만
     g, own = T.grid(t, owners=True)
     if not g or not g[0]:

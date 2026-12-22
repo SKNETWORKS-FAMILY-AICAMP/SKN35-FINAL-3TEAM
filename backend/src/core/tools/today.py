@@ -26,7 +26,8 @@ TODAY_SPEC = ToolSpec(
         "mode와 base_date를 지정할 때는 days도 함께 넣어야 합니다. "
         "호출 예시: 오늘 조회는 {}; "
         "3일 뒤는 {\"days\": 3}; "
-        "3영업일 뒤는 {\"days\": 3, \"mode\": \"business\"}. "
+        "3영업일 뒤는 {\"days\": 3, \"mode\": \"business\"}; "
+        "기한 2영업일 전은 {\"base_date\": \"2027-01-11\", \"days\": -2, \"mode\": \"business\"}. "
     ),
     parameters={
         "type": "object",
@@ -37,7 +38,7 @@ TODAY_SPEC = ToolSpec(
             },
             "days": {
                 "type": "integer",
-                "description": "더할 일수. calendar는 음수도 지원하고 business는 0 이상만 지원",
+                "description": "더할 일수. 음수면 기준일 이전으로 센다 (calendar·business 모두)",
             },
             "mode" : {
                 "type": "string",
@@ -90,13 +91,15 @@ def load_holidays(path: Path) -> set[date]:
 
 
 def calculate_business_date(base_date: str, days: int, holidays: set[date],) -> str:
-    if type(days) is not int or days < 0:
-        raise ValueError("영업일 수는 0 이상의 정수여야 합니다.")
+    """기준일에서 영업일 days 만큼 옮긴다. 음수면 이전 영업일로 센다 (기한 N영업일 전 알림용)."""
+    if type(days) is not int:
+        raise ValueError("영업일 수는 정수여야 합니다.")
     target = date.fromisoformat(base_date)
-    remaining = days
+    step = timedelta(days=1 if days >= 0 else -1)
+    remaining = abs(days)
 
     while remaining > 0:
-        target += timedelta(days=1)
+        target += step
 
         is_weekday = target.weekday() < 5
         is_holiday = target in holidays
@@ -110,9 +113,7 @@ class TodayTool:
     spec = TODAY_SPEC
 
     def __init__(self, holiday_path: Path | None = None) -> None:
-        self.holiday_path = holiday_path if holiday_path is not None else (
-            Path(__file__).resolve().parents[4] / "data/fixtures/business_holidays_demo.json"
-        )
+        self.holiday_path = holiday_path  # 휴일 목록 파일 ({"dates": [...]}). 없으면 영업일 계산을 하지 않는다
 
     async def run(self, call: ToolCall) -> ToolResult:
         payload = get_today()
@@ -137,6 +138,8 @@ class TodayTool:
                 return ToolResult(call.call_id, False, "기준일은 날짜 문자열로 입력해 주세요.")
 
             holidays = set()
+            if mode == "business" and self.holiday_path is None:
+                return ToolResult(call.call_id, False, "휴일 데이터가 설정되지 않아 영업일을 계산하지 못했습니다.")
             if mode == "business":
                 try:
                     holidays = await asyncio.to_thread(
@@ -160,7 +163,7 @@ class TodayTool:
                     call.call_id,
                     False,
                     "유효한 기준일과 계산 가능한 일수를 입력해 주세요. "
-                    "영업일 계산은 0 이상의 일수를 지원합니다.",
+                    "일수는 정수로, 계산 결과가 올바른 날짜가 되게 입력해 주세요.",
                 )
 
             payload.update({

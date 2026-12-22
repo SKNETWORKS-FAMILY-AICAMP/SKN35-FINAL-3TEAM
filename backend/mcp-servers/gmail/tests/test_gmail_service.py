@@ -8,8 +8,8 @@ import pytest
 from starlette.testclient import TestClient
 
 from gmail_mcp.config import Settings
-from gmail_mcp.fake import CHOI, CHOI_ID, KIM_ID, LEE, LEE_ID, PARK, make_message
-from gmail_mcp.server import build_server
+from fakes import CHOI, CHOI_ID, KIM_ID, LEE, LEE_ID, PARK, make_message
+from gmail_mcp.server import MODE, build_server
 from gmail_mcp.service import NOT_CONNECTED, NOT_FOUND, RECONNECT, UNAVAILABLE, InvalidRequest, MailService
 from gmail_mcp.store import MailStore
 
@@ -102,7 +102,7 @@ async def test_not_connected_account(svc):
 
 
 async def test_read_mail_truncates_long_body(store, clients):
-    svc = MailService(store, clients, Settings(adapter="fake", max_read_body_chars=3))
+    svc = MailService(store, clients, Settings(max_read_body_chars=3))
     thread = await svc.read_mail(KIM_ID, "t1")
     assert thread.truncated and thread.messages[0].body.startswith("12월")
 
@@ -121,20 +121,11 @@ def sent_message(box):
 
 async def test_send_mail_uses_requesters_own_account(svc, kim_box, choi_box):
     res = await svc.send_mail(KIM_ID, [" Doyun.Lee@acme.example "], "회의 일정", "내일 10시", cc=[PARK])
-    assert res.to == [LEE] and res.cc == [PARK] and res.status == "simulated"
+    assert res.to == [LEE] and res.cc == [PARK] and res.status == "sent"
     assert len(kim_box.sent) == 1 and choi_box.sent == []  # 김하늘 계정으로만 발송
     msg = sent_message(kim_box)
     assert msg["X-Agent-Requester"] == KIM_ID
     assert "사내 AI 에이전트를 통해 발송" in msg.get_payload(decode=True).decode("utf-8")
-
-
-async def test_send_status_is_sent_for_real_client(store):
-    class RealLike:  # 실제 Gmail 응답에는 simulated 표시가 없다
-        async def send_message(self, raw):
-            return {"id": "18c-real", "threadId": "18c-thread"}
-
-    res = await MailService(store, lambda uid: RealLike()).send_mail(KIM_ID, [LEE], "제목", "본문")
-    assert res.status == "sent"
 
 
 @pytest.mark.parametrize("to,subject,body,msg", [
@@ -151,7 +142,7 @@ async def test_send_mail_validation(svc, kim_box, to, subject, body, msg):
 
 
 async def test_send_mail_recipient_limits(store, clients):
-    svc = MailService(store, clients, Settings(adapter="fake", max_recipients=2,
+    svc = MailService(store, clients, Settings(max_recipients=2,
                                                allowed_recipient_domains=("acme.example",)))
     with pytest.raises(InvalidRequest, match="2명"):
         await svc.send_mail(KIM_ID, [LEE, PARK, CHOI], "제목", "본문")
@@ -163,11 +154,11 @@ async def test_send_mail_recipient_limits(store, clients):
 
 def test_health_and_root_page(clients, tmp_path):
     # TestClient 는 별도 이벤트 루프에서 요청을 처리해서, 루프에 묶이는 PostgreSQL 연결 풀과는 같이 쓰지 않는다 → SQLite 고정
-    svc = MailService(MailStore(tmp_path / "mail.sqlite3"), clients, Settings(adapter="fake"))
+    svc = MailService(MailStore(tmp_path / "mail.sqlite3"), clients, Settings())
     app = build_server(svc).streamable_http_app()
     with TestClient(app) as client:
         body = client.get("/health").json()
         page = client.get("/")
-    assert body["adapter"] == "fake" and "가상 메일함" in body["mode"] and "connected_accounts" in body
+    assert body["status"] == "ok" and body["mode"] == MODE and "connected_accounts" in body
     assert page.status_code == 200 and "정상 실행 중" in page.text
     assert all(name in page.text for name in ("search_mail", "read_mail", "send_mail"))

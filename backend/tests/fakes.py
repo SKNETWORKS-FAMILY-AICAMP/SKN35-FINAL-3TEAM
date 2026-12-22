@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable
 from typing import Any
 
@@ -10,6 +11,7 @@ from langchain_core.messages import AIMessage
 from langchain_core.tools import BaseTool, tool
 
 from core.models import ModelCatalog, ModelSpec
+from core.tools.contracts import ToolResult, ToolSpec
 from permission.contracts import AuditRecord, Decision, PermissionResult, ToolCall
 
 
@@ -90,3 +92,17 @@ class ListAudit:
 
 def tool_names(records: Iterable[AuditRecord]) -> list[str]:
     return [r.call.tool_name for r in records]
+
+
+class CaseLookupTool:
+    """심사 분야(domain=심사) 읽기 툴. 부서 권한 규칙(tool.domain·tool.effect) 시험용으로 건 번호를 그대로 돌려준다."""
+
+    spec = ToolSpec(
+        name="lookup_case", display_name="심사 건 조회", effect="read", domain="심사",
+        description="심사 건 번호로 진행 상태를 조회합니다.",
+        parameters={"type": "object", "properties": {"case_id": {"type": "string"}}, "required": ["case_id"]},
+    )
+
+    async def run(self, call: ToolCall) -> ToolResult:
+        payload = {"case_id": call.arguments["case_id"], "status": "review"}
+        return ToolResult(call.call_id, True, json.dumps(payload, ensure_ascii=False), data=payload)

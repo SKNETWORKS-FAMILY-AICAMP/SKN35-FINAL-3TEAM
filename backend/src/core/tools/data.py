@@ -2,7 +2,7 @@
 
 조회 도구(어느 업무든)가 결과를 이 형식으로 돌려주면, 업무를 모르는 공통 모듈이 그대로 이어 쓴다.
 - 가공: 계산(calculate)·답 쓰기가 items·tables 의 숫자만 근거로 쓴다 (숫자 대조 검사).
-- 산출: 문서 양식(config/document_forms)이 bundle_id 로 묶음을 받아 칸을 채운다. 숫자는 모델이 넘기지 않는다.
+- 산출: 문서 양식(업종 프로필의 document_forms)이 bundle_id 로 묶음을 받아 칸을 채운다. 숫자는 모델이 넘기지 않는다.
 - 보관: 플랫폼이 성공한 조회 결과 중 이 형식인 것을 요청자 소유로 보관하고 bundle_id 를 붙인다.
   산출 도구는 bundle_id 로 다시 읽고 소유자를 확인한다 (모델이 숫자를 바꿔 넘길 수 없다).
 
@@ -12,7 +12,7 @@
               "previous": 1467.3, "change": 3.2, "change_pct": 0.22}],
    "tables": {}, "notes": ["요청일 값이 없어 12-08 값을 사용했습니다."]}
 
-구현 없이 타입만 둔다. 검사·보관 구현: apps/api/src/services/bundles.py
+구현 없이 타입만 둔다. 검사·보관 구현: app/services/bundles.py
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ class DataItem(TypedDict, total=False):
 class DataBundle(TypedDict, total=False):
     kind: Literal["data_bundle"]
     bundle_id: str                      # 플랫폼이 보관하면서 붙인다
-    domain: str                         # 업무 이름 (config/domains/<domain>.yaml)
+    domain: str                         # 업무 이름 (예: market)
     source: str                         # 출처 (사람이 읽는 이름)
     source_tool: str                    # 이 묶음을 만든 조회 도구 (플랫폼이 붙인다)
     as_of: str                          # 대표 기준일

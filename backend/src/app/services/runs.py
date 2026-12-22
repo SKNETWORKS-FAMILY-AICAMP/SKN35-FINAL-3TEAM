@@ -12,12 +12,14 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal, Protocol
 
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command, Interrupt
 from sqlalchemy import text
@@ -25,6 +27,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.run_context import RunContext
 from permission.contracts import ApprovalOutcome
+
+logger = logging.getLogger(__name__)
+
+# 실행 중 조각을 받는 함수 (namespace, mode, data). mode 는 "tasks"(노드 시작·끝) 또는 "updates"(노드 결과).
+# 서브그래프(서브에이전트) 안이면 namespace 가 비어 있지 않다.
+OnUpdate = Callable[[tuple[str, ...], str, Any], None]
 
 APPROVAL_OUTCOMES: frozenset[str] = frozenset(ApprovalOutcome.__args__)  # type: ignore[attr-defined]
 
@@ -35,7 +43,7 @@ APPROVAL_OUTCOMES: frozenset[str] = frozenset(ApprovalOutcome.__args__)  # type:
 class ApprovalTicket:
     """interrupt 하나 → 승인 대기 한 건."""
 
-    kind: Literal["tool", "workflow_step"]
+    kind: Literal["tool", "workflow_step", "wait"]
     thread_id: str
     interrupt_id: str
     requester: str  # 로그인 ID
@@ -45,6 +53,7 @@ class ApprovalTicket:
     call_id: str | None = None
     tool_name: str | None = None
     reason: str | None = None
+    due_at: datetime | None = None  # 이때까지 결정이 없으면 timeout (대기 칸은 이때 이어 간다)
 
 
 @dataclass(frozen=True)
@@ -60,6 +69,14 @@ class ApprovalError(Exception):
 class ApprovalStore(Protocol):
     async def open(self, ticket: ApprovalTicket) -> int: ...
     async def decide(self, approval_id: int, decider: str, outcome: ApprovalOutcome) -> Decided: ...
+    async def expire_due(self) -> list[Decided]: ...
+
+
+def _title(value: Mapping[str, Any]) -> str:
+    """툴 승인 제목. 서브에이전트가 요청했으면 누가 요청했는지 붙인다 (actor: core/middleware/permission.py)."""
+    title = f"{value.get('display_name') or value.get('tool')} 실행 승인"
+    actor = value.get("actor") or {}
+    return f"{title} ({actor['name']})" if actor.get("kind") not in (None, "main") and actor.get("name") else title
 
 
 def ticket_from_interrupt(item: Interrupt, thread_id: str, ctx: RunContext) -> ApprovalTicket:
@@ -69,15 +86,23 @@ def ticket_from_interrupt(item: Interrupt, thread_id: str, ctx: RunContext) -> A
     if kind == "approval":  # 툴 승인 (권한 미들웨어)
         return ApprovalTicket(
             kind="tool", thread_id=thread_id, interrupt_id=item.id, requester=ctx.principal.user_id,
-            title=f"{value.get('display_name') or value.get('tool')} 실행 승인", payload=dict(value),
+            title=_title(value), payload=dict(value),
             call_id=value.get("call_id"), tool_name=value.get("tool"), reason=value.get("reason"),
             approver=value.get("approver"),
         )
     if kind == "workflow_approval":  # 워크플로 승인 칸
+        hours = value.get("timeout_hours")
         return ApprovalTicket(
             kind="workflow_step", thread_id=thread_id, interrupt_id=item.id, requester=ctx.principal.user_id,
             title=str(value.get("title") or "워크플로 승인"), payload=dict(value),
             approver=value.get("approver"), reason=value.get("reason"),
+            due_at=datetime.now(timezone.utc) + timedelta(hours=float(hours)) if hours else None,
+        )
+    if kind == "workflow_wait":  # 워크플로 대기 칸: 사람이 아니라 시각이 이어 간다
+        return ApprovalTicket(
+            kind="wait", thread_id=thread_id, interrupt_id=item.id, requester=ctx.principal.user_id,
+            title=str(value.get("title") or "대기"), payload=dict(value),
+            due_at=datetime.fromisoformat(value["due_at"]),
         )
     raise ValueError(f"승인 대기함에 넣을 수 없는 interrupt 입니다: {kind!r}")
 
@@ -99,15 +124,15 @@ class DbApprovalStore:
         async with self.sessions() as s:
             row_id = await s.scalar(text("""
                 INSERT INTO approval_request (kind, thread_id, interrupt_id, requester_user_id, approver_user_id,
-                                              call_id, tool_name, title, payload, reason)
-                SELECT :kind, :thread, :iid, r.id, a.id, :call, :tool, :title, CAST(:payload AS JSONB), :reason
+                                              call_id, tool_name, title, payload, reason, due_at)
+                SELECT :kind, :thread, :iid, r.id, a.id, :call, :tool, :title, CAST(:payload AS JSONB), :reason, :due
                 FROM users r LEFT JOIN users a ON a.login_id = :approver
                 WHERE r.login_id = :requester
                 ON CONFLICT (thread_id, interrupt_id) DO UPDATE SET thread_id = EXCLUDED.thread_id
                 RETURNING id"""), {
                 "kind": ticket.kind, "thread": ticket.thread_id, "iid": ticket.interrupt_id,
                 "requester": ticket.requester, "approver": ticket.approver, "call": ticket.call_id,
-                "tool": ticket.tool_name, "title": ticket.title, "reason": ticket.reason,
+                "tool": ticket.tool_name, "title": ticket.title, "reason": ticket.reason, "due": ticket.due_at,
                 "payload": json.dumps(dict(ticket.payload), ensure_ascii=False, default=str)})
             if row_id is None:
                 raise ApprovalError(f"승인을 요청한 사용자를 찾을 수 없습니다: {ticket.requester}")
@@ -122,11 +147,11 @@ class DbApprovalStore:
             raise ApprovalError(f"알 수 없는 결정입니다: {outcome}")
         async with self.sessions() as s:
             row = (await s.execute(text("""
-                SELECT a.thread_id, a.status, coalesce(ap.login_id, rq.login_id) AS allowed
+                SELECT a.thread_id, a.status, a.kind, coalesce(ap.login_id, rq.login_id) AS allowed
                 FROM approval_request a JOIN users rq ON rq.id = a.requester_user_id
                 LEFT JOIN users ap ON ap.id = a.approver_user_id
                 WHERE a.id = :i"""), {"i": approval_id})).one_or_none()
-            if row is None:
+            if row is None or row.kind == "wait":
                 raise ApprovalError("승인 요청을 찾을 수 없습니다")
             if row.allowed != decider:
                 raise ApprovalError("이 승인을 결정할 권한이 없습니다")
@@ -138,17 +163,39 @@ class DbApprovalStore:
                 WHERE id = :i AND status = 'pending'"""), {"o": outcome, "d": decider, "i": approval_id})
             if updated.rowcount == 0:
                 raise ApprovalError("이미 결정된 승인입니다")
-            waiting = await s.scalar(text(
-                "SELECT count(*) FROM approval_request WHERE thread_id = :t AND status = 'pending'"), {"t": row.thread_id})
-            resume = None
-            if not waiting:
-                rows = await s.execute(text("""
-                    UPDATE approval_request SET resumed_at = now()
-                    WHERE thread_id = :t AND resumed_at IS NULL AND status <> 'pending'
-                    RETURNING interrupt_id, status"""), {"t": row.thread_id})
-                resume = {iid: {"outcome": status} for iid, status in rows}
+            decided = await self._collect(s, row.thread_id)
             await s.commit()
-            return Decided(thread_id=row.thread_id, resume=resume or None)
+            return decided
+
+    async def expire_due(self) -> list[Decided]:
+        """기한(due_at)이 지난 대기 건을 timeout 으로 닫고, 대기 건이 다 닫힌 실행마다 이어 갈 값을 돌려준다."""
+        async with self.sessions() as s:
+            threads = (await s.scalars(text("""
+                SELECT DISTINCT thread_id FROM approval_request
+                WHERE status = 'pending' AND due_at IS NOT NULL AND due_at <= clock_timestamp()"""))).all()
+            out = []
+            for thread in threads:
+                await s.execute(text("SELECT id FROM approval_request WHERE thread_id = :t FOR UPDATE"), {"t": thread})
+                await s.execute(text("""
+                    UPDATE approval_request SET status = 'timeout', decided_at = now()
+                    WHERE thread_id = :t AND status = 'pending' AND due_at <= clock_timestamp()"""), {"t": thread})
+                if (decided := await self._collect(s, thread)).resume:
+                    out.append(decided)
+            await s.commit()
+            return out
+
+    @staticmethod
+    async def _collect(s: AsyncSession, thread: str) -> Decided:
+        """그 실행에 남은 대기 건이 없으면 아직 이어 가지 않은 결정을 모두 모아 표시한다 (한 번만 이어 가게)."""
+        waiting = await s.scalar(text(
+            "SELECT count(*) FROM approval_request WHERE thread_id = :t AND status = 'pending'"), {"t": thread})
+        if waiting:
+            return Decided(thread_id=thread, resume=None)
+        rows = await s.execute(text("""
+            UPDATE approval_request SET resumed_at = now()
+            WHERE thread_id = :t AND resumed_at IS NULL AND status <> 'pending'
+            RETURNING interrupt_id, status"""), {"t": thread})
+        return Decided(thread_id=thread, resume={iid: {"outcome": status} for iid, status in rows} or None)
 
 
 # ── 실행 ────────────────────────────────────────────────
@@ -160,6 +207,17 @@ class RunOutcome:
     structured: Any = None  # response_format 을 쓴 에이전트의 구조화 결과
     approvals: Sequence[int] = field(default_factory=tuple)  # 이번에 새로 쌓인 승인 대기 id
     state: Mapping[str, Any] = field(default_factory=dict, repr=False)
+
+
+def run_usage(state: Mapping[str, Any]) -> dict[str, Any]:
+    """이번 요청(마지막 사람 말 뒤, 승인 뒤 이어 간 부분 포함)에서 서브에이전트에 맡긴 것 → 실행 감사 기록의 context.
+    맡길 때마다 하나씩 (같은 서브에이전트에 두 번 맡기면 두 번). 대시보드의 서브에이전트 활용이 이것을 센다."""
+    messages = list(state.get("messages") or [])
+    start = next((i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], HumanMessage)), -1)
+    subagents = [str((call.get("args") or {}).get("subagent_type") or "")
+                 for message in messages[start + 1:] if isinstance(message, AIMessage)
+                 for call in message.tool_calls if call.get("name") == "task"]
+    return {"subagents": [name for name in subagents if name]}
 
 
 def _reply(state: Mapping[str, Any]) -> str | None:
@@ -178,16 +236,33 @@ class Runner:
         return {"configurable": {"thread_id": thread_id}}
 
     async def start(self, graph: CompiledStateGraph, *, thread_id: str, ctx: RunContext,
-                    inputs: Mapping[str, Any]) -> RunOutcome:
-        """새 메시지(또는 워크플로 입력)로 실행한다."""
-        await graph.ainvoke(dict(inputs), config=self.config(thread_id), context=ctx)
+                    inputs: Mapping[str, Any], on_update: OnUpdate | None = None) -> RunOutcome:
+        """새 메시지(또는 워크플로 입력)로 실행한다. on_update 를 주면 도는 중의 조각을 넘긴다 (진행 단계 표시)."""
+        await self._run(graph, dict(inputs), thread_id, ctx, on_update)
         return await self._settle(graph, thread_id, ctx)
 
     async def resume(self, graph: CompiledStateGraph, *, thread_id: str, ctx: RunContext,
-                     decisions: Mapping[str, Mapping[str, Any]]) -> RunOutcome:
+                     decisions: Mapping[str, Mapping[str, Any]], on_update: OnUpdate | None = None) -> RunOutcome:
         """decide() 가 돌려준 결정으로 멈춘 자리에서 이어 간다."""
-        await graph.ainvoke(Command(resume=dict(decisions)), config=self.config(thread_id), context=ctx)
+        await self._run(graph, Command(resume=dict(decisions)), thread_id, ctx, on_update)
         return await self._settle(graph, thread_id, ctx)
+
+    async def _run(self, graph: CompiledStateGraph, payload: Any, thread_id: str, ctx: RunContext,
+                   on_update: OnUpdate | None) -> None:
+        """그래프를 끝까지(또는 interrupt 까지) 돌린다. 같은 그래프·체크포인터라 승인으로 멈추고 이어 가는 흐름은 같다.
+
+        on_update 가 있으면 stream(tasks·updates, 서브그래프 포함)으로 돌리며 조각을 넘긴다. 넘기다 실패해도 실행은 계속한다.
+        """
+        config = self.config(thread_id)
+        if on_update is None:
+            await graph.ainvoke(payload, config=config, context=ctx)
+            return
+        async for namespace, mode, data in graph.astream(payload, config=config, context=ctx,
+                                                         stream_mode=["tasks", "updates"], subgraphs=True):
+            try:
+                on_update(tuple(namespace), mode, data)
+            except Exception:
+                logger.exception("진행 단계를 보내지 못했습니다: %s", thread_id)
 
     async def _settle(self, graph: CompiledStateGraph, thread_id: str, ctx: RunContext) -> RunOutcome:
         snapshot = await graph.aget_state(self.config(thread_id))

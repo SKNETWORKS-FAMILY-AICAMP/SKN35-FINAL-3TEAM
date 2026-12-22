@@ -16,6 +16,7 @@ class ToolSpec:
     display_name: str = ""
     effect: Literal["read", "write", "send"] = "write"
     domain: str = ""
+    requires_approval: bool = False
 
     @property
     def label(self) -> str:

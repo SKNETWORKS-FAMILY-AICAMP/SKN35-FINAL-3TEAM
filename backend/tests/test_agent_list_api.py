@@ -7,7 +7,7 @@ from app.main import app
 from app.services.auth import hash_password
 from db.engine import get_session
 from db.models import Agent, AgentAssignment, User
-from db.seed_demo_org import seed_demo_org
+from db.seed_org import seed_org
 from tests.conftest import needs_db
 
 
@@ -17,15 +17,15 @@ async def test_home_list_only_shows_agents_available_to_signed_in_employee(db_se
     password = token_urlsafe(24)
     password_hash = hash_password(password)
     async with db_sessions() as session:
-        await seed_demo_org(session)
+        await seed_org(session)
         first, second = [await session.scalar(select(User).where(User.login_id == login)) for login in logins]
         for user in (first, second):
             user.password_hash = password_hash
             user.failed_login_count = 0
             user.locked_until = None
 
-        own_first = Agent(name="개인 1", owner_user_id=first.id, draft_spec={})
-        own_second = Agent(name="개인 2", owner_user_id=second.id, draft_spec={})
+        own_first = Agent(name="개인 1", owner_user_id=first.id, draft_spec={"tools": ["search_doc"]})
+        own_second = Agent(name="개인 2", owner_user_id=second.id, draft_spec={"tools": ["search_doc"]})
         dept_first = Agent(name="부서 1", owner_user_id=first.id, scope="dept", draft_spec={})
         dept_second = Agent(name="부서 2", owner_user_id=first.id, scope="dept", draft_spec={})
         company = Agent(name="전사 공유", owner_user_id=first.id, scope="company", draft_spec={})
@@ -56,7 +56,14 @@ async def test_home_list_only_shows_agents_available_to_signed_in_employee(db_se
                 visible = {scope: {item["id"] for item in items if item["id"] in fixture_ids}
                            for scope, items in response.json().items()}
                 assert visible == {"personal": {own.id}, "dept": {department.id}, "company": {company.id}}
-                assert all(set(item) == {"id", "name", "scope", "created_by", "creator_name", "creator_id", "description", "updated_at", "latest_version_no"}
+                assert all(set(item) == {"id", "name", "scope", "created_by", "creator_name", "creator_id",
+                                         "description", "updated_at", "latest_version_no", "status", "tools",
+                                         "subagent_count", "can_chat", "weekly_runs", "weekly_tests"}
                            for items in response.json().values() for item in items)
+                filtered = await client.get("/api/agents", params={"q": "search_doc", "status": "draft", "tool": "search_doc"})
+                assert filtered.status_code == 200
+                matching = [item for items in filtered.json().values() for item in items if item["id"] in fixture_ids]
+                assert [item["id"] for item in matching] == [own.id]
+                assert matching[0]["can_chat"] is False
     finally:
         app.dependency_overrides.pop(get_session)

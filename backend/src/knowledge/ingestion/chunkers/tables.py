@@ -25,22 +25,57 @@ def grid(table: dict, owners: bool = False):
     return (g, own) if owners else g
 
 
-_UNIT = re.compile(r"^[\(\[<〈［]?\s*단위\s*[:：]")
+_UNIT = re.compile(r"^[\(\[<〈［]?\s*(단위|unit)\s*[:：]", re.I)
+TOP_MAX = 5               # 표 제목·단위 줄로 볼 수 있는 맨 위 줄 수
+HEAD_MIN = 3              # 그 아래 머리행에 있어야 할 글 든 칸 수 (이름|값 두 칸짜리 표에서 값을 열 이름으로 만들지 않게)
 
 
-def peel_unit_row(table: dict):
-    """맨 윗줄이 글 든 칸 하나뿐인 단위 표시('(단위: 배, %)')면 그 줄을 떼어 (남은 표, 단위 글)을 돌려준다. (12-11)
-    왜: 떼지 않으면 첫 행이 머리행이 되어 모든 값 앞에 '(단위: 배, %):' 가 열 이름으로 붙었다 (v6 개발셋 k250315).
-    그 줄을 덮는 세로 병합 칸이 있으면(단위 칸이 머리칸을 겸함) 떼지 않는다."""
-    cells = table.get("cells") or []
-    R = table.get("rows") or 0
-    top = [c for c in cells if c["r"] == 0 and (c.get("text") or "").strip()]
-    if R < 3 or len(top) != 1 or not _UNIT.match(top[0]["text"].strip()):
+def _title_row(row: list[dict], cols: int) -> bool:
+    """열 이름이 아닌 줄인가: 빈 줄, 단위 표시만 있는 줄, 표 제목 줄.
+    제목 줄 = 첫 열에서 시작하는 글 하나뿐(단위 표시는 세지 않음)이거나, 첫 열에서 시작해 HEAD_MIN 열·표 너비의 절반을 넘는 칸 + 다른 글 한 종류.
+    첫 열이 비고 뒤 열에만 글이 있으면 제목이 아니라 윗단 머리('' | '2025년')일 수 있어 아니라고 본다."""
+    texts = [c for c in row if not _UNIT.match(c["text"].strip())]
+    if not texts:
+        return True
+    first = min(texts, key=lambda c: c["c"])
+    if first["c"] != 0 or not re.search(r"[^\W\d_]", first["text"]):      # 숫자뿐인 칸은 제목이 아니라 값이다
+        return False
+    others = {c["text"].strip() for c in texts if c is not first}
+    width = max(1, first.get("cs", 1))
+    return not others or (len(others) == 1 and width >= HEAD_MIN and width * 2 > cols)
+
+
+def peel_top_rows(table: dict):
+    """맨 위의 표 제목·단위·빈 줄을 떼어 (남은 표, 뗀 글)을 돌려준다. 뗄 것이 없으면 (table, "").
+
+    왜: 떼지 않으면 그 줄이 머리행이 되어 모든 값 앞에 '(단위: 배, %):' 나 표 제목이 열 이름으로 붙고, 진짜 열 이름은 본문 행이 된다.
+      단위 줄(12-11, v6 개발셋 k250315) → 제목 줄까지 (12-21, v7 엑셀: 제목 → '(2026년 12월)' → 기준년도 → 진짜 열 이름).
+      Docling 은 엑셀 표의 0행만 머리행으로 표시하므로 표시(h)는 믿을 근거가 못 된다.
+    조건: 뗀 줄 바로 아래가 글 든 칸 HEAD_MIN 개 이상인 줄이고, 그 아래 본문이 한 줄은 남아야 한다. 아니면 단위 줄만 뗀다.
+      아래 본문에도 표 너비를 다 덮는 줄이 있으면('1. …' '2. …' 구획 줄이 이어지는 목록) 맨 윗줄도 구획이라 떼지 않는다. 표 끝에 이어진 것은 각주라 보지 않는다.
+      뗄 줄에 걸친 세로 병합 칸이 있으면(제목 칸이 머리칸을 겸함) 거기서 멈춘다."""
+    cells, R, C = table.get("cells") or [], table.get("rows") or 0, table.get("cols") or 0
+    by_row = [[] for _ in range(R)]
+    for c in cells:
+        if (c.get("text") or "").strip() and c["r"] < R:
+            by_row[c["r"]].append(c)
+    tall = min((c["r"] for c in cells if max(1, c.get("rs", 1)) > 1), default=R)
+    units = n = 0
+    while n < min(TOP_MAX, R - 2, tall) and _title_row(by_row[n], C):
+        n += 1
+        if units == n - 1 and all(_UNIT.match(c["text"].strip()) for c in by_row[n - 1]):
+            units = n
+    wide = [len(row) == 1 and max(1, row[0].get("cs", 1)) >= C for row in by_row[n + 1:]]
+    while wide and wide[-1]:
+        wide.pop()
+    sections = any(wide)
+    if n > units and (sections or len(by_row[n]) < HEAD_MIN):
+        n = units
+    if not n:
         return table, ""
-    if any(c["r"] == 0 and max(1, c.get("rs", 1)) > 1 for c in cells):
-        return table, ""
-    rest = [dict(c, r=c["r"] - 1) for c in cells if c["r"] > 0]
-    return dict(table, rows=R - 1, cells=rest), top[0]["text"].strip()
+    top = [" ".join(c["text"].strip() for c in sorted(row, key=lambda c: c["c"])) for row in by_row[:n]]
+    rest = [dict(c, r=c["r"] - n) for c in cells if c["r"] >= n]
+    return dict(table, rows=R - n, cells=rest), "\n".join(t for t in top if t)
 
 
 def header_rows(table: dict) -> list[int]:

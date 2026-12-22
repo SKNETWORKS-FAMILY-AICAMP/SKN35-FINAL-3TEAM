@@ -1,11 +1,11 @@
 """문서 양식(JSON)과 저장된 문서. 모든 서류(양식 문서·시장 리포트)가 이 저장소 하나에 저장되고 같은 내려받기를 쓴다.
 
-양식은 config/document_forms/*.json 에 둔다. 칸(section)마다 누가 채우는지 적는다.
+양식은 업종 프로필의 document_forms/*.json 에 둔다 (config/profiles/<이름>/, core/config.py). 칸(section)마다 누가 채우는지 적는다.
 - data : 코드가 조회 결과(source.provider)에서 그대로 옮긴다. 숫자·표는 모두 여기.
 - llm  : 모델이 문장을 쓴다 (fill_document 툴 인자). 길이 제한, 숫자 검사(check_numbers) 가능.
 - fixed: 양식에 적힌 고정 문구.
 채운 결과는 공통 문서 형식(blocks, services/document_render.py)으로 저장한다.
-시장 리포트(config/report_templates, 시장 MCP 코드)도 같은 형식이고, 같은 저장소에 들어간다 (MarketRecords).
+시장 리포트(프로필의 report_templates, 시장 MCP 코드)도 같은 형식이고, 같은 저장소에 들어간다 (MarketRecords).
 
 저장소 두 가지 (메서드 같음, 모두 async)
 - DocumentStore    로컬 SQLite (STORE=memory, 테스트)
@@ -251,6 +251,28 @@ class DocumentStore:
 
     async def list(self, owner_id: str) -> list[dict]:
         return await asyncio.to_thread(self._list, owner_id)
+
+    def _page(self, owner_id: str, q: str, kind: str | None, limit: int, offset: int) -> tuple[list[dict], int]:
+        conditions = ["owner_id = ?"]
+        args = [owner_id]
+        if q:
+            conditions.append("instr(lower(title), lower(?)) > 0")
+            args.append(q)
+        if kind:
+            conditions.append("kind = ?")
+            args.append(kind)
+        where = " AND ".join(conditions)
+        with closing(self._connect()) as connection:
+            connection.execute("BEGIN")
+            total = connection.execute(f"SELECT count(*) FROM documents WHERE {where}", args).fetchone()[0]
+            rows = connection.execute(
+                f"SELECT document_id, kind, title, created_at, has_customer_info FROM documents WHERE {where} "
+                "ORDER BY created_at DESC, document_id DESC LIMIT ? OFFSET ?", (*args, limit, offset),
+            ).fetchall()
+        return [dict(row) for row in rows], total
+
+    async def page(self, owner_id: str, q: str, kind: str | None, limit: int, offset: int) -> tuple[list[dict], int]:
+        return await asyncio.to_thread(self._page, owner_id, q, kind, limit, offset)
 
     def _get(self, owner_id: str, document_id: str) -> dict | None:
         with closing(self._connect()) as connection:

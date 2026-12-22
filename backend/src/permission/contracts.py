@@ -16,6 +16,18 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Literal, Protocol, runtime_checkable
 
+# 코드가 뜻을 아는 기본 역할 (user_role.role). 화면 권한용 사용자 정의 역할은 screen_role 에 따로 있다
+ADMIN, DEPT_HEAD, MEMBER = "admin", "dept_head", "member"
+BUILTIN_ROLES = frozenset({ADMIN, DEPT_HEAD, MEMBER})
+
+# 외부 모델 사용도 같은 정책 규칙으로 판정한다. 규칙의 tool 에 'model:<models.yaml id>' 를 적는다.
+# 모델 판정에는 tool '*' 규칙을 쓰지 않는다 (툴용 규칙이 모델 허용으로 새지 않게). 맞는 규칙이 없으면 기본값(거절).
+MODEL_RULE_PREFIX = "model:"
+
+
+def model_rule_name(model_id: str) -> str:
+    return MODEL_RULE_PREFIX + model_id
+
 
 class Decision(str, Enum):
     ALLOW = "allow"
@@ -49,14 +61,16 @@ class ToolCall:
     arguments: dict[str, Any]
     principal: Principal
     session_id: str
-    agent_id: str | None = None  # 어떤 에이전트로 실행 중인지 (None = 기본 에이전트). 감사 로그용
+    agent_id: str | None = None  # 어떤 에이전트로 실행 중인지 (None = 에이전트 밖의 실행). 감사 로그용
     run_id: str | None = None  # 어떤 실행(RunContext.run_id) 안의 호출인지
     # 판정에 쓰는 주체 밖 속성 (LLM 이 아니라 서버가 채운다). 표준 키:
-    #   tool      {effect}                       툴 효과 (read · write · send)
+    #   tool      {effect}                       툴 효과 (read · write · send · approval)
     #   agent     {id, role, effects}            어떤 역할의 에이전트가 부르는가 (워크플로 역할 노드)
     #   envelope  {label, sources, held}         이번 실행이 읽은 문서의 최고 등급·근거·검증 보류 여부
     #   recipient {external, clearance}          발송 툴의 받는 사람
     #   env       {business_hours}               환경
+    #   model     {id, external, max_doc_grade}  외부 모델 사용 판정 (tool_name 이 'model:<id>' 일 때)
+    #   destination {server, external, max_doc_grade}  툴이 데이터를 보내는 MCP 서버 (반출 검사·감사 기록)
     # dict 라서 해시에서는 뺀다.
     context: dict[str, Any] = field(default_factory=dict, hash=False)
 
@@ -90,6 +104,7 @@ class AuditRecord:
     executed: bool = False
     tool_ok: bool | None = None  # executed 일 때 툴이 성공(ToolResult.ok)했는지. 실행 안 했으면 None
     timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    event_type: str = "tool_call"
 
 
 @runtime_checkable
@@ -114,7 +129,8 @@ class AuditLogger(Protocol):
 #     principal.user_id, principal.roles, principal.<attributes 의 키>
 #     args.<툴 인자 키>  (점으로 중첩 dict 를 따라간다: args.target.dept_id)
 #   ToolCall.context 의 키도 경로로 쓴다: tool.effect, agent.role, agent.effects,
-#     envelope.label, envelope.held, recipient.external, recipient.clearance, env.business_hours
+#     envelope.label, envelope.held, recipient.external, recipient.clearance, env.business_hours,
+#     content.risk (보낼 글의 위험 분류 코드 목록, Kanana Siren: I1~I4), content.checked (모든 조각을 판정했는지)
 # - 비교 대상은 value_from 이 있으면 그 경로의 값, 없으면 value.
 # - attr 또는 value_from 경로에 값이 없으면 그 조건은 거짓이다.
 #   (그래서 DENY 규칙이 속성 누락으로 빠져나갈 수 있다. 위험한 툴은 default 를 deny/ask 로 둘 것)
@@ -145,18 +161,3 @@ class PolicyRule:
     roles: tuple[str, ...] = ()
     reason: str = ""
     conditions: tuple[Condition, ...] = ()
-
-
-class CheckerFactory(Protocol):
-    """각자 구현 패키지에서 `create_checker` 라는 이름으로 내보낸다."""
-
-    def __call__(
-        self, *, rules: list[PolicyRule], default: Decision
-    ) -> PermissionChecker: ...
-
-
-class AlwaysAllowChecker:
-    """개발용 임시 구현. 권한 구현이 나오기 전까지 하네스 테스트에 쓴다."""
-
-    async def check(self, call: ToolCall) -> PermissionResult:
-        return PermissionResult(Decision.ALLOW, reason="dev: always allow")

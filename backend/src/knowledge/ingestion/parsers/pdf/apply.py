@@ -3,7 +3,7 @@
 
 왜
   예전에는 표를 넣고·바꾸고·그 자리 문단을 지우고·표 밖 낱말을 되살리는 코드가 line_tables · rule_tables ·
-  kordoc_tables(지금 clip_select) · table_spans 에 따로 있었다(표를 본문 순서에 넣는 _top_level 은 두 벌). 후보 층·고르기 층은 문서를
+  kordoc_tables(지금 clip_select) 등에 따로 있었다(표를 본문 순서에 넣는 _top_level 은 두 벌). 후보 층·고르기 층은 문서를
   읽기만 하고, 문서를 고치는 곳은 여기(와 쪽 넘김 합치기 table_merge)뿐이 되게 한다.
   이 단계는 '옮기기'만 한다 — 동작·기준값은 예전과 같다 (기준값은 부르는 쪽이 넘긴다).
 
@@ -21,6 +21,7 @@ from collections import Counter
 from docling_core.types.doc import (BoundingBox, CoordOrigin, DocItemLabel, DoclingDocument, PictureItem, ProvenanceItem,
                                     TableData, TableItem, TextItem)
 
+from knowledge.ingestion.parsers.pdf.boxes import inside
 from knowledge.ingestion.parsers.pdf.words import word_lines
 
 
@@ -33,13 +34,6 @@ def top_level(doc: DoclingDocument, it):
             return it
         it = par
     return it
-
-
-def inside(a, box) -> float:
-    """상자 a 넓이 중 box 안에 든 비율."""
-    x0, y0, x1, y1 = max(a[0], box[0]), max(a[1], box[1]), min(a[2], box[2]), min(a[3], box[3])
-    area = (a[2] - a[0]) * (a[3] - a[1])
-    return max(0.0, x1 - x0) * max(0.0, y1 - y0) / area if area > 0 else 0.0
 
 
 def char_share(text: str, pool: Counter) -> float:
@@ -77,8 +71,15 @@ def insert_table(doc: DoclingDocument, page_no: int, box, data: TableData, first
 
 
 def remove_items(doc: DoclingDocument, items: list) -> None:
-    if items:
-        doc.delete_items(node_items=items)
+    """항목을 지운다. 같은 항목이 두 번 들어 있으면 한 번만 — Docling delete_items 는 두 번째에서 예외를 내고,
+    그러면 문서 전체가 실패한다 (옛 시험셋 S2 Word PDF 2건: 표 두 개가 같은 글 항목을 흡수했다, 12-15)."""
+    seen, once = set(), []
+    for it in items:
+        if it.self_ref not in seen:
+            seen.add(it.self_ref)
+            once.append(it)
+    if once:
+        doc.delete_items(node_items=once)
 
 
 def drop_absorbed(doc: DoclingDocument, items: list, pool: Counter, dup_chars: float) -> list:

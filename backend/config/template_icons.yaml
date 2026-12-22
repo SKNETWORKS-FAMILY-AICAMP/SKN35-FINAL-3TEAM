@@ -1,0 +1,62 @@
+# 템플릿 카드 아이콘 묶음. 템플릿을 저장할 때 모델이 이 안에서 하나를 골라 spec.icon 에 넣는다 (app/services/template_icons.py).
+# 키는 화면 아이콘 이름(lucide, 케밥 표기)이다. 화면에도 같은 키 표가 있다 (frontend/src/features/templates/template-icon.tsx).
+# 여기에 키를 더하면 화면 표에도 더해야 그려진다. 화면에 없는 키는 도구 분류 규칙 아이콘으로 대신한다.
+# 업종 프로필(profiles/<이름>/)에 같은 이름 파일이 있으면 그 값으로 덮어쓴다 (core/config.py).
+
+model_id:            # 비우면 에이전트 초안 모델(agent_draft.yaml) → 기본 모델
+timeout_seconds: 20  # 넘으면 고르지 않고 저장한다
+
+icons:
+  calculator: 계산·수식
+  calendar-days: 날짜·일정
+  clock: 시간·기한
+  alarm-clock: 만기·마감
+  mail: 메일
+  send: 발송·안내
+  inbox: 받은 요청·접수
+  message-square: 대화·상담
+  headset: 고객센터·응대
+  phone: 전화
+  book-open-text: 내규·지침·규정
+  file-text: 문서·서식
+  file-search: 문서 찾기·판독
+  files: 서류 묶음
+  pen-line: 작성·초안
+  clipboard-check: 심사·검토·승인
+  clipboard-list: 체크리스트·점검
+  scale: 법령·준법
+  shield-check: 보안·통제
+  landmark: 은행·여신
+  banknote: 대출·현금
+  wallet: 예금·계좌
+  piggy-bank: 저축·적금
+  credit-card: 카드
+  receipt: 비용·영수증
+  coins: 금액·이자
+  trending-up: 시장·추이·환율
+  chart-line: 지표 흐름
+  chart-column: 통계·집계
+  chart-pie: 비율·구성
+  table: 표·데이터
+  sheet: 엑셀·스프레드시트
+  presentation: 보고·발표
+  newspaper: 뉴스·동향
+  globe: 웹·해외
+  building: 기업·거래처
+  users: 고객·직원
+  user-check: 고객 확인·본인 확인
+  briefcase: 업무 일반
+  handshake: 영업·계약
+  target: 목표·성과
+  bell: 알림
+  search: 검색·조회
+  database: 데이터 조회
+  workflow: 업무 흐름·자동화
+  sparkles: 생성·요약
+  languages: 번역
+  image: 이미지
+  map-pin: 지점·위치
+  graduation-cap: 교육
+  heart-pulse: 건강·복지
+  truck: 배송·물류
+  hard-drive: 드라이브·파일 보관

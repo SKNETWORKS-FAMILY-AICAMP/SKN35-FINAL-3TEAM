@@ -6,7 +6,8 @@
     서브에이전트가 읽은 문서도 상태로 메인에 올라온다 (max 로 합친다).
   - 외부 전송 검사: 외부 모델(models.yaml external: true)이면 max_doc_grade 를 넘는 문서가 든 툴 결과를
     모델에 넘기지 않는다. max_doc_grade 가 null 이면 문서가 든 결과는 모두 넘기지 않는다.
-    넘기지 않은 결과는 모델이 보지 않았으므로 라벨을 올리지 않는다.
+    넘기지 않은 결과는 모델이 보지 않았으므로 라벨을 올리지 않는다. 넘기지 않으면 on_withheld 로 알린다 (감사 기록, egress.py).
+    모델 사용 권한·외부 MCP 로 나가는 인자 검사는 egress.py 가 한다.
 등급을 모르면(조회 함수가 없거나 실패) 가장 높은 등급으로 본다.
 고객 데이터(대출·심사 건)는 doc_id 가 없어 라벨에 들어가지 않는다.
 """
@@ -27,6 +28,7 @@ from core.models import ModelSpec
 log = logging.getLogger(__name__)
 
 DocGrades = Callable[[list[str]], Awaitable[dict[str, int]]]  # doc_id 목록 → {doc_id: 등급}
+Withheld = Callable[[ToolCallRequest, int, str], Awaitable[None]]  # (요청, 등급, 이유) — 넘기지 않은 결과 기록
 
 
 def _max(a: int | None, b: int | None) -> int | None:
@@ -74,11 +76,12 @@ class DocLabelMiddleware(AgentMiddleware[LabelState]):
     def __init__(
         self,
         grades: DocGrades | None,
-        model: ModelSpec,
+        model: ModelSpec | None,  # None: 모델 없이 툴만 부를 때 (워크플로 툴 칸) — 외부 전송 검사 없음
         guarded_tools: Iterable[str],
         *,
         unknown_grade: int,
         withheld_text: str,
+        on_withheld: Withheld | None = None,
     ) -> None:
         super().__init__()
         self.grades = grades
@@ -86,6 +89,7 @@ class DocLabelMiddleware(AgentMiddleware[LabelState]):
         self.guarded_tools = frozenset(guarded_tools)
         self.unknown_grade = unknown_grade
         self.withheld_text = withheld_text
+        self.on_withheld = on_withheld
 
     async def _grade(self, ids: set[str]) -> int:
         if self.grades is None:
@@ -98,7 +102,7 @@ class DocLabelMiddleware(AgentMiddleware[LabelState]):
         return max(int(found[i]) if i in found else self.unknown_grade for i in ids)
 
     def _blocked(self, grade: int) -> bool:
-        if not self.model.external:
+        if self.model is None or not self.model.external:
             return False
         return self.model.max_doc_grade is None or grade > self.model.max_doc_grade
 
@@ -117,5 +121,7 @@ class DocLabelMiddleware(AgentMiddleware[LabelState]):
             return response
         grade = await self._grade(ids)
         if self._blocked(grade):
+            if self.on_withheld is not None:
+                await self.on_withheld(request, grade, self.withheld_text)
             return response.model_copy(update={"content": self.withheld_text, "artifact": None, "status": "error"})
         return Command(update={"messages": [response], "doc_label": grade, "doc_sources": sorted(ids)})

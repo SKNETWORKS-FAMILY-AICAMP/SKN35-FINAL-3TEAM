@@ -2,10 +2,10 @@
 
 흐름은 하나다.
 
-1. **관리자 쪽(아침 수집)**: 평일 09:10 예약 작업이 이 MCP 의 `collect_market_data` 를 불러
-   한국은행 ECOS 에서 USD·JPY(100엔)·EUR·CNY 환율과 기준금리를 받아 **시장 DB** 에 넣는다.
-   서버가 09:10 뒤에 켜지면 그날 수집은 켜질 때 한 번 보충한다. 관리자는 '예약 작업' 화면에서 지금 실행할 수 있다.
-   관리자 일은 수집뿐이다 (승인·확인 단계 없음).
+1. **조회할 때 채우기**: 직원이 조회했는데 시장 DB 에 그 날짜까지 값이 없으면, 이 MCP 가 빈 구간만 한국은행 ECOS 에서
+   USD·JPY(100엔)·EUR·CNY 환율과 기준금리를 받아 **시장 DB** 에 넣고 답한다. 그 뒤로는 모두 저장된 값을 읽는다.
+   주말·고시 전처럼 끝 날짜가 계속 비면 `MARKET_FILL_COOLDOWN_MINUTES`(기본 30분) 동안은 다시 받지 않는다.
+   ECOS 가 실패하면 DB 에 있는 값으로 답하고 이유를 notes 에 남긴다. 예약 수집은 없다 (`collect_market_data`·`market-collect` 로 미리 채울 수는 있다).
 2. **기록**: 직전 관측값보다 환율이 3% 넘게, 기준금리가 0.5%p 넘게 움직인 값도 그대로 쓰고 메모(급변)만 남긴다.
 3. **직원**: 시장 DB 에 수집된 값만 쓴다. 별도 조회 화면은 없다.
    - 채팅: "2026-12-08 금리·환율 리포트 만들어줘" → 양식 검색·읽기 → 시장 DB 조회 → 요약 → 저장. 저장한 리포트는 **내 문서**(만든 사람만)에서 PDF·DOCX 로 받는다.
@@ -22,7 +22,7 @@
 
 에이전트 도구 목록에는 `market_snapshot` 만 들어간다. 직원 '금리·환율' 화면과 `GET /api/market/history` 는 2026-12-08 에 뺐다.
 양식 검색·읽기(`search_report_templates`, `get_report_template`)와 저장(`save_morning_report`)은 플랫폼 안에서 돈다
-(`apps/api/src/tools/market.py`, 작성 코드는 이 패키지의 `MarketService`·`report_templates.py`·`report_documents.py`).
+(`backend/src/core/tools/market.py`, 작성 코드는 `backend/src/app/services/market_reports/`).
 
 플랫폼이 로그인 사용자 ID 를 `requester_id` 로 넣는다. 모델 입력에는 없다. 다른 사용자의 조회 결과로 저장할 수 없다.
 
@@ -34,7 +34,7 @@
 - 같은 날짜에 다른 값이 오면 이전 값은 지우지 않고 정정 표시(`superseded`)만 하고 새 값을 쓴다. 같은 값은 다시 넣지 않는다.
 - 직원 조회·리포트는 `accepted` 값만 읽는다.
 
-## 실행 · 저장소 최상위
+## 실행 · backend 폴더에서
 
 `mcp-servers/market/.env.example` 을 `.env` 로 복사하고 `DATABASE_URL`(플랫폼과 같은 DB, **필수**)과 `ECOS_API_KEY` 를 넣는다.
 
@@ -51,8 +51,6 @@ uv run --no-sync --env-file mcp-servers/market/.env --package market-mcp market-
 uv run --no-sync --env-file mcp-servers/market/.env --package market-mcp market-collect --days 10
 ```
 
-인증키 없이 시연·시험하려면 `MARKET_COLLECT_MODE=replay` 로 함께 제공한 기록 파일을 시장 DB 에 넣을 수 있다.
-이 값은 실시간이 아니며, 조회·리포트에 "시연용 기록 파일로 넣은 값" 안내가 붙는다. ECOS 실패 시 자동으로 바꾸지 않는다.
 
 ## ECOS
 
@@ -72,9 +70,9 @@ ECOS 의 제공·갱신 시각은 확인하지 않았다(미확인). 해당 날�
 ## 설정
 
 - 플랫폼 `.env`: `MARKET_MCP_URL`(기본 `http://127.0.0.1:8002/mcp`, 비우면 시장 도구 끔), `MARKET_MCP_TOKEN`, `SCHEDULER_ENABLED`.
-- MCP `.env`: `DATABASE_URL`(필수), `ECOS_API_KEY`, `MARKET_COLLECT_MODE`(`live` 기본 / `replay`), `MARKET_REPLAY_FILE`,
+- MCP `.env`: `DATABASE_URL`(필수), `ECOS_API_KEY`,
   `MARKET_MCP_HOST`·`MARKET_MCP_PORT`, `MARKET_MCP_TOKEN`(플랫폼과 같은 값).
-- 양식: `REPORT_TEMPLATES_DIR`(기본 `config/report_templates`), `REPORT_DEFAULT_TEMPLATE`(기본 `market-daily`).
+- 양식: 플랫폼은 업종 프로필(`CONFIG_PROFILE`)의 `report_templates` 폴더를 쓴다 (`backend/src/core/config.py`). 기본 양식 이름은 `REPORT_DEFAULT_TEMPLATE`(기본 `market-daily`).
 - 리포트 저장 위치: 플랫폼 문서 저장소 (`DOC_STORE`). MCP 는 리포트를 저장하지 않는다.
 
 ## 보호·검증
@@ -94,13 +92,9 @@ ECOS 의 제공·갱신 시각은 확인하지 않았다(미확인). 해당 날�
 
 ## 회사 양식으로 교체하기
 
-양식은 `config/report_templates` 의 JSON 이다 (`sections` 로 제목·문단·필드·표 배치). 고치면 다음 검색부터 반영되고,
-기존 리포트는 당시 양식 버전과 본문을 보관하므로 바뀌지 않는다. 자세한 내용은 `config/report_templates/README.md`.
+양식은 `config/profiles/bank/report_templates` 의 JSON 이다 (`sections` 로 제목·문단·필드·표 배치). 고치면 다음 검색부터 반영되고,
+기존 리포트는 당시 양식 버전과 본문을 보관하므로 바뀌지 않는다.
 
 ## 테스트
 
-```cmd
-uv run --no-sync pytest -q tests/mcp/test_market_collect.py tests/tools/test_market_tools.py tests/tools/test_report_templates.py tests/api/test_scheduler.py
-```
-
-실제 ECOS 대신 모의 응답과 기록 파일을 메모리 시장 DB 에 적재해 쓴다. `tests/db/test_db_market.py` 는 실제 DB 가 있을 때만 돈다.
+시장 MCP 전용 시험 파일은 지금 없다 (예전 `tests/mcp`·`tests/tools` 시험은 `[Reset]` 커밋 때 지워졌다).
