@@ -3,6 +3,7 @@
 #   web      화면(빌드 결과) + Caddy
 #   backend  API · 적재 워커 · Gmail/시장/Drive MCP (실행 명령만 다르다)
 #   tools    공개 MCP 묶음 (backend/mcp-servers/extra/start.sh)
+#   test     배포 전 시험 (이미지로 올리지 않는다)
 # 비밀값(.env · .secrets)과 모델 파일은 넣지 않는다. 실행할 때 compose 가 연결한다.
 ARG NODE_IMAGE=node:24-trixie-slim
 ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.12.5-python3.12-trixie-slim
@@ -42,6 +43,11 @@ ENV PATH=/app/backend/.venv/bin:$PATH
 USER app
 # --proxy-headers: Caddy 가 알려 준 https 여부로 로그인 쿠키에 Secure 를 붙인다. 이 포트는 밖에 열지 않는다 (compose)
 CMD ["uvicorn", "app.main:app", "--app-dir", "src", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]
+
+# 배포 전 시험: 실제로 띄울 환경에서 돌린다 (DB·모델이 필요한 시험은 건너뛴다). docker build --target test .
+FROM backend AS test
+USER root
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --all-packages && pytest -q -p no:cacheprovider
 
 # ── 공개 MCP 묶음 ────────────────────────────────────
 FROM ${UV_IMAGE} AS tools

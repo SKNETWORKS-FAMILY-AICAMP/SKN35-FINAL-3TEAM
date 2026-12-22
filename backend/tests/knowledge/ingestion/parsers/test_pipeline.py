@@ -2,11 +2,12 @@
 """파서 진입점(knowledge.ingestion.parsers.pipeline) — 모델 없이 도는 경로만 (HWPX·DOCX·거절·실패·저장). PDF·이미지는 동등성 스크립트로 따로 확인."""
 import io
 import json
+import os
 import zipfile
 
 import pytest
 
-from knowledge.ingestion.parsers.pipeline import DocParser, ParseResult
+from knowledge.ingestion.parsers.pipeline import MODELS_ENV, DocParser, ParseResult
 
 HP = 'xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head"'
 
@@ -64,6 +65,7 @@ def test_missing_file_fails_not_raised(parser, tmp_path):
     assert r.status in ("failed", "rejected") and r.db_status == "failed" and r.reason
 
 
+@pytest.mark.skipif(not os.environ.get(MODELS_ENV), reason="모델 폴더(PARSER_MODELS_DIR) 없음")
 def test_docx_goes_through_docling(parser, tmp_path):
     docx = pytest.importorskip("docx")
     d = docx.Document()

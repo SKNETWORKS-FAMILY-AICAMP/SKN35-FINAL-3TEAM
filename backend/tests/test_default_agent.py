@@ -5,6 +5,7 @@ from sqlalchemy import select, update
 from app.services.agent_sharing import can_use_agent, default_agent, visible_agents
 from db.models import Agent, AgentVersion, User
 from db.seed_default_agent import check_default_agent, load_default_agent, seed_default_agent
+from tests.conftest import needs_db
 
 EMPLOYEE = "G1002"  # 기본 에이전트 주인(관리자)이 아닌 직원
 
@@ -13,6 +14,7 @@ def test_default_agent_config_matches_server():
     assert check_default_agent(load_default_agent()) == []
 
 
+@needs_db
 async def test_seed_creates_once_keeps_admin_edits_and_hides_from_lists(db_sessions):
     config = load_default_agent()
     async with db_sessions() as s:

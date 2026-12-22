@@ -3,18 +3,22 @@
 엑셀 파일은 openpyxl 로 그 자리에서 만든다 (내용은 지어낸 값)."""
 import datetime as dt
 import io
+import os
 
 import pytest
 from openpyxl import Workbook
 
 from knowledge.ingestion.parsers.office.xlsx import display_number
-from knowledge.ingestion.parsers.pipeline import DocParser
+from knowledge.ingestion.parsers.pipeline import MODELS_ENV, DocParser
 
 
 def _bytes(wb) -> bytes:
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+needs_models = pytest.mark.skipif(not os.environ.get(MODELS_ENV), reason="모델 폴더(PARSER_MODELS_DIR) 없음")
 
 
 @pytest.fixture(scope="module")
@@ -40,6 +44,7 @@ def test_display_number(value, fmt, want):
     assert display_number(value, fmt) == want
 
 
+@needs_models
 def test_sheet_names_single_cells_and_formats(parser):
     wb = Workbook()
     ws = wb.active; ws.title = "심사요약"
@@ -62,6 +67,7 @@ def test_sheet_names_single_cells_and_formats(parser):
     assert r.log["xlsx"]["single_cell_to_heading"] == 1 and r.log["xlsx"]["single_cell_to_text"] == 1
 
 
+@needs_models
 def test_formula_without_cache_is_logged(parser):
     wb = Workbook()
     ws = wb.active; ws.title = "합계"

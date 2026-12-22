@@ -108,6 +108,15 @@ DB 를 새로 만들었을 때는 한 번만:
 docker compose run --rm --no-deps backend sh -c "alembic upgrade head && python -m db.seed_org && python -m db.seed_department_policy && python -m db.seed_default_agent --apply && python -m db.set_password --all"
 ```
 
+### 데모 서버 자동 배포
+
+`main` 에 합쳐지면 GitHub Actions(`.github/workflows/deploy.yml`)가 시험 → 이미지 만들기 → 서버 교체까지 합니다. 서버에서 하는 일은 `scripts/deploy/deploy.sh` 입니다.
+
+- 새 버전이 정상으로 뜨지 않으면 직전 버전으로 되돌리고, Actions 에 실패로 표시됩니다. 교체하는 1분쯤은 접속이 끊깁니다.
+- **DB 구조는 자동으로 바꾸지 않습니다.** 마이그레이션이 있으면 `alembic upgrade head` 를 먼저 하고 `main` 에 합치세요. 안 하면 교체하지 않고 멈춥니다.
+- `.env` 는 서버에 따로 있습니다. 새 설정값이 필요하면 서버의 `/opt/argus/.env` 에도 넣어야 합니다.
+- 잠시 끄려면 GitHub 저장소 변수 `AUTO_DEPLOY` 를 `false` 로 바꿉니다.
+
 ## 설정
 
 전체 목록과 설명은 [.env.example](.env.example)에 있습니다. 주요 항목은 다음과 같습니다.
