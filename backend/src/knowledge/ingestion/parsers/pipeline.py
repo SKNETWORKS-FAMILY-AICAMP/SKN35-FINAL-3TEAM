@@ -50,7 +50,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 # 파서 코드를 고치면 이 이름도 꼭 올린다: 저장된 파싱본은 이름이 같으면 다시 파싱하지 않고 그대로 쓴다 (tools/parse_doc.load_cache).
-PARSER_VERSION = "parsers 0.5.2 (표 사이에서 가상 테두리 끊기·바깥 열 되살리기·나란한 상자·위아래 트인 표, 거의 빈 글자층, 두 쪽 나란히, 나란한 표·단계 상자·빈 바깥 열, 모델 표 보정은 쪼개진 열 잇기만 2026-12-16)"
+PARSER_VERSION = "parsers 0.5.3 (글자층 깨진 쪽을 스캔처럼, 표 사이에서 가상 테두리 끊기·바깥 열 되살리기·나란한 상자·위아래 트인 표, 거의 빈 글자층, 두 쪽 나란히, 나란한 표·단계 상자·빈 바깥 열, 모델 표 보정은 쪼개진 열 잇기만 2026-12-21)"
 PDF_READ_THREADS = 1       # docling-parse 읽기 스레드 수 (이유는 _docling)
 SCHEMA = "parse_result/1"
 MODELS_ENV = "PARSER_MODELS_DIR"   # 모델 폴더 (heron 배치, TableFormer, RapidOcr) — 용량이 커서 git 에 넣지 않는다
@@ -208,7 +208,8 @@ class DocParser:
             data, pre_log = unwrap_content_controls(data)
         stream_name = f"{Path(name).stem}{r.docling_ext or path.suffix}"
         if r.format == "pdf":                                   # 쪽 계획 경로: 가볍게 먼저, 모델은 시간이 허락하는 만큼 (12-15)
-            return self._parse_pdf_planned(path, name, info, data, stream_name)
+            broken = r.pdf.ocr_plan.full_page_pages if r.pdf else []
+            return self._parse_pdf_planned(path, name, info, data, stream_name, broken)
         stream = DocumentStream(name=stream_name, stream=__import__("io").BytesIO(data))
         converter = self._docling()
         n_pages = limit = None
@@ -294,7 +295,8 @@ class DocParser:
         return log
 
     # ---- PDF: 쪽 계획 (12-15, B안) -------------------------------------------
-    def _parse_pdf_planned(self, path: Path, name: str, info: dict, data: bytes, stream_name: str) -> ParseResult:
+    def _parse_pdf_planned(self, path: Path, name: str, info: dict, data: bytes, stream_name: str,
+                           broken: list[int] = ()) -> ParseResult:
         """가볍게 먼저, 모델은 시간이 허락하는 만큼 (pdf/light_read.py).
         1) 근거(글자층 낱말·선)를 먼저 읽고 쪽마다 종류(scan/rich/text)·예상 시간을 낸다.
         2) 20쪽 이하거나 예상 시간이 제한 시간 안이면 지금처럼 한 번에 변환한다 (보통 문서는 예전과 같은 결과).
@@ -306,10 +308,14 @@ class DocParser:
         from docling.datamodel.base_models import DocumentStream
         from docling_core.types.doc import DoclingDocument
         from knowledge.ingestion.parsers.pdf import light_headings as lh, light_read as lr
+        from knowledge.ingestion.parsers.pdf.broken_pages import pages_to_pictures
         from knowledge.ingestion.parsers.pdf.evidence import read_evidence
 
         io = __import__("io")
+        data = pages_to_pictures(data, list(broken))           # 글자층이 깨진 쪽만 그림으로 → 아래부터는 스캔 쪽과 같다
         ev = read_evidence(path, data, "pdf")
+        for p in broken:                                       # 칸 클립은 원본 파일에서 읽으므로 깨진 쪽 것은 버린다 (글자 없는 빈 표가 된다)
+            ev.graphics().pop(p, None)
         n_pages = _count_pages(data)
         sizes = lr.page_sizes(data)
         n_pages = n_pages or len(sizes)
@@ -319,7 +325,8 @@ class DocParser:
         limit = self.timeout_for(n_pages)
         converter = self._docling()
         plan = {"pages": n_pages, "limit_s": limit, "estimate_s": round(est), "kinds": {k: sum(1 for v in kinds.values() if v == k)
-                                                                                          for k in lr.PRIORITY}, "thin_pages": sorted(thin)}
+                                                                                          for k in lr.PRIORITY}, "thin_pages": sorted(thin),
+                "broken_pages": list(broken)}
         statuses, missing, docs = [], set(), []
         t0 = time.perf_counter()
         if lr.read_whole(kinds, limit):                                    # 한 번에 (예전 경로)

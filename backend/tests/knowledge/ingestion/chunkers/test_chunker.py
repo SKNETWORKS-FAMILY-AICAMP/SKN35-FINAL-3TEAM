@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 """구조 기반 청킹 단위 테스트 — 가상의 규정 조각만 쓴다 (실제 문서 내용 없음)."""
+import pytest
+
 from knowledge.ingestion.chunkers import Config, chunk_document, for_prompt
+from knowledge.ingestion.chunkers import tables as T
 from knowledge.ingestion.chunkers.marks import find_mark, split_inline_circled
 from knowledge.ingestion.chunkers.tree import build_tree
 
@@ -160,3 +163,47 @@ def test_context_only_on_first_part_of_split_table():
     parts = [c for c in cs if c["kind"] == "table"]
     assert len(parts) >= 2
     assert "4.9조원" in parts[0]["embed_text"] and all("4.9조원" not in p["embed_text"] for p in parts[1:])
+
+
+# ------------------------------------------------------------------ 12-21: 표 맨 위의 제목 줄
+def _table(rows, cells):
+    """cells: (행, 열, 글, 세로 병합, 가로 병합). 엑셀처럼 0행만 머리행으로 표시한다."""
+    cs = [{"r": r, "c": c, "rs": rs, "cs": w, "text": t, "h": r == 0} for r, c, t, rs, w in cells]
+    return {"rows": rows, "cols": max(c["c"] + c["cs"] for c in cs), "cells": cs}
+
+
+BODY_ROWS = [(3, 0, "1.10", 1, 1), (3, 1, "2.80", 1, 1), (3, 2, "350", 1, 1), (3, 3, "120", 1, 1),
+             (4, 0, "2.10", 1, 1), (4, 1, "2.90", 1, 1), (4, 2, "360", 1, 1), (4, 3, "130", 1, 1)]
+
+
+def test_title_rows_are_not_column_names():
+    """제목 + 단위 줄 아래 2단 머리(세로 병합)가 진짜 열 이름이다. 뗀 제목은 청크 앞에 남는다."""
+    t = _table(5, [(0, 0, "10년물", 1, 1), (0, 3, "(단위 : 억원,%)", 1, 1),
+                   (1, 0, "입찰일", 2, 1), (1, 1, "금리", 2, 1), (1, 2, "경쟁입찰", 1, 2), (2, 2, "응찰액", 1, 1), (2, 3, "낙찰액", 1, 1)] + BODY_ROWS)
+    e = table_el([["a"]])
+    e["table"] = t
+    tab = [c for c in chunk_document({"elements": [e], "file_name": "가상.xlsx"}) if c["kind"] == "table"][0]
+    assert "입찰일: 1.10; 금리: 2.80; 경쟁입찰 응찰액: 350; 경쟁입찰 낙찰액: 120" in tab["embed_text"]
+    assert "10년물:" not in tab["embed_text"] and "10년물 (단위 : 억원,%)" in tab["content"]
+
+
+def test_title_with_button_text_and_empty_row():
+    t = _table(5, [(0, 0, "월별 계수", 1, 3), (0, 3, "숨기기", 1, 1), (1, 0, "(2026년 12월)", 1, 3),
+                   (2, 0, "종목", 1, 1), (2, 1, "가", 1, 1), (2, 2, "나", 1, 1), (2, 3, "다", 1, 1)] + BODY_ROWS)
+    rest, top = T.peel_top_rows(t)
+    assert top == "월별 계수 숨기기\n(2026년 12월)" and rest["rows"] == 3 and T.header_rows(rest) == [0]
+    rest, top = T.peel_top_rows(_table(5, [(2, 0, "종목", 1, 1), (2, 1, "가", 1, 1), (2, 2, "나", 1, 1)] + BODY_ROWS))
+    assert top == "" and rest["rows"] == 3
+
+
+@pytest.mark.parametrize("cells", [
+    [(0, 0, "구분", 1, 1), (0, 1, "가", 1, 1), (0, 2, "나", 1, 1), (0, 3, "다", 1, 1)],     # 보통 머리행
+    [(0, 1, "2025년", 1, 3), (1, 0, "구분", 1, 1), (1, 1, "가", 1, 1), (1, 2, "나", 1, 1)],     # 첫 열이 빈 윗단 머리
+    [(0, 0, "구분", 1, 3), (0, 3, "비고", 3, 1), (1, 0, "가", 1, 1), (1, 1, "나", 1, 1), (1, 2, "다", 1, 1)],     # 세로 병합이 걸친 머리
+    [(0, 0, "2.4", 1, 1), (1, 0, "가", 1, 1), (1, 1, "나", 1, 1), (1, 2, "다", 1, 1)],     # 숫자뿐인 칸
+    [(0, 0, "1. 첫째 과제", 1, 4), (1, 0, "가", 1, 1), (1, 1, "나", 1, 1), (1, 2, "다", 1, 1), (2, 0, "2. 둘째 과제", 1, 4)],     # 구획 줄이 이어지는 목록
+    [(0, 0, "신청서", 1, 4), (1, 0, "이름", 1, 1), (1, 1, "홍길동", 1, 3)],     # 이름|값 서식
+])
+def test_other_first_rows_stay(cells):
+    t = _table(5, cells + BODY_ROWS)
+    assert T.peel_top_rows(t) == (t, "")
