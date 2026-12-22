@@ -56,8 +56,8 @@ class OcrPlan:
     do_ocr          : 항상 True. 기본 모드(PDF_AWARE_LAYOUT_REGIONS)는 그림이 있거나
                       보이는 글자가 없는 영역만 OCR하므로, 멀쩡한 디지털 PDF는 글자가 그대로다
                       (실측: 법령 PDF에서 OCR 켬/끔 결과 동일). 끄면 글자+그림 섞인 쪽의 그림 글자를 잃는다.
-    full_page_pages : 글자층이 깨진 쪽(broken + qmark). 핸들러가 이 쪽만 page_range로 따로
-                      FULL_PAGE OCR 변환한다(FULL_PAGE는 변환 전체에 걸리는 설정이라 쪽을 나눠야 함).
+    full_page_pages : 글자층이 깨진 쪽(broken + qmark). 핸들러가 이 쪽만 그림 쪽으로 바꿔 끼워
+                      스캔처럼 읽는다 (parsers/pdf/broken_pages.py).
 
     Docling의 replace_broken_text_layer는 쓰지 않는다. 문서 전체에 Docling 자체 판정을 거는데,
     우리 샘플에서 오탐이 36쪽 나왔다(별표1의 기호 글꼴 U+F000, 한국은행 영문 보고서 각주의 U+0007).
@@ -300,11 +300,19 @@ INWORD_QMARK_RATIO = 0.01
 _INWORD_QMARK = re.compile(r"(?<=\w)\?(?=\w)")
 IMAGE_AREA_NOTE = 0.05   # 그림이 쪽 넓이의 5% 이상이면 image_pages에 기록 (판정이 아니라 근거용)
 FEW_KINDS = 2            # PUA·제어문자가 이 종류 수 이하면 기호·구분자로 본다
+# 한글 수식 글꼴(HyhwpEQ·HancomEQN)은 수식의 숫자·기호를 U+E000~E0FF 로 낸다. 종류가 많아 위 규칙에 안 걸리고 '깨짐'이 됐다.
+#   오탐 실측(12-21): v7 생명표 3쪽·장래인구추계 7쪽 — 본문은 멀쩡하고 수식만 이 코드다 (쪽 글자의 10~34%).
+#   → 절반 미만이면 수식으로 보고 지운다. 절반 이상이면 본문까지 이 코드로 밀린 것이므로 그대로 두어 깨짐으로 잡히게 한다.
+HANCOM_EQ = frozenset(map(chr, range(0xE000, 0xE100)))
+HANCOM_EQ_MAX = 0.5
 
 
 def _drop_symbol_like(text: str) -> str:
-    """종류가 적은 PUA 문자·제어문자(공백류 제외)를 지운다. U+FFFD는 건드리지 않는다."""
+    """종류가 적은 PUA 문자·제어문자(공백류 제외)와 한글 수식 기호를 지운다. U+FFFD는 건드리지 않는다."""
     import unicodedata
+    chars = "".join(text.split())
+    if sum(ch in HANCOM_EQ for ch in chars) < HANCOM_EQ_MAX * len(chars):
+        text = "".join(ch for ch in text if ch not in HANCOM_EQ)
     def kind(ch: str) -> str | None:
         cat = unicodedata.category(ch)
         if cat == "Co":
