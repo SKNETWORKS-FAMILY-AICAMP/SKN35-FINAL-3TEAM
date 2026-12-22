@@ -335,7 +335,7 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
           />
           <div className="flex items-center justify-end gap-2">
             {attachments && <div className="mr-auto flex items-center gap-0.5"><AttachButtons tray={tray} disabled={disabled} /></div>}
-            <span className="text-xs text-muted-foreground">{attachments && tray.blocked ? tray.blocked : 'Enter 보내기 · Shift+Enter 줄바꿈'}</span>
+            <span className="min-w-0 truncate text-xs text-muted-foreground">{attachments && tray.blocked ? tray.blocked : 'Enter 보내기 · Shift+Enter 줄바꿈'}</span>
             {running && stop ? <Button type="button" size="sm" variant="outline" disabled={sending || stopping}
               onClick={() => void stopRun()}><Square />{stopping ? '멈추는 중…' : '멈추기'}</Button> :
             <Button type="submit" size="icon-sm" className="rounded-full" disabled={disabled || running || sending || stopping || !text.trim() || (attachments && !!tray.blocked)} aria-label="보내기" title="보내기">

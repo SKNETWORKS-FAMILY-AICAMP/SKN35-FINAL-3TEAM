@@ -1,8 +1,9 @@
 // 채팅 (피그마 시안 U03): 왼쪽 대화 목록(검색·날짜 묶음), 오른쪽 배포된 에이전트와의 대화
+// 자리가 좁으면(@2xl 미만) 둘 중 하나만 보인다: 고른 대화가 없으면 목록, 있으면 대화와 '뒤로'.
 // 목록 위 '선택'을 누르면 대화마다 체크칸이 생기고, 고른 대화를 한 번에 지운다 (POST /api/chat/sessions/delete).
 // 대화 줄의 휴지통은 목록에서 바로 빼고 '되돌리기' 알림을 띄운 뒤, UNDO_MS 가 지나면 서버에서 지운다.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Plus, Search, Trash2 } from 'lucide-react'
+import { ArrowLeft, Plus, Search, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
 import { toast } from 'sonner'
@@ -174,8 +175,9 @@ export default function ChatPage() {
   const canRemoveRow = can('chat.delete') && !selecting
 
   return (
-    <div className="grid h-full grid-cols-[284px_minmax(0,1fr)]">
-      <div className="flex min-h-0 flex-col border-r bg-sidebar">
+    <div className="@container h-full">
+    <div className="grid h-full grid-cols-[minmax(0,1fr)] @2xl:grid-cols-[284px_minmax(0,1fr)]">
+      <div className={cn('min-h-0 flex-col bg-sidebar @2xl:flex @2xl:border-r', sessionId ? 'hidden' : 'flex')}>
         <div className="flex items-center justify-between gap-2 px-3.5 pt-4 pb-3">
           <h1 className="text-base font-bold tracking-tight">작업 채팅</h1>
           <div className="flex items-center gap-1">
@@ -263,8 +265,11 @@ export default function ChatPage() {
       </div>
 
       {session ? (
-        <div className="flex min-h-0 flex-col">
-          <div className="flex min-h-14 items-center gap-3 border-b px-6 py-2">
+        <div className="flex min-h-0 min-w-0 flex-col">
+          <div className="flex min-h-14 items-center gap-3 border-b px-4 py-2 @2xl:px-6">
+            <Button asChild variant="ghost" size="icon" className="-mr-1 @2xl:hidden">
+              <Link to="/chat" aria-label="대화 목록으로" title="대화 목록으로"><ArrowLeft /></Link>
+            </Button>
             <AgentIcon agentId={session.agent_id} />
             <div className="min-w-0 flex-1">
               <div className="truncate text-[15px] font-semibold">{session.title ?? '새 대화'}</div>
@@ -309,7 +314,7 @@ export default function ChatPage() {
           </div>
         </div>
       ) : (
-        <div className="grid place-items-center text-sm text-muted-foreground">대화를 고르거나 새 대화를 시작하세요.</div>
+        <div className={cn('place-items-center text-sm text-muted-foreground @2xl:grid', sessionId ? 'grid' : 'hidden')}>대화를 고르거나 새 대화를 시작하세요.</div>
       )}
 
       <Dialog open={picking} onOpenChange={setPicking}>
@@ -335,6 +340,7 @@ export default function ChatPage() {
         </DialogContent>
       </Dialog>
       {askDialog}
+    </div>
     </div>
   )
 }
