@@ -49,6 +49,7 @@ uv sync --all-packages
 uv run alembic upgrade head
 uv run python -m src.db.seed_org                 # 부서·직원·플랫폼 관리자
 uv run python -m src.db.seed_department_policy   # 부서별 도구 권한 규칙
+PYTHONPATH=src uv run python -m db.seed_default_agent --apply   # 기본 에이전트 '업무 도우미'
 PYTHONPATH=src uv run python -m db.set_password --all
 cd src && uv run python -m knowledge.rag.load_seed_docs ../../data/seed_docs/ibk   # 사내 문서 넣기
 ```
@@ -86,6 +87,26 @@ npm --prefix frontend run dev                                                   
 - http://localhost:5173 에서 로그인합니다. `/api` 요청은 Vite 프록시가 8000으로 넘깁니다.
 - 직원 메일·Drive 연결은 [backend/mcp-servers/gmail/README.md](backend/mcp-servers/gmail/README.md)를 보세요 (`google-auth`).
 - ECOS 수집은 [backend/mcp-servers/market/README.md](backend/mcp-servers/market/README.md)를 보세요.
+
+### Docker 로 한 번에 켜기 (맥 · 윈도우 · 서버 공용)
+
+평소 개발은 위 방법으로 하고, Docker 는 배포 전 확인이나 전체를 한 번에 띄울 때 씁니다. 파일은 `Dockerfile` · `compose.yaml` · `Caddyfile` 입니다.
+
+- Docker Desktop(윈도우는 WSL2)이 필요합니다. 백엔드와 적재 워커가 임베딩 모델을 각각 올려 둘이 12GB 넘게 씁니다. 메모리를 14GB 이상 줄 수 없으면 `docker compose stop worker` 로 워커를 끄고 쓰세요 (그동안 새 첨부는 처리되지 않습니다).
+- `.env` 는 같은 파일을 씁니다. 모델 폴더는 각자 PC 경로(`EMBEDDING_MODEL_PATH` · `PARSER_MODELS_DIR`)로 적으면 됩니다. MCP 주소와 컨테이너 안 경로는 compose 가 맞춥니다.
+- **`.env` 의 `DATABASE_URL` 에 그대로 붙습니다.** 팀 DB 라면 적재 워커와 예약 메일도 팀 데이터로 돕니다.
+
+```bash
+docker compose up -d --build
+```
+
+http://localhost:8080 에서 로그인합니다. 끌 때는 `docker compose down` (`-v` 를 붙이면 로컬 파일 저장소까지 지웁니다), 로그는 `docker compose logs -f backend` 입니다.
+
+DB 를 새로 만들었을 때는 한 번만:
+
+```bash
+docker compose run --rm --no-deps backend sh -c "alembic upgrade head && python -m db.seed_org && python -m db.seed_department_policy && python -m db.seed_default_agent --apply && python -m db.set_password --all"
+```
 
 ## 설정
 

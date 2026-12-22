@@ -1,0 +1,19 @@
+# 앞에 https 를 받아 넘기는 서버(nginx 등)가 있으면 그 서버가 알려 준 https 여부를 믿는다 (사설 주소에서 온 것만)
+{
+	servers {
+		trusted_proxies static private_ranges
+	}
+}
+
+# SITE_ADDRESS 가 비면 http 로만 연다 (로컬). 도메인을 적으면 Caddy 가 https 인증서를 스스로 받는다.
+{$SITE_ADDRESS::80} {
+	encode zstd gzip
+	handle /api/* {
+		reverse_proxy backend:8000
+	}
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}

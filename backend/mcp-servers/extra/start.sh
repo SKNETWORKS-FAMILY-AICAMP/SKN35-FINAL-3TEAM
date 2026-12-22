@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 공개 MCP 묶음을 127.0.0.1:9100 에 띄운다.
+# 공개 MCP 묶음을 127.0.0.1:9100 에 띄운다 (컨테이너에서는 EXTRA_MCP_HOST·EXTRA_MCP_ALLOWED_HOST 로 다른 컨테이너의 요청을 받는다. compose.yaml).
 # - 버전을 고정한다 (켤 때마다 최신판을 받아 돌리지 않게). 올릴 때는 바뀐 내용을 확인하고 여기 숫자만 바꾼다.
 # - 자식 서버에 이 셸의 환경변수(키 포함)를 넘기지 않는다 (--no-pass-environment).
 # - 직원끼리 저장소를 같이 쓰는 memory 서버는 넣지 않는다. 기억은 플랫폼의 사용자 기억을 쓴다.
@@ -20,7 +20,7 @@ if command -v cygpath >/dev/null 2>&1; then
   npx_bin=npx.cmd
 fi
 
-exec uvx mcp-proxy@0.15.2 --port 9100 --host 127.0.0.1 --transport streamablehttp --no-pass-environment \
+exec uvx mcp-proxy@0.15.2 --port 9100 --host "${EXTRA_MCP_HOST:-127.0.0.1}" ${EXTRA_MCP_ALLOWED_HOST:+--allowed-host "$EXTRA_MCP_ALLOWED_HOST"} --transport streamablehttp --no-pass-environment \
   --named-server fetch 'uvx mcp-server-fetch@2026.12.11' \
   --named-server bizdays "$npx_bin -y @qinisolabs/bizdays@0.2.2" \
   --named-server mermaid "$npx_bin -y mcp-mermaid@0.4.1" \

@@ -1,0 +1,5 @@
+# 윈도우에서 받아도 컨테이너(리눅스)에서 도는 파일은 줄바꿈을 LF 로 둔다
+*.sh text eol=lf
+Dockerfile text eol=lf
+Caddyfile text eol=lf
+compose.yaml text eol=lf

@@ -108,6 +108,12 @@ for router in (agents.router, admin.router, attachments.router, attachments.libr
     app.include_router(router, dependencies=[Depends(screen_roles.enforce_screen)])
 
 
+@app.get("/api/health", include_in_schema=False)
+async def health():
+    """컨테이너·배포가 서버가 다 떴는지 본다 (로그인 없이). 시작 준비(lifespan)가 끝나야 응답한다."""
+    return {"status": "ok"}
+
+
 @app.exception_handler(McpError)
 async def mcp_error(_request: Request, error: McpError):
     return JSONResponse({"detail": str(error)}, status_code=error.status)

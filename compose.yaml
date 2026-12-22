@@ -1,0 +1,117 @@
+# 전체를 한 번에 띄운다 (맥 · 윈도우 · EC2 공용). 쓰는 법은 README "Docker 로 한 번에 켜기".
+# .env 는 개발할 때와 같은 파일을 쓴다. 이 PC 기준인 주소·경로만 아래 environment 가 컨테이너용으로 덮어쓴다.
+# 주의: .env 의 DATABASE_URL 에 그대로 붙는다. 팀 DB 면 적재 워커·예약 메일도 팀 데이터로 돈다.
+name: argus
+
+x-common: &common
+  restart: on-failure  # PC·서버를 다시 켰을 때는 docker compose up -d 로 순서대로 띄운다
+
+x-backend: &backend
+  <<: *common
+  image: ${IMAGE_PREFIX:-argus}-backend:${IMAGE_TAG:-local}
+  build: {context: ., target: backend}
+  env_file: [.env]
+  environment: &backend-env
+    PARSER_MODELS_DIR: /models/parser
+    # 비우면 문서 검색 도구를 끈다 (.env 와 같은 뜻)
+    EMBEDDING_MODEL_PATH: ${EMBEDDING_MODEL_PATH:+/models/embedding}
+    RERANKER_MODEL_PATH: ${RERANKER_MODEL_PATH:+/models/reranker}
+    GMAIL_MCP_URL: ${GMAIL_MCP_URL:+http://gmail:8001/mcp}
+    MARKET_MCP_URL: ${MARKET_MCP_URL:+http://market:8002/mcp}
+    GDRIVE_MCP_URL: ${GDRIVE_MCP_URL:+http://drive:8003/mcp}
+    EXTRA_MCP_URLS: ""  # 서버가 뜰 때 DB 에 등록된 MCP(아래 주소)로 다시 만들므로 쓰지 않는다
+    FETCH_MCP_URL: http://tools:9100/servers/fetch/mcp
+    EXCEL_MCP_URL: http://tools:9100/servers/excel/mcp
+    BIZDAYS_MCP_URL: http://tools:9100/servers/bizdays/mcp
+    MERMAID_MCP_URL: http://tools:9100/servers/mermaid/mcp
+    SCREENSHOT_MCP_URL: http://tools:9100/servers/screenshot/mcp
+    EXCEL_MCP_DIR: /app/data/extra_mcp/excel
+  volumes:
+    - data:/app/data
+    - excel:/app/data/extra_mcp
+    - ${PARSER_MODELS_DIR:-./models/parser}:/models/parser:ro
+    - ${EMBEDDING_MODEL_PATH:-./models/embedding}:/models/embedding:ro
+    - ${RERANKER_MODEL_PATH:-./models/reranker}:/models/reranker:ro
+
+services:
+  web:
+    <<: *common
+    image: ${IMAGE_PREFIX:-argus}-web:${IMAGE_TAG:-local}
+    build: {context: ., target: web}
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+    ports:
+      - ${HTTP_PORT:-8080}:80
+      - ${HTTPS_PORT:-8443}:443
+    volumes: [caddy:/data]  # https 인증서
+    depends_on:
+      backend: {condition: service_healthy}
+
+  backend:
+    <<: *backend
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5)"]
+      interval: 10s
+      timeout: 6s
+      start_period: 120s
+    depends_on:  # 공개 MCP 의 도구 목록은 백엔드가 뜰 때 한 번 받는다
+      tools: {condition: service_healthy}
+      gmail: {condition: service_started}
+      market: {condition: service_started}
+
+  worker:
+    <<: *backend
+    command: [python, -m, app.ingest_worker]
+
+  gmail:
+    <<: *backend
+    command: [gmail-mcp]
+    environment:
+      MCP_HOST: 0.0.0.0
+      GMAIL_DB_PATH: /app/data/mail.sqlite3
+    volumes:
+      - gmail:/app/data
+      - ./backend/mcp-servers/gmail/.secrets:/app/backend/mcp-servers/gmail/.secrets
+
+  market:
+    <<: *backend
+    command: [market-mcp]
+    env_file:
+      - {path: backend/mcp-servers/market/.env, required: false}  # ECOS 인증키
+      - .env
+    environment:
+      MARKET_MCP_HOST: 0.0.0.0
+    volumes: []
+
+  # Drive 를 쓸 때만: .env 에 COMPOSE_PROFILES=drive
+  drive:
+    <<: *backend
+    profiles: [drive]
+    command: [drive-mcp]
+    environment:
+      GDRIVE_MCP_HOST: 0.0.0.0
+      GDRIVE_CREDENTIALS_FILE: /app/backend/mcp-servers/gmail/.secrets/credentials.json  # OAuth 클라이언트는 Gmail 과 같이 쓴다
+    volumes:
+      - ./backend/mcp-servers/gmail/.secrets:/app/backend/mcp-servers/gmail/.secrets:ro
+      - ./backend/mcp-servers/drive/.secrets:/app/backend/mcp-servers/drive/.secrets
+
+  tools:
+    <<: *common
+    image: ${IMAGE_PREFIX:-argus}-tools:${IMAGE_TAG:-local}
+    build: {context: ., target: tools}
+    init: true  # 브라우저가 남긴 자식 프로세스 정리
+    environment:
+      EXTRA_MCP_HOST: 0.0.0.0
+      EXTRA_MCP_ALLOWED_HOST: tools:9100  # 백엔드가 부르는 이름. 다른 Host 는 mcp-proxy 가 거절한다
+    volumes: [excel:/app/data/extra_mcp]
+    healthcheck:
+      test: [CMD, python3, -c, "import socket; socket.create_connection(('127.0.0.1', 9100), 3)"]
+      interval: 5s
+      timeout: 5s
+      start_period: 120s
+
+volumes:
+  data:    # 백엔드 로컬 파일 (문서 원본·대화는 DB 에 있다)
+  excel:   # 엑셀 도구와 백엔드가 같이 보는 폴더
+  gmail:
+  caddy:

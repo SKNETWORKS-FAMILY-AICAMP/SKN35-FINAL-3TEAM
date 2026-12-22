@@ -26,6 +26,8 @@ dependencies = [
     "pyyaml>=6.0.3",
     "sqlalchemy[asyncio]>=2.1.9",
     "syhwp==0.0.8",
+    "torch==2.15.0",  # docling·임베딩이 쓴다. 아래 tool.uv.sources 로 리눅스 설치본을 고르려고 직접 적는다
+    "torchvision==0.29.2",
     "tzdata>=2026.6",
     "uvicorn>=0.54.0",
 ]
@@ -37,6 +39,17 @@ package = false
 # MCP 서버는 별도 프로세스: uv run --package gmail-mcp gmail-mcp
 [tool.uv.workspace]
 members = ["mcp-servers/gmail", "mcp-servers/market", "mcp-servers/drive"]
+
+# 리눅스(컨테이너)는 CPU 용 torch 를 받는다. 기본 설치본은 안 쓰는 NVIDIA 라이브러리까지 받아 몇 GB 가 커진다.
+# RAG_DEVICE=cuda 로 GPU 서버에서 돌리려면 이 항목을 뺀다
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+torchvision = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
