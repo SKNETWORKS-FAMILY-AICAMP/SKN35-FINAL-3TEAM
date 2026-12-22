@@ -1,7 +1,7 @@
 """에이전트 하나에 붙일 미들웨어 묶음 만들기.
 
 순서 (앞이 바깥쪽):
-  A. 서버가 항상 거는 가드 — 모델 재시도 · 모델 호출 제한 · 틀이 붙이는 툴 숨기기 · 개인정보 가리기 · 반출 검사(외부 모델 권한·외부 MCP)
+  A. 서버가 항상 거는 가드 — 모델 재시도 · 모델 호출 제한 · 틀이 붙이는 툴 숨기기 · 개인정보 가리기(redact 등. placeholder 는 모델이 한다) · 반출 검사(외부 모델 권한·외부 MCP)
      · 문서 등급 라벨(외부 전송 검사) · 주입 거르기 · URL 검사(사내망·허용 도메인) · 권한 · 읽기 툴 재시도 · 툴 시간 제한
   B. 사용자가 빌더에서 고른 미들웨어 (config/middleware.yaml 의 selectable 안에서만).
      그 뒤에 사용자 기억(core/middleware/memory.py) — memory=True 로 부른 메인 에이전트에만, GuardDeps.memory 가 있을 때 붙는다.
@@ -34,7 +34,7 @@ from core.middleware.injection_guard import InjectionGuard, InjectionGuardMiddle
 from core.middleware.label import DocGrades, DocLabelMiddleware
 from core.middleware.memory import UserMemoryBackend, UserMemoryMiddleware
 from core.middleware.permission import PermissionMiddleware
-from core.middleware.pii import PiiPlaceholderMiddleware, detectors
+from core.middleware.pii import applies as pii_applies
 from core.middleware.reply_language import ReplyLanguageMiddleware
 from core.middleware.tool_timeout import ToolTimeoutMiddleware
 from core.middleware.url_guard import UrlGuardMiddleware, UrlPolicy
@@ -78,10 +78,8 @@ class GuardDeps:
 
 
 def _pii(cfg: Mapping[str, Any], model: ModelSpec) -> list[AgentMiddleware]:
-    if cfg["apply_when"] == "external" and not model.external:
-        return []
-    if cfg["strategy"] == "placeholder":  # 번호 붙인 가림말로 보내고 도구·답에서 되돌린다 (core/middleware/pii.py)
-        return [PiiPlaceholderMiddleware(detectors(cfg), cfg["placeholder"], cfg.get("notice") or "")]
+    if cfg["strategy"] == "placeholder" or not pii_applies(cfg, external=model.external):
+        return []  # placeholder 는 모델이 직접 가린다 (core/models.py build_chat_model)
     common = {
         "strategy": cfg["strategy"],
         "apply_to_input": cfg["apply_to_input"],
@@ -99,13 +97,12 @@ def _tools_with_effect(tools: Mapping[str, BaseTool], effects: Sequence[str]) ->
 def always_middleware(config: MiddlewareConfig, deps: GuardDeps, model: ModelSpec,
                       actor: Mapping[str, Any] | None = None) -> list[AgentMiddleware]:
     a = config.always
-    pii = _pii(a["pii"], model)
     return [
         ModelRetryMiddleware(**a["model_retry"]),
         CallLimitMiddleware(**a["model_call_limit"]),
         *hidden_tools(a),
-        *pii,
-        *tool_middleware(config, deps, model, pii_masked=bool(pii), actor=actor),
+        *_pii(a["pii"], model),
+        *tool_middleware(config, deps, model, pii_masked=pii_applies(a["pii"], external=model.external), actor=actor),
     ]
 
 

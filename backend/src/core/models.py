@@ -10,11 +10,15 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from langchain_core.language_models import BaseChatModel
 from langchain_openai import ChatOpenAI
+from pydantic import Field
 
 from core.config import load_yaml
+from core.middleware.pii import PiiMasked, PiiMasker, placeholder_masker
+
 
 @dataclass(frozen=True)
 class ModelSpec:
@@ -67,8 +71,16 @@ def model_ready(spec: ModelSpec, env: Mapping[str, str] | None = None) -> bool:
     return bool(env.get(spec.model_env)) and bool(env.get(spec.api_key_env))
 
 
+class MaskedChatOpenAI(PiiMasked, ChatOpenAI):
+    """개인정보를 가림말로 바꿔 보내고 답에서 되돌리는 모델 (core/middleware/pii.py)."""
+
+    masker: Any = Field(exclude=True, repr=False)
+    disable_streaming: bool = True
+
+
 def build_chat_model(spec: ModelSpec, env: Mapping[str, str] | None = None) -> BaseChatModel:
-    """ModelSpec 과 환경변수로 OpenAI 호환 채팅 모델을 만든다 (Raon·OpenAI 공통)."""
+    """ModelSpec 과 환경변수로 OpenAI 호환 채팅 모델을 만든다 (Raon·OpenAI 공통).
+    외부 모델은 middleware.yaml always.pii 대로 개인정보를 가리는 모델로 만든다 (부르는 곳이 따로 챙기지 않게)."""
     env = os.environ if env is None else env
     kwargs: dict = {
         "model": _required(env, spec.model_env),
@@ -81,4 +93,5 @@ def build_chat_model(spec: ModelSpec, env: Mapping[str, str] | None = None) -> B
     if context_tokens := _optional(env, spec.context_tokens_env):
         # 요약 미들웨어가 컨텍스트 한도를 여기서 읽는다.
         kwargs["profile"] = {"max_input_tokens": int(context_tokens)}
-    return ChatOpenAI(**kwargs)
+    masker: PiiMasker | None = placeholder_masker(load_yaml("middleware.yaml")["always"]["pii"], external=spec.external)
+    return ChatOpenAI(**kwargs) if masker is None else MaskedChatOpenAI(masker=masker, **kwargs)

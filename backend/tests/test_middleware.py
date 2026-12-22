@@ -149,11 +149,11 @@ def names(stack) -> list[str]:
     return [type(m).__name__ for m in stack]
 
 
-def test_always_order_and_pii_only_for_external_model():
+def test_always_order():
     internal = names(always_middleware(CONFIG, deps(injection_guard=guard()), test_catalog().get("main")))
     external = names(always_middleware(CONFIG, deps(injection_guard=guard()), test_catalog().get("ext")))
-    assert "PiiPlaceholderMiddleware" not in internal
-    assert "PiiPlaceholderMiddleware" in external
+    # 가림말 방식은 모델이 직접 가린다 (core/models.py). 미들웨어로 또 가리면 번호가 겹친다
+    assert not [n for n in internal + external if "PII" in n.upper()]
     # 라벨 → 주입 거르기 → 권한 → 읽기 툴 재시도 → 시간 제한 순서 (앞이 바깥)
     order = ["DocLabelMiddleware", "InjectionGuardMiddleware", "PermissionMiddleware", "ToolRetryMiddleware",
              "ToolTimeoutMiddleware"]
@@ -252,8 +252,11 @@ async def test_agent_hides_attack_from_model():
     assert ATTACK not in text and NORMAL in text
 
 
-def recording(seen: list[str], *messages: AIMessage):
-    """정해 둔 답을 내면서, 모델이 받은 글을 seen 에 남기는 가짜 모델."""
+def recording(seen: list[str], *messages: AIMessage, external: bool = False, **fields):
+    """정해 둔 답을 내면서, 모델이 받은 글을 seen 에 남기는 가짜 모델. external 이면 외부 모델처럼 개인정보를 가린다."""
+    from typing import Any
+
+    from core.middleware.pii import PiiMasked, placeholder_masker
     from tests.fakes import ScriptedChatModel
 
     class Recording(ScriptedChatModel):
@@ -261,13 +264,20 @@ def recording(seen: list[str], *messages: AIMessage):
             seen.append("\n".join(str(m.content) for m in messages))
             return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
 
-    return Recording(messages=iter(messages))
+    if not external:
+        return Recording(messages=iter(messages), **fields)
+
+    class Masked(PiiMasked, Recording):
+        masker: Any
+        disable_streaming: bool = True
+
+    return Masked(messages=iter(messages), masker=placeholder_masker(CONFIG.always["pii"], external=True), **fields)
 
 
 @pytest.mark.parametrize(("model_id", "hidden"), [("ext", True), ("main", False)])
 async def test_pii_hidden_from_external_model_only(model_id, hidden):
     seen: list[str] = []
-    model = recording(seen, call_tool("read_mail", {}, "c1"), AIMessage(content="끝"))
+    model = recording(seen, call_tool("read_mail", {}, "c1"), AIMessage(content="끝"), external=hidden)
     state = await run_once(make_reader(f"고객 주민번호 {RESIDENT_ID}"), model_id, model=model)
     assert all(RESIDENT_ID not in text for text in seen) is hidden  # 모델이 받은 글
     assert RESIDENT_ID in tool_text(state)  # 대화 상태에는 진짜 값 (도구·승인 카드가 쓴다)
@@ -519,16 +529,13 @@ async def test_external_model_sees_placeholders_but_tools_get_real_values():
     """외부 모델에는 [이메일_1] 같은 가림말만 가고, 도구 실행·직원에게 보이는 답은 진짜 값으로 되돌린다."""
     from langchain.agents import create_agent
 
-    from core.middleware.pii import PiiPlaceholderMiddleware, detectors
-
     seen: list[str] = []
     executed: list[str] = []
     send_mail = make_tools(executed)["send_mail"]
     model = recording(seen, call_tool("send_mail", {"to": "[이메일_1]"}, "m1"),
-                      AIMessage(content="[이메일_1] 에게 보냈어요. [이메일_9] 는 모르는 주소예요."))
-    pii = CONFIG.always["pii"]
-    agent = create_agent(model=model, tools=[send_mail],
-                         middleware=[PiiPlaceholderMiddleware(detectors(pii), pii["placeholder"])])
+                      AIMessage(content="[이메일_1] 에게 보냈어요. [이메일_9] 는 모르는 주소예요."),
+                      external=True)
+    agent = create_agent(model=model, tools=[send_mail])
     said = "kim@example.com 에게 회의 자료 보내줘. 내 번호는 010-1234-5678, 참고로 lee@example.com 도 있어"
     state = await agent.ainvoke({"messages": [("user", said)]})
 
@@ -542,3 +549,53 @@ async def test_external_model_sees_placeholders_but_tools_get_real_values():
     assert call["args"] == {"to": "kim@example.com"}
     assert state["messages"][-1].text == "kim@example.com 에게 보냈어요. [이메일_9] 는 모르는 주소예요."
     assert state["messages"][0].text == said
+
+
+async def test_long_chat_summary_hides_pii_from_external_model():
+    """대화가 길면 deepagents 가 미들웨어를 거치지 않고 모델을 바로 불러 앞부분을 요약한다. 그 요청도 가린다."""
+    from deepagents import create_deep_agent
+    from langchain_core.messages import HumanMessage
+
+    seen: list[str] = []
+    model = recording(seen, AIMessage(content="[전화번호_1] 고객 요약"), AIMessage(content="끝"), external=True,
+                      profile={"max_input_tokens": 40000})
+    history = [m for _ in range(20) for m in (HumanMessage("고객 전화는 010-1234-5678로 " + "가나다라 " * 1500),
+                                              AIMessage("네 " * 200))]
+    await create_deep_agent(model=model).ainvoke({"messages": [*history, HumanMessage("정리해줘")]})
+    assert len(seen) == 2  # 요약 한 번, 답 한 번
+    assert all("010-1234-5678" not in text and "[전화번호_1]" in text for text in seen)
+
+
+async def test_draft_request_hides_pii_from_external_model():
+    from app.services.agent_drafts import ask_json
+
+    seen: list[str] = []
+    model = recording(seen, AIMessage(content='{"to": "[이메일_1]"}'), external=True)
+    answer = await ask_json(model, [("user", "kim@example.com으로 보고서를 보내는 에이전트")], 1, lambda raw: raw)
+    assert "kim@example.com" not in seen[0] and answer == {"to": "kim@example.com"}
+
+
+@pytest.mark.parametrize(("text", "label"), [
+    ("hong@example.com으로 보내줘", "이메일"), ("메일은hong@example.com", "이메일"), ("4242-4242-4242-4242로 결제", "카드번호"),
+    ("900101-1234567", "주민번호"), ("900101 1234567", "주민번호"), ("900101-5234567", "주민번호"),
+    ("010-1234-5678로", "전화번호"), ("010 1234 5678", "전화번호"), ("010.1234.5678", "전화번호"),
+    ("+82-10-1234-5678", "전화번호"), ("02-123-4567", "전화번호"), ("031-1234-5678", "전화번호"),
+    ("110-123-456789", "계좌번호"), ("123456-01-123456", "계좌번호"), ("301-1234-5678-91", "계좌번호"),
+    ("계좌번호: 110123456789", "계좌번호"), ("신한은행 110123456789로", "계좌번호"),
+    ("2026-12-24", None), ("2026-12-24-0001", None), ("1797836857679", None), ("123-45-67890", None),
+    ("550e8400-e29b-41d4-a716-446655440000", None), ("192.168.100.200", None), ("12,500,000원", None),
+])
+def test_pii_patterns(text, label):
+    from core.middleware.pii import detectors
+
+    found = [name for name, find in detectors(CONFIG.always["pii"]) if find(text)]
+    assert (found[0] if found else None) == label  # 먼저 맞은 이름이 가림말에 쓰인다
+
+
+def test_audit_patterns_match_pii_patterns():
+    """감사 로그가 가리는 식(permission.yaml)과 외부 모델에 가리는 식(middleware.yaml)이 어긋나지 않게."""
+    from permission.store import load_permission_config
+
+    patterns = CONFIG.always["pii"]["patterns"]
+    masked = load_permission_config().mask_patterns
+    assert masked == {name: patterns[name] for name in masked}
