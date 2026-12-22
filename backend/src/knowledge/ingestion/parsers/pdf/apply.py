@@ -64,6 +64,22 @@ def set_table(doc: DoclingDocument, t: TableItem, data: TableData, box=None) -> 
         p.bbox = _prov(doc, p.page_no, box, p.bbox.coord_origin).bbox
 
 
+def add_pages(t: TableItem, items: list) -> None:
+    """뒤 쪽 조각(items: 흡수돼 지워질 표·문단)의 자리를 표 t 의 쪽 위치에 더한다 — 쪽마다 하나, 조각들을 감싼 상자.
+
+    왜: 여러 쪽에 걸친 칸 클립 표로 바꾸면 뒤 쪽 조각은 지워지는데 위치를 옮기지 않아, 표가 첫 쪽에만 있는 것으로 남았다.
+    출처 쪽이 틀리고, 쪽 넘김 합치기가 '이어진 쪽 아님'으로 다음 조각을 못 이었다 (v8 주택소유 59~61쪽, 2026-12-22)."""
+    have = {p.page_no for p in t.prov}
+    pages: dict[int, list] = {}
+    for it in items:
+        for p in it.prov:
+            if p.page_no not in have:
+                pages.setdefault(p.page_no, []).append(p)
+    for pg in sorted(pages):
+        ps = pages[pg]
+        t.prov.append(ProvenanceItem(page_no=pg, charspan=(0, 0), bbox=BoundingBox.enclosing_bbox([p.bbox for p in ps])))
+
+
 def insert_table(doc: DoclingDocument, page_no: int, box, data: TableData, first_item, after: bool = False) -> TableItem:
     """표를 그 자리 첫 글 항목(first_item) 앞(after=True 면 뒤), 본문 순서에 넣는다. 위치 원점은 그 항목을 따른다."""
     prov = _prov(doc, page_no, box, first_item.prov[0].bbox.coord_origin)
