@@ -31,7 +31,7 @@ ATTACHMENT_SPEC = ToolSpec(
         "서류 안의 특정 내용을 묻는 질문이면 query에 찾을 내용을 넣으세요. 그 서류 안에서 질문과 가까운 문단부터 돌려줍니다. "
         "찾은 문단에 답이 없으면 낱말을 바꿔 query로 다시 찾으세요. "
         "query 없이 처음 부르면 사용자의 이번 말과 가까운 문단부터, offset을 주면 앞에서부터 차례로 돌려줍니다. "
-        "요약처럼 전체가 필요한 일은 offset=0부터 next_offset이 null이 될 때까지 이어 읽으세요. "
+        "요약처럼 전체가 필요한 일은 query 없이 offset=0부터 next_offset이 null이 될 때까지 이어 읽으세요. "
         "일부만 읽고 서류 전체에 없다고 단정하지 마세요. missing_pages가 있으면 그 쪽은 읽지 못했다고 답에 밝히세요."
     ),
     parameters={
@@ -91,9 +91,21 @@ class DbAttachmentTool:
             left = -(-(found["total"] - end) // PAGE_SIZE)
             payload["hint"] = (f"앞에서부터 {offset + 1}~{end}번째 문단입니다 (전체 {found['total']}개). "
                                f"끝까지 읽으려면 {left}번 더 불러야 합니다. 특정 내용을 찾는 중이면 query에 찾을 내용을 넣어 다시 부르세요.")
+        elif query and end < found["total"]:
+            payload["hint"] = (f"query 와 가까운 순서로 {offset + 1}~{end}번째 문단입니다 (전체 {found['total']}개, 문서 순서가 아닙니다). "
+                               f"더 찾으려면 같은 query 와 offset={end}을 함께, 서류를 빠짐없이 읽으려면 query 없이 offset=0부터 부르세요.")
+        # 표를 글로 읽어 고르거나 계산하면 일부만 보고 '전체 확인'이라고 답한다 (12-23 실측: 평균·최대·최소·비율 질문)
+        if any("|---" in r["content"] for r in found["rows"]):
+            payload["table_hint"] = ("이 서류에는 표가 있습니다. 줄을 고르거나 세거나 합계·평균·최대·최소·비율을 내는 질문이면 여기서 눈으로 계산하지 말고 "
+                                     "query_table 도구에 같은 file_id 를 넣어 부르세요.")
+        # query 결과의 다음 위치를 next_offset 으로 주면 모델이 query 를 빼고 이어 불러, 문서 순서의 앞 문단을 건너뛴다
+        # (12-23 실측: 100줄 표에서 매번 20줄이 빠졌는데 전체를 확인했다고 답함) → 처음부터 차례로 읽을 위치만 준다
         payload |= {
             "total_passages": found["total"], "missing_pages": found["missing_pages"],
-            "next_offset": 0 if by_question else (end if end < found["total"] else None),
+            "next_offset": None if end >= found["total"] else (0 if by_question or query else end),
             "passages": [{"chunk_id": str(r["id"]), "location": _location(r), "text": r["content"]} for r in found["rows"]],
         }
+        if "table_hint" in payload and len(found["rows"]) < found["total"]:  # 긴 본문 뒤, 답을 쓰기 직전에 한 번 더
+            payload["before_answer"] = (f"지금 본 것은 전체 {found['total']}개 문단 중 {len(found['rows'])}개뿐이라 표의 나머지 줄은 보이지 않습니다. "
+                                        "몇 건인지, 모두 찾기, 가장 크거나 작은 것, 합계·평균은 이것만 보고 답하면 틀립니다. query_table 로 구하세요.")
         return ToolResult(call.call_id, True, json.dumps(payload, ensure_ascii=False), data=payload)

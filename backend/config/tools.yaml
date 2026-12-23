@@ -29,6 +29,11 @@ tools:
     enabled: true
     implementation: core.tools.parse_doc:ParseDocTool
     db_implementation: core.tools.attachment:DbAttachmentTool
+  query_table:
+    display_name: 표에서 찾기·집계
+    effect: read
+    enabled: true
+    implementation: core.tools.table_query:TableQueryTool
   fill_document:
     display_name: 업무서식 작성
     effect: write
