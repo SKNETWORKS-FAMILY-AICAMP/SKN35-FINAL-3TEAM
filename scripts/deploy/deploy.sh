@@ -25,7 +25,8 @@ docker compose config --quiet || fail "compose.yaml 또는 .env 가 잘못됐습
 docker compose pull --quiet || fail "이미지를 받지 못했습니다"
 
 # DB 구조는 자동으로 바꾸지 않는다 (팀이 같이 쓰는 DB). 코드와 다르면 멈춘다
-db() { docker compose run --rm --no-deps -T backend alembic "$1" 2>/dev/null | awk '{print $1}' | sort; }
+# (</dev/null: 이 스크립트는 표준 입력으로 들어오므로, 막지 않으면 docker 가 남은 줄을 읽어 버려 교체 없이 '성공'으로 끝난다)
+db() { docker compose run --rm --no-deps -T backend alembic "$1" </dev/null 2>/dev/null | awk '{print $1}' | sort; }
 current=$(db current) || fail "DB 구조를 확인하지 못했습니다 (DB 가 이 코드보다 새 것이거나 연결되지 않음)"
 [[ -n $current && $current == "$(db heads)" ]] || fail "DB 구조가 코드와 다릅니다 (지금 ${current:-없음}). alembic upgrade head 를 먼저 하세요"
 
