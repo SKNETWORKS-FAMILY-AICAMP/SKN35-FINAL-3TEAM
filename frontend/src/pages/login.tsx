@@ -8,7 +8,7 @@ import { ArrowLeft, Eye, EyeOff, KeyRound, ShieldCheck, Ticket, UserRound, X } f
 import { useState } from 'react'
 import { useNavigate } from 'react-router'
 import { toast } from 'sonner'
-import { authApi } from '@/api/admin'
+import { authApi, MIN_PASSWORD } from '@/api/admin'
 import { api } from '@/api/client'
 import { LangSwitch } from '@/components/lang-toggle'
 import { ArgusArt } from '@/features/login/argus-art'
@@ -22,7 +22,6 @@ const peek = '-mr-3 grid size-11 shrink-0 place-items-center text-[#9a9db0] hove
 const label = 'mb-1.5 ml-1 block text-[13px] font-medium text-[#3a4060]'
 const textLink = 'py-1.5 text-[13px] text-[#5b5fa8] hover:text-[#2a1a9a]'
 const darkButton = 'mt-1.5 h-14 w-full rounded-full bg-gradient-to-b from-[#2a2c3d] to-[#101120] text-base font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_14px_30px_rgba(16,17,32,0.28)] hover:brightness-125 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:brightness-100'
-const MIN_PASSWORD = 12 // 서버 ResetIn.password min_length
 
 function PeekButton({ show, onToggle }: { show: boolean; onToggle: () => void }) {
   const t = useT()

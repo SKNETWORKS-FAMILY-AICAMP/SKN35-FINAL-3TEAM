@@ -120,3 +120,16 @@ async def test_search_runs_and_send_waits_for_approval(tmp_path, monkeypatch):
     assert [r.call.tool_name for r in audit.records] == ["search_mail", "send_mail"]  # 한 번만 발송
     sent = audit.records[-1]
     assert sent.approval == "approved" and sent.executed and sent.tool_ok
+
+
+def test_extra_mcp_errors_become_reason_and_next_step():
+    """영어 오류를 직원이 읽을 말로 바꾼다 (tools.yaml 의 error_texts). 모르는 오류는 받은 글 그대로 둔다."""
+    from core.tools.extra_mcp import _friendly
+
+    robots = "Error executing tool fetch: Failed to fetch robots.txt https://a.com/robots.txt due to a connection issue"
+    assert "연결하지 못했어요" in _friendly(robots)
+    denied = "When fetching robots.txt (https://a.com/robots.txt), received status {} so assuming that autonomous fetching is not allowed"
+    assert "막아 두었어요" in _friendly(denied.format(403)) and "연결하지 못했어요" in _friendly(denied.format(503))
+    assert "페이지가 없어요" in _friendly("Failed to fetch https://a.com/x - status code 404")
+    assert "잠시 뒤" in _friendly("Failed to fetch https://a.com/x: timed out after 30000 ms: ReadTimeout('')")
+    assert _friendly("Sheet not found: 요약") == "Sheet not found: 요약"

@@ -297,6 +297,7 @@ export interface ChatSession {
   title: string | null
   updated_at: ISODate
   agent_removed: boolean
+  tools: string[] // 고정한 버전의 메인·서브에이전트가 쓰는 도구 id
 }
 
 // POST /api/chat/sessions
@@ -328,7 +329,7 @@ export interface ChatMessage {
   content: string
   steps?: RunStep[]
   approval_ids?: number[] // 이 답 중에 생긴 승인 요청
-  memory_updated?: boolean // 이 답 중에 에이전트가 내 기억을 고쳤다
+  memory?: MemoryResult // 이번에 기억해 달라고 한 말을 저장한 결과
   documents?: MadeDocument[] // 이 답 중에 도구가 만들어 내 문서에 저장한 문서 (답 아래 내려받기 카드)
   created_at: ISODate
 }
@@ -342,7 +343,8 @@ export interface MadeDocument {
 }
 
 // 내 기억: GET /api/me/memories, PUT·DELETE /api/me/memories/common · /api/me/memories/agents/:agent_id
-// agent 가 null 이면 모든 에이전트가 읽는 공통 메모. 빌더에서 '사용자 기억'을 켠 에이전트가 대화 중에 적는다.
+// agent 가 null 이면 모든 에이전트가 읽는 공통 메모. 직원이 대화에서 기억해 달라고 한 말을 서버가 저장한다.
+export interface MemoryResult { saved: boolean; reason: string | null } // 저장하지 못했으면 reason 에 이유
 export interface UserMemory {
   id: number
   agent: { id: number; name: string } | null
@@ -570,8 +572,8 @@ export type StreamEvent =
   | { type: 'message_delta'; message_id: string; text: string } // AI 답 조각
   | { type: 'step'; message_id: string; step: RunStep } // 진행 상황 (같은 step.id 면 갱신)
   | { type: 'approval_required'; message_id: string | null; approval: Approval }
-  | { type: 'node'; node_id: string; status: 'running' | 'done' | 'waiting' | 'failed' | 'skipped'; output?: Record<string, unknown> } // 워크플로 노드
-  | { type: 'memory_updated'; message_id: string } // 이 답 중에 에이전트가 내 기억을 고쳤다
+  | { type: 'node'; node_id: string; status: 'running' | 'done' | 'waiting' | 'failed' | 'skipped'; output?: Record<string, unknown>; activity?: string } // 워크플로 노드
+  | ({ type: 'memory_updated'; message_id: string } & MemoryResult) // 기억해 달라고 한 말을 저장한 결과
   | { type: 'documents'; message_id: string; documents: MadeDocument[] } // 이 답 중에 도구가 만든 문서
   | { type: 'run_finished'; status: 'completed' | 'waiting' | 'failed' | 'cancelled'; error?: string }
 

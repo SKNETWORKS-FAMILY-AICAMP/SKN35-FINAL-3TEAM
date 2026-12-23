@@ -269,7 +269,8 @@ class McpHub:
                 continue
             tool = ExtraMCPTool(row.id, server, item.name, item.description or "", item.input_schema,
                                 getattr(item, "title", None),
-                                getattr(getattr(item, "annotations", None), "read_only_hint", None))
+                                getattr(getattr(item, "annotations", None), "read_only_hint", None),
+                                getattr(getattr(item, "annotations", None), "destructive_hint", None))
             own = settings.get(tool.spec.name) or {}
             if own.get("effect") in ("read", "write", "send"):
                 tool.spec = dataclasses.replace(tool.spec, effect=own["effect"])

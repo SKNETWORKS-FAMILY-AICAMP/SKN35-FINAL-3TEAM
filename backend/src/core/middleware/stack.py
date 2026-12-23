@@ -127,7 +127,7 @@ def tool_middleware(config: MiddlewareConfig, deps: GuardDeps, model: ModelSpec 
                                     record=deps.egress.record_block if deps.egress else None, actor=actor))
     stack.append(PermissionMiddleware(deps.checker, deps.audit, guarded_tools=deps.tools,
                                       destinations=deps.egress.destinations if deps.egress else None, actor=actor,
-                                      content_check=deps.content_check))
+                                      content_check=deps.content_check, preview=a.get("approval_preview")))
     retry = a["tool_retry"]
     if retry_tools := _tools_with_effect(deps.tools, retry["effects"]):
         stack.append(ToolRetryMiddleware(max_retries=retry["max_retries"], tools=retry_tools))

@@ -161,6 +161,23 @@ mcp_servers:
     enabled: true
     discovery_env: EXTRA_MCP_URLS
     implementation: core.tools.extra_mcp:build_extra_mcp_tools
+    # 외부 MCP 가 준 영어 오류를 이유와 다음에 할 일로 바꾼다. match 는 정규식이고 위에서부터 처음 맞는 것을 쓴다 (원래 글은 서버 로그에 남는다)
+    # 아래는 웹 페이지 읽기(mcp-server-fetch)의 오류들이다. robots.txt 는 페이지를 읽기 전에 사이트가 허용하는지 확인하는 파일이다
+    error_texts:
+      - match: 'not a public address'
+        text: 사내망이나 내 컴퓨터 주소는 이 도구로 읽을 수 없어요. 인터넷에 공개된 주소만 읽을 수 있어요.
+      - match: 'robots\.txt.*(due to a connection issue|received status 5\d\d)'
+        text: 이 사이트의 서버에 연결하지 못했어요. 주소가 맞는지 확인하고 잠시 뒤 다시 시도해 주세요. 접속할 수 있는 곳을 제한해 둔 사이트라면 브라우저에서 열어 본문을 붙여 넣거나 파일로 첨부해 주세요.
+      - match: 'robots\.txt'
+        text: 이 사이트는 프로그램이 자동으로 읽는 것을 막아 두었어요. 다시 시도해도 읽을 수 없으니, 브라우저에서 열어 본문을 붙여 넣거나 파일로 첨부해 주세요.
+      - match: 'status code 40[13]'
+        text: 로그인이나 권한이 필요한 페이지라 읽을 수 없어요. 브라우저에서 열어 본문을 붙여 넣거나 파일로 첨부해 주세요.
+      - match: 'status code (404|410)'
+        text: 그 주소에 페이지가 없어요. 주소를 다시 확인해 주세요.
+      - match: 'status code (429|5\d\d)|Failed to fetch .*timed out'
+        text: 사이트가 지금 응답하지 못해요. 잠시 뒤 다시 시도해 주세요.
+      - match: 'Failed to fetch '
+        text: 웹 페이지를 읽지 못했어요. 주소가 맞는지 확인하고 잠시 뒤 다시 시도해 주세요.
 
 # 직원별 폴더를 쓰는 외부 MCP (core/tools/user_files.py). 키는 EXTRA_MCP_URLS·관리자 등록의 서버 이름.
 # 그 서버 도구의 파일 경로 인자를 <dir_env 폴더>/<사번>/ 안으로 고정한다. 백엔드와 MCP 서버가 같은 폴더를 봐야 한다.
@@ -172,4 +189,12 @@ user_folders:
     file_types:  # save_file_to_documents 로 내 문서에 저장할 수 있는 파일
       .xlsx: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
       .csv: text/csv
+    preview:  # 승인 카드에 보일, 바뀌기 전 값
+      reader: read_range  # 이 서버의 읽기 도구
+      max_cells: 200
+      tools: [write_range, clear_range, sort_range, transform_range, merge_cells, copy_range, delete_rows_or_columns, delete_sheet]
+      title: 승인을 요청한 때 들어 있던 값
+      empty_text: 비어 있는 곳이에요. 덮어쓰거나 지워질 값이 없어요.
+      more_text: 양이 많아 앞부분만 읽었어요.
+      formula_text: 계산하지 못한 수식 칸은 빈칸으로 보여요.
 saved_file_max_mb: 20

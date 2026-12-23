@@ -261,6 +261,8 @@ async def test_chat_waits_for_tool_approval_then_resumes_after_decision(db_sessi
         async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
             assert (await client.post("/api/auth/login", json={"login_id": login_id, "password": password})).status_code == 200
             chat = (await client.post("/api/chat/sessions", json={"agent_id": agent.id})).json()
+            listed = (await client.get("/api/chat/sessions")).json()[0]
+            assert listed["tools"] == chat["tools"] == ["send_mail"]  # 계정 연결이 필요한 도구를 대화 전에 알리는 데 쓴다
             await client.post(f"/api/chat/sessions/{chat['id']}/messages", json={"text": "메일 보내"})
             events = await events_until_finished(live, chat["id"])
             assert events[-1] == {"type": "run_finished", "status": "waiting"} and executed == []

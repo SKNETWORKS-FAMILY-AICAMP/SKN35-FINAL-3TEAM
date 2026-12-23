@@ -2,6 +2,7 @@
 
 - 그 서버 도구의 파일 경로 인자를 로그인한 직원 폴더(<공유 폴더>/<사번>/) 안으로 고정한다.
   절대 경로·상위 폴더(..)는 막고, 목록 도구는 내 폴더만 보게 한다. 결과에서도 사번 폴더 이름은 뺀다.
+- 있던 값을 바꾸는 도구는 승인을 요청하기 전에 그 자리의 지금 값을 읽어 승인 카드에 보인다 (preview).
 - 만든 파일은 save_file_to_documents 로 '내 문서'에 저장해 내려받는다.
   백엔드와 MCP 서버가 같은 폴더를 본다 (dir_env 환경변수, 상대 경로면 저장소 루트 기준).
 """
@@ -17,8 +18,10 @@ from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from openpyxl.utils.cell import get_column_letter, range_boundaries
+
 from app.services.documents import new_document_id
-from core.tools.contracts import Tool, ToolResult, ToolSpec
+from core.tools.contracts import ApprovalPreview, Tool, ToolResult, ToolSpec
 from permission.contracts import ToolCall
 
 log = logging.getLogger(__name__)
@@ -33,6 +36,7 @@ class UserFolder:
     path_args: tuple[str, ...]  # 파일 경로 인자: 있으면 직원 폴더 안으로 옮긴다
     folder_args: tuple[str, ...]  # 폴더 인자: 비어 있어도 직원 폴더로 채운다 (목록이 남의 폴더를 보지 않게)
     file_types: dict[str, str]  # 내 문서에 저장할 수 있는 확장자 → MIME
+    preview: dict[str, Any] | None = None  # 승인 전에 지금 값을 읽는 방법 (tools.yaml 의 preview)
 
     def owns(self, tool_name: str) -> bool:
         return tool_name.startswith(f"{self.server}__")
@@ -79,8 +83,28 @@ def user_folders(config: dict, base: Path) -> dict[str, UserFolder]:
             continue
         root = Path(raw) if Path(raw).is_absolute() else base / raw
         folders[server] = UserFolder(server, root, tuple(entry.get("path_args") or ()),
-                                     tuple(entry.get("folder_args") or ()), dict(entry.get("file_types") or {}))
+                                     tuple(entry.get("folder_args") or ()), dict(entry.get("file_types") or {}),
+                                     entry.get("preview"))
     return folders
+
+
+def target_range(args: dict) -> str | None:
+    """도구 인자 → 값이 바뀌는 칸 범위. None 이면 시트 전체."""
+    at, area = args.get("at"), args.get("range")
+    if at:  # 시작 칸부터 넣는다: 넣을 행들(rows) 또는 복사할 범위(range)의 크기만큼
+        left, top, *_ = range_boundaries(at)
+        if rows := args.get("rows"):
+            height, width = len(rows), max(map(len, rows))
+        else:
+            x1, y1, x2, y2 = range_boundaries(area)
+            height, width = y2 - y1 + 1, x2 - x1 + 1
+            if args.get("transpose"):
+                height, width = width, height
+        return f"{get_column_letter(left)}{top}:{get_column_letter(left + width - 1)}{top + height - 1}"
+    if axis := args.get("axis"):  # 행·열 지우기
+        first, last = int(args["start"]), int(args["start"]) + int(args.get("count") or 1) - 1
+        return f"{first}:{last}" if axis == "rows" else f"{get_column_letter(first)}:{get_column_letter(last)}"
+    return area
 
 
 class UserFolderTool:
@@ -89,6 +113,24 @@ class UserFolderTool:
     def __init__(self, tool: Tool, folder: UserFolder) -> None:
         self.spec, self.tool, self.folder = tool.spec, tool, folder
         self.accepts = set((tool.spec.parameters or {}).get("properties") or {})
+
+    async def approval_preview(self, call: ToolCall) -> ApprovalPreview | None:
+        how, args = self.folder.preview, call.arguments or {}
+        sheet = args.get("to_sheet") or args.get("sheet")
+        if not how or not sheet or self.spec.name.removeprefix(f"{self.folder.server}__") not in how["tools"]:
+            return None
+        area = target_range(args)
+        reply = await self.tool.server.call(how["reader"], {
+            "path": self.folder.inside(call.principal.user_id, args.get("path")), "sheet": sheet,
+            "max_cells": how["max_cells"], **({"range": area} if area else {})})
+        if not reply.ok or not isinstance(reply.data, dict):
+            raise ValueError("지금 값을 읽지 못했습니다.")
+        values, more, formulas = (reply.data.get(key) for key in ("values", "next_range", "uncalculated"))
+        notes = [how[text] for text, on in (("more_text", more), ("formula_text", formulas)) if on]
+        if not notes and not any(cell not in (None, "") for row in values or [] for cell in row):
+            return {"title": how["title"], "items": {}, "note": how["empty_text"]}
+        return {"title": how["title"], "items": {f"{sheet} {reply.data.get('range') or ''}".strip(): values},
+                "note": " ".join(notes) or None}
 
     async def run(self, call: ToolCall) -> ToolResult:
         user = call.principal.user_id

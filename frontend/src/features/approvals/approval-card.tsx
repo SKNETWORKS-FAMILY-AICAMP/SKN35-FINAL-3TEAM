@@ -1,7 +1,7 @@
 // 승인 카드(피그마 시안 U03·U04): 채팅 안 도구 승인·워크플로 실행 화면은 ApprovalCard,
 // 승인함의 왼쪽 목록은 ApprovalListItem, 오른쪽 자세히 보기는 ApprovalDetail.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { FlaskConical, MessageSquare, ShieldCheck, Workflow } from 'lucide-react'
+import { FlaskConical, MessageSquare, ShieldCheck, TriangleAlert, Workflow } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { api } from '@/api/client'
@@ -28,8 +28,19 @@ const SOURCE: Record<Approval['source']['type'], { label: string; icon: ReactNod
 }
 const ARG_MAX = 300 // 값이 길면 이만큼만 보이고 '전체 보기'로 편다
 
-function showValue(value: unknown) {
+const TABLE_ROWS = 8 // 표로 넘기는 값은 앞에서부터 이만큼만 보인다
+
+// 도구 인자 이름 → 화면 말. 없는 이름은 그대로 보인다
+const ARG_LABEL: Record<string, string> = {
+  path: '파일', csv_path: 'CSV 파일', image_path: '그림 파일', sheet: '시트', to_sheet: '옮길 시트', range: '셀 범위', at: '시작 칸', cell: '칸',
+  rows: '넣을 값', new_name: '새 이름', overwrite: '있던 파일 덮어쓰기', axis: '행·열', start: '시작 위치', count: '개수', query: '찾을 값', replacement: '바꿀 값',
+  to: '받는 사람', cc: '참조', subject: '제목', body: '본문', title: '제목', message: '내용', send_at: '보낼 시각', notify_at: '알릴 시각',
+  scheduled_action_id: '예약 번호', kind: '종류', due_at: '예정 시각',
+}
+
+function showValue(value: unknown, t: T) {
   if (typeof value === 'string') return value
+  if (typeof value === 'boolean') return value ? t('예') : t('아니요')
   if (Array.isArray(value) && value.every((v) => typeof v !== 'object')) return value.join(', ')
   return JSON.stringify(value, null, 2)
 }
@@ -58,17 +69,77 @@ const meta = (a: Approval, t: T, lang: Lang) => `${t(SOURCE[a.source.type].label
 
 // 도구 인자: 항목 이름 · 값. 긴 값은 접어 둔다. table 이면 시안 U04 의 '실행할 내용' 표 모양.
 // 워크플로 승인 단계의 payload 는 제목·설명을 되풀이한 내부 값이라 보이지 않는다. 도구 승인만 넘길 인자를 보인다
-const argsOf = (a: Approval) => (a.kind === 'tool' ? a.payload : {})
+// 도구 승인 payload 의 모양은 서버 core/middleware/permission.py 의 _approval_request
+type ToolPayload = { arguments?: Record<string, unknown>; effect?: string; destructive?: boolean; content?: { risk_names?: string[]; checked?: boolean } | null
+  preview?: { title: string; items: Record<string, unknown>; note?: string | null } | null } // preview: 바뀌기 전 값·취소할 예약 (서버 contracts.py 의 ApprovalPreview)
+const toolOf = (a: Approval): ToolPayload => (a.kind === 'tool' ? a.payload : {})
+const argsOf = (a: Approval) => toolOf(a).arguments ?? {}
+
+// 승인하면 무엇이 달라지는지, 되돌릴 수 있는지. 보낼 글에서 걸린 것이 있으면 같이 알린다
+function Impact({ approval }: { approval: Approval }) {
+  const t = useT()
+  const { effect, destructive, content } = toolOf(approval)
+  if (approval.status !== 'pending') return null
+  const lines = [
+    destructive ? t('있던 내용을 덮어쓰거나 지울 수 있고, 되돌릴 수 없어요. 대상이 맞는지 확인해 주세요.')
+      : effect === 'send' ? t('보낸 뒤에는 되돌릴 수 없어요. 받는 사람과 내용을 확인해 주세요.')
+        : effect === 'write' ? t('승인하면 자료를 새로 만들거나 바꿔요. 대상이 맞는지 확인해 주세요.') : null,
+    content?.risk_names?.length ? t('보낼 글에서 주의할 내용이 나왔어요: {names}', { names: content.risk_names.join(', ') }) : null,
+    content?.checked === false ? t('보낼 글을 모두 검사하지는 못했어요. 직접 확인해 주세요.') : null,
+  ].filter((line) => line !== null)
+  if (!lines.length) return null
+  return (
+    <div className={cn('flex gap-2 rounded-lg px-3 py-2 text-[13px]', destructive ? 'bg-destructive/10 text-destructive' : 'bg-warning/10 text-warning')}>
+      <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
+      <div className="grid gap-0.5">{lines.map((line) => <p key={line}>{line}</p>)}</div>
+    </div>
+  )
+}
+
+// 승인을 요청할 때 읽어 둔 지금 상태
+function Preview({ approval }: { approval: Approval }) {
+  const { preview } = toolOf(approval)
+  if (!preview) return null
+  return (
+    <div className="grid gap-2.5">
+      <h3 className="text-xs text-muted-foreground">{preview.title}</h3>
+      <ArgList args={preview.items} />
+      {preview.note && <p className="text-[13px] text-muted-foreground">{preview.note}</p>}
+    </div>
+  )
+}
+
+// 표로 넘기는 값(엑셀에 쓸 행들)
+const isTable = (value: unknown): value is unknown[][] => Array.isArray(value) && value.length > 0 && value.every(Array.isArray)
+function ValueTable({ rows }: { rows: unknown[][] }) {
+  const t = useT()
+  return (
+    <div className="overflow-x-auto">
+      <table className="text-xs">
+        <tbody>
+          {rows.slice(0, TABLE_ROWS).map((row, i) => (
+            <tr key={i}>{row.map((cell, j) => <td key={j} className="border px-2 py-1">{typeof cell === 'object' ? cell && JSON.stringify(cell) : String(cell)}</td>)}</tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="mt-1 text-xs text-muted-foreground">
+        {rows.length > TABLE_ROWS ? t('모두 {n}행 중 앞 {shown}행이에요.', { n: rows.length, shown: TABLE_ROWS }) : t('모두 {n}행이에요.', { n: rows.length })}
+      </p>
+    </div>
+  )
+}
 
 function ArgList({ args, toolRow, table }: { args: Record<string, unknown>; toolRow?: ReactNode; table?: boolean }) {
   const t = useT()
   const [open, setOpen] = useState<string[]>([])
-  const entries = Object.entries(args)
+  const entries = Object.entries(args).filter(([, value]) => value !== null && value !== undefined && value !== '' && !(Array.isArray(value) && !value.length))
   if (!entries.length && !toolRow) return null
   const rows = entries.map(([key, value]) => {
-    const text = showValue(value)
+    const label = <span className={cn(!ARG_LABEL[key] && /^\w+$/.test(key) && 'font-mono text-xs')} title={key}>{ARG_LABEL[key] ? t(ARG_LABEL[key]) : key}</span>
+    if (isTable(value)) return { key, label, value: <ValueTable rows={value} /> }
+    const text = showValue(value, t)
     const long = text.length > ARG_MAX && !open.includes(key)
-    return { key, label: <span className="font-mono text-xs">{key}</span>, value: <>
+    return { key, label, value: <>
       {long ? `${text.slice(0, ARG_MAX)}…` : text}
       {long && <button type="button" className="ml-1 text-xs font-semibold text-accent-foreground hover:underline" onClick={() => setOpen([...open, key])}>{t('전체 보기')}</button>}
     </> }
@@ -150,6 +221,9 @@ export function ApprovalCard({ approval: initial, compact }: { approval: Approva
         <StatusPill status={approval.status} />
       </div>
       {approval.reason && <p className="text-[13px] text-strong">{approval.reason}</p>}
+      <Impact approval={approval} />
+      <Preview approval={approval} />
+      {toolOf(approval).preview && <h3 className="-mb-1 text-xs text-muted-foreground">{t('실행할 내용')}</h3>}
       <ArgList args={argsOf(approval)} />
       <DecidedLine approval={approval} />
       {(canDecide || pending) && (
@@ -240,6 +314,8 @@ export function ApprovalDetail({ approval: initial }: { approval: Approval }) {
             </div>
           </div>
         )}
+        <Impact approval={approval} />
+        <Preview approval={approval} />
         <div className="grid gap-2.5">
           <h3 className="text-xs text-muted-foreground">{t('실행할 내용')}</h3>
           <ArgList table args={argsOf(approval)} toolRow={approval.tool_name ? <ToolName name={approval.tool_name} /> : undefined} />

@@ -47,10 +47,12 @@ class WorkflowConfig:
     max_loop_items: int
     sweep_seconds: float
     schedule_seconds: float
+    agent_timeout_seconds: float
 
 
 def load_workflow_config(path: str | Path | None = None) -> WorkflowConfig:
-    return WorkflowConfig(**load_yaml("workflow.yaml", path))
+    # error_texts 는 실패 문장이라 nodes.error_text 가 읽는다
+    return WorkflowConfig(**{k: v for k, v in load_yaml("workflow.yaml", path).items() if k != "error_texts"})
 
 
 # ── 편집기 그래프 읽기 ───────────────────────────────────
@@ -223,7 +225,7 @@ def _node(node: EditorNode, graph: EditorGraph, parts: Parts, config: WorkflowCo
         case "end":
             return n.end_node(i, d)
         case "agent":
-            return n.agent_node(i, d, parts.agents[i])
+            return n.agent_node(i, d, parts.agents[i], config.agent_timeout_seconds)
         case "approval":
             has_rejected = any(e.branch == "rejected" for e in graph.outgoing(i))
             return n.approval_node(i, d, parts.approvers.get(i), has_rejected)
@@ -301,7 +303,8 @@ def compile_workflow(graph: EditorGraph, parts: Parts, *, config: WorkflowConfig
         builder.add_node(node.id, _node(node, graph, parts, config))
         if node.type == "loop":
             limit = asyncio.Semaphore(node.data.concurrency)
-            builder.add_node(f"{node.id}{LOOP_ITEM}", n.loop_item(node.id, node.data, parts.agents[node.id], limit))
+            builder.add_node(f"{node.id}{LOOP_ITEM}", n.loop_item(node.id, node.data, parts.agents[node.id], limit,
+                                                                       config.agent_timeout_seconds))
             builder.add_node(f"{node.id}{LOOP_DONE}", n.loop_done(node.id))
             builder.add_conditional_edges(node.id, _fan_out(node))
             builder.add_edge(f"{node.id}{LOOP_ITEM}", f"{node.id}{LOOP_DONE}")

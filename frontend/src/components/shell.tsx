@@ -9,6 +9,7 @@ import { createContext, Fragment, useContext, useEffect, useRef, useState, useSy
 import { Link, NavLink, useNavigate } from 'react-router'
 import { api } from '@/api/client'
 import type { Me } from '@/api/types'
+import { AccountMenu } from '@/components/account-menu'
 import { LangButton } from '@/components/lang-toggle'
 import { Button } from '@/components/ui/button'
 import { InboxPanel } from '@/features/inbox/inbox-panel'
@@ -177,7 +178,7 @@ export function Shell({ admin, home, groups, counts, switchTo, crumbs, me, onLog
           )}
           {me && (
             <div className={cn('flex min-w-0 items-center gap-2.5', collapsed && 'flex-col')}>
-              <Link to={admin ? home : '/memories'} title={admin ? me.name : t('내 기억')} className="flex min-w-0 flex-1 items-center gap-2.5">
+              <AccountMenu name={me.name}>
                 <Avatar name={me.name} />
                 {!collapsed && (
                   <span className="grid min-w-0 leading-tight">
@@ -187,7 +188,7 @@ export function Shell({ admin, home, groups, counts, switchTo, crumbs, me, onLog
                     </small>
                   </span>
                 )}
-              </Link>
+              </AccountMenu>
               {!collapsed && <LangButton />}
               {!collapsed && themeButton}
               {onLogout && <Button variant="ghost" size="icon-sm" onClick={onLogout} title={t('로그아웃')} aria-label={t('로그아웃')}><LogOut /></Button>}

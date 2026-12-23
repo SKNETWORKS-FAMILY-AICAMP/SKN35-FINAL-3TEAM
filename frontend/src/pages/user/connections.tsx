@@ -1,7 +1,7 @@
-// 계정 연결 화면 조각: 내 기억 화면의 '연결된 계정' 목록
+// 연결된 계정: 에이전트가 쓰는 사내 메일·드라이브 계정의 상태를 보고 연결한다.
 import { CheckCircle2, CircleAlert, HardDrive, Mail, RefreshCw } from 'lucide-react'
 import type { ConnectionProvider } from '@/api/me'
-import { QueryStatus } from '@/components/layout'
+import { PageHeader, Panel, QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { isUsable, PROVIDER_NAME, STATUS_TEXT, useConnect, useConnections } from '@/features/connections/connection'
 import { useT } from '@/lib/i18n'
@@ -9,8 +9,18 @@ import { cn } from '@/lib/utils'
 
 const ICON: Record<ConnectionProvider, typeof Mail> = { gmail: Mail, drive: HardDrive }
 
-// 내 기억 화면: 계정마다 상태와 연결 단추
-export function ConnectionList() {
+export default function ConnectionsPage() {
+  const t = useT()
+  return (
+    <div className="mx-auto max-w-4xl pb-14">
+      <PageHeader title={t('연결된 계정')} description={t('에이전트가 메일·드라이브 도구를 쓸 때 이 계정으로 읽고 써요.')} />
+      <div className="px-8"><Panel className="p-5"><ConnectionList /></Panel></div>
+    </div>
+  )
+}
+
+// 계정마다 상태와 연결 단추
+function ConnectionList() {
   const t = useT()
   const q = useConnections()
   const connect = useConnect()

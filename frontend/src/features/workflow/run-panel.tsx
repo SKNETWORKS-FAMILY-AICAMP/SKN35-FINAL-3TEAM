@@ -5,8 +5,9 @@ import { useQuery } from '@tanstack/react-query'
 import { ChevronDown, ChevronUp, Square } from 'lucide-react'
 import { useState } from 'react'
 import { api } from '@/api/client'
-import { useMe } from '@/api/hooks'
+import { useElapsed, useMe } from '@/api/hooks'
 import type { Approval, WorkflowNodeType } from '@/api/types'
+import { formatSeconds } from '@/api/workflows'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { ApprovalCard } from '@/features/approvals/approval-card'
@@ -15,7 +16,7 @@ import { cn } from '@/lib/utils'
 import { kindOf, STATUS_LABEL, TILE, type RunStatus } from './nodes'
 import { RunHistory } from './run-history'
 
-export type RunStep = { id: string; status: RunStatus; output?: Record<string, unknown> }
+export type RunStep = { id: string; status: RunStatus; output?: Record<string, unknown>; activity?: string; startedAt?: number } // activity: 에이전트가 지금 쓰는 도구
 export type LiveRun = { threadId: string; test: boolean; status: string; error?: string; steps: RunStep[]; approvals: Approval[] }
 export type PanelTab = 'run' | 'history'
 
@@ -100,7 +101,7 @@ function RunDetail({ run, nodes }: { run: LiveRun | null; nodes: { id: string; t
         <ol className="grid gap-2 lg:grid-cols-2">
           {run.steps.map((s) => {
             const node = nodes.find((n) => n.id === s.id)
-            return <StepCard key={s.id} step={s} type={node?.type} label={node?.data.label ?? s.id} />
+            return <StepCard key={s.id} step={s} active={run.status === 'running' || run.status === 'waiting'} type={node?.type} label={node?.data.label ?? s.id} />
           })}
         </ol>
       )}
@@ -108,16 +109,20 @@ function RunDetail({ run, nodes }: { run: LiveRun | null; nodes: { id: string; t
   )
 }
 
-function StepCard({ step, type, label }: { step: RunStep; type?: WorkflowNodeType; label: string }) {
+function StepCard({ step, active, type, label }: { step: RunStep; active: boolean; type?: WorkflowNodeType; label: string }) {
   const t = useT()
   const k = type && kindOf(type)
   const entries = Object.entries(step.output ?? {})
+  const running = step.status === 'running'
+  const stopped = running && !active // 실행을 멈추면 돌던 칸은 끝났다는 소식이 오지 않는다
   return (
     <li className="overflow-hidden rounded-xl border bg-background">
       <div className="flex items-center gap-2.5 border-b px-3 py-2">
         {k && type && <span className={cn('grid size-6 shrink-0 place-items-center rounded-md text-white [&_svg]:size-3.5', TILE[type])}><k.icon /></span>}
         <span className="min-w-0 flex-1 truncate text-sm font-medium">{label}</span>
-        <span className={cn('text-xs font-medium', STEP_TONE[step.status])}>{t(STATUS_LABEL[step.status])}</span>
+        <span className={cn('shrink-0 text-xs font-medium', STEP_TONE[stopped ? 'skipped' : step.status])}>
+          {stopped ? t('중단') : t(STATUS_LABEL[step.status])}{running && active && step.startedAt && <Elapsed since={step.startedAt} />}
+        </span>
       </div>
       <dl className="space-y-2 px-3 py-2.5 text-[13px]">
         {entries.length ? entries.map(([key, value]) => (
@@ -125,10 +130,16 @@ function StepCard({ step, type, label }: { step: RunStep; type?: WorkflowNodeTyp
             <dt className="text-xs text-muted-foreground">{key === 'error' ? t('오류') : key}</dt>
             <dd className={cn(key === 'error' && 'text-destructive')}><OutputValue value={value} depth={0} /></dd>
           </div>
-        )) : <p className="text-xs text-muted-foreground">{step.status === 'running' ? t('도는 중…') : step.status === 'waiting' ? t('승인을 기다려요.') : t('넘긴 값이 없어요.')}</p>}
+        )) : <p className="text-xs text-muted-foreground">{stopped ? t('끝나기 전에 멈췄어요.') : running ? step.activity ?? t('도는 중…') : step.status === 'waiting' ? t('승인을 기다려요.') : t('넘긴 값이 없어요.')}</p>}
       </dl>
     </li>
   )
+}
+
+// 돌기 시작한 뒤 흐른 시간. 오래 걸려도 멈춘 것이 아님을 보인다
+function Elapsed({ since }: { since: number }) {
+  const t = useT()
+  return <span className="tabular-nums"> · {formatSeconds(useElapsed(since), t)}</span>
 }
 
 // 값 모양대로 보인다: 글은 줄바꿈 그대로(길면 접기), 목록은 줄마다, 묶음은 이름: 값, 너무 깊으면 JSON

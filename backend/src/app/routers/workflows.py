@@ -150,7 +150,7 @@ async def list_workflows(user: CurrentUser, session: Database, q: Annotated[str,
 
 def run_out(run: WorkflowRun) -> dict:
     return {"id": str(run.id), "release_no": run.release_no, "trigger": run.trigger, "status": run.status,
-            "started_at": run.started_at, "finished_at": run.finished_at}
+            "started_at": run.started_at, "finished_at": run.finished_at, "error": run.error}
 
 
 @router.get("/stats")

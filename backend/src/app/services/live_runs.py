@@ -34,11 +34,11 @@ from app.services.agent_execution import AgentExecution
 from app.services.agent_sharing import ShareNotFound
 from app.services.auth import principal_for
 from agents.workflow.compiler import loop_ids
+from agents.workflow.nodes import error_text
 from app.services.run_steps import StepLabels, StepTracker, steps_from_messages, workflow_progress
 from app.services.runs import TEST_PREFIX, OnUpdate, Runner, RunOutcome, SessionFactory, run_usage
 from app.services.uploads import split_attachment_context
 from app.services.workflow_execution import PreparedRun, finish_workflow_run, reopen_workflow_run
-from core.middleware.memory import memory_written
 from core.tools.attachment import ATTACHMENT_SPEC
 from core.tools.scheduled_actions import complete_scheduled_notifications
 from core.run_context import RunContext, knowledge_of
@@ -398,20 +398,21 @@ class LiveRuns:
         steps = StepTracker(lambda step: publish({"type": "step", "message_id": message_id, "step": step}),
                             self.step_labels()) if kind == "chat" else None
         # 워크플로는 칸이 시작·끝날 때마다 node 이벤트를 내서 지금 어느 단계인지 보인다
-        on_update = workflow_progress(publish, loops) if kind == "workflow" else steps.feed if steps else None
+        on_update = workflow_progress(publish, loops, self.step_labels()) if kind == "workflow" else steps.feed if steps else None
         try:
             outcome = await go(on_update)
-        except Exception:
+        except Exception as error:
             logger.exception("실행 실패: %s", thread_id)
+            reason = error_text(error) if kind == "workflow" else "실행에 실패했습니다."
             if steps:
                 steps.finish("failed")
             if kind == "workflow":
-                await finish_workflow_run(uuid.UUID(thread_id), None, sessions=self.sessions)
+                await finish_workflow_run(uuid.UUID(thread_id), None, sessions=self.sessions, error=reason)
             elif ctx is not None:
                 await self._audit_chat(thread_id, ctx, False)
             await self._complete_scheduled_notifications(thread_id, "실행에 실패했습니다. 대화에서 상태를 확인해 주세요.",
                                                          "failed")
-            publish({"type": "run_finished", "status": "failed", "error": "실행에 실패했습니다."})
+            publish({"type": "run_finished", "status": "failed", "error": reason})
             return
 
         if steps:
@@ -430,8 +431,9 @@ class LiveRuns:
                          "approval": approval})
             if kind == "workflow":
                 await notify_approvers(session, approvals)
-            if ctx is not None and ctx.memory == "write" and memory_written(outcome.state.get("messages") or []):
-                publish({"type": "memory_updated", "message_id": message_id})
+            # 승인 대기로 멈췄으면 아직 저장 전이다 (state 에는 앞 차례 결과가 남아 있다)
+            if outcome.status == "completed" and (memory := outcome.state.get("memory_result")):
+                publish({"type": "memory_updated", "message_id": message_id, **memory})
             if kind == "chat" and (docs := documents_made(last_turn(outcome.state.get("messages") or []))):
                 publish({"type": "documents", "message_id": message_id, "documents": docs})
             if kind == "chat" and (key := as_uuid(thread_id)) and (chat := await session.get(ChatSession, key)):

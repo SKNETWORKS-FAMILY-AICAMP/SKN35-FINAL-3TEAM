@@ -19,7 +19,7 @@ from app.services.inbox import DbInboxStore
 from app.services.mail_accounts import GmailAccountResolver
 from app.settings import settings
 from core.config import config_dir
-from core.tools.contracts import ToolResult, ToolSpec
+from core.tools.contracts import ApprovalPreview, ToolResult, ToolSpec
 from core.tools.today import calculate_business_date, load_holidays
 from core.tools.gmail import resolve_gmail_requester_id
 from core.tools.mcp_client import McpServer, user_map_from_env
@@ -29,6 +29,7 @@ from permission.contracts import ToolCall
 
 log = logging.getLogger(__name__)
 SessionFactory = Callable[[], AbstractAsyncContextManager]
+CANCELLABLE = ("scheduled", "awaiting_run")
 
 
 class MailArgs(BaseModel):
@@ -238,11 +239,27 @@ class ListScheduledActionsTool:
 class CancelScheduledActionTool:
     def __init__(self, *, sessions: SessionFactory = session_scope):
         self.spec = ToolSpec(
-            name="cancel_scheduled_action", display_name="예약 작업 취소", effect="write", domain="예약",
+            name="cancel_scheduled_action", display_name="예약 작업 취소", effect="write", domain="예약", destructive=True,
             description="목록에서 확인한 예약 알림 또는 메일을 취소합니다. 아직 발송 대기 중인 본인 예약만 취소할 수 있습니다.",
             parameters=ActionIdArgs.model_json_schema(),
         )
         self.sessions = sessions
+
+    @staticmethod
+    def _mine(call: ToolCall, action_id: UUID):
+        """본인 예약이고 아직 나가지 않았다."""
+        return (ScheduledAction.id == action_id, ScheduledAction.status.in_(CANCELLABLE),
+                ScheduledAction.user_id == select(User.id).where(User.login_id == call.principal.user_id).scalar_subquery())
+
+    async def approval_preview(self, call: ToolCall) -> ApprovalPreview:
+        action_id = UUID(ActionIdArgs.model_validate(call.arguments).scheduled_action_id)
+        async with self.sessions() as session:
+            row = await session.scalar(select(ScheduledAction).where(*self._mine(call, action_id)))
+        if row is None:
+            return {"title": "취소할 예약", "items": {}, "note": "취소할 예약을 찾지 못했어요. 이미 나갔거나 취소한 예약일 수 있어요."}
+        due = f"{row.due_at.astimezone(settings().timezone):%Y-%m-%d %H:%M}" if row.due_at else "실행이 끝난 뒤"
+        shown = {key: row.payload[key] for key in ("to", "cc", "title", "subject", "message", "body") if row.payload.get(key)}
+        return {"title": "취소할 예약", "items": {"kind": "메일" if row.kind == "mail" else "알림", "due_at": due, **shown}}
 
     async def run(self, call: ToolCall) -> ToolResult:
         try:
@@ -252,9 +269,7 @@ class CancelScheduledActionTool:
             return ToolResult(call.call_id, False, "예약 작업 ID 형식을 확인해 주세요.")
         async with self.sessions() as session:
             result = await session.execute(update(ScheduledAction).where(
-                ScheduledAction.id == action_id,
-                ScheduledAction.user_id == select(User.id).where(User.login_id == call.principal.user_id).scalar_subquery(),
-                ScheduledAction.status.in_(("scheduled", "awaiting_run")),
+                *self._mine(call, action_id),
             ).values(status="cancelled", updated_at=datetime.now(timezone.utc)).returning(ScheduledAction.id))
             cancelled = result.scalar_one_or_none()
             await session.commit()

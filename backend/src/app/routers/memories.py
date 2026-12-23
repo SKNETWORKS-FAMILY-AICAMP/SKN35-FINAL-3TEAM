@@ -1,7 +1,7 @@
-"""내 기억: 에이전트가 적어 둔 사용자 기억(user_memory)을 본인이 보고 고치고 지운다.
+"""내 기억: 대화에서 저장한 사용자 기억(user_memory)을 본인이 보고 고치고 지운다.
 
 common = 모든 에이전트가 읽는 공통 메모, agents/{id} = 그 에이전트 전용 메모.
-저장 검사(개인정보·길이)와 감사 로그는 에이전트가 쓸 때와 같다 (core/middleware/memory.py).
+저장 검사(개인정보·길이)와 감사 로그는 대화에서 저장할 때와 같다 (core/middleware/memory.py).
 """
 
 from fastapi import APIRouter, HTTPException, Response

@@ -302,6 +302,7 @@ export default function ChatPage() {
                   ? (session.agent_name ? `${session.agent_name}에게 이어서 요청하기…` : undefined)
                   : '메시지를 보낼 권한이 없어요.'}
               attachments={can('chat.send') && !session.agent_removed}
+              tools={session.tools}
               initialText={opening?.sessionId === session.id ? opening.text : undefined}
               onInitialSent={() => setOpening(null)}
               stop={can('chat.send') ? () => api.chat.stop(session.id) : undefined}

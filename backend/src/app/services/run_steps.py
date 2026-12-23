@@ -23,6 +23,7 @@ from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langchain_core.tools import BaseTool
 
 from agents.workflow.compiler import LOOP_DONE
+from agents.workflow.nodes import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -205,14 +206,32 @@ def steps_from_messages(messages: Sequence[BaseMessage], labels: StepLabels, *, 
     return list(tracker.steps.values())
 
 
-def workflow_progress(publish: Callable[[dict], None], loops: frozenset[str] = frozenset()) -> Callable[[Sequence[str], str, Any], None]:
+def workflow_progress(publish: Callable[[dict], None], loops: frozenset[str] = frozenset(),
+                      labels: StepLabels | None = None) -> Callable[[Sequence[str], str, Any], None]:
     """워크플로 stream 조각(tasks)으로 바깥 그래프의 칸이 시작·끝날 때마다 node 이벤트를 낸다 (실행 중 지금 단계 표시).
 
-    에이전트 안쪽(서브그래프) 조각은 보지 않는다. 반복 칸(loops)은 항목 처리 중에는 실행 중이고 결과를 모은 뒤에 끝난다.
+    에이전트 안쪽(서브그래프)에서는 지금 부르는 도구 이름만 activity 로 알린다 (labels 를 줄 때. 오래 도는 칸이 멈춘 것처럼 보이지 않게).
+    반복 칸(loops)은 항목 처리 중에는 실행 중이고 결과를 모은 뒤에 끝난다.
     실행이 끝나면 live_runs 가 모든 칸 값을 한 번 더 보낸다.
     """
+    def inside(namespace: Sequence[str], data: Mapping[str, Any]) -> None:
+        for node, value in data.items():
+            if node.startswith("__"):  # __interrupt__ 등
+                continue
+            for message in _messages(value):
+                for call in message.tool_calls if isinstance(message, AIMessage) else ():
+                    step = describe(call, labels)
+                    publish({"type": "node", "node_id": namespace[0].partition(":")[0].partition("__")[0], "status": "running",
+                             "activity": " · ".join(filter(None, (step["label"], step.get("detail"))))})
+
     def feed(namespace: Sequence[str], mode: str, data: Any) -> None:
-        if namespace or mode != "tasks" or not isinstance(data, Mapping):
+        if not isinstance(data, Mapping):
+            return
+        if namespace:
+            if labels is not None and mode == "updates":
+                inside(namespace, data)
+            return
+        if mode != "tasks":
             return
         name = str(data.get("name") or "")
         node_id, _, part = name.partition("__")  # 반복 칸의 칸id__item · 칸id__done 도 칸id 로 본다
@@ -225,7 +244,7 @@ def workflow_progress(publish: Callable[[dict], None], loops: frozenset[str] = f
             publish({"type": "node", "node_id": node_id, "status": "waiting"})
             return
         if data.get("error") is not None:
-            publish({"type": "node", "node_id": node_id, "status": "failed", "output": {"error": str(data["error"])}})
+            publish({"type": "node", "node_id": node_id, "status": "failed", "output": {"error": error_text(data["error"])}})
             return
         if node_id in loops and f"__{part}" != LOOP_DONE:
             return

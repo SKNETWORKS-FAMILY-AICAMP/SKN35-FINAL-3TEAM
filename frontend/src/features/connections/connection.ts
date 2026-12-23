@@ -15,8 +15,8 @@ export const STATUS_TEXT: Record<ConnectionStatus, string> = {
 
 export const isUsable = (c: Connection) => c.status === 'connected'
 
-export function useConnections() {
-  return useQuery({ queryKey: ['connections'], queryFn: meApi.connections.list, staleTime: 60_000 })
+export function useConnections(enabled = true) {
+  return useQuery({ queryKey: ['connections'], queryFn: meApi.connections.list, staleTime: 60_000, enabled })
 }
 
 // 연결 포털 주소를 받아 그리로 이동한다 (포털이 설정되지 않았으면 서버가 503 과 이유를 준다)

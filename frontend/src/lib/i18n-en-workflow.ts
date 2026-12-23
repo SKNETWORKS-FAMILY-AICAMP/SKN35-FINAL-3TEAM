@@ -400,4 +400,5 @@ export const EN_WORKFLOW: Record<string, string> = {
   "결정하면 실행을 이어 가요. 닫으면 아래 실행 패널이나 알림함에서 결정할 수 있어요.": "The run continues once you decide. If you close this, you can decide from the run panel below or your inbox.",
   "앞 단계 값": "Values from earlier steps",
   "맞는 값이 없어요.": "No matching values.",
+  "끝나기 전에 멈췄어요.": "Stopped before finishing.",
 }

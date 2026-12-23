@@ -10,14 +10,15 @@ from langgraph.types import Command
 from agents.deep.builder import AgentSpec, SubAgentSpec, build_agent
 from core.middleware.stack import GuardDeps, load_middleware_config, middleware_factory
 from core.run_context import RunContext
+from core.tools.registry import BusinessTool
 from permission.contracts import Decision, Principal
 from tests.fakes import ListAudit, TableChecker, call_tool, make_tools, scripted, test_catalog, tool_names
 
 PRINCIPAL = Principal(user_id="u1", roles=("teller",), attributes={"dept_id": "d1", "security_grade": 2})
 
 
-def build(spec, models, table, executed):
-    tools = make_tools(executed)
+def build(spec, models, table, executed, tools=None):
+    tools = tools or make_tools(executed)
     checker, audit = TableChecker(table), ListAudit()
     deps = GuardDeps(checker=checker, audit=audit, tools=tools)
     agent = build_agent(
@@ -88,6 +89,36 @@ async def test_ask_interrupts_then_resumes(outcome, runs):
     assert executed == (["send_mail"] if runs else [])
     assert audit.records[-1].approval == outcome
     assert audit.records[-1].executed is runs
+
+
+@pytest.mark.parametrize("readable", [True, False])
+async def test_approval_shows_current_state_read_before_asking(readable):
+    """도구가 approval_preview 를 가지면 승인 요청에 지금 상태가 붙는다. 못 읽어도 승인은 그대로 묻는다."""
+    executed: list[str] = []
+    tools = make_tools(executed)
+    shown = {"title": "취소할 예약", "items": {"title": "월간 보고"}}
+
+    async def read(call):
+        assert call.arguments == {"to": "x"} and not executed
+        if not readable:
+            raise RuntimeError("비밀 주소")
+        return shown
+
+    mail = tools["send_mail"]
+    tools["send_mail"] = BusinessTool(name=mail.name, description=mail.description, args_schema=mail.args_schema,
+                                      func=mail.func, metadata=mail.metadata, approval_preview=read)
+    models = {None: scripted(call_tool("send_mail", {"to": "x"}, "c1"), AIMessage(content="끝"))}
+    agent, _, _ = build(SPEC, models, {"send_mail": Decision.ASK}, executed, tools)
+
+    first = await run(agent, {"messages": [{"role": "user", "content": "메일 보내"}]})
+    preview = first["__interrupt__"][0].value["preview"]
+    if readable:
+        assert preview == shown
+    else:
+        assert preview["items"] == {} and preview["note"] and "비밀" not in str(preview)
+
+    await run(agent, Command(resume={"outcome": "approved"}))
+    assert executed == ["send_mail"]
 
 
 async def test_named_subagent_tools_are_guarded():

@@ -1,5 +1,7 @@
 """직원별 폴더를 쓰는 외부 MCP(엑셀 등): 경로 고정, 결과에서 사번 폴더 숨기기, 내 문서 저장·내려받기."""
 
+from dataclasses import replace
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 from langchain.messages import AIMessage
@@ -10,11 +12,14 @@ from app.routers.documents import get_store
 from app.routers.screen_roles import enforce_screen
 from app.services.documents import DocumentStore
 from app.services.mcp_servers import EXTRA_DOMAIN
+from core.config import load_yaml
 from core.tools.contracts import ToolResult, ToolSpec
+from core.tools.mcp_client import McpReply
 from core.tools.registry import same_turn_tools
 from core.tools.user_files import (
     SaveFileTool,
     UserFolder,
+    target_range,
     user_folders,
     wrap_user_folder,
 )
@@ -123,3 +128,51 @@ def test_same_turn_tools_are_the_other_calls_of_that_answer():
     assert same_turn_tools(state, "b") == ["excel__format_range"]
     assert same_turn_tools(state, "z") == []
     assert same_turn_tools({}, "b") == []
+
+
+@pytest.mark.parametrize(("args", "area"), [
+    ({"at": "B2", "rows": [[1, 2], [3]]}, "B2:C3"),
+    ({"at": "D1", "range": "A1:B3"}, "D1:E3"),
+    ({"at": "D1", "range": "A1:B3", "transpose": True}, "D1:F2"),
+    ({"axis": "rows", "start": 3, "count": 2}, "3:4"),
+    ({"axis": "columns", "start": 27}, "AA:AA"),
+    ({"range": "A1:B2"}, "A1:B2"),
+    ({}, None),  # 시트 지우기: 시트 전체
+])
+def test_target_range_is_where_values_change(args, area):
+    assert target_range(args) == area
+
+
+async def test_preview_reads_current_values_from_own_folder_only(tmp_path):
+    seen = []
+
+    class Server:
+        reply = McpReply(True, "", {"range": "B2:C2", "values": [["가", 1000]], "next_range": "B3:C9"}, 0)
+
+        async def call(self, name, arguments):
+            seen.append((name, arguments))
+            return self.reply
+
+    how = load_yaml("tools.yaml")["user_folders"]["excel"]["preview"]
+    folders = {"excel": replace(folder(tmp_path), preview=how)}
+    write, other = Echo("excel__write_range", ["path"]), Echo("excel__format_range", ["path"])
+    write.server = other.server = Server()
+    args = {"path": "a.xlsx", "sheet": "S", "at": "B2", "rows": [["나", 2000]]}
+
+    shown = await wrap_user_folder(write, folders).approval_preview(call("excel__write_range", args))
+    assert seen == [("read_range", {"path": "J1003/a.xlsx", "sheet": "S", "range": "B2:C2", "max_cells": how["max_cells"]})]
+    assert shown == {"title": how["title"], "items": {"S B2:C2": [["가", 1000]]}, "note": how["more_text"]}
+    assert write.seen is None  # 미리보기는 쓰지 않는다
+
+    Server.reply = McpReply(True, "", {"range": "B2:C2", "values": []}, 0)
+    empty = await wrap_user_folder(write, folders).approval_preview(call("excel__write_range", args))
+    assert empty["items"] == {} and empty["note"] == how["empty_text"]
+
+    Server.reply = McpReply(True, "", {"range": "B2:C2", "values": [], "uncalculated": {"B2": "외부 참조"}}, 0)
+    formula = await wrap_user_folder(write, folders).approval_preview(call("excel__write_range", args))
+    assert formula["note"] == how["formula_text"]  # 수식이 있는 칸을 비었다고 하지 않는다
+
+    assert await wrap_user_folder(other, folders).approval_preview(call("excel__format_range", args)) is None  # 값이 안 바뀐다
+    with pytest.raises(ValueError):
+        await wrap_user_folder(write, folders).approval_preview(call("excel__write_range", {**args, "path": "../J2000/a.xlsx"}))
+    assert len(seen) == 3

@@ -184,6 +184,7 @@ const EVENTS: Record<string, Event> = {
   screen_role_changed: { label: '화면 권한', icon: KeyRound, tile: 'bg-tile-cyan' },
   screen_role_revoked: { label: '화면 권한', icon: KeyRound, tile: 'bg-tile-cyan' },
   memory_write: { label: '기억 저장', icon: Brain, tile: 'bg-tile-green' },
+  password_changed: { label: '비밀번호 변경', icon: KeyRound, tile: 'bg-tile-orange' },
   password_reset_issued: { label: '비밀번호 재설정', icon: KeyRound, tile: 'bg-tile-orange' },
   user_created: { label: '계정 추가', icon: Users, tile: 'bg-tile-green' },
   user_changed: { label: '직원 정보 변경', icon: Users, tile: 'bg-tile-green' },

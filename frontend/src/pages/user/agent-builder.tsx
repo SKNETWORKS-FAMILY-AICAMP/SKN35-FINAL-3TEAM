@@ -26,6 +26,7 @@ import { ToolTile } from '@/features/templates/template-icon'
 import { NlEdit } from '@/features/agents/nl-edit'
 import { ApprovalPanel, KnowledgeStep, ModelParamsPanel, SafetyStep, TeamStep, ToolBrowser } from '@/features/agents/spec-steps'
 import { ChatPanel } from '@/features/chat/chat-panel'
+import { ConnectionNotice } from '@/features/connections/connection-notice'
 import { KoreanOnly, useT } from '@/lib/i18n'
 import { cn, errorMessage, formatTime, SCOPE } from '@/lib/utils'
 
@@ -401,6 +402,7 @@ function Builder({ agent, catalog, blockedReason }: { agent: AgentDetail; catalo
                   )
                 })}
                 {!tools.length && <Empty>{t('연결한 도구가 없어요')}</Empty>}
+                <ConnectionNotice tools={[...spec.tools, ...mates.flatMap((m) => m.tools)]} />
               </div>
             </Card>
 

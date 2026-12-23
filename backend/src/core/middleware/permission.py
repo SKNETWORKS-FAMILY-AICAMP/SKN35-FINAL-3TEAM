@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import asdict
 from typing import Any
@@ -26,6 +28,8 @@ from permission.contracts import (
     PermissionResult,
     ToolCall,
 )
+
+logger = logging.getLogger(__name__)
 
 APPROVAL_OUTCOMES: frozenset[str] = frozenset(ApprovalOutcome.__args__)  # type: ignore[attr-defined]
 
@@ -53,8 +57,9 @@ class PermissionMiddleware(AgentMiddleware):
 
     def __init__(self, checker: PermissionChecker, audit: AuditLogger, guarded_tools: Iterable[str],
                  destinations: Mapping[str, Any] | None = None, actor: Mapping[str, Any] | None = None,
-                 content_check: ContentCheck | None = None) -> None:
+                 content_check: ContentCheck | None = None, preview: Mapping[str, Any] | None = None) -> None:
         super().__init__()
+        self.preview = preview  # middleware.yaml 의 always.approval_preview. 없으면 미리보기를 붙이지 않는다
         self.checker = checker
         self.audit = audit
         self.guarded_tools = frozenset(guarded_tools)
@@ -112,7 +117,9 @@ class PermissionMiddleware(AgentMiddleware):
 
         approval: ApprovalOutcome | None = None
         if result.decision is Decision.ASK:
-            approval = _outcome(interrupt(self._approval_request(call, result, tool_meta)))
+            # 승인 뒤 이어 갈 때도 이 노드가 처음부터 다시 돌아 한 번 더 읽는다 (읽기만 하고, 카드에는 처음 것이 남는다)
+            preview = None if any(mode == "mask" for mode, _ in matches) else await self._preview(request.tool, call)
+            approval = _outcome(interrupt({**self._approval_request(call, result, tool_meta), "preview": preview}))
             if approval != "approved":
                 await self.audit.log(AuditRecord(call=call, result=result, approval=approval))
                 on_not_approved = getattr(request.tool, "on_not_approved", None)
@@ -131,6 +138,18 @@ class PermissionMiddleware(AgentMiddleware):
                                                "additional_kwargs": {}, "response_metadata": {}})
         return response
 
+    async def _preview(self, tool: Any, call: ToolCall) -> dict | None:
+        """도구가 알려 주는 지금 상태 (contracts.ApprovalPreview). 읽지 못해도 승인 요청은 그대로 가고, 못 읽었다고 카드에 적는다."""
+        read = getattr(tool, "approval_preview", None)
+        if read is None or self.preview is None:
+            return None
+        try:
+            async with asyncio.timeout(self.preview["timeout_seconds"]):
+                return await read(call)
+        except Exception as error:
+            logger.warning("승인 미리보기를 읽지 못했습니다 (%s): %s", call.tool_name, type(error).__name__)
+            return {"title": self.preview["title"], "items": {}, "note": self.preview["failed_text"]}
+
     @staticmethod
     def _approval_request(call: ToolCall, result: PermissionResult, tool_meta: dict) -> dict:
         return {
@@ -139,6 +158,8 @@ class PermissionMiddleware(AgentMiddleware):
             "tool": call.tool_name,
             "display_name": tool_meta.get("display_name", call.tool_name),
             "arguments": call.arguments,
+            "effect": tool_meta.get("effect"),  # 이 둘로 승인 카드에 영향 범위를 적는다
+            "destructive": bool(tool_meta.get("destructive")),
             "reason": result.reason,
             "approver": result.approver,
             "actor": call.context.get("actor"),  # 서브에이전트가 요청했으면 승인 카드에 누가 요청했는지 보인다

@@ -12,7 +12,7 @@ from app.services.auth import COOKIE, hash_password, token_digest, user_for_sess
 from app.services.screen_access import ADMIN_READ_SCREENS, screen_permissions
 from app.settings import settings
 from db.engine import get_session
-from db.models import Dept, LoginSession, PasswordReset, User, UserRole
+from db.models import AuditLog, Dept, LoginSession, PasswordReset, User, UserRole
 from permission.contracts import ADMIN
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -29,6 +29,11 @@ class LoginIn(BaseModel):
 class ResetIn(BaseModel):
     token: str = Field(min_length=32, max_length=128)
     password: str = Field(min_length=12, max_length=1024)
+
+
+class PasswordChangeIn(BaseModel):
+    current_password: str = Field(min_length=1, max_length=1024)
+    new_password: str = Field(min_length=12, max_length=1024)
 
 
 async def current_user(request: Request, session: Database) -> User:
@@ -59,9 +64,7 @@ async def _login(body: LoginIn, request: Request, response: Response, session: D
     if user is None or not user.is_active or (user.locked_until and user.locked_until > now):
         raise HTTPException(401, "로그인 정보를 확인해 주세요.")
     if not matches:
-        user.failed_login_count = 1 if user.locked_until else user.failed_login_count + 1
-        auth = settings().auth
-        user.locked_until = now + auth.lock if user.failed_login_count >= auth.max_failed_logins else None
+        _count_failure(user, now)
         await session.commit()
         raise HTTPException(401, "로그인 정보를 확인해 주세요.")
 
@@ -88,6 +91,43 @@ async def _login(body: LoginIn, request: Request, response: Response, session: D
     return result
 
 
+def _count_failure(user: User, now: datetime) -> None:
+    """비밀번호를 틀린 횟수를 세고, 한도에 닿으면 잠근다."""
+    auth = settings().auth
+    user.failed_login_count = 1 if user.locked_until else user.failed_login_count + 1
+    user.locked_until = now + auth.lock if user.failed_login_count >= auth.max_failed_logins else None
+
+
+async def _set_password(session: AsyncSession, user: User, password: str, now: datetime, *, keep: str | None = None) -> None:
+    """새 비밀번호를 저장하고 남은 재설정 코드와 로그인 세션을 끊는다. keep: 끊지 않을 세션의 token_hash. 커밋은 부른 쪽이."""
+    user.password_hash = await asyncio.to_thread(hash_password, password)
+    user.failed_login_count = 0
+    user.locked_until = None
+    await session.execute(delete(PasswordReset).where(PasswordReset.user_id == user.id))
+    ended = update(LoginSession).where(LoginSession.user_id == user.id, LoginSession.revoked_at.is_(None))
+    if keep is not None:
+        ended = ended.where(LoginSession.token_hash != keep)
+    await session.execute(ended.values(revoked_at=now))
+
+
+@router.post("/password", status_code=204)
+async def change_password(body: PasswordChangeIn, request: Request, me: CurrentUser, session: Database):
+    """로그인한 사람이 자기 비밀번호를 바꾼다. 지금 쓰는 기기만 남기고 다른 기기는 로그아웃된다."""
+    user = await session.get(User, me.id, with_for_update=True, populate_existing=True)
+    now = datetime.now(timezone.utc)
+    if user.locked_until and user.locked_until > now:
+        raise HTTPException(429, "비밀번호를 여러 번 틀려 잠시 잠겼어요. 나중에 다시 해 주세요.")
+    if not await asyncio.to_thread(verify_password, body.current_password, user.password_hash):
+        _count_failure(user, now)
+        await session.commit()
+        raise HTTPException(400, "지금 비밀번호가 맞지 않아요.")
+    if body.new_password == body.current_password:
+        raise HTTPException(400, "지금과 다른 비밀번호로 정해 주세요.")
+    await _set_password(session, user, body.new_password, now, keep=token_digest(request.cookies[COOKIE]))
+    session.add(AuditLog(event_type="password_changed", user_id=user.id, target_type="user", target_id=user.id))
+    await session.commit()
+
+
 @router.post("/password-reset", status_code=204)
 async def reset_password(body: ResetIn, session: Database):
     digest = token_digest(body.token)
@@ -97,13 +137,7 @@ async def reset_password(body: ResetIn, session: Database):
     reset = await session.get(PasswordReset, digest, populate_existing=True)
     if not user or not user.is_active or not reset or reset.expires_at <= now:
         raise HTTPException(400, "유효한 비밀번호 재설정 코드가 아닙니다.")
-    user.password_hash = await asyncio.to_thread(hash_password, body.password)
-    user.failed_login_count = 0
-    user.locked_until = None
-    await session.execute(delete(PasswordReset).where(PasswordReset.user_id == user.id))
-    await session.execute(update(LoginSession).where(
-        LoginSession.user_id == user.id, LoginSession.revoked_at.is_(None),
-    ).values(revoked_at=now))
+    await _set_password(session, user, body.password, now)
     await session.commit()
 
 

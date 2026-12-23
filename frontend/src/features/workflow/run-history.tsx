@@ -36,6 +36,7 @@ export function RunHistory({ workflowId, activeId, onStop, stopping }: {
                 {onStop && canStop(r.status) && <Button size="sm" variant="ghost" disabled={stopping}
                   onClick={() => onStop(r.id)}>멈추기</Button>}
               </div>
+              {r.error && <p className={cn(r.status === 'failed' ? 'text-destructive' : 'text-muted-foreground')}>{r.error}</p>}
             </li>
           ))}
         </ol>

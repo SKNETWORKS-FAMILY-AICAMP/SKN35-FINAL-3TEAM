@@ -194,7 +194,8 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
     }
   }
   const captions = Object.fromEntries(nodes.map((n) => [n.id, captionOf(n)]))
-  const stepStatus = Object.fromEntries((run?.steps ?? []).map((x) => [x.id, x.status]))
+  const over = !!run && run.status !== 'running' && run.status !== 'waiting' // 끝난 실행에는 '실행 중'인 칸을 남기지 않는다
+  const stepStatus = Object.fromEntries((run?.steps ?? []).filter((x) => !(over && x.status === 'running')).map((x) => [x.id, x.status]))
   const shown = nodes.map((n) => ({ ...n, data: { ...n.data, caption: captions[n.id], status: stepStatus[n.id] } }) as FlowNode)
   // 갈래가 여럿인 단계에서 나가는 선에는 갈래 이름(IF·ELSE·그 외 …)을 붙인다
   const shownEdges = edges.map((e) => {
@@ -444,9 +445,11 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
         qc.invalidateQueries({ queryKey: ['workflows'] })
         return { ...r, status: e.status, error: e.error, approvals: e.status === 'cancelled' ? [] : r.approvals }
       case 'node': {
-        const step = { id: e.node_id, status: e.status, output: e.output }
-        const known = r.steps.some((x) => x.id === e.node_id)
-        return { ...r, steps: known ? r.steps.map((x) => (x.id === e.node_id ? { ...x, ...step, output: e.output ?? x.output } : x)) : [...r.steps, step] }
+        const old = r.steps.find((x) => x.id === e.node_id)
+        const running = e.status === 'running'
+        const step = { id: e.node_id, status: e.status, output: e.output ?? old?.output, activity: running ? e.activity ?? old?.activity : undefined,
+          startedAt: running && old?.status === 'running' ? old.startedAt : Date.now() } // 다시 도는 칸은 시간을 새로 잰다
+        return { ...r, steps: old ? r.steps.map((x) => (x === old ? step : x)) : [...r.steps, step] }
       }
       case 'approval_required': return { ...r, approvals: [e.approval, ...r.approvals] }
       default: return r

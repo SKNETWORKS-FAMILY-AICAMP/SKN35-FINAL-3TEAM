@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import uuid
+from dataclasses import replace
 
 import pytest
 from langchain_core.messages import AIMessage
@@ -19,7 +22,8 @@ from core.run_context import RunContext
 from permission.contracts import Decision, Principal
 from tests.fakes import ListAudit, TableChecker, call_tool, make_tools, scripted, test_catalog
 
-CONFIG = WorkflowConfig(recursion_limit=50, max_subworkflow_depth=2, max_loop_items=5, sweep_seconds=1, schedule_seconds=1)
+CONFIG = WorkflowConfig(recursion_limit=50, max_subworkflow_depth=2, max_loop_items=5, sweep_seconds=1, schedule_seconds=1,
+                        agent_timeout_seconds=30)
 CTX = RunContext(principal=Principal(user_id="u1", attributes={"security_grade": 3}), session_id="wf",
                  run_id=str(uuid.uuid4()))
 
@@ -410,3 +414,46 @@ async def test_loop_back_edge_reruns_until_condition_passes():
     assert state.values["values"]["a"]["reply"] == "초안2" and state.interrupts
     state = await run(graph, resume={state.interrupts[0].id: {"outcome": "approved"}})
     assert not state.interrupts and state.values["values"]["ap"]["outcome"] == "approved"
+
+
+async def test_failed_step_says_why_and_shows_what_the_agent_is_doing():
+    """실패 이유는 직원이 읽을 말로, 오래 도는 에이전트는 지금 부르는 도구를 보여 준다. 원래 오류 글은 화면에 가지 않는다."""
+    import httpx
+    import openai
+
+    from app.services.run_steps import StepLabels, workflow_progress
+
+    env = Env()
+    raw = wf(node("a", "agent", agent_id=1, version_no=1, task="안내"), edges=[("s", "a")])
+
+    async def play(agent, config=CONFIG) -> list[dict]:
+        graph = compile_workflow(EditorGraph.parse(raw), Parts(agents={"a": agent}, tool_guards=env.guards), config=config,
+                                 checkpointer=InMemorySaver())
+        events: list[dict] = []
+        feed = workflow_progress(events.append, labels=StepLabels(env.tools))
+        with contextlib.suppress(Exception):
+            async for namespace, mode, data in graph.astream({"inputs": {}}, config={"configurable": {"thread_id": "p"}},
+                                                             context=CTX, stream_mode=["tasks", "updates"], subgraphs=True):
+                feed(tuple(namespace), mode, data)
+        return [e for e in events if e["node_id"] == "a"]
+
+    events = await play(env.agent(call_tool("send_mail", {"to": "a@bank", "body": "본문"}, "c1"), answer("보냈어요")))
+    assert [e["activity"] for e in events if "activity" in e] == [f"{StepLabels(env.tools).tool('send_mail')} · a@bank"]
+    assert events[-1]["status"] == "done"
+
+    class Broken:
+        def __init__(self, act):
+            self.act = act
+
+        async def ainvoke(self, *args, **kwargs):
+            await self.act()
+
+    async def unreachable():
+        raise openai.APIConnectionError(message="비밀", request=httpx.Request("POST", "http://10.0.0.1"))
+
+    failed = (await play(n.PublishedAgent(1, Broken(unreachable))))[-1]
+    assert failed["status"] == "failed" and "모델 서버에 연결하지 못했어요" in failed["output"]["error"]
+    assert "비밀" not in str(failed)
+
+    failed = (await play(n.PublishedAgent(1, Broken(lambda: asyncio.sleep(5))), replace(CONFIG, agent_timeout_seconds=0.05)))[-1]
+    assert "0.05초 안에 끝내지 못해" in failed["output"]["error"]

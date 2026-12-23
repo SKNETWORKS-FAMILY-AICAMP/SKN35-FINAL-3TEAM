@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 
-from core.tools.scheduled_actions import (MailArgs, NotificationArgs, ScheduleNotificationTool, _future_time,
+from core.tools.scheduled_actions import (CancelScheduledActionTool, MailArgs, NotificationArgs, ScheduleNotificationTool, _future_time,
                                            build_scheduled_action_tools, complete_scheduled_notifications,
                                            dispatch_scheduled_action_once)
 from permission.contracts import Principal, ToolCall
@@ -241,3 +241,31 @@ def test_schedule_time_rejects_too_soon_and_over_one_year():
         _future_time(now + timedelta(seconds=30), now)
     with pytest.raises(ValueError, match="1년 이내"):
         _future_time(now + timedelta(days=366), now)
+
+
+@pytest.mark.asyncio
+async def test_cancel_preview_shows_what_will_be_cancelled():
+    found = SimpleNamespace(kind="mail", due_at=datetime(2027, 1, 10, 0, 0, tzinfo=timezone.utc),
+                            payload={"mailbox_user_id": "E1", "to": ["a@example.test"], "cc": [], "subject": "보고", "body": "본문"})
+    queries = []
+
+    class Session:
+        row = found
+
+        async def scalar(self, query):
+            queries.append(str(query))
+            return self.row
+
+    @asynccontextmanager
+    async def sessions():
+        yield Session()
+
+    tool = CancelScheduledActionTool(sessions=sessions)
+    call = ToolCall("c1", tool.spec.name, {"scheduled_action_id": str(uuid4())}, Principal("employee"), "session")
+    shown = await tool.approval_preview(call)
+    assert shown["items"] == {"kind": "메일", "due_at": "2027-01-10 09:00", "to": ["a@example.test"], "subject": "보고", "body": "본문"}
+    assert "users.login_id" in queries[0] and "scheduled_action.status IN" in queries[0]  # 본인의, 아직 안 나간 예약만
+
+    Session.row = None
+    missing = await tool.approval_preview(call)
+    assert missing["items"] == {} and missing["note"]

@@ -1,6 +1,7 @@
 """채팅: 게시된 에이전트와의 대화. 메시지는 뒤에서 돌고 답·승인 요청은 /api/threads/:id/events 로 받는다."""
 
 from datetime import datetime, timezone
+from functools import cache
 from typing import Annotated
 from uuid import UUID
 
@@ -8,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, or_, select
 
+from agents.deep.subagents import load_subagents
 from app.routers.auth import CurrentUser, Database
 from app.routers.runs import Live
 from app.services.agent_sharing import can_use_agent
@@ -31,10 +33,20 @@ class MessageIn(BaseModel):
     attachment_ids: list[int] = Field(default=[], max_length=MAX_ATTACHMENTS)  # 다 읽은(ready) 첨부만 보낼 수 있다
 
 
-def session_out(chat: ChatSession, agent_name: str | None) -> dict:
+AGENT_TOOLS = (AgentVersion.spec["tools"], AgentVersion.spec["subagents"])  # 고정한 버전이 쓰는 도구·서브에이전트
+
+
+@cache
+def _subagent_tools() -> dict[str, tuple[str, ...]]:
+    return {name: entry.spec.tools for name, entry in load_subagents().items()}
+
+
+def session_out(chat: ChatSession, agent_name: str | None, tools: list | None, subagents: list | None) -> dict:
+    """tools: 메인·서브에이전트가 쓰는 도구 id. 화면이 계정 연결이 필요한 도구를 대화 전에 알려 준다."""
+    used = {*(tools or []), *(tool for name in subagents or [] if isinstance(name, str) for tool in _subagent_tools().get(name, ()))}
     return {"id": str(chat.id), "agent_id": chat.agent_id, "agent_name": agent_name,
             "agent_version_no": chat.agent_version_no, "title": chat.title, "updated_at": chat.updated_at,
-            "agent_removed": chat.agent_removed}
+            "agent_removed": chat.agent_removed, "tools": sorted(used)}
 
 
 async def owned(session_id: UUID, user: CurrentUser, session: Database) -> ChatSession:
@@ -95,13 +107,15 @@ async def stop_session(chat: Owned, live: Live):
 
 @router.get("/sessions")
 async def list_sessions(user: CurrentUser, session: Database, q: Annotated[str, Query(max_length=200)] = ""):
-    query = (select(ChatSession, Agent.name).outerjoin(Agent, Agent.id == ChatSession.agent_id)
+    query = (select(ChatSession, Agent.name, *AGENT_TOOLS).outerjoin(Agent, Agent.id == ChatSession.agent_id)
+             .outerjoin(AgentVersion, (AgentVersion.agent_id == ChatSession.agent_id)
+                        & (AgentVersion.version_no == ChatSession.agent_version_no))
              .where(ChatSession.user_id == user.id))
     if search := q.strip():
         query = query.where(or_(ChatSession.title.icontains(search, autoescape=True),
                                 Agent.name.icontains(search, autoescape=True)))
     rows = await session.execute(query.order_by(ChatSession.updated_at.desc(), ChatSession.id.desc()).limit(SESSION_LIST_MAX))
-    return [session_out(chat, name) for chat, name in rows]
+    return [session_out(*row) for row in rows]
 
 
 @router.post("/sessions", status_code=201)
@@ -123,7 +137,9 @@ async def create_session(body: SessionIn, user: CurrentUser, session: Database):
         chat.agent_version_no, chat.updated_at = version, datetime.now(timezone.utc)
     await session.flush()
     await session.refresh(chat)
-    result = session_out(chat, await session.scalar(select(Agent.name).where(Agent.id == body.agent_id)))
+    about = (await session.execute(select(Agent.name, *AGENT_TOOLS).join(AgentVersion, AgentVersion.agent_id == Agent.id)
+                                   .where(Agent.id == body.agent_id, AgentVersion.version_no == version))).one()
+    result = session_out(chat, *about)
     await session.commit()
     return result
 

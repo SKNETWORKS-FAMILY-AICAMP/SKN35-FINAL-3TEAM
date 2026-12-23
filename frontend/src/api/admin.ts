@@ -81,8 +81,11 @@ export const adminApi = {
   setUserDepartments: (userId: number, department_ids: number[], department_grades: Record<number, number>) => http.put<{ primary_department_id: number; department_ids: number[]; department_grades: Record<number, number> }>(`/admin/users/${userId}/departments`, { department_ids, department_grades }),
 }
 
+export const MIN_PASSWORD = 12 // 서버 routers/auth.py 의 새 비밀번호 min_length
+
 export const authApi = {
   adminLogin: (login_id: string, password: string) =>
     http.post<LoginOut>('/auth/admin/login', { login_id, password }),
   resetPassword: (token: string, password: string) => http.post<void>('/auth/password-reset', { token, password }),
+  changePassword: (current_password: string, new_password: string) => http.post<void>('/auth/password', { current_password, new_password }),
 }

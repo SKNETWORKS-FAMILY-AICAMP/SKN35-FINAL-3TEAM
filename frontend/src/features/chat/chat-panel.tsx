@@ -5,6 +5,7 @@ import { ArrowUp, Brain, CheckCircle2, ChevronDown, CircleDashed, Download, File
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
+import { useElapsed } from '@/api/hooks'
 import type { Approval, ChatMessage, MadeDocument, RunStarted, RunStep, StreamEvent } from '@/api/types'
 import type { MessageAttachment } from '@/api/me'
 import { documentsApi } from '@/api/documents'
@@ -15,6 +16,7 @@ import { AgentIcon } from '@/features/chat/agent-icon'
 import { useAttachmentTray } from '@/features/chat/attachment-tray'
 import { AttachButtons, AttachmentChips, SentAttachments } from '@/features/chat/attachments'
 import { Markdown } from '@/features/chat/markdown'
+import { ConnectionNotice } from '@/features/connections/connection-notice'
 import { cn, errorMessage } from '@/lib/utils'
 import { useThreadEvents } from '@/providers/stream'
 
@@ -92,6 +94,7 @@ function StepList({ steps }: { steps: RunStep[] }) {
 }
 
 const NO_MESSAGES: ChatMessage[] = []
+const NO_TOOLS: string[] = []
 
 // 대화 기록의 사용자 메시지에는 붙인 파일 목록이 같이 온다 (서버 live_runs.py 의 attachments)
 // seconds: 이 화면에서 보낸 질문에 답이 오기까지 걸린 시간 (보낸 순간 → 답 도착). 지난 대화 기록에는 없다.
@@ -106,16 +109,11 @@ const formatSeconds = (s: number) =>
 
 // 답을 기다리는 동안 흐른 시간 (1초마다 갱신)
 function Elapsed({ since }: { since: number }) {
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [])
-  const s = Math.max(0, Math.floor((now - since) / 1000))
+  const s = useElapsed(since)
   return <span className="tabular-nums">{s < 60 ? `${s}초` : formatSeconds(s)} 지남</span>
 }
 
-export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESSAGES, send, stop, placeholder, disabled, agentId, agentName, attachments = false, initialText, onInitialSent }: {
+export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESSAGES, send, stop, placeholder, disabled, agentId, agentName, attachments = false, tools = NO_TOOLS, initialText, onInitialSent }: {
   threadId?: string | null // 없으면 첫 send 가 돌려준 thread_id 를 쓴다 (테스트 채팅)
   initialMessages?: ChatMessage[] // 처음 한 번만 읽는다. 대화가 바뀌면 key 로 새로 그린다
   send: (text: string, threadId: string | null, attachmentIds: number[]) => Promise<RunStarted> // attachmentIds: 다 읽은 첨부 (attachments 를 켤 때만 찬다)
@@ -125,6 +123,7 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
   agentId?: number | null // 답 옆 아이콘 색 (채팅 목록과 같은 색)
   agentName?: string | null // 답 말풍선 위에 붙는 이름
   attachments?: boolean // 파일 붙이기 (작업 채팅만. 빌더 시험 대화는 서버가 첨부를 안 받는다)
+  tools?: string[] // 이 에이전트가 쓰는 도구 id. 연결하지 않은 계정이 필요하면 입력칸 위에 알려 준다
   initialText?: string // 열자마자 한 번 보낼 글 (홈 입력칸에서 넘어온 첫 질문)
   onInitialSent?: () => void // initialText 를 보냈다 (다시 열어도 또 보내지 않게 부모가 지운다)
 }) {
@@ -175,7 +174,7 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
         })
       case 'memory_updated':
         qc.invalidateQueries({ queryKey: ['memories'] })
-        return updateAssistant(e.message_id, (m) => ({ ...m, memory_updated: true }))
+        return updateAssistant(e.message_id, (m) => ({ ...m, memory: { saved: e.saved, reason: e.reason } }))
       case 'documents':
         qc.invalidateQueries({ queryKey: ['library'] }) // 내 문서함 목록
         return updateAssistant(e.message_id, (m) => ({ ...m, documents: e.documents }))
@@ -284,9 +283,9 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
                 </div>
               )}
               {m.documents?.map((doc) => <DocumentCard key={doc.document_id} doc={doc} />)}
-              {m.memory_updated && (
+              {m.memory && (
                 <Link to="/memories" className="inline-flex w-fit items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground">
-                  <Brain className="size-3.5" /> 기억했어요 · 보기
+                  <Brain className="size-3.5" /> {m.memory.saved ? '기억했어요 · 보기' : `기억하지 못했어요 · ${m.memory.reason}`}
                 </Link>
               )}
               {m.id === pendingId ? progress : (
@@ -315,6 +314,7 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
        </div>
       </div>
       <form className="mx-auto w-full max-w-[860px] px-6 pt-2 pb-5" onSubmit={(e) => { e.preventDefault(); void submit() }}>
+        {!disabled && <ConnectionNotice tools={tools} className="mb-2" />}
         <div className={cn('rounded-2xl border bg-card px-4 pt-3 pb-2.5 shadow-xs focus-within:border-ring', disabled && 'opacity-60')}>
           {attachments && <AttachmentChips tray={tray} />}
           <textarea

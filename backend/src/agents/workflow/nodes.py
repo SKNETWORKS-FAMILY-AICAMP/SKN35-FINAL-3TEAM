@@ -13,7 +13,7 @@ import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
-from functools import partial
+from functools import cache, partial
 from typing import Annotated, Any, Literal, NotRequired, TypedDict
 
 from langchain.agents.middleware import AgentMiddleware, ToolCallRequest
@@ -26,8 +26,10 @@ from langgraph.runtime import Runtime
 from langgraph.types import Command, interrupt
 from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
 
+from core.config import load_yaml
 from core.middleware.call_limit import hit_call_limit
 from core.run_context import RunContext
+from core.usage import failure_of
 from permission.checker import OPS
 
 # ── 편집기 칸 (data) ─────────────────────────────────────
@@ -260,7 +262,7 @@ def render(template: str, state: Mapping[str, Any]) -> Any:
     def value(path: str) -> Any:
         found = lookup(path, state)
         if found is _MISSING:
-            raise ValueError(f"{{{{{path}}}}} 값을 찾을 수 없습니다.")
+            raise StepError(f"{{{{{path}}}}} 값을 찾을 수 없습니다.")
         return found
 
     whole = TEMPLATE.fullmatch(template.strip())
@@ -300,6 +302,23 @@ def cast(value: Any, kind: str) -> Any:
 
 # ── 칸 실행 ──────────────────────────────────────────────
 
+class StepError(ValueError):
+    """칸이 스스로 적은 실패 이유. 직원에게 그대로 보인다."""
+
+
+@cache
+def _error_texts() -> dict[str, str]:
+    return load_yaml("workflow.yaml")["error_texts"]
+
+
+def error_text(error: object) -> str:
+    """칸 실패 → 직원에게 보일 이유. StepError 가 아니면 원래 오류 글 대신 종류별 문장(workflow.yaml 의 error_texts)."""
+    if isinstance(error, StepError):
+        return str(error)
+    kind = failure_of(error).kind if isinstance(error, BaseException) else "other"
+    return _error_texts().get(kind) or _error_texts()["other"]
+
+
 Node = Callable[[WorkflowState, Runtime[RunContext]], Awaitable[dict]]
 
 
@@ -326,7 +345,7 @@ def policy(node_id: str, data: RunPolicy, run: Node,
                 if attempt < data.retry:
                     continue
                 if data.on_error == "continue":
-                    message = str(error) or type(error).__name__
+                    message = error_text(error)
                     return failed(state, message) if failed else {"values": {node_id: {"error": message}}}
                 raise
         raise AssertionError  # pragma: no cover
@@ -350,33 +369,41 @@ def end_node(node_id: str, data: EndData) -> Node:
     return run
 
 
-async def _invoke_agent(agent: PublishedAgent, node_id: str, task: str, state: Mapping[str, Any],
-                        runtime: Runtime[RunContext]) -> dict:
+async def _invoke_agent(agent: PublishedAgent, task: str, state: Mapping[str, Any], runtime: Runtime[RunContext],
+                        timeout: float, where: str = "") -> dict:
+    """where: 실패 이유 앞에 붙일 말 (반복 칸의 몇 번째 항목인지)."""
     grade = state.get("doc_label")
     if grade is not None and agent.max_input_grade is not None and grade > agent.max_input_grade:
-        raise ValueError(f"{node_id}: 앞 단계의 문서 등급을 이 에이전트의 외부 모델에 넘길 수 없습니다.")
-    result = await agent.graph.ainvoke(
-        {"messages": [("user", task)], "files": state.get("files") or {},
-         "doc_label": grade, "doc_sources": state.get("doc_sources") or []},
-        context=replace(runtime.context, agent_id=str(agent.agent_id), memory="off", knowledge=agent.knowledge),
-    )
+        raise StepError(f"{where}앞 단계의 문서 등급을 이 에이전트의 외부 모델에 넘길 수 없습니다.")
+    clock = asyncio.timeout(timeout)
+    try:
+        async with clock:
+            result = await agent.graph.ainvoke(
+                {"messages": [("user", task)], "files": state.get("files") or {},
+                 "doc_label": grade, "doc_sources": state.get("doc_sources") or []},
+                context=replace(runtime.context, agent_id=str(agent.agent_id), memory="off", knowledge=agent.knowledge),
+            )
+    except TimeoutError as error:
+        if not clock.expired():  # 모델·도구가 스스로 낸 시간 초과
+            raise
+        raise StepError(where + _error_texts()["agent_timeout"].format(seconds=f"{timeout:g}")) from error
     reply = next((m for m in reversed(result.get("messages") or [])
                   if isinstance(m, AIMessage) and not m.tool_calls and m.text), None)
     if hit_call_limit(reply):  # 한도에 걸려 멈춘 안내 문장은 답이 아니다 → 이 단계 실패 (on_error 가 정한다)
-        raise ValueError(f"{node_id}: {reply.text}")
+        raise StepError(where + reply.text)
     structured = result.get("structured_response")
     value = {"reply": reply.text if reply else ""}
     if structured is not None:
         value.update(structured.model_dump() if isinstance(structured, BaseModel) else dict(structured))
     elif not reply:
-        raise ValueError(f"{node_id}: 에이전트가 답을 내지 않았습니다.")
+        raise StepError(f"{where}에이전트가 답을 내지 않았습니다.")
     return {"value": value, "reply": reply, "files": result.get("files") or {},
             "doc_label": result.get("doc_label"), "doc_sources": result.get("doc_sources") or []}
 
 
-def agent_node(node_id: str, data: AgentData, agent: PublishedAgent) -> Node:
+def agent_node(node_id: str, data: AgentData, agent: PublishedAgent, timeout: float) -> Node:
     async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
-        out = await _invoke_agent(agent, node_id, _text(render(data.task, state)), state, runtime)
+        out = await _invoke_agent(agent, _text(render(data.task, state)), state, runtime, timeout)
         return {"values": {node_id: out["value"]}, "messages": [out["reply"]] if out["reply"] else [],
                 "files": out["files"], "doc_label": out["doc_label"], "doc_sources": out["doc_sources"]}
 
@@ -434,20 +461,22 @@ def loop_start(node_id: str, data: LoopData, max_items: int) -> Node:
     async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
         items = lookup(data.items, state)
         if items is _MISSING or not isinstance(items, list):
-            raise ValueError(f"{node_id}: 반복할 목록({data.items})을 찾을 수 없습니다.")
+            raise StepError(f"반복할 목록({data.items})을 찾을 수 없습니다.")
         if len(items) > max_items:
-            raise ValueError(f"{node_id}: 항목이 {len(items)}개라 한 번에 처리할 수 있는 {max_items}개를 넘습니다.")
+            raise StepError(f"항목이 {len(items)}개라 한 번에 처리할 수 있는 {max_items}개를 넘습니다.")
         return {"items": {node_id: None}, "values": {node_id: {"count": len(items)}}}
 
     return run
 
 
-def loop_item(node_id: str, data: LoopData, agent: PublishedAgent, limit: asyncio.Semaphore) -> Node:
+def loop_item(node_id: str, data: LoopData, agent: PublishedAgent, limit: asyncio.Semaphore,
+              timeout: float) -> Node:
     """항목 하나 (Send 로 항목마다 따로 돈다). 동시에 도는 수는 concurrency 로 묶는다."""
     async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
         index = state["loop"]["index"]
         async with limit:
-            out = await _invoke_agent(agent, f"{node_id}[{index}]", _text(render(data.task, state)), state, runtime)
+            out = await _invoke_agent(agent, _text(render(data.task, state)), state, runtime, timeout,
+                                      where=f"{int(index) + 1}번째 항목: ")
         return {"items": {node_id: {index: out["value"]}}, "files": out["files"],
                 "doc_label": out["doc_label"], "doc_sources": out["doc_sources"]}
 
@@ -512,7 +541,7 @@ async def call_tool(tool: BaseTool, args: Mapping[str, Any], call_id: str, guard
         update = {k: v for k, v in (response.update or {}).items() if k in ("doc_label", "doc_sources")}
         response = next(m for m in response.update["messages"] if isinstance(m, ToolMessage))
     if response.status == "error":
-        raise ValueError(f"{tool.name}: {response.text}")
+        raise StepError(f"{(tool.metadata or {}).get('display_name') or tool.name}: {response.text}")
     try:
         value = json.loads(response.text)
     except (TypeError, ValueError):
@@ -583,7 +612,7 @@ def subworkflow_node(node_id: str, data: SubworkflowData, child: CompiledStateGr
         result = await child.ainvoke({"inputs": inputs, "doc_label": state.get("doc_label"),
                                       "doc_sources": state.get("doc_sources") or []}, context=runtime.context)
         if result.get("stopped"):
-            raise ValueError(f"{node_id}: 하위 워크플로가 멈췄습니다 — {result['stopped'].get('reason')}")
+            raise StepError(f"하위 워크플로가 멈췄습니다 — {result['stopped'].get('reason')}")
         return {"values": {node_id: {"result": result.get("result") or {}}},
                 "doc_label": result.get("doc_label"), "doc_sources": result.get("doc_sources") or []}
 
@@ -604,7 +633,7 @@ def notify_node(node_id: str, data: NotifyData, *, recipients: Sequence[int], no
             try:
                 value, update = await call_tool(tool, {"to": list(emails), "subject": title, "body": body or title},
                                                 f"wf-{node_id}", guards, state, runtime)
-            except ValueError as error:
+            except StepError as error:
                 return {"values": {node_id: {"error": str(error)}}}
             return {"values": {node_id: {"sent": value}}, **update}
         await notifier(recipients, title, body, runtime.context.run_id)

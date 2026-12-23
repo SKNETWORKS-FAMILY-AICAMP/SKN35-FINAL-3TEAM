@@ -208,15 +208,16 @@ async def reopen_workflow_run(
         return await _prepare(session, user, run.workflow_id, graph, run_id, execution, sessions, models)
 
 
-async def finish_workflow_run(run_id: UUID, outcome: RunOutcome | None, *, sessions: SessionFactory = session_scope) -> None:
-    """실행 결과를 workflow_run 에 적는다. outcome 이 없으면 실패, 반려로 멈췄으면 cancelled."""
+async def finish_workflow_run(run_id: UUID, outcome: RunOutcome | None, *, sessions: SessionFactory = session_scope,
+                              error: str | None = None) -> None:
+    """실행 결과를 workflow_run 에 적는다. outcome 이 없으면 실패(error: 직원에게 보일 이유), 반려로 멈췄으면 cancelled."""
     async with sessions() as session:
         run = await session.get(WorkflowRun, run_id, with_for_update=True)
         if run is None or run.status == "cancelled":
             return
         if outcome is None:
             run.status = "failed"
-            run.error = "워크플로 단계 실행에 실패했습니다."
+            run.error = error or "워크플로 단계 실행에 실패했습니다."
         else:
             stopped = outcome.state.get("stopped")
             run.status = "cancelled" if stopped and outcome.status == "completed" else outcome.status
@@ -238,8 +239,8 @@ async def run_workflow(
     try:
         outcome = await execution.runner.start(prepared.graph, thread_id=str(prepared.run_id), ctx=prepared.ctx,
                                                inputs={"inputs": dict(inputs)})
-    except Exception:
-        await finish_workflow_run(prepared.run_id, None, sessions=sessions)
+    except Exception as error:
+        await finish_workflow_run(prepared.run_id, None, sessions=sessions, error=n.error_text(error))
         raise
     await finish_workflow_run(prepared.run_id, outcome, sessions=sessions)
     return prepared.run_id, outcome

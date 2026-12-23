@@ -1,10 +1,21 @@
-// 여러 화면이 함께 쓰는 조회
+// 여러 화면이 함께 쓰는 조회·훅
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { toast } from 'sonner'
 import { api } from './client'
 import type * as T from './types'
 import { errorMessage } from '@/lib/utils'
+
+// since(밀리초)부터 흐른 초. 1초마다 갱신한다
+export function useElapsed(since: number) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  return Math.max(0, Math.floor((now - since) / 1000))
+}
 
 export const useMe = () => useQuery({ queryKey: ['me'], queryFn: api.me, staleTime: Infinity, retry: false })
 export const useCatalog = () => useQuery({ queryKey: ['catalog'], queryFn: api.catalog, staleTime: Infinity })

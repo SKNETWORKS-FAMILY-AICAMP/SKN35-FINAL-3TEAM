@@ -27,6 +27,7 @@ import AgentBuilderPage from '@/pages/user/agent-builder'
 import AgentsPage from '@/pages/user/agents'
 import ApprovalsPage from '@/pages/user/approvals'
 import ChatPage from '@/pages/user/chat'
+import ConnectionsPage from '@/pages/user/connections'
 import HomePage from '@/pages/user/home'
 import LandingPage from '@/pages/landing'
 import MemoriesPage from '@/pages/user/memories'
@@ -58,7 +59,8 @@ const USER_GROUPS: Group[] = [
     { path: '/workflows/:workflowId', name: '워크플로', perm: 'workflows', element: <WorkflowEditorPage /> },
     { path: '/templates', name: '템플릿', icon: LayoutTemplate, perm: 'templates', element: <TemplatesPage /> },
     { path: '/new', name: '새 에이전트', perm: 'new', element: <NewPage /> }, // 왼쪽 위 '새 에이전트' 단추로 연다
-    { path: '/memories', name: '내 기억', element: <MemoriesPage /> }, // 왼쪽 아래 내 이름에서 연다
+    { path: '/memories', name: '내 기억', element: <MemoriesPage /> }, // 아래 둘은 왼쪽 아래 내 이름 메뉴에서 연다 (components/account-menu.tsx)
+    { path: '/connections', name: '연결된 계정', element: <ConnectionsPage /> },
   ] },
 ]
 

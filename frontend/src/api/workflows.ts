@@ -22,6 +22,7 @@ export interface WorkflowRunRow {
   status: WorkflowRunStatus
   started_at: ISODate
   finished_at: ISODate | null
+  error?: string | null // 실패·중단한 이유
 }
 
 // list_workflows() 한 줄

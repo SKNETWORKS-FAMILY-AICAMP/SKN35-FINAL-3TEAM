@@ -17,7 +17,9 @@ import json
 import logging
 import os
 import re
+from functools import cache
 
+from core.config import load_yaml
 from core.tools.contracts import ToolResult, ToolSpec
 from core.tools.mcp_client import McpReply, McpServer
 from permission.contracts import ToolCall
@@ -57,6 +59,17 @@ def _effect(tool_name: str) -> str:
     return "read" if name in _READ_NAMES or name.startswith(_READ_PREFIXES) else "write"
 
 
+@cache
+def _error_texts() -> list[tuple[re.Pattern, str]]:
+    raw = load_yaml("tools.yaml")["mcp_servers"]["extra"].get("error_texts") or []
+    return [(re.compile(entry["match"], re.DOTALL), entry["text"]) for entry in raw]
+
+
+def _friendly(text: str) -> str:
+    """서버가 준 영어 오류 → 이유와 다음에 할 일 (tools.yaml 의 error_texts, 위에서부터 처음 맞는 것). 없으면 받은 글 그대로."""
+    return next((friendly for pattern, friendly in _error_texts() if pattern.search(text)), text)
+
+
 def _result_text(reply: McpReply) -> str:
     """LLM 에 줄 텍스트. 이미지 등은 개수만 알린다."""
     text = reply.text or (reply.content if reply.data is not None else "")
@@ -69,15 +82,17 @@ class ExtraMCPTool:
     """외부 MCP 도구 하나. 받은 인자를 그대로 MCP 서버에 넘기고 결과를 돌려준다."""
 
     def __init__(self, server_name: str, server: McpServer, mcp_name: str, description: str, schema: dict,
-                 title: str | None = None, read_only: bool | None = None):
+                 title: str | None = None, read_only: bool | None = None, destructive: bool | None = None):
         """title·read_only: MCP 서버가 도구에 붙인 이름(title)과 조회 전용 표시(annotations.readOnlyHint).
+        destructive: 덮어쓰거나 지우는 도구라는 표시(annotations.destructiveHint). 승인 카드에 보인다.
         서버가 알려 주면 그대로 쓰고, 없으면 KO_LABELS·도구 이름으로 짐작한다."""
         self.server_name, self.server, self.mcp_name = server_name, server, mcp_name
         name = f"{server_name}__{mcp_name}"
         params = schema if isinstance(schema, dict) and schema.get("type") == "object" else {"type": "object", "properties": {}}
         label, ko_description = KO_LABELS.get(name, (title or f"{server_name}: {mcp_name}", description or mcp_name))
         effect = _effect(mcp_name) if read_only is None else ("read" if read_only else "write")
-        self.spec = ToolSpec(name, ko_description[:1000], params, label, effect, "외부 MCP")
+        self.spec = ToolSpec(name, ko_description[:1000], params, label, effect, "외부 MCP",
+                             destructive=bool(destructive) and effect != "read")
 
     async def run(self, call: ToolCall) -> ToolResult:
         try:
@@ -87,7 +102,8 @@ class ExtraMCPTool:
             return ToolResult(call.call_id, False, f"외부 MCP 서버 '{self.server_name}'에 연결하지 못했습니다. 서버 실행 상태를 확인해 주세요.")
         text = _result_text(reply)
         if not reply.ok:
-            return ToolResult(call.call_id, False, text or "외부 MCP 서버가 요청을 거부했습니다.")
+            log.warning("외부 MCP 가 실패로 답함 (%s): %s", self.spec.name, text[:300])
+            return ToolResult(call.call_id, False, _friendly(text) or "외부 MCP 서버가 요청을 거부했습니다.")
         return ToolResult(call.call_id, True, text, data=reply.data)
 
 
@@ -116,6 +132,7 @@ async def build_extra_mcp_tools() -> list:
             continue
         picked = [t for t in listed if t.name != "account_connection_status" and (only is None or t.name in only)]
         tools += [ExtraMCPTool(name, server, t.name, t.description or "", t.input_schema, getattr(t, "title", None),
-                               getattr(getattr(t, "annotations", None), "read_only_hint", None)) for t in picked]
+                               getattr(getattr(t, "annotations", None), "read_only_hint", None),
+                               getattr(getattr(t, "annotations", None), "destructive_hint", None)) for t in picked]
         log.info("외부 MCP '%s': 도구 %d개 등록", name, len(picked))
     return tools

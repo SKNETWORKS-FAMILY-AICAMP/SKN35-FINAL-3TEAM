@@ -41,15 +41,17 @@ async def run(*messages: AIMessage, config=CONFIG) -> tuple[dict, list[set[str]]
     return state, model.seen
 
 
-def test_config_hides_only_file_search_tools():
-    assert set(CONFIG.always["hidden_tools"]) == {"ls", "glob", "grep"}
+HIDDEN = {"ls", "glob", "grep", "write_file", "edit_file"}  # 파일 찾기 + 쓰기 (기억은 애플리케이션만 저장한다)
+
+
+def test_config_hides_file_search_and_write_tools():
+    assert set(CONFIG.always["hidden_tools"]) == HIDDEN
 
 
 async def test_model_does_not_see_hidden_tools_but_keeps_the_rest():
     _, seen = await run(AIMessage(content="끝"))
-    assert seen and all(not ({"ls", "glob", "grep"} & names) for names in seen)
-    # 기억 저장(write_file·edit_file)·큰 결과 이어 읽기(read_file)와 우리 툴은 그대로
-    assert {"read_file", "write_file", "edit_file", "search_doc"} <= seen[0]
+    assert seen and all(not (HIDDEN & names) for names in seen)
+    assert {"read_file", "search_doc"} <= seen[0]  # 큰 결과 이어 읽기와 우리 툴은 그대로
 
 
 async def test_calling_a_hidden_tool_is_refused_without_running():
@@ -64,4 +66,4 @@ async def test_empty_setting_hides_nothing():
         checker=TableChecker({}), audit=ListAudit(), tools=make_tools([])), test_catalog().get("main"))]
     assert "HiddenToolsMiddleware" not in names
     _, seen = await run(AIMessage(content="끝"), config=open_config)
-    assert {"ls", "glob", "grep"} <= seen[0]
+    assert HIDDEN <= seen[0]
