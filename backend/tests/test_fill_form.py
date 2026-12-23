@@ -4,11 +4,12 @@ import base64
 import json
 from datetime import date
 from io import BytesIO
+from types import SimpleNamespace
 
 import pytest
 from docx import Document
 from httpx import ASGITransport, AsyncClient
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from openpyxl import Workbook
 
 from app.main import app
@@ -20,6 +21,7 @@ from app.services.file_forms import fill_file, load_file_forms, open_form
 from app.services.form_dialogue import known_numbers, right_weekday, to_ask
 from app.services.form_fills import UNKNOWN_TEXT, FormFills
 from core.config import DEFAULT_CONFIG_DIR
+from core.middleware.tool_reply import ToolReplyMiddleware
 from core.tools.fill_form import FillFormTool
 from core.tools.registry import earlier_words
 from db.models import User
@@ -228,3 +230,24 @@ async def test_dates_and_people_from_the_story_are_confirmed(tmp_path, forms):
     assert moved.fill["cells"]["작성일"]["why"] == ["not_named"]
     named = await service.say("H1002", "s2", "trip", "어제 부산에서 계약을 맺었어. 작성일은 어제로 해 줘")
     assert named.fill["cells"]["작성일"]["status"] == "filled"
+
+
+async def test_tool_text_becomes_the_answer_without_the_model():
+    """답할 글을 정해 준 툴 하나만 불렀으면 모델을 거치지 않는다. 실패했거나 다른 툴과 함께 불렀으면 모델이 답한다."""
+    guard = ToolReplyMiddleware(["fill_form", "other"])
+
+    async def model(request):
+        return "모델의 답"
+
+    async def answer(names, **result):
+        calls = [{"name": name, "args": {}, "id": name} for name in names]
+        results = [ToolMessage(**({"content": "초안을 적었어요", "name": name, "tool_call_id": name, "artifact": {"answer": True}} | result))
+                   for name in names]
+        reply = await guard.awrap_model_call(SimpleNamespace(messages=[HumanMessage("써 줘"), AIMessage("", tool_calls=calls), *results]), model)
+        return reply if isinstance(reply, str) else reply.text
+
+    assert await answer(["fill_form"]) == "초안을 적었어요"
+    assert await answer(["fill_form"], status="error") == "모델의 답"
+    assert await answer(["fill_form"], artifact=None) == "모델의 답"
+    assert await answer(["other", "fill_form"]) == "모델의 답"
+    assert await answer(["outside"]) == "모델의 답"

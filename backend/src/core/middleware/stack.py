@@ -36,6 +36,7 @@ from core.middleware.memory import UserMemoryBackend, UserMemoryMiddleware
 from core.middleware.permission import PermissionMiddleware
 from core.middleware.pii import applies as pii_applies
 from core.middleware.reply_language import ReplyLanguageMiddleware
+from core.middleware.tool_reply import ToolReplyMiddleware
 from core.middleware.tool_timeout import ToolTimeoutMiddleware
 from core.middleware.url_guard import UrlGuardMiddleware, UrlPolicy
 from core.config import load_yaml
@@ -100,6 +101,7 @@ def always_middleware(config: MiddlewareConfig, deps: GuardDeps, model: ModelSpe
     return [
         ModelRetryMiddleware(**a["model_retry"]),
         CallLimitMiddleware(**a["model_call_limit"]),
+        ToolReplyMiddleware(deps.tools),
         *hidden_tools(a),
         *_pii(a["pii"], model),
         *tool_middleware(config, deps, model, pii_masked=pii_applies(a["pii"], external=model.external), actor=actor),
