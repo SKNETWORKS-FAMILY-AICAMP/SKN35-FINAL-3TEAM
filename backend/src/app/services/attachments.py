@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import and_, delete, exists, func, or_, select, update
@@ -19,7 +20,7 @@ from app.services.agent_sharing import ShareDenied, ShareError, ShareNotFound
 from app.services.doc_intake import PERSONAL
 from app.services.uploads import UNUSED_DAYS
 from core.safeguard import hide_flagged
-from db.models import Chunk, Dept, Doc, DocShare, DocVersion, IngestJob, User, UserRole
+from db.models import Chunk, Dept, Doc, DocFile, DocShare, DocVersion, IngestJob, User, UserRole
 from permission.contracts import DEPT_HEAD
 
 OPEN = ("pending", "active")
@@ -194,6 +195,23 @@ async def read_chunks(session: AsyncSession, doc_id: int, user: User, *, qvec: l
     missing = await session.scalar(select(IngestJob.missing_pages).where(IngestJob.doc_version_id == version.id))
     await touch(session, [doc_id])
     return {"filename": version.file_name, "total": total, "rows": [dict(r) for r in rows], "missing_pages": missing or []}
+
+
+async def read_parsed(session: AsyncSession, doc_id: int, user: User) -> dict | None:
+    """첨부의 파서 결과(표 칸까지). 볼 수 없으면 None. 표 조회(core/tools/table_query.py)가 쓴다.
+    지시문 판정에 걸린 문단이 있는 서류는 parsed 를 비운다: 그 문단을 빼고 읽는 길은 read_chunks 뿐이다."""
+    version = (await session.execute(
+        select(DocVersion).join(Doc, DocVersion.doc_id == Doc.id)
+        .where(Doc.id == doc_id, DocVersion.is_current, DocVersion.status == "ready", visible_to(user)))).scalar()
+    if version is None:
+        return None
+    flagged = hide_flagged() and await session.scalar(
+        select(exists().where(Chunk.doc_version_id == version.id, Chunk.flagged.is_not(None))))
+    body = None if flagged else await session.scalar(
+        select(DocFile.content).where(DocFile.doc_version_id == version.id, DocFile.kind == "parsed"))
+    missing = await session.scalar(select(IngestJob.missing_pages).where(IngestJob.doc_version_id == version.id))
+    await touch(session, [doc_id])
+    return {"filename": version.file_name, "parsed": json.loads(body) if body else None, "missing_pages": missing or []}
 
 
 # ── 공유 ────────────────────────────────────────────────

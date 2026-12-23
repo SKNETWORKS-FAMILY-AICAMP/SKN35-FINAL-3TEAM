@@ -309,6 +309,20 @@ async def test_message_is_refused_until_attachment_is_ready(world):
     assert content == "요약해 줘" and shown == files and json.dumps(files)
 
 
+async def test_part_of_a_table_points_to_table_query(world, monkeypatch):
+    """표가 있는 서류를 일부만 읽었으면 세기·고르기는 표 조회 도구로 하라고 알린다. 표가 없는 서류에는 붙이지 않는다."""
+    result = parsed()
+    result.elements.append({"type": "table", "page": 3, "pages": [3], "heading_path": [], "text": "", "table": {"rows": 3, "cols": 2, "cells": [
+        {"r": r, "c": c, "rs": 1, "cs": 1, "text": f"{r}{c}"} for r in range(3) for c in range(2)]}})
+    doc_id, plain = await world.upload(result=result), await world.upload(result=parsed())
+    whole = (await world.read("owner", doc_id, offset=0)).data
+    assert "query_table" in whole["table_hint"] and "before_answer" not in whole
+    assert "table_hint" not in (await world.read("owner", plain, offset=0)).data
+    monkeypatch.setattr("core.tools.attachment.PAGE_SIZE", 1)
+    part = (await world.read("owner", doc_id, offset=whole["total_passages"] - 1)).data
+    assert "query_table" in part["before_answer"] and list(part)[-1] == "before_answer"
+
+
 async def test_first_read_without_query_starts_near_the_question(world, monkeypatch):
     """긴 서류를 query 없이 처음 부르면 이번 사용자 말과 가까운 문단부터, offset=0 이면 앞에서부터 차례로."""
     monkeypatch.setattr("core.tools.attachment.PAGE_SIZE", 1)
@@ -325,3 +339,5 @@ async def test_first_read_without_query_starts_near_the_question(world, monkeypa
     first = await read(question="한도가 얼마야?", offset=0)
     assert "시험용" in first["passages"][0]["text"] and first["next_offset"] == 1
     assert "시험용" in (await read())["passages"][0]["text"]  # 사용자 말을 모르면 예전처럼 앞에서부터
+    found = await read(query="한도")  # query 순서의 다음 위치를 next_offset 으로 주면 query 를 빼고 이어 읽어 앞 문단을 건너뛴다
+    assert "한도" in found["passages"][0]["text"] and found["next_offset"] == 0 and "offset=1" in found["hint"]

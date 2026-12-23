@@ -2,8 +2,10 @@
 
 from app.services.live_runs import with_attachment_reader
 from core.tools.attachment import ATTACHMENT_SPEC
+from core.tools.table_query import TABLE_QUERY_SPEC
 
 READER = ATTACHMENT_SPEC.name
+TABLE = TABLE_QUERY_SPEC.name
 
 
 def test_adds_reader_when_agent_lacks_it():
@@ -23,6 +25,12 @@ def test_keeps_spec_when_server_has_no_reader():
     assert with_attachment_reader(spec, {"search_doc": 1}) is spec
 
 
+def test_adds_table_query_next_to_reader():
+    tools = {READER: 1, TABLE: 1, "search_doc": 1}
+    assert with_attachment_reader({"tools": ["search_doc"]}, tools)["tools"] == ["search_doc", READER, TABLE]
+    assert with_attachment_reader({"tools": [READER]}, tools)["tools"] == [READER, TABLE]
+
+
 def test_agent_without_tools():
     assert with_attachment_reader({"name": "빈 에이전트"}, {READER: 1})["tools"] == [READER]
 
@@ -36,5 +44,7 @@ def test_attachment_listing_tells_agent_how_to_read():
     assert READER in message.partition(ATTACHMENT_MARKER)[2]  # 읽는 도구 이름은 도구 정의에서 온다
     assert split_attachment_context(message) == ("요약해 줘", files)
     # 안내 줄이 없던 예전 대화도 화면에는 그대로 보인다
+    worded = "요약해 줘" + ATTACHMENT_MARKER + "(안내 문구가 달랐던 때)\n" + json.dumps(files, ensure_ascii=False)
+    assert split_attachment_context(worded) == ("요약해 줘", files)
     old = "요약해 줘" + ATTACHMENT_MARKER + json.dumps(files, ensure_ascii=False)
     assert split_attachment_context(old) == ("요약해 줘", files)

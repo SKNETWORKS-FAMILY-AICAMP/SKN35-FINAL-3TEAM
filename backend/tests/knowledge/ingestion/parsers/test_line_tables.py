@@ -218,3 +218,15 @@ def test_empty_full_height_edge_columns_are_dropped():
     t = grid_table(hs, vs, ws)
     assert (t.num_rows, t.num_cols) == (2, 2) and [c.text for c in t.table_cells] == ["가", "나", "다", "라"]
     assert grid_table([(100, 40, 260), (130, 40, 260), (160, 40, 260)], vs, ws).num_cols == 4
+
+
+def test_vertical_line_drawn_in_pieces_between_rules_still_splits_columns():
+    """글자 줄마다 토막으로 그린 세로선 — 가로선에 안 닿는 가운데 토막도 열을 가른다 (임금근로 일자리동향 12쪽)."""
+    from knowledge.ingestion.parsers.pdf.line_tables import line_candidates
+    from knowledge.ingestion.parsers.pdf.pdf_lines import PageLines
+    hs = [(y, 100, 400) for y in (100, 200, 300)]
+    vs = [(100, 100, 300), (400, 100, 300), (300, 100, 300)] + [(200, y, y + 20) for y in range(100, 300, 20)]
+    words = [("보건업", 110, 145, 150, 155), ("113.5", 250, 145, 290, 155), ("4.5", 350, 145, 390, 155)]
+    c = next(c for c in line_candidates(1, PageLines(800, hs, vs), words, False) if c.source == "line_greedy")
+    texts = [x.text for x in c.get_data().table_cells]
+    assert "보건업" in texts and "113.5" in texts
