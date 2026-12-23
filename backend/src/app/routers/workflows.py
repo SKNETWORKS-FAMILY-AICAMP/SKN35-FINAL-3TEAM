@@ -329,8 +329,9 @@ async def draft_from_text(body: DraftTextIn, user: CurrentUser, session: Databas
         raise HTTPException(403, str(error)) from error
     agents = await visible_agents(session, user)
     try:
-        graph, summary = await draft_workflow(live.execution.resolve_model(model_id), body.prompt, agents,
-                                              live.execution.tools)
+        async with live.execution.runner.measure("draft", user.login_id):
+            graph, summary = await draft_workflow(live.execution.resolve_model(model_id), body.prompt, agents,
+                                                  live.execution.tools)
     except DraftAnswerError as error:
         raise HTTPException(422, f"{error} 설명을 조금 더 자세히 적어 다시 시도해 주세요.") from error
     except DraftError as error:

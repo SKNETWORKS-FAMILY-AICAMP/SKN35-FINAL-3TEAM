@@ -25,7 +25,10 @@ from langgraph.types import Command, Interrupt
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.model_usage import Kind, Measured, UsageStore, measure
+from core.middleware.call_limit import hit_call_limit
 from core.run_context import RunContext
+from core.usage import Failure
 from permission.contracts import ApprovalOutcome
 
 logger = logging.getLogger(__name__)
@@ -227,9 +230,31 @@ def _reply(state: Mapping[str, Any]) -> str | None:
     return None
 
 
+TEST_PREFIX = "test-"  # 빌더 시험 대화의 스레드 id 앞머리 (services/live_runs.new_test_thread)
+
+
+def _run_kind(thread_id: str, ctx: RunContext) -> Kind:
+    if thread_id.startswith(TEST_PREFIX):
+        return "test"
+    return "chat" if ctx.agent_id is not None else "workflow"
+
+
+def _measured(outcome: RunOutcome, result: Measured) -> None:
+    """예외 없이 끝난 실행의 상태를 사용량 기록에 옮긴다."""
+    result.status = "cancelled" if outcome.status == "completed" and outcome.state.get("stopped") else outcome.status
+    last = (outcome.state.get("messages") or [None])[-1]
+    if outcome.status == "completed" and hit_call_limit(last):  # 한도 안내 문장으로 끝난 것은 답을 못 낸 것이다
+        result.status, result.failure = "failed", Failure("call_limit")
+
+
 class Runner:
-    def __init__(self, approvals: ApprovalStore) -> None:
+    def __init__(self, approvals: ApprovalStore, usage: UsageStore | None = None) -> None:
         self.approvals = approvals
+        self.usage = usage  # 모델 사용량을 남길 곳. 없으면 남기지 않는다
+
+    def measure(self, kind: Kind, login_id: str, **where: Any) -> AbstractAsyncContextManager[Measured]:
+        """그래프 밖에서 모델을 부르는 곳(AI 초안·아이콘)도 같은 곳에 사용량을 남긴다."""
+        return measure(self.usage, kind, login_id, **where)
 
     @staticmethod
     def config(thread_id: str) -> dict:
@@ -238,14 +263,21 @@ class Runner:
     async def start(self, graph: CompiledStateGraph, *, thread_id: str, ctx: RunContext,
                     inputs: Mapping[str, Any], on_update: OnUpdate | None = None) -> RunOutcome:
         """새 메시지(또는 워크플로 입력)로 실행한다. on_update 를 주면 도는 중의 조각을 넘긴다 (진행 단계 표시)."""
-        await self._run(graph, dict(inputs), thread_id, ctx, on_update)
-        return await self._settle(graph, thread_id, ctx)
+        return await self._measured_run(graph, dict(inputs), thread_id, ctx, on_update)
 
     async def resume(self, graph: CompiledStateGraph, *, thread_id: str, ctx: RunContext,
                      decisions: Mapping[str, Mapping[str, Any]], on_update: OnUpdate | None = None) -> RunOutcome:
         """decide() 가 돌려준 결정으로 멈춘 자리에서 이어 간다."""
-        await self._run(graph, Command(resume=dict(decisions)), thread_id, ctx, on_update)
-        return await self._settle(graph, thread_id, ctx)
+        return await self._measured_run(graph, Command(resume=dict(decisions)), thread_id, ctx, on_update)
+
+    async def _measured_run(self, graph: CompiledStateGraph, payload: Any, thread_id: str, ctx: RunContext,
+                            on_update: OnUpdate | None) -> RunOutcome:
+        async with self.measure(_run_kind(thread_id, ctx), ctx.principal.user_id, thread_id=thread_id,
+                                agent_id=ctx.agent_id) as result:
+            await self._run(graph, payload, thread_id, ctx, on_update)
+            outcome = await self._settle(graph, thread_id, ctx)
+            _measured(outcome, result)
+        return outcome
 
     async def _run(self, graph: CompiledStateGraph, payload: Any, thread_id: str, ctx: RunContext,
                    on_update: OnUpdate | None) -> None:

@@ -16,6 +16,7 @@ from app.services.documents import DocumentStore, load_forms
 from app.services.inbox import DbInboxStore, InboxStore
 from app.services.live_runs import LiveRuns
 from app.services.mcp_servers import McpError, McpHub
+from app.services.model_usage import DbUsageStore
 from app.services.runs import DbApprovalStore, Runner
 from app.services.workflow_triggers import scheduler
 from core.tools.mcp_client import McpServer
@@ -74,7 +75,7 @@ async def lifespan(_app: FastAPI):
                 resolve_model=lambda model_id: build_chat_model(models.get(model_id)),
                 middleware=middleware_factory(middleware_config, guards, models),
                 checkpointer=checkpointer,
-                runner=Runner(DbApprovalStore()),
+                runner=Runner(DbApprovalStore(), DbUsageStore()),
                 tool_middleware=lambda: tool_middleware(middleware_config, guards, None),
                 egress=egress,
             )

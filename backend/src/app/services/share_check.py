@@ -15,9 +15,10 @@ from sqlalchemy import and_, select
 
 from app.services.attachments import decide_share
 from app.services.doc_intake import UNKNOWN_GRADE
+from app.services.model_usage import DbUsageStore, measure
 from core.config import load_yaml
 from core.models import ModelCatalog, build_chat_model, load_catalog
-from db.models import Chunk, DocShare, DocVersion
+from db.models import Chunk, DocShare, DocVersion, User
 from permission.store import load_permission_config
 
 log = logging.getLogger(__name__)
@@ -89,12 +90,13 @@ async def judge(model: BaseChatModel, texts: list[str], config: dict, patterns: 
 async def check_pending(sessions, model_factory: Callable[[dict], BaseChatModel] = check_model) -> int:
     """확인을 기다리는 공유를 하나씩 판단한다 → 처리한 수. AI 를 부르는 동안에는 DB 를 잡고 있지 않는다."""
     async with sessions() as session:
-        waiting = (await session.execute(select(DocShare.id, DocShare.doc_id).where(DocShare.status == "pending")
+        waiting = (await session.execute(select(DocShare.id, DocShare.doc_id, User.login_id)
+                                         .join(User, User.id == DocShare.requested_by).where(DocShare.status == "pending")
                                          .order_by(DocShare.id).limit(20))).all()
     if not waiting:
         return 0
     config, patterns = load_config(), load_permission_config().mask_patterns.values()
-    for share_id, doc_id in waiting:
+    for share_id, doc_id, requester in waiting:
         async with sessions() as session:
             # 같은 첨부를 이미 판단했으면 그 결과를 쓴다: 낮은 등급이 나올 때까지 다시 요청하지 못하게. 판단 실패만 다시 한다
             before = (await session.execute(select(DocShare.ai_grade, DocShare.has_customer_info, DocShare.reason).where(
@@ -109,7 +111,8 @@ async def check_pending(sessions, model_factory: Callable[[dict], BaseChatModel]
             verdict = Verdict(UNKNOWN_GRADE, None, "판단할 내용이 없습니다.")
         else:
             try:
-                verdict = await judge(model_factory(config), texts, config, patterns)
+                async with measure(DbUsageStore(sessions), "share_check", requester):
+                    verdict = await judge(model_factory(config), texts, config, patterns)
             except Exception:
                 log.exception("첨부 등급 판단을 시작하지 못했습니다")
                 verdict = Verdict(UNKNOWN_GRADE, None, FAILED_REASON)

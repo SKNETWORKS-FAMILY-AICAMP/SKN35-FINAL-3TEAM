@@ -278,8 +278,9 @@ async def draft_edit_agent(body: DraftEditIn, user: CurrentUser, session: Databa
         raise HTTPException(403, str(error)) from error
     documents = await readable_documents(session, user, limit=50)  # 지식으로 고를 후보
     try:
-        spec, summary = await draft_edit(execution.resolve_model(model_id), body.spec, body.instruction,
-                                         execution.tools, models, documents)
+        async with execution.runner.measure("draft", user.login_id):
+            spec, summary = await draft_edit(execution.resolve_model(model_id), body.spec, body.instruction,
+                                             execution.tools, models, documents)
     except DraftError as error:
         raise HTTPException(502, "초안을 만들지 못했어요. 잠시 뒤 다시 시도해 주세요.") from error
     except RuntimeError as error:  # 모델 주소·키 설정이 없을 때

@@ -35,7 +35,7 @@ from app.services.agent_sharing import ShareNotFound
 from app.services.auth import principal_for
 from agents.workflow.compiler import loop_ids
 from app.services.run_steps import StepLabels, StepTracker, steps_from_messages, workflow_progress
-from app.services.runs import OnUpdate, Runner, RunOutcome, SessionFactory, run_usage
+from app.services.runs import TEST_PREFIX, OnUpdate, Runner, RunOutcome, SessionFactory, run_usage
 from app.services.uploads import split_attachment_context
 from app.services.workflow_execution import PreparedRun, finish_workflow_run, reopen_workflow_run
 from core.middleware.memory import memory_written
@@ -59,8 +59,6 @@ async def record_agent_run(sessions, user_id: int | None, agent_id: int | None, 
                              user_id=user_id, agent_id=agent_id, executed=True, tool_ok=ok,
                              context=dict(usage) if usage else None))
         await session.commit()
-
-TEST_PREFIX = "test-"
 
 
 def new_test_thread(agent_id: int) -> str:

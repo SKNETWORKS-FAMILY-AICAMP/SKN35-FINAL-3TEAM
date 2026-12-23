@@ -80,7 +80,8 @@ async def _icon(template: AgentTemplate, user: User, session: Database, request:
         return None
     labels = [(execution.tools[name].metadata or {}).get("display_name", name)
               for name in template.spec.get("tools") or [] if name in execution.tools]
-    return await pick_icon(model, template.name, template.description, template.example, labels, config)
+    async with execution.runner.measure("icon", user.login_id):
+        return await pick_icon(model, template.name, template.description, template.example, labels, config)
 
 
 async def _set_icon(template: AgentTemplate, before: tuple | None, icon: str | None, user: User,

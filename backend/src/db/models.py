@@ -416,6 +416,39 @@ class AuditLog(Base):
     run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))  # 어느 실행에서 나온 판정인지
 
 
+class ModelUsage(Base):
+    """모델 사용량. 실행 한 구간(시작~끝, 또는 승인으로 멈춘 데까지) × 부른 모델마다 한 줄 (app/services/model_usage.py).
+    한 구간의 줄들은 run_id 가 같고 kind~elapsed_ms 가 같다. 실행 수·걸린 시간은 run_id 로 묶어서 센다.
+    사람·부서·에이전트는 외래키가 아니다: 에이전트를 지우거나 부서를 옮겨도 그때의 사용량으로 남는다."""
+    __tablename__ = "model_usage"
+    __table_args__ = (
+        CheckConstraint("kind IN ('chat', 'test', 'workflow', 'draft', 'share_check', 'icon')",
+                        name="ck_model_usage_kind"),
+        CheckConstraint("status IN ('completed', 'waiting', 'failed', 'cancelled')", name="ck_model_usage_status"),
+        Index("idx_model_usage_ts", "ts"),
+    )
+    id: Mapped[int] = _id()
+    run_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    thread_id: Mapped[str | None] = mapped_column(String(100))  # chat_session.id 또는 workflow_run.id
+    user_id: Mapped[int | None] = mapped_column(BigInteger)
+    dept_id: Mapped[int | None] = mapped_column(BigInteger)
+    agent_id: Mapped[int | None] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    failure_kind: Mapped[str | None] = mapped_column(String(30))  # core/usage.py 의 실패 종류
+    failure_type: Mapped[str | None] = mapped_column(String(100))  # 오류 클래스 이름
+    elapsed_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)  # 사람이 기다린 시간 (승인 대기는 빼고)
+    model_id: Mapped[str | None] = mapped_column(String(50))  # models.yaml 키. 모델을 부르지 않은 실행은 비어 있다
+    model_name: Mapped[str | None] = mapped_column(String(200))  # 그때 실제로 부른 모델 이름
+    calls: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    failed_calls: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    input_tokens: Mapped[int | None] = mapped_column(BigInteger)  # 비어 있으면 모델 서버가 알려 주지 않은 것
+    cached_input_tokens: Mapped[int | None] = mapped_column(BigInteger)  # input_tokens 가운데 캐시에서 읽은 것
+    output_tokens: Mapped[int | None] = mapped_column(BigInteger)
+    model_ms: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("0"))  # 모델을 부른 시간의 합
+    ts: Mapped[datetime] = _now()
+
+
 # ── 문서 (사내 지식) ────────────────────────────────────
 
 class Doc(Base):

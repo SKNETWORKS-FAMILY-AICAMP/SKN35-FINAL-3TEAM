@@ -18,6 +18,7 @@ from pydantic import Field
 
 from core.config import load_yaml
 from core.middleware.pii import PiiMasked, PiiMasker, placeholder_masker
+from core.usage import CallRecorder
 
 
 @dataclass(frozen=True)
@@ -86,6 +87,7 @@ def build_chat_model(spec: ModelSpec, env: Mapping[str, str] | None = None) -> B
         "model": _required(env, spec.model_env),
         "api_key": _required(env, spec.api_key_env),
     }
+    kwargs["callbacks"] = [CallRecorder(spec.id, kwargs["model"])]  # 사용량 (core/usage.py)
     if base_url := _optional(env, spec.base_url_env):
         kwargs["base_url"] = base_url
     if timeout := _optional(env, spec.timeout_env):
