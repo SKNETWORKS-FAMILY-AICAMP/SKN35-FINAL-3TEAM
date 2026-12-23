@@ -243,7 +243,7 @@ class DbReadDocTool(_PinnedScope):
 
 
 def doc_tools_from_env() -> tuple[list, object] | tuple[None, None]:
-    """서버가 뜰 때: EMBEDDING_MODEL_PATH 가 있으면 팀 DB 툴을 만든다 → (문서 검색·열람 툴, 첨부 판독 툴).
+    """서버가 뜰 때: EMBEDDING_MODEL_PATH 가 있으면 팀 DB 툴을 만든다 → (문서 검색·열람·표 조회 툴, 첨부 판독 툴).
     없으면 (None, None) → 문서 검색 툴 없이 파일 첨부 판독만.
 
     임베더 하나를 문서 검색과 첨부 판독이 같이 쓴다 (다른 스레드에서 미리 올린다).
@@ -253,6 +253,7 @@ def doc_tools_from_env() -> tuple[list, object] | tuple[None, None]:
     import os
 
     from core.tools.attachment import DbAttachmentTool
+    from core.tools.table_query import TableQueryTool
     from knowledge.rag import settings
 
     if not os.environ.get("EMBEDDING_MODEL_PATH", "").strip():
@@ -270,5 +271,5 @@ def doc_tools_from_env() -> tuple[list, object] | tuple[None, None]:
     rerank = BackgroundModel(reranker) if os.environ.get("RERANKER_MODEL_PATH", "").strip() else None
     mode = os.environ.get("DOC_SEARCH_MODE", "vector").strip() or "vector"
     search = [DbSearchDocsTool(embed, top_k=settings.KEEP_K, candidates=settings.SEARCH_K, reranker=rerank, mode=mode),
-              DbReadDocTool()]
+              DbReadDocTool(), TableQueryTool()]
     return search, DbAttachmentTool(embed)

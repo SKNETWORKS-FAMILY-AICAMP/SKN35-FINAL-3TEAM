@@ -52,10 +52,9 @@ export default function AgentBuilderPage() {
   let body: ReactNode
   if (q.error) body = <LoadError message={errorMessage(q.error)} back="/agents" onRetry={q.refetch} />
   else if (agent && !agent.can_manage) body = <ReadOnlyAgent agent={agent} />
-  else if (agent && agent.can_manage && agent.edit_block_reason) body = <Builder key={agent.id} agent={agent} catalog={catalogQuery.data!} blockedReason={agent.edit_block_reason} />
   else if (catalogQuery.error) body = <LoadError message={errorMessage(catalogQuery.error)} back="/agents" onRetry={catalogQuery.refetch} />
   else if (!agent || !catalog) body = <QueryStatus query={{ ...q, isPending: true }} kind="page" />
-  else body = <Builder key={agent.id} agent={agent} catalog={catalog} />
+  else body = <Builder key={agent.id} agent={agent} catalog={catalog} blockedReason={agent.edit_block_reason} />
 
   return (
     <div className="@container flex h-full min-h-0">

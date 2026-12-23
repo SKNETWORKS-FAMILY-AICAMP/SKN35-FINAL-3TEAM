@@ -40,6 +40,7 @@ from app.services.uploads import split_attachment_context
 from app.services.workflow_execution import PreparedRun, finish_workflow_run, reopen_workflow_run
 from core.middleware.memory import memory_written
 from core.tools.attachment import ATTACHMENT_SPEC
+from core.tools.table_query import TABLE_QUERY_SPEC
 from core.tools.scheduled_actions import complete_scheduled_notifications
 from core.run_context import RunContext, knowledge_of
 from db.engine import session_scope
@@ -464,13 +465,12 @@ class LiveRuns:
 
 
 def with_attachment_reader(spec: dict, tools: Mapping[str, Any]) -> dict:
-    """채팅에서는 어느 에이전트에나 파일(첨부·내 문서)을 붙일 수 있다 → 그 파일을 읽는 도구를 메인 에이전트에 붙인다.
+    """채팅에서는 어느 에이전트에나 파일(첨부·내 문서)을 붙일 수 있다 → 그 파일을 읽고 표를 조회하는 도구를 메인 에이전트에 붙인다.
     서브에이전트에만 있으면 메인이 기본 파일 도구로 없는 경로를 뒤지다 모델 호출 한도를 다 쓴다.
-    읽기 전용이고, 부를 때마다 올린 사람·열린 공유만 읽게 다시 확인한다 (core/tools/attachment.py)."""
-    name, current = ATTACHMENT_SPEC.name, list(spec.get("tools") or [])
-    if name not in tools or name in current:
-        return spec
-    return {**spec, "tools": [*current, name]}
+    읽기 전용이고, 부를 때마다 올린 사람·열린 공유만 읽게 다시 확인한다 (core/tools/attachment.py · table_query.py)."""
+    current = list(spec.get("tools") or [])
+    missing = [s.name for s in (ATTACHMENT_SPEC, TABLE_QUERY_SPEC) if s.name in tools and s.name not in current]
+    return {**spec, "tools": [*current, *missing]} if missing else spec
 
 
 async def reopen_chat(session_id: str, execution: AgentExecution, *, sessions: SessionFactory = session_scope):
