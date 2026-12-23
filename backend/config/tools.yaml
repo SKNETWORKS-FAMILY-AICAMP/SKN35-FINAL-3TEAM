@@ -39,6 +39,11 @@ tools:
     effect: write
     enabled: true
     implementation: core.tools.fill_document:FillDocumentTool
+  fill_form:
+    display_name: 회사 양식 채우기
+    effect: write
+    enabled: true
+    implementation: core.tools.fill_form:FillFormTool
   save_file_to_documents:
     display_name: 만든 파일 내 문서에 저장
     effect: write

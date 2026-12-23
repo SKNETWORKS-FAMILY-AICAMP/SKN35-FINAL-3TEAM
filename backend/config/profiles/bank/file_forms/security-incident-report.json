@@ -1,0 +1,14 @@
+{
+  "id": "security-incident-report",
+  "title": "보안사고 보고서",
+  "file": "security-incident-report.docx",
+  "fields": [
+    {"name": "보고 일시", "hint": "보고하는 날짜와 시각", "at": {"cell": [0, 0, 1]}},
+    {"name": "보고자", "hint": "보고하는 사람의 이름과 부서", "at": {"cell": [0, 0, 3]}},
+    {"name": "사고 유형", "hint": "해당하는 유형을 모두 고른다", "at": {"cell": [0, 1, 1]}, "choices": ["정보 유출", "악성코드", "무단 접근", "기타"]},
+    {"name": "사고 내용", "hint": "언제 무슨 일이 있었는지 적는 문단", "at": {"cell": [0, 2, 1]}, "max_chars": 300},
+    {"name": "조치 사항", "hint": "지금까지 한 조치를 적는 문단", "at": {"cell": [0, 3, 1]}, "max_chars": 300},
+    {"name": "연락처", "hint": "보고자 전화번호", "at": {"cell": [0, 4, 1]}},
+    {"name": "전자우편", "hint": "보고자 전자우편", "at": {"cell": [0, 4, 3]}}
+  ]
+}

@@ -4,11 +4,12 @@ from collections.abc import Awaitable, Callable, Iterable, Sequence
 from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware
-from langchain.messages import ToolMessage
+from langchain.messages import HumanMessage, ToolMessage
 from langchain.tools import ToolRuntime
 from langchain_core.tools import BaseTool, StructuredTool, ToolException
 from pydantic import Field
 
+from app.services.uploads import split_attachment_context
 from core.middleware.permission import PermissionMiddleware
 from core.run_context import RunContext
 from core.tools.contracts import ApprovalPreview, Tool
@@ -34,6 +35,14 @@ def same_turn_tools(state: Any, call_id: str) -> list[str]:
     return []
 
 
+def earlier_words(state: Any, question: str) -> list[str]:
+    """이 대화에서 직원이 이번 말 앞에 한 말 (오래된 것부터, 첨부 목록은 뺀 글).
+    서브에이전트의 대화는 메인 모델이 쓴 지시로 시작하므로 직원의 말로 보지 않는다 (마지막 사람 말이 이번 질문과 다르다)."""
+    messages = (state.get("messages") if isinstance(state, dict) else getattr(state, "messages", None)) or []
+    said = [split_attachment_context(m.text)[0].strip() for m in messages if isinstance(m, HumanMessage)]
+    return [text for text in said[:-1] if text] if said and said[-1] == question else []
+
+
 def as_langchain_tool(tool: Tool) -> BaseTool:
     spec = tool.spec
     properties = spec.parameters.get("properties", {})
@@ -55,7 +64,8 @@ def as_langchain_tool(tool: Tool) -> BaseTool:
             context={"tool": {"effect": spec.effect},
                      "turn_tools": same_turn_tools(runtime.state, runtime.tool_call_id),
                      **({"knowledge": list(context.knowledge)} if context.knowledge is not None else {}),
-                     **({"question": context.question} if context.question else {})},
+                     **({"question": context.question, "earlier": earlier_words(runtime.state, context.question)}
+                        if context.question else {})},
         )
         result = await tool.run(call)
         return ToolMessage(

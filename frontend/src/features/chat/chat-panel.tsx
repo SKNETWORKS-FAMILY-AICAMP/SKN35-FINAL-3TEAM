@@ -15,6 +15,7 @@ import { AgentFlow, FlowLegend, summarizeFlow } from '@/features/chat/agent-flow
 import { AgentIcon } from '@/features/chat/agent-icon'
 import { useAttachmentTray } from '@/features/chat/attachment-tray'
 import { AttachButtons, AttachmentChips, SentAttachments } from '@/features/chat/attachments'
+import { FormFillCard } from '@/features/chat/form-fill-card'
 import { Markdown } from '@/features/chat/markdown'
 import { ConnectionNotice } from '@/features/connections/connection-notice'
 import { cn, errorMessage } from '@/lib/utils'
@@ -177,6 +178,7 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
         return updateAssistant(e.message_id, (m) => ({ ...m, memory: { saved: e.saved, reason: e.reason } }))
       case 'documents':
         qc.invalidateQueries({ queryKey: ['library'] }) // 내 문서함 목록
+        qc.invalidateQueries({ queryKey: ['form-fill'] }) // 채우는 중인 양식 카드
         return updateAssistant(e.message_id, (m) => ({ ...m, documents: e.documents }))
       case 'approval_required':
         qc.invalidateQueries({ queryKey: ['approvals'] })
@@ -240,6 +242,10 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
     }
   }
 
+  // 같은 양식을 여러 번에 걸쳐 채워도 카드는 마지막 답 아래에 하나만 둔다
+  const lastFormMessage: Record<string, string> = {}
+  for (const m of messages) for (const doc of m.documents ?? []) if (doc.fillable_form) lastFormMessage[doc.document_id] = m.id
+
   // 도는 중에 진행 단계가 먼저 온 답: 그 말풍선 안에 '답을 만드는 중'을 붙인다 (따로 띄우지 않는다)
   const last = messages[messages.length - 1]
   const pendingId = running && last?.role === 'assistant' && !last.content ? last.id : null
@@ -282,7 +288,8 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
                   <Markdown text={m.content} />
                 </div>
               )}
-              {m.documents?.map((doc) => <DocumentCard key={doc.document_id} doc={doc} />)}
+              {m.documents?.map((doc) => !doc.fillable_form ? <DocumentCard key={doc.document_id} doc={doc} />
+                : lastFormMessage[doc.document_id] === m.id && <FormFillCard key={doc.document_id} documentId={doc.document_id} busy={running || !!disabled} />)}
               {m.memory && (
                 <Link to="/memories" className="inline-flex w-fit items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground">
                   <Brain className="size-3.5" /> {m.memory.saved ? '기억했어요 · 보기' : `기억하지 못했어요 · ${m.memory.reason}`}

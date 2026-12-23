@@ -13,6 +13,8 @@ from app.routers import (admin, agents, attachments, auth, chat, collections, co
 from app.services.agent_execution import AgentExecution
 from app.services.agent_sharing import ShareDenied, ShareError, ShareNotFound
 from app.services.documents import DocumentStore, load_forms
+from app.services.file_forms import load_file_forms
+from app.services.form_fills import FormFills
 from app.services.inbox import DbInboxStore, InboxStore
 from app.services.live_runs import LiveRuns
 from app.services.mcp_servers import McpError, McpHub
@@ -44,6 +46,7 @@ async def lifespan(_app: FastAPI):
     _app.state.mcp_hub = None
     _app.state.publish_judge = judge_for("publish_check")  # 게시 때 지시문 판정 (Kanana Prompt). 꺼져 있으면 None
     _app.state.documents = DocumentStore(root / "data" / "documents.sqlite3", load_forms(config_path("document_forms")))
+    _app.state.form_fills = FormFills(_app.state.documents, load_file_forms(config_path("file_forms")))
     _app.state.inbox = DbInboxStore(session_scope)
     _app.state.legacy_inbox = InboxStore(root / "data" / "inbox.sqlite3")
     try:
@@ -54,7 +57,8 @@ async def lifespan(_app: FastAPI):
         # 사내 문서 검색·첨부 판독: 임베딩 모델 경로가 있으면 팀 DB(pgvector). 없으면 문서 검색 없이 파일 첨부 판독만
         doc_tools, attachment_tool = doc_tools_from_env()
         tools = await build_tools(root / "data", documents=_app.state.documents, doc_tools=doc_tools,
-                                  attachment_tool=attachment_tool, expose_wrap=wraps.append)
+                                  attachment_tool=attachment_tool, expose_wrap=wraps.append,
+                                  form_fills=_app.state.form_fills)
         _app.state.mcp_hub = McpHub(tools, wrap=wraps[0])  # 관리자가 등록한 MCP 서버의 툴을 같은 목록에 넣고 뺀다
         await _app.state.mcp_hub.start()
         models = load_catalog()

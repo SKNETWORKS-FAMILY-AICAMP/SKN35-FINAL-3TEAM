@@ -340,7 +340,22 @@ export interface MadeDocument {
   title: string
   file_name?: string
   kind?: string // 지난 대화를 읽을 때 내 문서함의 종류를 붙인다 (form · market_report · file)
+  fillable_form?: boolean // 대화로 채우는 중인 회사 양식: 질문·확인 단추가 있는 카드로 보인다 (form-fill-card.tsx)
 }
+
+// GET·POST /api/documents/:id/form : 대화로 채우는 중인 회사 양식
+export interface FormFill {
+  document_id: string
+  title: string
+  file_kind: string // docx · hwpx · xlsx
+  filled: number // 값을 적은 칸 수
+  checks: { name: string; value: string; note: string }[] // 맞는지 확인받을 값. 확인 전에는 문서에 '확인 필요'로 적힌다
+  questions: { cells: string[]; text: string }[]
+  more_questions: number // 이번에 보이지 않은 질문 수
+  overflow: string[] // 양식에 줄이 모자라 넣지 못한 것
+  html: string // 미리보기 (글은 서버가 escape)
+}
+export interface FormAnswer { cells: string[]; answer: 'right' | 'wrong' | 'blank' | 'unknown' }
 
 // 내 기억: GET /api/me/memories, PUT·DELETE /api/me/memories/common · /api/me/memories/agents/:agent_id
 // agent 가 null 이면 모든 에이전트가 읽는 공통 메모. 직원이 대화에서 기억해 달라고 한 말을 서버가 저장한다.

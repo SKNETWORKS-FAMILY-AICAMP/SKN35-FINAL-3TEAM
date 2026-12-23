@@ -1,0 +1,19 @@
+{
+  "id": "asset-soundness-report",
+  "title": "2026년 상반기 건전성 점검 보고서",
+  "file": "asset-soundness-report.docx",
+  "fields": [
+    {"name": "보고 시점", "hint": "보고하는 연월", "at": {"paragraph": 1}},
+    {"name": "작성 부서", "hint": "보고서를 쓴 부서", "at": {"paragraph": 2}},
+    {"name": "종합평가", "hint": "전체 평가 한 줄", "at": {"paragraph": 3}, "find": ": ?()", "max_chars": 80},
+    {"name": "이번 분기", "hint": "표의 새 열 이름 (앞 열은 26.1/4 처럼 적혀 있다)", "at": {"cell": [0, 0, 5]}},
+    {"name": "기업대출 잔액", "hint": "조원, 숫자만", "at": {"cell": [0, 1, 5]}},
+    {"name": "고정이하여신비율", "hint": "%, 숫자만", "at": {"cell": [0, 2, 5]}},
+    {"name": "연체율", "hint": "%, 숫자만", "at": {"cell": [0, 3, 5]}},
+    {"name": "LCR", "hint": "%, 숫자만", "at": {"cell": [0, 4, 5]}},
+    {"name": "기업대출 상황", "hint": "기업대출이 어떻게 움직였는지 적는 문단", "at": {"paragraph": 5}, "max_chars": 250},
+    {"name": "자산건전성 상황", "hint": "고정이하여신비율이 어떤 수준인지 적는 문단", "at": {"paragraph": 6}, "max_chars": 250},
+    {"name": "리스크 요인", "hint": "위험 요인을 적는 문단", "at": {"paragraph": 12}, "max_chars": 250},
+    {"name": "정책 대응", "hint": "앞으로 할 대응을 적는 문단", "at": {"paragraph": 14}, "max_chars": 250}
+  ]
+}

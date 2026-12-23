@@ -207,7 +207,8 @@ UNFINISHED_TEXT = "답을 끝내기 전에 멈췄어요. 필요하면 다시 물
 def documents_made(messages: Sequence[Any]) -> list[dict]:
     """도구가 만들어 내 문서에 저장한 문서 → 채팅 답 아래 내려받기 카드.
     약속: 성공한 도구 결과의 data(ToolMessage.artifact)에 document_id·document_title 이 있으면 만든 문서다
-    (fill_document·시장 리포트·save_file_to_documents). 원본 파일이면 file_name 도 준다 (확장자로 받기 버튼)."""
+    (fill_document·fill_form·시장 리포트·save_file_to_documents). 원본 파일이면 file_name 도 준다 (확장자로 받기 버튼).
+    대화로 채우는 중인 양식이면 fillable_form: 화면이 질문·확인 단추가 있는 카드로 보인다 (routers/documents.py /form)."""
     found: dict[str, dict] = {}
     for message in messages:
         data = message.artifact if isinstance(message, ToolMessage) and message.status != "error" else None
@@ -215,6 +216,8 @@ def documents_made(messages: Sequence[Any]) -> list[dict]:
             doc = {"document_id": str(data["document_id"]), "title": str(data.get("document_title") or "문서")}
             if data.get("file_name"):
                 doc["file_name"] = str(data["file_name"])
+            if data.get("fillable_form"):
+                doc["fillable_form"] = True
             found[doc["document_id"]] = doc
     return list(found.values())
 

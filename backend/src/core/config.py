@@ -2,7 +2,7 @@
 
 - yaml 파일: 프로필에 같은 이름 파일이 있으면 키 단위로 합친다. 표(dict)는 안쪽까지 합치고,
   목록·글·숫자는 프로필 값으로 바꾼다. 프로필에는 바꿀 항목만 적는다.
-- 폴더(document_forms, report_templates): 프로필에 있으면 프로필 폴더를, 없으면 공통 폴더를 쓴다.
+- 폴더(document_forms, file_forms, report_templates): 프로필에 있으면 프로필 폴더를, 없으면 공통 폴더를 쓴다.
 
 환경변수
   CONFIG_DIR      공통 설정 위치 (비우면 backend/config)

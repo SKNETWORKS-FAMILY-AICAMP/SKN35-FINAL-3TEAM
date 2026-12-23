@@ -7,6 +7,7 @@ from langchain_core.tools import BaseTool
 
 from app.services.bundles import BundleRecordingTool, RecordBundleStore
 from app.services.documents import DocumentStore, load_forms
+from app.services.form_fills import FormFills
 from app.services.mail_accounts import GmailAccountResolver
 from app.services.uploads import UploadStore
 from core.config import config_path, load_yaml
@@ -16,6 +17,7 @@ from core.tools.contracts import Tool
 from core.tools.drive import build_drive_tools
 from core.tools.extra_mcp import build_extra_mcp_tools
 from core.tools.fill_document import FillDocumentTool
+from core.tools.fill_form import FillFormTool
 from core.tools.gmail import build_gmail_tools
 from core.tools.market import build_market_tools, report_service
 from core.tools.parse_doc import ParseDocTool
@@ -35,6 +37,7 @@ async def build_tools(
     gmail_accounts: GmailAccountResolver | None = None,
     expose_wrap: Callable[[Callable[[Tool], Tool]], None] | None = None,
     documents: DocumentStore | None = None,
+    form_fills: FormFills | None = None,
 ) -> dict[str, BaseTool]:
     """Build once at app startup. Business datasets are supplied by the caller.
     expose_wrap: 서버가 도는 중에 붙이는 툴(관리자가 등록한 MCP)도 같은 감싸기를 쓰도록 넘겨받는다."""
@@ -58,7 +61,7 @@ async def build_tools(
 
     tools: list[Tool] = [
         *arithmetic_tools(), CalculateTool(), TodayTool(holiday_path=config_dir() / "holidays.json"),
-        *(doc_tools or ()), attachments, fill,
+        *(doc_tools or ()), attachments, fill, *([FillFormTool(form_fills)] if form_fills and form_fills.forms else []),
         *(build_gmail_tools(account_resolver=gmail_accounts) if mcp_settings["gmail"]["enabled"] else []),
         *build_scheduled_action_tools(account_resolver=gmail_accounts),
         *(build_drive_tools(parse=ParserProcess().parse) if mcp_settings["drive"]["enabled"] else []),

@@ -1,0 +1,59 @@
+"""회사 양식 파일을 대화로 채운다. 빠진 것은 되묻고, 미심쩍은 값은 직원에게 확인받는다 (app/services/form_fills.py).
+
+fill_document 와 다른 점: 그쪽은 조회 결과로 새 문서를 만들고, 이 도구는 이미 있는 빈 양식(DOCX·HWPX·XLSX)에 직원의 말을 옮겨 적는다.
+직원의 말은 서버가 넘긴 이번 차례의 글(call.context)을 그대로 읽는다. 모델이 옮기면서 바꾸거나 보태지 못하게 인자로 받지 않는다.
+질문과 확인할 값은 답 아래 카드가 보여 준다 (결과의 fillable_form → 프론트 FormFillCard).
+"""
+
+from __future__ import annotations
+
+import logging
+
+from app.services.form_fills import FormFills
+from core.tools.contracts import ToolResult, ToolSpec
+from permission.contracts import ToolCall
+
+log = logging.getLogger(__name__)
+
+
+class FillFormTool:
+    def __init__(self, fills: FormFills) -> None:
+        self.fills, self.timeout = fills, fills.settings["timeout_seconds"]
+        listed = "; ".join(f"{form.form_id}({form.title})" for form in fills.forms.values())
+        self.spec = ToolSpec(
+            name="fill_form",
+            display_name="회사 양식 채우기",
+            effect="write",
+            domain="문서",
+            description=(
+                "회사 양식 파일에 직원이 말한 내용을 옮겨 적고, 빠진 것을 직원에게 묻습니다. "
+                "직원이 아래 양식의 문서를 만들어 달라고 할 때, 그리고 채우는 중인 양식을 두고 직원이 답하거나 고쳐 달라고 할 때마다 부르세요. "
+                "직원의 말은 이 도구가 직접 읽으므로 내용을 넘기지 말고, 정보가 모자라도 먼저 묻지 말고 바로 부르세요. "
+                f"쓸 수 있는 양식: {listed}. 여기 없는 양식이면 부르지 말고 없다고 답하세요."
+            ),
+            parameters={"type": "object", "required": ["form_id"], "additionalProperties": False, "properties": {
+                "form_id": {"type": "string", "enum": list(fills.forms), "description": "양식 id"}}},
+        )
+
+    async def run(self, call: ToolCall) -> ToolResult:
+        form_id, said = call.arguments.get("form_id"), str(call.context.get("question") or "").strip()
+        if form_id not in self.fills.forms:
+            return ToolResult(call.call_id, False, f"없는 양식입니다. 쓸 수 있는 양식: {', '.join(self.fills.forms)}")
+        if not said:
+            return ToolResult(call.call_id, False, "이 도구는 직원과 대화하는 채팅에서만 쓸 수 있습니다.")
+        try:
+            report = await self.fills.say(call.principal.user_id, call.session_id, form_id, said,
+                                          earlier=call.context.get("earlier") or ())
+        except Exception:  # 모델 서버·파일 오류. 상태는 저장 전이라 그대로다
+            log.exception("양식 채우기 실패: %s", form_id)
+            return ToolResult(call.call_id, False, "양식을 채우지 못했습니다. 잠시 뒤 같은 말을 다시 보내 달라고 하세요.")
+        view = report.view
+        waiting = [f"{what} {len(view[key])}개" for key, what in (("checks", "맞는지 확인할 값"), ("questions", "여쭤볼 것")) if view[key]]
+        ending = (f"아래 카드에서 {'와 '.join(waiting)}를 봐 주세요." if waiting
+                  else "더 여쭤볼 것이 없으니 아래 카드에서 초안을 확인하고 받아 주세요.")
+        # 모델이 직원의 말을 제 나름대로 요약해 문서와 다른 말을 하지 않게, 할 말을 정해 준다
+        content = ("양식에 대해서는 아래 글을 그대로 답한다. 칸 이름이나 값을 요약해 덧붙이지 않는다.\n\n"
+                   f"{report.title} — " + "\n".join([*report.notes, ending]))
+        return ToolResult(call.call_id, True, content, data={
+            "document_id": report.fill["document_id"], "document_title": report.title, "file_name": report.file_name,
+            "fillable_form": True})

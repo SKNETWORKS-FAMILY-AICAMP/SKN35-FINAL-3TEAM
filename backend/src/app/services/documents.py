@@ -236,6 +236,22 @@ class DocumentStore:
         """문서 레코드 저장. document_id·owner_id·kind 가 있어야 한다."""
         return await asyncio.to_thread(self._put, record)
 
+    def _replace(self, record: dict) -> None:
+        with closing(self._connect()) as connection, connection:
+            row = connection.execute("SELECT created_at FROM documents WHERE document_id = ? AND owner_id = ?",
+                                     (record["document_id"], record["owner_id"])).fetchone()
+            if row:
+                record = {"has_customer_info": False, **record, "created_at": row["created_at"]}
+                connection.execute("UPDATE documents SET title = ?, record = ? WHERE document_id = ? AND owner_id = ?",
+                                   (record["document"]["title"], json.dumps(record, ensure_ascii=False),
+                                    record["document_id"], record["owner_id"]))
+        if not row:
+            self._put(record)
+
+    async def replace(self, record: dict, *, session_id: str | None = None) -> None:
+        """같은 번호의 내 문서를 고쳐 쓴다 (대화로 채우는 중인 양식). 아직 없으면 새로 저장한다."""
+        await asyncio.to_thread(self._replace, record)
+
     async def save(self, owner_id: str, document: dict, *, form_id: str, has_customer_info: bool,
                    session_id: str | None = None) -> dict:
         return await self.put({"document_id": new_document_id(), "owner_id": owner_id, "kind": "form", "form_id": form_id,
@@ -395,6 +411,25 @@ class DbDocumentStore:
         if hashlib.sha256(data).hexdigest() != row.sha256:
             raise ValueError("저장된 문서 파일이 바뀌어 열 수 없습니다.")
         return json.loads(data)
+
+    async def replace(self, record: dict, *, session_id: str | None = None) -> None:
+        """같은 번호의 내 문서를 고쳐 쓴다 (대화로 채우는 중인 양식). 아직 없으면 새로 저장한다."""
+        row = await self._row(record["owner_id"], record["document_id"])
+        if row is None:
+            await self.put(record, session_id=session_id)
+            return
+        old = await asyncio.to_thread(self.storage.read, row.storage_path)
+        record = {"has_customer_info": False, **record, "created_at": json.loads(old)["created_at"]}
+        data = json.dumps(record, ensure_ascii=False).encode("utf-8")
+        stored = await asyncio.to_thread(self.storage.save, row.storage_path, data, True)
+        try:
+            async with self._sessions() as s:
+                await s.execute(text("UPDATE output_file SET title = :t, sha256 = :h WHERE id = :i"),
+                                {"t": record["document"]["title"][:200], "h": stored.sha256, "i": row.id})
+                await s.commit()
+        except Exception:
+            await asyncio.to_thread(self.storage.save, row.storage_path, old, True)  # 표의 해시와 다른 파일은 열리지 않는다
+            raise
 
     async def delete(self, owner_id: str, document_id: str) -> bool:
         """내 문서함에서 지운다. 행은 지우지 않고 output_file.deleted_at(지운 시각)만 채운다 (파일·내려받은 기록은 남음).

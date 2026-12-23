@@ -5,6 +5,7 @@
 //   GET    /api/knowledge/documents?q=&category=          → 내가 읽을 수 있는 사내 문서 (scope 포함)
 //   GET    /api/documents?q=&kind=&limit=&offset=          → 에이전트가 만든 내 문서
 //   GET    /api/documents/:id/download?format=pdf|docx, DELETE /api/documents/:id
+//   GET·POST /api/documents/:id/form                      → 대화로 채우는 중인 회사 양식 (질문·확인·미리보기)
 //   GET    /api/admin/knowledge/documents?scope=&q=&category=&status=&enabled=&before_id=&limit=  (화면 권한 admin_knowledge)
 //   POST   /api/admin/knowledge/documents  (multipart: file, scope, security_grade, category, title?) → 202
 //   GET    /api/admin/knowledge/documents/:id,  PATCH { enabled },  POST :id/retry,  POST :id/accept-partial
@@ -13,6 +14,7 @@
 import { getChosenLang } from '@/lib/i18n'
 import { apiUrl, http } from './client'
 import { meApi, type Attachment } from './me'
+import type { FormAnswer, FormFill } from './types'
 
 // ── 타입 (서버 응답 그대로) ──
 
@@ -171,6 +173,8 @@ export const documentsApi = {
     },
     downloadUrl: (documentId: string, format: 'pdf' | 'docx') => apiUrl(`/documents/${documentId}/download${http.qs({ format })}`),
     remove: (documentId: string) => http.del(`/documents/${documentId}`),
+    form: (documentId: string) => http.get<FormFill>(`/documents/${documentId}/form`),
+    answerForm: (documentId: string, b: FormAnswer) => http.post<FormFill>(`/documents/${documentId}/form`, b),
   },
 
   collections: {

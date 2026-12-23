@@ -7,11 +7,12 @@ from typing import Annotated, Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.routers.auth import CurrentUser
 from app.services.document_render import render_docx, render_pdf
 from app.services.documents import DocumentStore
+from app.services.form_fills import Answer, FormFills
 
 router = APIRouter(prefix="/api/documents", tags=["documents"])
 DocumentId = Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")]
@@ -44,6 +45,21 @@ def get_store(request: Request) -> DocumentStore:
 
 
 Store = Annotated[DocumentStore, Depends(get_store)]
+
+
+def get_form_fills(request: Request) -> FormFills:
+    fills = getattr(request.app.state, "form_fills", None)
+    if fills is None:
+        raise HTTPException(503, "양식 채우기가 준비되지 않았습니다.")
+    return fills
+
+
+Fills = Annotated[FormFills, Depends(get_form_fills)]
+
+
+class FormAnswer(BaseModel):
+    cells: list[str] = Field(min_length=1, max_length=200)
+    answer: Answer
 
 
 async def get_owned(document_id: DocumentId, user: CurrentUser, store: Store) -> DocumentDetail:
@@ -102,6 +118,25 @@ async def download(document_id: DocumentId, user: CurrentUser, store: Store,
         "Cache-Control": "no-store",
         "Content-Disposition": f"attachment; filename=document.{fmt}; filename*=UTF-8''{quote(filename, safe='')}.{fmt}",
     })
+
+
+@router.get("/{document_id}/form")
+async def form_state(document_id: DocumentId, user: CurrentUser, fills: Fills, response: Response) -> dict:
+    """대화로 채우는 중인 양식: 물어볼 것, 맞는지 확인할 값, 미리보기 (본인 것만)."""
+    view = await fills.view(user.login_id, document_id)
+    if view is None:
+        raise HTTPException(404, "채우는 중인 양식을 찾을 수 없습니다.")
+    response.headers["Cache-Control"] = "no-store"
+    return view
+
+
+@router.post("/{document_id}/form")
+async def answer_form(document_id: DocumentId, body: FormAnswer, user: CurrentUser, fills: Fills) -> dict:
+    """카드의 단추로 답하기. 모델을 부르지 않고 바로 고친다."""
+    view = await fills.answer(user.login_id, document_id, body.cells, body.answer)
+    if view is None:
+        raise HTTPException(404, "채우는 중인 양식을 찾을 수 없습니다.")
+    return view
 
 
 @router.delete("/{document_id}", status_code=204)

@@ -1,0 +1,25 @@
+{
+  "id": "vault-inspection-result",
+  "title": "시금고 및 영업점 검사결과",
+  "file": "vault-inspection-result.hwpx",
+  "rows": {"반원": {"hint": "반장을 뺀 점검자", "columns": {"소속": "소속 부서", "직": "직급", "성명": "이름"}, "count": 3}},
+  "fields": [
+    {"name": "검사 시작일", "hint": "예: 2026. 0. 0.(요일)", "at": {"paragraph": 6}, "find": ": (2026\\.[ .]*\\([ ]*\\))"},
+    {"name": "검사 종료일", "hint": "예: 2026. 0. 0.(요일)", "at": {"paragraph": 6}, "find": "~ (2026\\.[ .]*\\([ ]*\\))"},
+    {"name": "은행", "hint": "검사한 은행 이름", "at": {"paragraph": 7}, "find": ": (00)은행"},
+    {"name": "영업점", "hint": "검사한 영업점 이름", "at": {"paragraph": 7}, "find": "은행[ ]+(000 )"},
+    {"name": "작성일", "hint": "예: 2026년 0월 0일", "at": {"paragraph": 9}, "find": "(2026년[ ]*월[ ]*일)"},
+    {"name": "반장 소속", "hint": "반장의 소속", "at": {"paragraph": 12}, "find": "소속([ ]*)[ \\t]*직", "pad": true},
+    {"name": "반장 직", "hint": "반장의 직", "at": {"paragraph": 12}, "find": "직([ ]*)[ \\t]*성명", "pad": true},
+    {"name": "반장 성명", "hint": "반장의 성명", "at": {"paragraph": 12}, "find": "성명([ ]*)[ \\t]*\\(", "pad": true},
+    {"name": "반원1.소속", "hint": "소속", "at": {"paragraph": 13}, "find": "소속([ ]*)[ \\t]*직", "pad": true},
+    {"name": "반원1.직", "hint": "직", "at": {"paragraph": 13}, "find": "직([ ]*)[ \\t]*성명", "pad": true},
+    {"name": "반원1.성명", "hint": "성명", "at": {"paragraph": 13}, "find": "성명([ ]*)[ \\t]*\\(", "pad": true},
+    {"name": "반원2.소속", "hint": "소속", "at": {"paragraph": 14}, "find": "소속([ ]*)[ \\t]*직", "pad": true},
+    {"name": "반원2.직", "hint": "직", "at": {"paragraph": 14}, "find": "직([ ]*)[ \\t]*성명", "pad": true},
+    {"name": "반원2.성명", "hint": "성명", "at": {"paragraph": 14}, "find": "성명([ ]*)[ \\t]*\\(", "pad": true},
+    {"name": "반원3.소속", "hint": "소속", "at": {"paragraph": 15}, "find": "소속([ ]*)[ \\t]*직", "pad": true},
+    {"name": "반원3.직", "hint": "직", "at": {"paragraph": 15}, "find": "직([ ]*)[ \\t]*성명", "pad": true},
+    {"name": "반원3.성명", "hint": "성명", "at": {"paragraph": 15}, "find": "성명([ ]*)[ \\t]*\\(", "pad": true}
+  ]
+}
