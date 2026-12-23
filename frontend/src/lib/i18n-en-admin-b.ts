@@ -191,4 +191,20 @@ export const EN_ADMIN_B: Record<string, string> = {
   '사용자에게 이렇게 보여요': 'How users see it',
   '켠 템플릿이 없어서 직원 화면에 보일 템플릿이 없어요.': 'No templates are enabled, so employees have none to see.',
   '끈 템플릿은 직원 목록에서 빠지고, 준비 중인 템플릿은 고를 수 없어요.': 'Disabled templates are hidden from employees, and templates that are not ready cannot be picked.',
+
+  // 전사 문서 삭제, MCP 서버 반출 설정
+  '문서 삭제': 'Delete document',
+  '문서를 삭제했어요.': 'Deleted the document.',
+  "'{name}' 문서를 삭제할까요?": "Delete '{name}'?",
+  '원본과 검색 내용을 모두 지우고, 되돌릴 수 없어요.': 'This removes the original and everything indexed from it. It cannot be undone.',
+  '이 문서를 고른 에이전트 {n}개가 더는 찾지 못해요: {names}. 에이전트 주인에게 알림을 보내요.': '{n} agents that use it will no longer find it: {names}. Their owners are notified.',
+  '이 문서를 따로 고른 에이전트는 없어요.': 'No agent has selected this document.',
+  '추천 템플릿에서도 빠져요: {names}': 'Also drops out of featured templates: {names}',
+  '회사 밖 서버': 'Outside the company',
+  '도구로 보내는 내용에 사내 문서가 섞였는지 검사해요.': 'Checks whether internal documents are being sent to its tools.',
+  '사내 서버로 보고 문서 등급을 검사하지 않아요. 정말 사내에 있는 서버일 때만 끄세요.': 'Treated as internal, with no document grade check. Turn off only if the server really is inside the company.',
+  '보낼 수 있는 최고 문서 등급': 'Highest document grade it may receive',
+  '문서를 읽은 실행에서는 못 씀': 'Not usable once a run has read documents',
+  '{n}등급 문서까지': 'Up to grade {n}',
+  '기본 서버의 이 값은 배포 설정에서만 바꿔요.': 'For built-in servers, this is set only in the deployment configuration.',
 }

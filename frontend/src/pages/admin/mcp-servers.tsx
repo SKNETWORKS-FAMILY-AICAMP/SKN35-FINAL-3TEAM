@@ -15,7 +15,7 @@ import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetT
 import { Switch } from '@/components/ui/switch'
 import { McpHistoryDialog } from '@/features/admin/mcp-history-dialog'
 import { useT } from '@/lib/i18n'
-import { cn, errorMessage, formatTime } from '@/lib/utils'
+import { cn, errorMessage, formatTime, GRADES } from '@/lib/utils'
 import { useConfirm } from '@/components/confirm-dialog'
 
 const STATUS: Record<McpStatus, { label: string }> = {
@@ -36,10 +36,11 @@ const TILES = ['bg-tile-pink', 'bg-tile-yellow', 'bg-tile-orange', 'bg-tile-viol
 const EFFECTS: { value: ToolEffect; label: string }[] = [
   { value: 'read', label: '읽기' }, { value: 'write', label: '쓰기 · 승인' }, { value: 'send', label: '발송 · 승인' },
 ]
-const blank: McpServerSaveRequest = { id: '', label: '', profile: null, enabled: true, tools: [] }
+const blank: McpServerSaveRequest = { id: '', label: '', profile: null, enabled: true, external: true, max_doc_grade: null, tools: [] }
+const NO_DOCS = 'none' // max_doc_grade null
 const failed = (s: McpServer) => s.enabled && s.status !== 'connected'
 const toSave = (s: McpServer): McpServerSaveRequest => ({
-  id: s.id, label: s.label, profile: s.profile, enabled: s.enabled,
+  id: s.id, label: s.label, profile: s.profile, enabled: s.enabled, external: s.external, max_doc_grade: s.max_doc_grade,
   tools: s.tools.map(({ id, effect, enabled }) => ({ id, effect, enabled })),
 })
 
@@ -109,6 +110,28 @@ function ServerSheet({ server, onClose }: { server: McpServer | null; onClose: (
             <Switch checked={form.enabled} onCheckedChange={(on) => setForm({ ...form, enabled: on })} />
             <span className="text-sm"><b>{t('켜기')}</b><br /><span className="text-muted-foreground">{t('끄면 이 서버의 도구가 빌더에서 빠지고, 이 도구를 넣은 에이전트는 다시 켤 때까지 실행되지 않아요.')}</span></span>
           </label>
+
+          <div className="space-y-3 rounded-xl border p-4">
+            <label className="flex items-center gap-3">
+              <Switch checked={form.external} disabled={server?.builtin} onCheckedChange={(external) => setForm({ ...form, external })} />
+              <span className="text-sm"><b>{t('회사 밖 서버')}</b><br /><span className="text-muted-foreground">
+                {form.external ? t('도구로 보내는 내용에 사내 문서가 섞였는지 검사해요.') : t('사내 서버로 보고 문서 등급을 검사하지 않아요. 정말 사내에 있는 서버일 때만 끄세요.')}</span></span>
+            </label>
+            {form.external && (
+              <div className="space-y-1.5">
+                <Label>{t('보낼 수 있는 최고 문서 등급')}</Label>
+                <Select value={form.max_doc_grade ? String(form.max_doc_grade) : NO_DOCS} disabled={server?.builtin}
+                  onValueChange={(v) => setForm({ ...form, max_doc_grade: v === NO_DOCS ? null : Number(v) })}>
+                  <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={NO_DOCS}>{t('문서를 읽은 실행에서는 못 씀')}</SelectItem>
+                    {GRADES.map((n) => <SelectItem key={n} value={String(n)}>{t('{n}등급 문서까지', { n })}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+            {server?.builtin && <p className="text-xs text-muted-foreground">{t('기본 서버의 이 값은 배포 설정에서만 바꿔요.')}</p>}
+          </div>
 
           {server && (
             <div className="space-y-2">

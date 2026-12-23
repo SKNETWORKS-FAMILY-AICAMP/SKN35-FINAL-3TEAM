@@ -23,7 +23,7 @@ from app.services.live_runs import TestThread
 from app.services.template_icons import ICON_KEY, icon_config, icon_inputs, pick_icon, without_icon
 from core.models import load_catalog
 from core.run_context import RunContext
-from db.models import Agent, AgentTemplate, AgentVersion, Dept, User
+from db.models import Agent, AgentTemplate, AgentVersion, AuditLog, Dept, User
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["templates"])
@@ -172,12 +172,19 @@ async def _apply(template: AgentTemplate, body: TemplateIn, user: User, session:
     await _set_icon(template, before, old.get(ICON_KEY), user, session, request)
 
 
+def _audit(session: Database, user: User, template: AgentTemplate, event_type: str) -> None:
+    session.add(AuditLog(event_type=event_type, user_id=user.id, target_type="agent_template", target_id=template.id,
+                         context={"name": template.name, "enabled": template.enabled,
+                                  "department_id": template.department_id}))
+
+
 @router.post("/admin/templates", status_code=201)
 async def create_template(body: TemplateIn, _admin: Admin, user: CurrentUser, session: Database, request: Request):
     template = AgentTemplate()
     await _apply(template, body, user, session, request)
     session.add(template)
     await session.flush()
+    _audit(session, user, template, "template_created")
     await session.refresh(template)
     (out,) = await templates_out(session, request, [template])
     await session.commit()
@@ -196,13 +203,16 @@ async def update_template(template_id: int, body: TemplateIn, _admin: Admin, use
                           request: Request):
     template = await _template(session, template_id)
     await _apply(template, body, user, session, request)
+    _audit(session, user, template, "template_changed")
     (out,) = await templates_out(session, request, [template])
     await session.commit()
     return out
 
 
 @router.delete("/admin/templates/{template_id}", status_code=204)
-async def delete_template(template_id: int, _admin: Admin, session: Database):
-    await session.delete(await _template(session, template_id))
+async def delete_template(template_id: int, _admin: Admin, user: CurrentUser, session: Database):
+    template = await _template(session, template_id)
+    _audit(session, user, template, "template_deleted")
+    await session.delete(template)
     await session.commit()
     return Response(status_code=204)

@@ -8,7 +8,6 @@ from sqlalchemy.dialects.postgresql import JSONPATH
 
 from agents.deep.subagents import load_subagents
 from agents.workflow.nodes import tool_params
-from app.routers.admin import require_admin
 from app.routers.auth import CurrentUser, Database
 from app.routers.knowledge import readable_documents
 from app.routers.runs import Live
@@ -31,7 +30,7 @@ from app.settings import settings
 from core.middleware.stack import load_middleware_config
 from core.models import load_catalog, model_ready
 from core.run_context import RunContext, knowledge_of
-from db.models import (Agent, AgentShareRequest, AgentTemplate, AgentVersion, AuditLog, ChatSession, Dept, User,
+from db.models import (Agent, AgentShareRequest, AgentTemplate, AgentVersion, AuditLog, ChatSession, Dept, Doc, User,
                        Workflow, WorkflowRelease)
 from permission.contracts import ADMIN, DEPT_HEAD, Decision
 
@@ -495,9 +494,10 @@ async def list_shares(user: CurrentUser, session: Database,
     return await shares_out(session, [item for item in requests if status is None or item.status == status], user)
 
 
-@router.get("/admin/share-requests/{request_id}", dependencies=[Depends(require_admin)])
-async def admin_share_detail(request_id: int, user: CurrentUser, session: Database):
-    share = await session.get(AgentShareRequest, request_id)
+@router.get("/share-requests/{request_id}")
+async def share_detail(request_id: int, user: CurrentUser, session: Database):
+    """결정하기 전에 보는 제출본 (지시문·도구·지식 문서). 목록에 보이는 사람(요청자·결정하는 부서장·관리자)만 연다."""
+    share = next((item for item in await visible_share_requests(session, user.login_id) if item.id == request_id), None)
     if share is None:
         raise HTTPException(404, "공유 요청을 찾을 수 없습니다.")
     agent = await session.get(Agent, share.agent_id)
@@ -505,8 +505,13 @@ async def admin_share_detail(request_id: int, user: CurrentUser, session: Databa
         AgentVersion.agent_id == share.agent_id, AgentVersion.version_no == share.version_no,
     ))
     (item,) = await shares_out(session, [share], user)
+    picked = [int(doc_id) for doc_id in (version.spec.get("knowledge") or [])] if version else []
+    docs = await session.execute(select(Doc.id, Doc.title, Doc.security_grade, Doc.scope).where(
+        Doc.id.in_(picked), Doc.deleted_at.is_(None)).order_by(Doc.title))
+    knowledge = [{"id": doc_id, "title": title, "security_grade": grade, "scope": scope} for doc_id, title, grade, scope in docs]
     return {**item, "source_scope": agent.scope if share.status == "pending" else None,
-            "description": agent.description, "submitted_spec": version.spec if version else None}
+            "description": agent.description, "submitted_spec": version.spec if version else None,
+            "knowledge": knowledge, "missing_knowledge": len(set(picked)) - len(knowledge)}
 
 
 @router.post("/share-requests/{request_id}/decision")

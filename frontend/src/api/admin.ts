@@ -1,7 +1,7 @@
 // 관리자·로그인 화면에서 새로 붙인 API. 요청 방식(쿠키·오류 문장)은 client.ts 의 http 를 그대로 쓴다.
 // 모양은 backend/src/app/routers/admin.py · auth.py · screen_roles.py 기준.
 import { http } from '@/api/client'
-import type { ISODate, PolicyRule, ScreenPermissions, ScreenRole } from '@/api/types'
+import type { ISODate, PolicyRule, ScreenPermissions, ScreenRole, UserRef } from '@/api/types'
 
 const enc = encodeURIComponent
 
@@ -31,6 +31,30 @@ export interface PasswordResetIssued {
 }
 export interface UserDepartments { primary_department_id: number; primary_security_grade: number; department_ids: number[]; department_grades: Record<number, number>; departments: { id: number; name: string }[] }
 
+// 직원 계정 (backend routers/employees.py)
+export interface Employee {
+  id: number
+  login_id: string
+  name: string
+  dept_id: number
+  dept_name: string
+  position: string | null
+  security_grade: number
+  is_active: boolean
+  has_password: boolean // 첫 비밀번호를 정했는지
+  last_login_at: ISODate | null
+  roles: string[] // 기본 역할: admin · dept_head · member
+  screen_roles: string[] // 직접 만든 화면 역할
+}
+// GET /api/admin/users/:id: 비활성화하기 전에 알아야 할 것까지
+export interface EmployeeDetail extends Employee {
+  impact: { shared_agents: number; personal_agents: number; headed_departments: string[]; pending_approvals: number; scheduled_workflows: number }
+}
+export interface EmployeeQuery { q?: string; status?: 'active' | 'inactive' | 'all'; dept_id?: number; role?: string; offset?: number }
+export type EmployeeCreate = Pick<Employee, 'login_id' | 'name' | 'dept_id' | 'position' | 'security_grade'>
+export type EmployeePatch = Partial<Pick<Employee, 'name' | 'dept_id' | 'position' | 'security_grade' | 'is_active'> & { is_admin: boolean; is_dept_head: boolean }>
+export interface DepartmentRow { id: number; name: string; head: UserRef | null }
+
 // POST /api/auth/admin/login: 로그인한 사람 (세션은 쿠키로 받는다)
 export interface LoginOut {
   login_id: string
@@ -38,6 +62,13 @@ export interface LoginOut {
 }
 
 export const adminApi = {
+  departments: () => http.get<DepartmentRow[]>('/admin/departments'),
+  employees: {
+    list: (q: EmployeeQuery) => http.get<{ items: Employee[]; total_count: number }>(`/admin/users${http.qs(q)}`),
+    get: (id: number) => http.get<EmployeeDetail>(`/admin/users/${id}`),
+    create: (b: EmployeeCreate) => http.post<PasswordResetIssued & { user: Employee }>('/admin/users', b),
+    change: (id: number, b: EmployeePatch) => http.patch<Employee>(`/admin/users/${id}`, b),
+  },
   roles: () => http.get<RoleCount[]>('/admin/roles'),
   setRuleEnabled: (id: string, enabled: boolean) => http.patch<{ policy_rule_id: string; enabled: boolean }>(`/admin/policy-rules/${enc(id)}`, { enabled }),
   createScreenRole: (name: string, permissions: ScreenPermissions) =>

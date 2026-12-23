@@ -2,10 +2,11 @@
 // 직원 개인 문서·부서 문서는 이 화면에 나오지 않는다.
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { LucideIcon } from 'lucide-react'
-import { CircleOff, Download, FileCheck, Loader, Lock, RefreshCw, Search, TriangleAlert, Upload } from 'lucide-react'
+import { CircleOff, Download, FileCheck, Loader, Lock, RefreshCw, Search, Trash2, TriangleAlert, Upload } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { formatDate, documentsApi, type ManagedDoc } from '@/api/documents'
+import { useConfirm } from '@/components/confirm-dialog'
 import { PageHeader, Panel, QueryStatus } from '@/components/layout'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -225,6 +226,20 @@ function Detail({ doc: row }: { doc: ManagedDoc }) {
   const p = doc.parsing
   const toggle = useDocAction((enabled: boolean) => documentsApi.companyDocs.setEnabled(doc.id, enabled), doc.enabled ? '검색에서 뺐어요. 파일은 그대로 있어요.' : '다시 검색에 쓰도록 켰어요.')
   const retry = useDocAction(() => documentsApi.companyDocs.retry(doc.id), '다시 처리하도록 대기열에 넣었어요.')
+  const [ask, askDialog] = useConfirm()
+  // 지우면 이 문서를 고른 에이전트가 조용히 못 찾게 되므로, 누가 쓰는지 먼저 보여 주고 지운다 (주인에게는 서버가 알림을 보낸다)
+  const remove = useDocAction(() => documentsApi.companyDocs.remove(doc.id), '문서를 삭제했어요.')
+  const usage = useMutation({ mutationFn: () => documentsApi.companyDocs.usage(doc.id), onError: (e) => toast.error(errorMessage(e)) })
+  const askRemove = async () => {
+    const { agents, templates } = await usage.mutateAsync()
+    const description = [
+      t('원본과 검색 내용을 모두 지우고, 되돌릴 수 없어요.'),
+      agents.length ? t('이 문서를 고른 에이전트 {n}개가 더는 찾지 못해요: {names}. 에이전트 주인에게 알림을 보내요.', { n: agents.length, names: agents.map((a) => `${a.name} (${a.owner.name})`).join(', ') })
+        : t('이 문서를 따로 고른 에이전트는 없어요.'),
+      templates.length ? t('추천 템플릿에서도 빠져요: {names}', { names: templates.map((x) => x.name).join(', ') }) : '',
+    ].filter(Boolean).join(' ')
+    if (await ask({ title: t("'{name}' 문서를 삭제할까요?", { name: doc.title }), description })) remove.mutate(undefined)
+  }
   const accept = useDocAction(() => documentsApi.companyDocs.acceptPartial(doc.id), '읽힌 부분만 검색에 쓰도록 승인했어요.')
 
   return (
@@ -276,6 +291,8 @@ function Detail({ doc: row }: { doc: ManagedDoc }) {
       <Button variant={doc.enabled ? 'outline' : 'default'} disabled={toggle.isPending} onClick={() => toggle.mutate(!doc.enabled)}>
         {doc.enabled ? t('검색에서 빼기') : t('검색에 다시 쓰기')}
       </Button>
+      <Button variant="ghost" className="text-destructive hover:text-destructive" disabled={usage.isPending || remove.isPending} onClick={() => void askRemove().catch(() => undefined)}><Trash2 />{t('문서 삭제')}</Button>
+      {askDialog}
     </Panel>
   )
 }

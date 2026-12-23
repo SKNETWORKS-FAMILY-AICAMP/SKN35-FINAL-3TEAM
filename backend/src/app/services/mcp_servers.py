@@ -36,7 +36,7 @@ from core.middleware.egress import Destination
 from core.tools.extra_mcp import ExtraMCPTool
 from core.tools.mcp_client import McpServer
 from core.tools.registry import tool_registry
-from db.models import McpProbe, McpServerRow, User
+from db.models import AuditLog, McpProbe, McpServerRow, User
 
 log = logging.getLogger(__name__)
 
@@ -155,6 +155,8 @@ class McpHub:
                                external=body.get("external", True), max_doc_grade=body.get("max_doc_grade"),
                                updated_by=admin.id)
             session.add(row)
+            _audit(session, admin, "mcp_server_created", row, {"profile": row.profile, "external": row.external,
+                                                               "max_doc_grade": row.max_doc_grade})
             await self._apply(row, session)
             await session.commit()
             return self.out(row)
@@ -166,6 +168,7 @@ class McpHub:
                 raise McpError("MCP 서버가 없어요.", 404)
             if body.get("id", sid) != sid:
                 raise McpError("서버 id 는 바꿀 수 없어요.")
+            before = _snapshot(row)
             if row.builtin:
                 shown = self.out(row)
                 if body.get("profile"):
@@ -186,11 +189,14 @@ class McpHub:
             row.label, row.enabled = body.get("label") or row.label, body.get("enabled", row.enabled)
             row.tool_settings = _settings(row.tool_settings or {}, body.get("tools"))
             row.updated_by, row.updated_at = admin.id, _now()
+            after = _snapshot(row)
+            _audit(session, admin, "mcp_server_changed", row, {"changes": {
+                key: [before.get(key), after.get(key)] for key in {**before, **after} if before.get(key) != after.get(key)}})
             await self._apply(row, session)
             await session.commit()
             return self.out(row)
 
-    async def delete(self, sid: str) -> None:
+    async def delete(self, sid: str, admin: User) -> None:
         async with self.lock, self.sessions() as session:
             row = await session.get(McpServerRow, sid)
             if row is None:
@@ -198,6 +204,7 @@ class McpHub:
             if row.builtin:
                 raise McpError("기본 서버는 지울 수 없어요. 끄기만 할 수 있어요.", 409)
             self._unregister(sid)
+            _audit(session, admin, "mcp_server_deleted", row, {"profile": row.profile})
             await session.delete(row)
             await session.commit()
 
@@ -296,6 +303,17 @@ class McpHub:
         for name in self.generic.pop(sid, []):
             self.live.pop(name, None)
             self.destinations.pop(name, None)
+
+
+def _snapshot(row: McpServerRow) -> dict:
+    """감사 로그에 남길 설정. 도구는 도구 id 별로 비교한다 (주소·토큰은 원래 저장하지 않는다)."""
+    return {key: getattr(row, key) for key in ("label", "profile", "enabled", "external", "max_doc_grade")} | {
+        f"tool:{name}": value for name, value in (row.tool_settings or {}).items()}
+
+
+def _audit(session, admin: User, event_type: str, row: McpServerRow, context: dict) -> None:
+    session.add(AuditLog(event_type=event_type, user_id=admin.id, target_type="mcp_server",
+                         context={"name": row.label, "server_id": row.id, **context}))
 
 
 def _destination(row: McpServerRow) -> Destination:

@@ -12,6 +12,7 @@ import { PageHeader, QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Textarea } from '@/components/ui/textarea'
+import { ShareDetailDialog } from '@/features/admin/share-detail-dialog'
 import { useT } from '@/lib/i18n'
 import { cn, errorMessage, formatTime, SCOPE } from '@/lib/utils'
 
@@ -43,6 +44,7 @@ export default function SharesPage() {
   const [tab, setTab] = useState<Tab>('pending')
   const [deciding, setDeciding] = useState<{ req: ShareRequest; outcome: 'approved' | 'rejected' } | null>(null)
   const [comment, setComment] = useState('')
+  const [viewing, setViewing] = useState<ShareRequest | null>(null)
   const [searchParams] = useSearchParams()
   const requestedId = searchParams.get('request_id')
   const pending = useQuery({ queryKey: ['share-requests', 'pending'], queryFn: () => api.admin.shareRequests('pending') })
@@ -111,6 +113,7 @@ export default function SharesPage() {
                 <p className="mb-1 text-xs text-muted-foreground">{t('요청 사유')}</p>
                 <p className="whitespace-pre-wrap">{r.comment ?? t('적은 사유가 없어요.')}</p>
               </div>
+              <Button size="sm" variant="outline" className="mt-3" onClick={() => setViewing(r)}>{t('제출한 내용 보기')}</Button>
 
               {r.status === 'pending' ? (
                 <div className="mt-4 flex flex-wrap items-center gap-2">
@@ -164,6 +167,7 @@ export default function SharesPage() {
         </aside>
       </div>
 
+      {viewing && <ShareDetailDialog request={viewing} onClose={() => setViewing(null)} />}
       <Dialog open={!!deciding} onOpenChange={(o) => !o && setDeciding(null)}>
         <DialogContent>
           {deciding && (

@@ -41,6 +41,17 @@ const put = <R>(p: string, b: unknown) => request<R>('PUT', p, b)
 const del = (p: string) => request<void>('DELETE', p)
 
 // 화면별 API 파일(api/admin·documents·me·workflows.ts)이 같은 요청 방식(쿠키·오류 문장)을 쓰게 내보낸다
+// 파일로 받는다. 서버가 거절하면(기간 초과 등) 오류 글을 파일로 저장하지 않고 화면에 알릴 수 있게 던진다
+async function download(path: string) {
+  const res = await fetch(apiUrl(path), { credentials: 'include' })
+  if (!res.ok) throw new ApiRequestError(res.status, ((await res.json().catch(() => null)) as T.ApiError | null)?.detail ?? res.statusText)
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(await res.blob())
+  link.download = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') ?? '')?.[1] ?? ''
+  link.click()
+  URL.revokeObjectURL(link.href)
+}
+
 export const http = { get, post, put, del, patch: <R>(p: string, b: unknown) => request<R>('PATCH', p, b), qs }
 
 function agentSummary(agent: T.HomeAgent): T.AgentSummary {
@@ -113,6 +124,7 @@ export const api = {
   },
 
   documents: (q: string) => get<T.KnowledgeDoc[]>(`/knowledge/documents${qs({ q })}`), // GET /api/knowledge/documents?q= (빌더 지식 단계)
+  documentsByIds: (ids: number[]) => get<T.KnowledgeDoc[]>(`/knowledge/documents?${new URLSearchParams(ids.map((id) => ['ids', String(id)]))}`), // 그중 지금 쓸 수 있는 것만
 
   approvals: {
     list: (box: T.ApprovalBox, status: 'pending' | 'done') => get<T.Approval[]>(`/approvals${qs({ box, status })}`), // GET /api/approvals?box=&status=
@@ -144,6 +156,7 @@ export const api = {
     createRule: (b: T.PolicyRule) => post<T.PolicyRule>('/admin/policy-rules', b), // POST /api/admin/policy-rules
     updateRule: (id: string, b: T.PolicyRule) => put<T.PolicyRule>(`/admin/policy-rules/${encodeURIComponent(id)}`, b), // PUT /api/admin/policy-rules/:id
     deleteRule: (id: string) => del(`/admin/policy-rules/${encodeURIComponent(id)}`), // DELETE /api/admin/policy-rules/:id
+    auditCsv: (q: T.AuditLogQuery) => download(`/admin/audit-logs${qs({ ...q, export_csv: true })}`), // 같은 주소, 기간 필수
     auditLogs: (q: T.AuditLogQuery) => get<T.Page<T.AuditLog>>(`/admin/audit-logs${qs(q)}`), // GET /api/admin/audit-logs
     shareRequests: async (status: 'pending' | 'done') => { // GET /api/share-requests (내가 결정할 것·한 것)
       const shares = await get<LiveShare[]>('/share-requests')
@@ -154,6 +167,7 @@ export const api = {
         approved: b.outcome === 'approved', comment: b.comment,
       }))
     },
+    shareRequest: (id: number) => get<T.ShareRequestDetail>(`/share-requests/${id}`), // GET /api/share-requests/:id (제출본)
     templates: () => get<T.AgentTemplate[]>('/admin/templates'), // GET /api/admin/templates
     createTemplate: (b: T.TemplateSaveRequest) => post<T.AgentTemplate>('/admin/templates', b), // POST /api/admin/templates
     updateTemplate: (id: number, b: T.TemplateSaveRequest) => put<T.AgentTemplate>(`/admin/templates/${id}`, b), // PUT /api/admin/templates/:id

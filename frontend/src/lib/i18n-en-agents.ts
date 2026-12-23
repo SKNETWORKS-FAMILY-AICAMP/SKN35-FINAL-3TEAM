@@ -250,4 +250,6 @@ export const EN_AGENTS: Record<string, string> = {
   '저장됨 v{n}': 'Saved v{n}',
   '상태: 저장됨': 'Status: saved',
   "'저장하기'를 누른 뒤에 대화할 수 있어요": 'You can chat after pressing Save',
+  '고른 문서 중 {n}개를 지금 찾을 수 없어요. 지워졌거나, 검색에서 빠졌거나, 볼 권한이 없어진 문서예요.': '{n} selected documents can no longer be found. They were deleted, taken out of search, or you lost access.',
+  '찾을 수 없는 문서 빼기': 'Remove missing documents',
 }

@@ -647,6 +647,15 @@ export interface ShareRequest {
   can_decide?: boolean
   stage?: 'dept_head' | 'admin' | null
 }
+// GET /api/share-requests/:id: 결정하기 전에 보는 제출본. 게시본이라 서브에이전트는 id 또는 풀어 쓴 설정이다
+export interface ShareRequestDetail extends ShareRequest {
+  version_no: number | null
+  description: string | null
+  safeguard: { flagged?: boolean } | null
+  submitted_spec: (Partial<Omit<AgentSpec, 'subagents'>> & { subagents?: (string | { name?: string; system_prompt?: string })[] }) | null
+  knowledge: { id: number; title: string; security_grade: number; scope: AgentScope }[]
+  missing_knowledge: number // 제출한 뒤 지워진 문서 수
+}
 
 // POST /api/admin/share-requests/:id/decision
 export interface ShareDecisionRequest {
@@ -684,6 +693,8 @@ export interface McpServer {
   enabled: boolean
   status: McpStatus
   error: string | null // 연결이 안 될 때 이유
+  external: boolean // 회사 밖 서버인지 (반출 검사가 읽는다)
+  max_doc_grade: number | null // 외부 서버에 보낼 수 있는 최고 문서 등급. null 이면 문서를 읽은 실행에서는 못 쓴다
   latency_ms: number | null // 마지막 연결 응답 시간
   checked_at: ISODate | null
   tools: McpTool[]
@@ -701,5 +712,7 @@ export interface McpServerSaveRequest {
   label: string
   profile: string | null // 범용 서버만. 기본 서버는 null
   enabled: boolean
+  external: boolean
+  max_doc_grade: number | null
   tools?: Pick<McpTool, 'id' | 'effect' | 'enabled'>[] // 도구별 효과·켜기 고치기
 }

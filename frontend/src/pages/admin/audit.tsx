@@ -1,7 +1,7 @@
 // 관리자: 감사 로그 (audit_log). 추가만 되는 기록이라 보기만 한다.
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query'
 import type { LucideIcon } from 'lucide-react'
-import { Brain, CalendarDays, CircleDot, Copy, KeyRound, Play, ShieldCheck, Wrench, X } from 'lucide-react'
+import { Brain, CalendarDays, CircleDot, Copy, Download, FileText, KeyRound, LayoutTemplate, Play, Plug, ShieldCheck, Users, Wrench, X } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { api } from '@/api/client'
@@ -12,7 +12,7 @@ import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useT, type T } from '@/lib/i18n'
-import { APPROVAL_STATUS, cn, DECISION, formatTime } from '@/lib/utils'
+import { APPROVAL_STATUS, cn, DECISION, errorMessage, formatTime } from '@/lib/utils'
 
 const PAGE_SIZE = 20
 const ALL = 'all'
@@ -32,6 +32,8 @@ export default function AuditPage() {
     getNextPageParam: (last) => last.next_cursor ?? undefined,
   })
   const rows = q.data?.pages.flatMap((p) => p.items) ?? []
+  const csv = useMutation({ mutationFn: () => api.admin.auditCsv(filter), onError: (e) => toast.error(errorMessage(e)) }) // 기간·줄 수 제한은 서버가 알려 준다
+  const dated = !!filter.from && !!filter.to
 
   const same = open?.run_id ? rows.filter((l) => l.run_id === open.run_id).sort((a, b) => a.ts.localeCompare(b.ts)) : []
   const copy = (l: AuditLog) => navigator.clipboard.writeText(JSON.stringify(l, null, 2)).then(() => toast.success(t('원본 JSON 을 복사했어요.')), () => toast.error(t('복사하지 못했어요.')))
@@ -39,7 +41,9 @@ export default function AuditPage() {
 
   return (
     <div className="pb-10">
-      <PageHeader title={t('감사 로그')} description={t('도구 호출마다 누가, 어떤 규칙으로, 어떻게 판정됐는지 남아요. 긴 인자와 개인정보는 가려서 저장돼요.')} />
+      <PageHeader title={t('감사 로그')} description={t('도구 호출마다 누가, 어떤 규칙으로, 어떻게 판정됐는지 남아요. 긴 인자와 개인정보는 가려서 저장돼요.')}>
+        <Button variant="outline" disabled={!dated || csv.isPending} title={dated ? undefined : t('시작과 끝 날짜를 고르면 받을 수 있어요.')} onClick={() => csv.mutate()}><Download /> {t('CSV 내려받기')}</Button>
+      </PageHeader>
       <div className="flex flex-wrap items-center gap-2 px-8 pb-4">
         <Select value={filter.user_id ? String(filter.user_id) : ALL} onValueChange={(v) => set('user_id', v)}>
           <SelectTrigger size="sm" className={cn(trigger, 'w-40')} aria-label={t('사용자')}><SelectValue /></SelectTrigger>
@@ -92,7 +96,7 @@ export default function AuditPage() {
                       <TableCell className="text-sm">{l.user.name}</TableCell>
                       <TableCell className="max-w-44 truncate text-sm">{l.agent_name ?? '—'}</TableCell>
                       <TableCell><EventChip event={ev} /></TableCell>
-                      <TableCell className="max-w-48 truncate font-mono text-xs">{l.tool_name ?? '—'}</TableCell>
+                      <TableCell className="max-w-48 truncate text-xs">{l.tool_name ? <span className="font-mono">{l.tool_name}</span> : typeof l.context?.name === 'string' ? l.context.name : '—'}</TableCell>
                       <TableCell><Chip tone={res.tone}>{res.label}</Chip></TableCell>
                     </TableRow>
                   )
@@ -181,6 +185,19 @@ const EVENTS: Record<string, Event> = {
   screen_role_revoked: { label: '화면 권한', icon: KeyRound, tile: 'bg-tile-cyan' },
   memory_write: { label: '기억 저장', icon: Brain, tile: 'bg-tile-green' },
   password_reset_issued: { label: '비밀번호 재설정', icon: KeyRound, tile: 'bg-tile-orange' },
+  user_created: { label: '계정 추가', icon: Users, tile: 'bg-tile-green' },
+  user_changed: { label: '직원 정보 변경', icon: Users, tile: 'bg-tile-green' },
+  user_deactivated: { label: '퇴사 처리', icon: Users, tile: 'bg-tile-orange' },
+  user_reactivated: { label: '계정 다시 켜기', icon: Users, tile: 'bg-tile-green' },
+  user_departments_changed: { label: '추가 부서 변경', icon: Users, tile: 'bg-tile-green' },
+  mcp_server_created: { label: 'MCP 서버 등록', icon: Plug, tile: 'bg-tile-violet' },
+  mcp_server_changed: { label: 'MCP 서버 변경', icon: Plug, tile: 'bg-tile-violet' },
+  mcp_server_deleted: { label: 'MCP 서버 삭제', icon: Plug, tile: 'bg-tile-violet' },
+  template_created: { label: '템플릿 추가', icon: LayoutTemplate, tile: 'bg-tile-blue' },
+  template_changed: { label: '템플릿 변경', icon: LayoutTemplate, tile: 'bg-tile-blue' },
+  template_deleted: { label: '템플릿 삭제', icon: LayoutTemplate, tile: 'bg-tile-blue' },
+  knowledge_deleted: { label: '전사 문서 삭제', icon: FileText, tile: 'bg-tile-pink' },
+  knowledge_delete_finalized: { label: '부서 문서 삭제', icon: FileText, tile: 'bg-tile-pink' },
 }
 const eventOf = (type: string, t: T): Event => {
   const e = EVENTS[type]
@@ -202,6 +219,7 @@ function resultOf(l: AuditLog, t: T): { label: string; tone: Tone } {
   if (l.decision === 'deny') return { label: t('거부'), tone: 'danger' }
   if (l.approval && l.approval !== 'approved') return { label: APPROVAL_STATUS[l.approval] ? t(APPROVAL_STATUS[l.approval], undefined, '상태') : l.approval, tone: 'muted' }
   if (l.executed) return l.tool_ok === false ? { label: t('실패'), tone: 'danger' } : { label: t('성공'), tone: 'success' }
+  if (l.event_type !== 'tool_call' && !l.decision) return { label: t('기록됨'), tone: 'muted' } // 설정 변경처럼 실행이 아닌 일
   return { label: t('실행 안 됨'), tone: 'muted' }
 }
 const Chip = ({ tone, children }: { tone: Tone; children: ReactNode }) => (

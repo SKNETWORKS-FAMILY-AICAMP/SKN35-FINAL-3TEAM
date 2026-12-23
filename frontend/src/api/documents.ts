@@ -63,6 +63,11 @@ export interface ManagedDoc {
     finished_at: string | null
   } | null
 }
+// 이 문서를 지식으로 고른 에이전트·템플릿 (지우기 전에 보여 준다)
+export interface DocUsage {
+  agents: { id: number; name: string; scope: DocScope; owner: { id: number; name: string; is_active: boolean } }[]
+  templates: { id: number; name: string }[]
+}
 export interface ManagedDocPage { items: ManagedDoc[]; next_before_id: number | null; total_count?: number }
 export interface ManagedDocQuery { q?: string; category?: string; status?: string; enabled?: boolean; before_id?: number; limit?: number }
 
@@ -128,6 +133,8 @@ export const documentsApi = {
     upload: (b: DocUpload) => uploadDoc(ADMIN_DOCS, 'company', b),
     setEnabled: (id: number, enabled: boolean) => http.patch<ManagedDoc>(`${ADMIN_DOCS}/${id}`, { enabled }),
     retry: (id: number) => http.post<ManagedDoc>(`${ADMIN_DOCS}/${id}/retry`, {}),
+    usage: (id: number) => http.get<DocUsage>(`${ADMIN_DOCS}/${id}/usage`),
+    remove: (id: number) => http.del(`${ADMIN_DOCS}/${id}`),
     acceptPartial: (id: number) => http.post<ManagedDoc>(`${ADMIN_DOCS}/${id}/accept-partial`, {}),
     fileUrl: (id: number, kind: 'original' | 'parsed') => apiUrl(`${ADMIN_DOCS}/${id}/files/${kind}`),
   },

@@ -100,7 +100,7 @@ function LoginForm({ onForgot }: { onForgot: () => void }) {
     },
     onSuccess: (user) => {
       queryClient.setQueryData(['me'], user)
-      navigate(user.is_admin ? '/admin' : '/', { replace: true }) // 각 첫 화면은 app.tsx 가 정한다
+      navigate(user.is_admin || asAdmin ? '/admin' : '/', { replace: true }) // 각 첫 화면은 app.tsx 가 정한다
     },
   })
 

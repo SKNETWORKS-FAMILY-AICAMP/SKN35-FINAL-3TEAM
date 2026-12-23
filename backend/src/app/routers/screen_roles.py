@@ -26,7 +26,6 @@ PREFIXES = (
     ("/api/admin/mcp-servers", "mcp"),
     ("/api/admin/policy-rules", "policy"),
     ("/api/admin/audit-logs", "audit"),
-    ("/api/admin/share-requests", "sharing"),
     ("/api/share-requests", "sharing"),
     ("/api/approvals", "approvals"),
     ("/api/chat", "chat"),

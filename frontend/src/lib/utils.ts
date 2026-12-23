@@ -21,3 +21,7 @@ export const SCOPE: Record<"personal" | "dept" | "company", string> = { personal
 export const DECISION = { allow: { label: "허용", variant: "outline" }, ask: { label: "승인 필요", variant: "secondary" }, deny: { label: "거부", variant: "destructive" } } as const
 // 승인 결과 (approval_request.status, audit_log.approval)
 export const APPROVAL_STATUS: Record<string, string> = { pending: "대기", approved: "승인", rejected: "거절", expired: "만료", cancelled: "취소" }
+// 기본 역할 (user_role.role). 직접 만든 화면 역할은 이름 그대로 보인다
+export const ROLE_LABEL: Record<string, string> = { admin: "관리자", member: "직원", dept_head: "부서장" }
+// 보안 등급 (users.security_grade · doc.security_grade, 숫자가 클수록 더 많이 본다)
+export const GRADES = [1, 2, 3, 4, 5] as const

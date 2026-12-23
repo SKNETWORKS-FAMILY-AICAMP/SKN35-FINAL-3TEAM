@@ -13,6 +13,7 @@ import { ChevronRight, CircleAlert, CircleCheck, Download, Plug, Share2, Triangl
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { api } from '@/api/client'
+import { canOpenConsole, useMe } from '@/api/hooks'
 import { documentsApi, type AdminDashboard } from '@/api/documents'
 import { PageHeader, Panel, QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
@@ -260,17 +261,19 @@ function niceStep(raw: number) {
 // 공유 요청(승인 화면) · 실패한 실행(감사 로그) · MCP 서버 연결 문제(MCP 서버 화면). 0건이면 흐리게 '없음'.
 function Attention({ d }: { d: AdminDashboard }) {
   const t = useT()
-  const servers = useQuery({ queryKey: ['admin-mcp-servers'], queryFn: api.admin.mcpServers })
+  const me = useMe().data // 보기 권한만 받은 사람에게는 열 수 있는 화면의 일만 보인다
+  const servers = useQuery({ queryKey: ['admin-mcp-servers'], queryFn: api.admin.mcpServers, enabled: !!me?.is_admin })
   const mcpDown = servers.data?.filter((s) => s.enabled && s.status !== 'connected') // MCP 서버 화면과 같은 기준
   const { share, share_oldest_at } = d.pending_approvals
-  const todos: { icon: LucideIcon; tone: string; n: number | null; title: string; sub: string; to: string }[] = [
+  const todos = ([
     { icon: Share2, tone: 'text-tile-blue', n: share, title: t('공유 요청'),
       sub: share && share_oldest_at ? t('가장 오래된 것 {time}', { time: formatTime(share_oldest_at) }) : t('부서·전사 공개를 결정해요'), to: '/admin/shares' },
-    { icon: TriangleAlert, tone: 'text-destructive', n: d.executions.failed, title: t('실패한 실행'), sub: t('이 기간 에이전트·워크플로 실행'), to: '/admin/audit' },
+    { icon: TriangleAlert, tone: 'text-destructive', n: d.executions.failed, title: t('실패한 실행'), sub: t('이 기간 에이전트·워크플로 실행'), to: '/admin/audit', view: 'audit' },
     { icon: Plug, tone: 'text-tile-orange', n: mcpDown ? mcpDown.length : null, title: t('MCP 서버 연결 문제'),
       sub: mcpDown?.length ? mcpDown.map((s) => s.label).join(', ') : t('켜 두었지만 연결이 안 되는 서버'), to: '/admin/mcp' },
-  ]
+  ] as { icon: LucideIcon; tone: string; n: number | null; title: string; sub: string; to: string; view?: 'audit' }[]).filter((x) => canOpenConsole(me, x.view))
 
+  if (!todos.length) return <Panel className="grid h-full place-items-center p-3 text-sm text-muted-foreground">{t('이 칸은 관리자에게만 보여요.')}</Panel>
   return (
     <Panel className="grid h-full grid-cols-[minmax(0,1fr)] auto-rows-[minmax(56px,1fr)] gap-2.5 overflow-y-auto p-3">
       {todos.map(({ icon: Icon, tone, n, title, sub, to }) => {

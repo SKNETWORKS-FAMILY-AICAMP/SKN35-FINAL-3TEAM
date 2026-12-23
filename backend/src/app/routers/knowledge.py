@@ -8,7 +8,8 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel
-from sqlalchemy import and_, delete, or_, select
+from sqlalchemy import and_, cast, delete, func, or_, select
+from sqlalchemy.dialects.postgresql import JSONPATH
 
 from app.routers.admin import require_admin
 from app.routers.auth import CurrentUser, Database
@@ -16,7 +17,8 @@ from app.services.attachments import knowledge_docs
 from app.services.auth import principal_for
 from app.services.doc_intake import read_upload, register
 from app.settings import settings
-from db.models import AuditLog, Dept, Doc, DocFile, DocVersion, IngestJob, User, UserAdditionalDept, UserRole
+from db.models import (Agent, AgentTemplate, AgentVersion, AuditLog, Dept, Doc, DocFile, DocVersion, IngestJob, Notification,
+                       User, UserAdditionalDept, UserRole)
 from knowledge.retrieval import doc_conditions, principal_access
 from permission.contracts import ADMIN, DEPT_HEAD
 
@@ -30,7 +32,7 @@ DOCUMENT_LIMIT = 500  # 한 번에 보여 줄 문서 수 (검색어로 좁힌다
 
 
 async def readable_documents(session, user, q: str = "", category: str | None = None,
-                             limit: int = DOCUMENT_LIMIT, *, include_unparsed_department_original: bool = False) -> list[dict]:
+                             limit: int = DOCUMENT_LIMIT, *, ids: list[int] | None = None, include_unparsed_department_original: bool = False) -> list[dict]:
     """직원이 읽을 수 있는 사용 중인 사내 문서 + 지식으로 쓸 수 있는 개인 문서(scope 'personal', 내가 올린 것·나에게 공유된 것).
     검색 툴과 같은 권한 조건이다. 에이전트 초안의 지식 후보로도 쓴다."""
     principal = await principal_for(session, user)
@@ -56,6 +58,8 @@ async def readable_documents(session, user, q: str = "", category: str | None = 
         query = query.where(or_(*words))
     if category:
         query = query.where(Doc.category == category)
+    if ids is not None:
+        query = query.where(Doc.id.in_(ids))
     # 개인 문서는 올린 사람 이름도 준다 (내 문서함이 '공유받은 문서'에 누가 공유했는지 보여 준다)
     return [{"id": doc.id, "title": doc.title, "category": doc.category, "scope": doc.scope,
              "security_grade": doc.security_grade, "owner_dept": dept, "updated_at": at,
@@ -64,8 +68,10 @@ async def readable_documents(session, user, q: str = "", category: str | None = 
 
 
 @router.get("")
-async def list_documents(user: CurrentUser, session: Database, q: str = "", category: str | None = None):
-    return await readable_documents(session, user, q, category)
+async def list_documents(user: CurrentUser, session: Database, q: str = "", category: str | None = None,
+                         ids: Annotated[list[int] | None, Query(max_length=DOCUMENT_LIMIT)] = None):
+    """ids 를 주면 그중 지금 쓸 수 있는 것만 (에이전트가 고른 문서가 지워졌는지 빌더가 확인한다)."""
+    return await readable_documents(session, user, q, category, ids=ids)
 
 
 @library_router.get("/knowledge")
@@ -350,10 +356,62 @@ async def finalize_department_document_deletion(doc_id: int, user: CurrentUser, 
     doc, _, _, _ = await _managed_document(doc_id, session, lock=True)
     if doc.scope != "dept" or doc.status != "pending_delete":
         raise HTTPException(409, "관리자 삭제 확정 대기 중인 부서 문서가 아닙니다.")
+    await _delete_document(session, user, doc, "knowledge_delete_finalized")
+    await session.commit()
+
+
+async def _document_users(session: Database, doc_id: int) -> dict:
+    """이 문서를 지식으로 고른 에이전트(편집 중이거나 최신 게시본)와 추천 템플릿. 고르지 않고 전체에서 찾는 에이전트는 없다."""
+    def picks(column):
+        return func.jsonb_path_exists(column, cast("$.**.knowledge[*] ? (@ == $id)", JSONPATH),
+                                      func.jsonb_build_object("id", doc_id))
+    latest = (select(AgentVersion.spec).where(AgentVersion.agent_id == Agent.id)
+              .order_by(AgentVersion.version_no.desc()).limit(1).correlate(Agent).scalar_subquery())
+    agents = await session.execute(select(Agent.id, Agent.name, Agent.scope, User.id, User.name, User.is_active)
+                                   .join(User, User.id == Agent.owner_user_id)
+                                   .where(Agent.status == "active", or_(picks(Agent.draft_spec), picks(latest)))
+                                   .order_by(Agent.name, Agent.id))
+    templates = await session.execute(select(AgentTemplate.id, AgentTemplate.name).where(picks(AgentTemplate.spec))
+                                      .order_by(AgentTemplate.name))
+    return {"agents": [{"id": aid, "name": name, "scope": scope,
+                        "owner": {"id": uid, "name": owner, "is_active": active}}
+                       for aid, name, scope, uid, owner, active in agents],
+            "templates": [{"id": tid, "name": name} for tid, name in templates]}
+
+
+async def _delete_document(session: Database, user: User, doc: Doc, event_type: str) -> None:
+    """원본·읽은 결과·검색 조각을 지운다. 이 문서를 고른 에이전트는 조용히 못 찾게 되므로 주인에게 알린다."""
+    used = await _document_users(session, doc.id)
     await session.execute(delete(DocVersion).where(DocVersion.doc_id == doc.id))
     doc.status = "deleted"
     doc.deleted_at = datetime.now(timezone.utc)
-    _audit(session, user.id, doc.id, "knowledge_delete_finalized")
+    by_owner: dict[int, list[str]] = {}
+    for agent in used["agents"]:
+        if agent["owner"]["is_active"]:
+            by_owner.setdefault(agent["owner"]["id"], []).append(agent["name"])
+    for owner_id, names in by_owner.items():
+        session.add(Notification(
+            user_id=owner_id, kind="agent_reminder", title=f"지식 문서 삭제: {doc.title}"[:200],
+            body=f"'{doc.title}' 문서가 삭제되어 이 문서를 지식으로 고른 에이전트가 더는 찾지 못합니다.\n"
+                 f"에이전트: {', '.join(names)}\n편집 화면의 지식 단계에서 다른 문서를 골라 주세요.",
+            payload={"key": f"doc-deleted:{doc.id}:{owner_id}", "doc_id": doc.id}))
+    _audit(session, user.id, doc.id, event_type, {
+        "name": doc.title, "agent_ids": [agent["id"] for agent in used["agents"]],
+        "template_ids": [template["id"] for template in used["templates"]]})
+
+
+@admin_router.get("/{doc_id}/usage")
+async def document_usage(doc_id: int, session: Database):
+    doc, _, _, _ = await _managed_document(doc_id, session)
+    return await _document_users(session, doc.id)
+
+
+@admin_router.delete("/{doc_id}", status_code=204)
+async def delete_company_document(doc_id: int, user: CurrentUser, session: Database):
+    doc, _, _, _ = await _managed_document(doc_id, session, lock=True)
+    if doc.scope != "company":
+        raise HTTPException(409, "부서 문서는 부서장이 삭제를 요청한 뒤에 정리할 수 있습니다.")
+    await _delete_document(session, user, doc, "knowledge_deleted")
     await session.commit()
 
 

@@ -5,7 +5,7 @@ import { Fragment, useState } from 'react'
 import { toast } from 'sonner'
 import { adminApi, type PolicyMode, type PolicyRuleWithMode } from '@/api/admin'
 import { api } from '@/api/client'
-import { useCatalog } from '@/api/hooks'
+import { useCatalog, useMe } from '@/api/hooks'
 import type { ConditionOp, PolicyCondition } from '@/api/types'
 import { PageHeader, QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
@@ -130,6 +130,7 @@ export default function PoliciesPage() {
   const data: PolicyRuleWithMode[] = q.data ?? []
   const [editing, setEditing] = useState<{ rule: PolicyRuleWithMode; isNew: boolean } | null>(null)
   const [tab, setTab] = useState<'all' | 'on' | 'off'>('all')
+  const canEdit = !!useMe().data?.is_admin // 보기 권한만 받은 사람은 읽기만 한다
 
   const update = useMutation({
     mutationFn: ({ id, on }: { id: string; on: boolean }) => adminApi.setRuleEnabled(id, on), // PATCH: 켜짐만 바꾼다
@@ -147,7 +148,7 @@ export default function PoliciesPage() {
   return (
     <div className="pb-10">
       <PageHeader title={t('정책 규칙')} description={t('도구를 부를 때마다 순위가 앞선 규칙부터 보고 처음 맞는 규칙으로 허용·거부·승인 필요를 정해요. 맞는 규칙이 없으면 기본 결정을 따라요.')}>
-        <Button onClick={() => setEditing({ rule: blank(), isNew: true })}><Plus /> {t('규칙 추가')}</Button>
+        {canEdit && <Button onClick={() => setEditing({ rule: blank(), isNew: true })}><Plus /> {t('규칙 추가')}</Button>}
       </PageHeader>
       <nav role="tablist" aria-label={t('규칙 상태')} className="mx-8 flex gap-6 border-b">
         {([['all', '전체', data.length], ['on', '켜짐'], ['off', '꺼짐']] as [typeof tab, string, number?][]).map(([key, label, n]) => (
@@ -190,10 +191,10 @@ export default function PoliciesPage() {
                       )}
                     </TableCell>
                     <TableCell className="text-sm whitespace-normal">{r.roles.length ? r.roles.join(', ') : t('모든 사용자')}</TableCell>
-                    <TableCell><Switch aria-label={t('{id} 켜기', { id: r.policy_rule_id })} checked={r.enabled} onCheckedChange={(on) => update.mutate({ id: r.policy_rule_id, on })} /></TableCell>
+                    <TableCell><Switch aria-label={t('{id} 켜기', { id: r.policy_rule_id })} checked={r.enabled} disabled={!canEdit} onCheckedChange={(on) => update.mutate({ id: r.policy_rule_id, on })} /></TableCell>
                     <TableCell className="pr-4 text-right whitespace-nowrap">
-                      <Button size="sm" variant="outline" onClick={() => setEditing({ rule: r, isNew: false })}>{t('편집')}</Button>{' '}
-                      <Button size="sm" variant="ghost" onClick={async () => { if (await ask({ title: t('{id} 규칙을 지울까요?', { id: r.policy_rule_id }) })) remove.mutate(r.policy_rule_id) }}>{t('지우기')}</Button>
+                      {canEdit && <><Button size="sm" variant="outline" onClick={() => setEditing({ rule: r, isNew: false })}>{t('편집')}</Button>{' '}
+                      <Button size="sm" variant="ghost" onClick={async () => { if (await ask({ title: t('{id} 규칙을 지울까요?', { id: r.policy_rule_id }) })) remove.mutate(r.policy_rule_id) }}>{t('지우기')}</Button></>}
                     </TableCell>
                   </TableRow>
                 ))}

@@ -180,18 +180,24 @@ async def list_roles(session: Database):
     return [{"role": role, "active_user_count": count} for role, count in sorted({**builtin, **dict(custom.all())}.items())]
 
 
+async def issue_reset_code(session: Database, user_id: int) -> tuple[str, datetime]:
+    """비밀번호를 정하는 일회용 코드. 해시만 저장하고, 전에 준 코드는 못 쓰게 한다."""
+    token = secrets.token_urlsafe(32)
+    expires = datetime.now(timezone.utc) + settings().auth.password_reset
+    await session.execute(delete(PasswordReset).where(PasswordReset.user_id == user_id))
+    session.add(PasswordReset(token_hash=token_digest(token), user_id=user_id, expires_at=expires))
+    return token, expires
+
+
 @router.post("/admin/users/{user_id}/password-reset", status_code=201)
 async def issue_password_reset(user_id: int, actor: CurrentUser, session: Database, response: Response):
     user = await session.get(User, user_id, with_for_update=True)
     if user is None or not user.is_active:
         raise HTTPException(404, "활성 사용자를 찾을 수 없습니다.")
-    if user.id != actor.id and await session.get(UserRole, (ADMIN, user.id)) is not None:
+    # 첫 비밀번호를 아직 안 정한 계정은 가로챌 것이 없으므로 관리자여도 코드를 다시 준다
+    if user.id != actor.id and user.password_hash and await session.get(UserRole, (ADMIN, user.id)) is not None:
         raise HTTPException(403, "다른 관리자 계정의 재설정 코드를 발급할 수 없습니다.")
-    now = datetime.now(timezone.utc)
-    expires = now + settings().auth.password_reset
-    token = secrets.token_urlsafe(32)
-    await session.execute(delete(PasswordReset).where(PasswordReset.user_id == user_id))
-    session.add(PasswordReset(token_hash=token_digest(token), user_id=user_id, expires_at=expires))
+    token, expires = await issue_reset_code(session, user_id)
     session.add(AuditLog(event_type="password_reset_issued", user_id=actor.id, target_type="user", target_id=user_id))
     await session.commit()
     response.headers["Cache-Control"] = "no-store"
@@ -488,8 +494,8 @@ async def update_mcp_server(server_id: str, body: McpServerIn, request: Request,
 
 
 @router.delete("/admin/mcp-servers/{server_id}", status_code=204)
-async def delete_mcp_server(server_id: str, request: Request):
-    await _hub(request).delete(server_id)
+async def delete_mcp_server(server_id: str, request: Request, user: CurrentUser):
+    await _hub(request).delete(server_id, user)
 
 
 @router.post("/admin/mcp-servers/{server_id}/reconnect")

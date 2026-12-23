@@ -8,8 +8,8 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from agents.workflow.compiler import load_workflow_config
-from app.routers import (admin, agents, attachments, auth, chat, collections, connections, documents, inbox, knowledge, memories, runs,
-                         screen_roles, templates, workflows)
+from app.routers import (admin, agents, attachments, auth, chat, collections, connections, documents, employees, inbox, knowledge,
+                         memories, runs, screen_roles, templates, workflows)
 from app.services.agent_execution import AgentExecution
 from app.services.agent_sharing import ShareDenied, ShareError, ShareNotFound
 from app.services.documents import DocumentStore, load_forms
@@ -103,7 +103,7 @@ app.include_router(connections.router)
 app.include_router(screen_roles.router)
 app.include_router(workflows.integration_router)
 for router in (agents.router, admin.router, attachments.router, attachments.library_router, chat.router, collections.router, documents.router,
-               inbox.router, knowledge.router, knowledge.admin_router, knowledge.dept_router, knowledge.library_router,
+               employees.router, inbox.router, knowledge.router, knowledge.admin_router, knowledge.dept_router, knowledge.library_router,
                memories.router, runs.router, templates.router, workflows.router):
     app.include_router(router, dependencies=[Depends(screen_roles.enforce_screen)])
 

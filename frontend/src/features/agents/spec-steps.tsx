@@ -305,6 +305,10 @@ export function KnowledgeStep({ spec, catalog, onChange }: StepProps) {
   const set = (ids: number[]) => onChange({ ...spec, knowledge: ids.length ? [...new Set(ids)] : undefined })
   const all = docs.data ?? []
   const known = new Set(all.map((d) => d.id))
+  // 고른 뒤 지워졌거나 검색에서 빠졌거나 권한이 없어진 문서. 목록은 앞부분만 올 수 있어서, 목록에 없는 것은 서버에 한 번 더 확인한다
+  const unlisted = docs.isSuccess ? picked.filter((id) => !known.has(id)) : []
+  const found = useQuery({ queryKey: ['documents', 'ids', unlisted], queryFn: () => api.documentsByIds(unlisted), enabled: unlisted.length > 0 })
+  const missing = found.isSuccess ? unlisted.filter((id) => !found.data.some((d) => d.id === id)) : []
   const q = query.trim().toLowerCase()
   const hit = (...texts: (string | null | undefined)[]) => !q || texts.some((x) => x?.toLowerCase().includes(q))
   const count = (key: DocTab) => key === 'collections' ? null : all.filter((d) => d.scope === DOC_SCOPE[key] && picked.includes(d.id)).length
@@ -350,6 +354,13 @@ export function KnowledgeStep({ spec, catalog, onChange }: StepProps) {
       </div>
       {!catalog.tools.some((tool) => tool.uses_knowledge && spec.tools.includes(tool.id)) && (
         <p className="rounded-lg bg-warning/10 px-3 py-2 text-xs text-warning">{t('문서 검색 도구를 연결하지 않았어요. 도구 단계에서 사내 문서 도구를 골라야 지식을 찾아 써요.')}</p>
+      )}
+
+      {missing.length > 0 && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg bg-warning/10 px-3 py-2 text-xs text-warning">
+          <span className="min-w-0 flex-1">{t('고른 문서 중 {n}개를 지금 찾을 수 없어요. 지워졌거나, 검색에서 빠졌거나, 볼 권한이 없어진 문서예요.', { n: missing.length })}</span>
+          <Button size="sm" variant="outline" onClick={() => set(picked.filter((id) => !missing.includes(id)))}>{t('찾을 수 없는 문서 빼기')}</Button>
+        </div>
       )}
 
       <div className="h-[420px] overflow-y-auto">

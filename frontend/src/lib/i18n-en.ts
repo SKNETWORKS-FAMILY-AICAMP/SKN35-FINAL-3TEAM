@@ -32,6 +32,7 @@ const BASE: Record<string, string> = {
   '개요': 'Overview',
   '대시보드': 'Dashboard',
   '운영': 'Operations',
+  '직원 관리': 'Employees',
   '공유 요청 승인': 'Share approvals',
   '전사 문서': 'Company documents',
   '추천 템플릿': 'Featured templates',

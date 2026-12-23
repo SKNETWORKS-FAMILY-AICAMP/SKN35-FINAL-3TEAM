@@ -29,6 +29,14 @@ export function useStartChat() {
   })
 }
 
+// 관리자 콘솔 화면을 열 수 있는지: 관리자는 모두, 다른 사람은 보기 권한을 받은 대시보드·정책 규칙·감사 로그만 (서버 require_admin)
+const CONSOLE_VIEWS = ['dashboard', 'policy', 'audit'] as const
+export type ConsoleView = (typeof CONSOLE_VIEWS)[number]
+export const canOpenConsole = (me: T.Me | undefined, view?: ConsoleView) => {
+  const granted = (v: ConsoleView) => ['read', 'write'].includes(me?.screen_permissions?.[v] ?? '')
+  return !!me && (me.is_admin || !!view && granted(view))
+}
+
 // 화면 권한: can('workflows') 는 보기, can('workflows.run') 처럼 점이 붙으면 쓰기(write)가 필요하다.
 // 화면 키는 서버의 역할별 화면 권한(/auth/me 의 screen_permissions)과 맞춘다. 정해지지 않은 화면은 막지 않는다.
 // 불러오기 전엔 ready=false (메뉴·버튼을 그리기 전에 기다린다)

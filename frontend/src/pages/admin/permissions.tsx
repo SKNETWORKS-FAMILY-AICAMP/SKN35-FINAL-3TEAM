@@ -1,9 +1,10 @@
 // 관리자: 화면 권한. 행 = 화면, 열 = 역할. 칸마다 쓰기(보기·쓰기)·보기만·못 봄을 고른다.
 // 한 사람이 역할을 여럿 가지면 가장 좁은 권한이 적용된다. 화면 권한을 정하지 않은 칸은 로그인 역할의 기본 권한으로 결정된다.
-// 바꾼 칸은 표시해 두었다가 역할별로 한 번에 저장한다.
+// 바꾼 칸은 표시해 두었다가 역할별로 한 번에 저장한다. 누구에게 역할을 줄지는 '직원 관리'에서 정한다 (인원 수를 누르면 그 사람들이 보인다).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, Plus, RotateCcw, Save, ShieldAlert } from 'lucide-react'
 import { Fragment, useState } from 'react'
+import { Link } from 'react-router'
 import { toast } from 'sonner'
 import { adminApi } from '@/api/admin'
 import { api } from '@/api/client'
@@ -12,10 +13,9 @@ import { PageHeader, QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { CreateRoleDialog } from '@/features/admin/create-role-dialog'
-import { UserAccessPanel } from '@/features/admin/user-access-panel'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useT } from '@/lib/i18n'
-import { cn, errorMessage } from '@/lib/utils'
+import { cn, errorMessage, ROLE_LABEL } from '@/lib/utils'
 
 const SECTIONS: { title: string; tone: string; screens: [Screen, string][] }[] = [
   { title: '업무 화면 (사용자 앱)', tone: 'bg-accent text-accent-foreground', screens: [
@@ -35,7 +35,6 @@ const CELL: Record<string, string> = {
 }
 const UNSET = 'unset'
 const LEVELS: [ScreenAccess | typeof UNSET, string][] = [[UNSET, '기본 권한'], ['write', '쓰기'], ['read', '보기만'], ['none', '못 봄']]
-const ROLE_LABEL: Record<string, string> = { admin: '관리자', member: '직원', dept_head: '부서장' }
 
 export default function PermissionsPage() {
   const t = useT()
@@ -50,7 +49,6 @@ export default function PermissionsPage() {
   const roles = q.data ?? []
   const value = (role: string, saved: ScreenPermissions) => draft[role] ?? saved
   const changed = roles.filter((r) => draft[r.name])
-  const customRoles = roles.filter((r) => !(r.name in ROLE_LABEL))
 
   const set = (role: string, saved: ScreenPermissions, screen: Screen, level: string) => {
     const next = { ...value(role, saved) }
@@ -98,7 +96,7 @@ export default function PermissionsPage() {
                   {roles.map((r) => (
                     <TableHead key={r.name} className={cn('h-12 w-40 text-center text-sm font-medium', draft[r.name] && 'bg-warning/10')}>
                       {roleLabel(r.name)}
-                      {people(r.name) != null && <span className="block text-[11px] font-normal text-muted-foreground">{t('{n}명', { n: people(r.name) ?? 0 })}</span>}
+                      {people(r.name) != null && <Link to={`/admin/employees?role=${encodeURIComponent(r.name)}`} title={t('이 역할을 가진 사람 보기')} className="block text-[11px] font-normal text-primary underline-offset-2 hover:underline">{t('{n}명', { n: people(r.name) ?? 0 })}</Link>}
                       {draft[r.name] && <span className="block text-[11px] font-normal text-warning">{t('바뀜')}</span>}
                     </TableHead>
                   ))}
@@ -146,7 +144,6 @@ export default function PermissionsPage() {
           <ShieldAlert aria-hidden className="size-4 shrink-0 text-warning" />
           {t('한 사람이 역할을 여럿 가지면 가장 좁은 권한이 적용돼요. 기본 권한은 로그인 역할과 해당 화면의 서버 설정을 따릅니다.')}
         </p>
-        {q.data && <UserAccessPanel customRoles={customRoles} label={roleLabel} />}
       </div>
       {creating && <CreateRoleDialog roles={roles} label={roleLabel} onClose={() => setCreating(false)} />}
     </div>

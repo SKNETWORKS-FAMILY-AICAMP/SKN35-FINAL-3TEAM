@@ -1,14 +1,14 @@
 // 화면 목록과 앱 틀. 메뉴 묶음·이름·아이콘·주소를 여기 한 곳에서 정하고, 왼쪽 메뉴·위쪽 경로 줄·라우트가 모두 이 목록을 읽는다.
 // 관리자 콘솔(/admin/*)은 메뉴 묶음 전체를 관리자용으로 바꿔 끼운다.
 import type { LucideIcon } from 'lucide-react'
-import { Bot, KeyRound, LayoutTemplate, ListChecks, MessageSquare, Plug, Share2, ShieldCheck, Workflow } from 'lucide-react'
+import { Bot, KeyRound, LayoutTemplate, ListChecks, MessageSquare, Plug, Share2, ShieldCheck, Users, Workflow } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { CircleCheck, FileText, House, LayoutDashboard } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { matchPath, Navigate, Route, Routes, useLocation } from 'react-router'
 import { toast } from 'sonner'
 import { api, ApiRequestError } from '@/api/client'
-import { useCan, useMe, usePendingApprovals, useSharesToDecide } from '@/api/hooks'
+import { canOpenConsole, useCan, useMe, usePendingApprovals, useSharesToDecide, type ConsoleView } from '@/api/hooks'
 import type { Me } from '@/api/types'
 import { QueryStatus } from '@/components/layout'
 import { Shell } from '@/components/shell'
@@ -17,6 +17,7 @@ import { errorMessage } from '@/lib/utils'
 import AuditPage from '@/pages/admin/audit'
 import CompanyDocsPage from '@/pages/admin/company-docs'
 import DashboardPage from '@/pages/admin/dashboard'
+import EmployeesPage from '@/pages/admin/employees'
 import McpServersPage from '@/pages/admin/mcp-servers'
 import PermissionsPage from '@/pages/admin/permissions'
 import PoliciesPage from '@/pages/admin/policies'
@@ -36,8 +37,9 @@ import WorkflowEditorPage from '@/pages/user/workflow-editor'
 import WorkflowsPage from '@/pages/user/workflows'
 
 // icon 이 없는 화면은 메뉴에 안 나오는 상세 화면. 경로 줄에는 목록 이름 뒤에 상세 화면이 useCrumb 으로 준 이름이 붙는다
-// perm 은 화면 권한 키 (/auth/me 의 screen_permissions). 권한이 없으면 메뉴에서 빠지고 주소로 와도 막힌다. 관리자 화면은 is_admin 으로만 가른다
-type Screen = { path: string; route?: string; name: string; icon?: LucideIcon; perm?: string; element: ReactNode }
+// perm 은 화면 권한 키 (/auth/me 의 screen_permissions). 권한이 없으면 메뉴에서 빠지고 주소로 와도 막힌다
+// view 는 관리자가 아니어도 보기 권한을 주면 열리는 콘솔 화면. 나머지 콘솔 화면은 관리자만 연다
+type Screen = { path: string; route?: string; name: string; icon?: LucideIcon; perm?: string; view?: ConsoleView; element: ReactNode }
 type Group = { title: string; screens: Screen[] }
 
 const BRAND = 'Agent Argus'
@@ -61,23 +63,22 @@ const USER_GROUPS: Group[] = [
 ]
 
 const ADMIN_GROUPS: Group[] = [
-  { title: '개요', screens: [{ path: '/admin/dashboard', name: '대시보드', icon: LayoutDashboard, element: <DashboardPage /> }] }, // 관리자 첫 화면
+  { title: '개요', screens: [{ path: '/admin/dashboard', name: '대시보드', icon: LayoutDashboard, view: 'dashboard', element: <DashboardPage /> }] }, // 관리자 첫 화면
   { title: '운영', screens: [
+    { path: '/admin/employees', name: '직원 관리', icon: Users, element: <EmployeesPage /> },
     { path: '/admin/shares', name: '공유 요청 승인', icon: Share2, element: <SharesPage /> },
     { path: '/admin/documents', name: '전사 문서', icon: FileText, element: <CompanyDocsPage /> },
     { path: '/admin/templates', name: '추천 템플릿', icon: LayoutTemplate, element: <TemplatesAdminPage /> },
   ] },
   { title: '연결·보안', screens: [
     { path: '/admin/mcp', name: 'MCP 서버', icon: Plug, element: <McpServersPage /> },
-    { path: '/admin/policies', name: '정책 규칙', icon: ShieldCheck, element: <PoliciesPage /> },
+    { path: '/admin/policies', name: '정책 규칙', icon: ShieldCheck, view: 'policy', element: <PoliciesPage /> },
     { path: '/admin/permissions', name: '화면 권한', icon: KeyRound, element: <PermissionsPage /> },
   ] },
   { title: '기록', screens: [
-    { path: '/admin/audit', name: '감사 로그', icon: ListChecks, element: <AuditPage /> },
+    { path: '/admin/audit', name: '감사 로그', icon: ListChecks, view: 'audit', element: <AuditPage /> },
   ] },
 ]
-
-const ADMIN_HOME = ADMIN_GROUPS[0].screens[0].path
 
 // 메뉴·경로 줄 이름은 고른 언어로 바꿔 보여 준다 (lib/i18n.ts). 목록 안의 이름은 한국어 원문 그대로 둔다
 const menu = (groups: Group[], t: (ko: string) => string) =>
@@ -100,24 +101,25 @@ function Workspace({ me }: { me?: Me }) {
   const pending = usePendingApprovals().data?.length ?? 0
   const shares = useSharesToDecide(ready).data ?? 0 // 내가 결정할 공유 요청 (부서장·관리자)
   const { pathname } = useLocation()
-  const admin = !!me?.is_admin && pathname.startsWith('/admin')
+  const adminGroups = ADMIN_GROUPS.map((g) => ({ ...g, screens: g.screens.filter((s) => canOpenConsole(me, s.view)) })).filter((g) => g.screens.length)
+  const adminHome = adminGroups[0]?.screens[0].path // 열 수 있는 콘솔 화면이 없으면 undefined
+  const admin = !!adminHome && pathname.startsWith('/admin')
   const unread = useQuery({ queryKey: ['inbox', 'unread'], queryFn: api.inbox.unread,
     enabled: ready && !admin && can('inbox'), refetchInterval: 30000 }).data?.unread ?? 0
   const allowed = (s: Screen) => !s.perm || can(s.perm)
   const userGroups = USER_GROUPS.map((g) => ({ ...g, screens: g.screens.filter(allowed) })).filter((g) => g.screens.length)
-  const adminGroups = ADMIN_GROUPS.map((g) => ({ ...g, screens: g.screens.filter(allowed) })).filter((g) => g.screens.length)
-  const visible = [...screens(USER_GROUPS), ...(me?.is_admin ? screens(ADMIN_GROUPS) : [])]
+  const visible = [...screens(USER_GROUPS), ...screens(adminGroups)]
   const current = visible.find((s) => matchPath(s.route ?? s.path, pathname))
   const userHome = userGroups[0]?.screens[0].path ?? '/' // 시안: 첫 화면은 홈
 
   return (
     <Shell
       admin={admin} // 시안: 관리자 콘솔은 위쪽 줄 없이 왼쪽 메뉴만
-      home={admin ? ADMIN_HOME : userHome}
+      home={admin ? adminHome : userHome}
       groups={menu(admin ? adminGroups : userGroups, t)}
       counts={{ ...(can('approvals') && { '/approvals': pending, '/shares': shares }), ...(can('inbox') && { '/inbox': unread }),
         ...(me?.is_admin && { '/admin/shares': shares }) }}
-      switchTo={me?.is_admin ? (admin ? { to: userHome, label: t('업무 화면으로') } : { to: ADMIN_HOME, label: t('관리자 콘솔') }) : undefined}
+      switchTo={adminHome ? (admin ? { to: userHome, label: t('업무 화면으로') } : { to: adminHome, label: t('관리자 콘솔') }) : undefined}
       crumbs={current ? [t(current.group), t(current.name)] : [BRAND]}
       me={me}
       onLogout={() => {
@@ -126,10 +128,10 @@ function Workspace({ me }: { me?: Me }) {
     >
       {ready && (
         <Routes>
-          <Route path="/" element={userHome === '/' ? <Notice text={t('쓸 수 있는 화면이 없어요. 관리자에게 화면 권한을 요청해 주세요.')} /> : <Navigate to={me?.is_admin ? ADMIN_HOME : userHome} replace />} />
-          <Route path="/login" element={<Navigate to={me?.is_admin ? ADMIN_HOME : userHome} replace />} />
+          <Route path="/" element={userHome === '/' ? <Notice text={t('쓸 수 있는 화면이 없어요. 관리자에게 화면 권한을 요청해 주세요.')} /> : <Navigate to={me?.is_admin && adminHome ? adminHome : userHome} replace />} />
+          <Route path="/login" element={<Navigate to={me?.is_admin && adminHome ? adminHome : userHome} replace />} />
           <Route path="/inbox" element={<Navigate to={userHome} replace />} />
-          {me?.is_admin && <Route path="/admin" element={<Navigate to={ADMIN_HOME} replace />} />}
+          {adminHome && <Route path="/admin" element={<Navigate to={adminHome} replace />} />}
           {visible.map((s) => (
             <Route key={s.path} path={s.route ?? s.path}
               element={allowed(s) ? s.element : <Notice text={t("'{name}' 화면을 쓸 권한이 없어요. 필요하면 관리자에게 요청해 주세요.", { name: t(s.name) })} />} />

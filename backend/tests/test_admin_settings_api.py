@@ -18,7 +18,7 @@ from app.services.mcp_servers import McpError, McpHub
 from core.middleware.egress import Destination
 from app.services.workflow_drafts import draft_workflow
 from db.engine import get_session
-from db.models import Doc, DocVersion, User
+from db.models import AuditLog, Doc, DocVersion, User
 from db.seed_org import seed_org
 from tests.conftest import needs_db
 from tests.fakes import make_tools, scripted
@@ -106,10 +106,13 @@ async def test_mcp_hub_registers_edits_and_removes_tools(db_sessions, monkeypatc
     assert {sid: (s["external"], s["max_doc_grade"]) for sid, s in builtin.items()} == {
         sid: (cfg["external"], cfg["max_doc_grade"]) for sid, cfg in hub.builtin.items()}
     with pytest.raises(McpError) as error:
-        await hub.delete("gmail")
+        await hub.delete("gmail", SimpleNamespace(id=None))
     assert error.value.status == 409
 
-    admin = SimpleNamespace(id=None)
+    async with db_sessions() as session:
+        await seed_org(session)
+        admin = await session.scalar(select(User).where(User.login_id == "admin"))
+        await session.commit()
     with pytest.raises(McpError):
         await hub.create({"id": "Bad-Id", "label": "x", "profile": "calc"}, admin)
     with pytest.raises(McpError):  # 운영자가 허용하지 않은 프로필
@@ -138,7 +141,14 @@ async def test_mcp_hub_registers_edits_and_removes_tools(db_sessions, monkeypatc
     broken = await hub.refresh("calc")
     assert broken["status"] == "unreachable" and "calc__add_row" not in live
     assert [p.status for p in await hub.history("calc", 10)][:2] == ["unreachable", "connected"]
-    await hub.delete("calc")
+    await hub.delete("calc", admin)
+    async with db_sessions() as session:  # 등록·수정·삭제가 모두 감사 로그에 남는다
+        logs = [log for log in await session.scalars(select(AuditLog).where(
+            AuditLog.target_type == "mcp_server", AuditLog.user_id == admin.id).order_by(AuditLog.id))
+            if log.context["server_id"] == "calc"]
+    assert [log.event_type for log in logs] == ["mcp_server_created", *["mcp_server_changed"] * 3, "mcp_server_deleted"]
+    assert logs[1].context["changes"] == {"max_doc_grade": [None, 2]} and logs[2].context["changes"] == {}
+    assert logs[3].context["changes"]["tool:calc__add_row"] == [None, {"effect": "send"}]
     assert {s["id"] for s in await hub.list()} == before
     assert not any(name.startswith("calc__") for name in hub.destinations)
     assert not any(name.startswith("calc__") for name in live)
