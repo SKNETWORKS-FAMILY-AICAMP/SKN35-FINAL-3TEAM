@@ -50,7 +50,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 # 파서 코드를 고치면 이 이름도 꼭 올린다: 저장된 파싱본은 이름이 같으면 다시 파싱하지 않고 그대로 쓴다 (tools/parse_doc.load_cache).
-PARSER_VERSION = "parsers 0.5.3 (글자층 깨진 쪽을 스캔처럼, 표 사이에서 가상 테두리 끊기·바깥 열 되살리기·나란한 상자·위아래 트인 표, 거의 빈 글자층, 두 쪽 나란히, 나란한 표·단계 상자·빈 바깥 열, 모델 표 보정은 쪼개진 열 잇기만 2026-12-21)"
+PARSER_VERSION = "parsers 0.5.4 (토막 세로선으로 열 나누기, 쪽마다 어긋난 열 맞춰 잇기, 이은 표의 뒤 쪽 위치 2026-12-22 / 글자층 깨진 쪽을 스캔처럼, 표 사이에서 가상 테두리 끊기·바깥 열 되살리기·나란한 상자·위아래 트인 표, 거의 빈 글자층, 두 쪽 나란히, 나란한 표·단계 상자·빈 바깥 열, 모델 표 보정은 쪼개진 열 잇기만 2026-12-21)"
 PDF_READ_THREADS = 1       # docling-parse 읽기 스레드 수 (이유는 _docling)
 SCHEMA = "parse_result/1"
 MODELS_ENV = "PARSER_MODELS_DIR"   # 모델 폴더 (heron 배치, TableFormer, RapidOcr) — 용량이 커서 git 에 넣지 않는다

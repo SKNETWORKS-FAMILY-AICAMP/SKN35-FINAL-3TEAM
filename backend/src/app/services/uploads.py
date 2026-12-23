@@ -413,8 +413,10 @@ def _attachment_note() -> str:
     """첨부는 DB 에 적재된 문서라 deepagents 기본 파일 도구(ls·read_file·grep 등)의 가상 파일 칸에는 없다.
     모르면 없는 경로를 뒤지다 모델 호출 한도를 쓴다 → 목록과 함께 읽는 도구를 알려 준다 (도구 이름은 도구 정의에서)."""
     from core.tools.attachment import ATTACHMENT_SPEC
+    from core.tools.table_query import TABLE_QUERY_SPEC
     return (f"(첨부 파일은 파일 도구(ls·read_file·glob·grep)로는 보이지 않습니다. "
-            f"{ATTACHMENT_SPEC.display_name}({ATTACHMENT_SPEC.name})에 file_id를 넘겨 읽으세요.)\n")
+            f"{ATTACHMENT_SPEC.display_name}({ATTACHMENT_SPEC.name})에 file_id를 넘겨 읽고, "
+            f"엑셀 같은 표에서 줄을 고르거나 세거나 계산할 때는 {TABLE_QUERY_SPEC.display_name}({TABLE_QUERY_SPEC.name})을 쓰세요.)\n")
 
 
 def attachment_context(content: str, attachments: list[dict]) -> str:
@@ -431,7 +433,7 @@ def split_attachment_context(content: str) -> tuple[str, list[dict]]:
     if not marker:
         return content, []
     try:
-        files = json.loads(listing.removeprefix(_attachment_note()))  # 안내 줄이 없던 예전 대화도 그대로 읽힌다
+        files = json.loads(listing.rsplit("\n", 1)[-1])  # 목록은 늘 마지막 줄. 안내 줄이 없거나 문구가 달랐던 예전 대화도 읽힌다
     except ValueError:
         return content, []
     if not isinstance(files, list):

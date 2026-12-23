@@ -94,3 +94,12 @@ def test_new_row_kept_when_last_line_short():
     """앞 쪽 끝줄이 짧게 끝났으면(문단 끝) 뒤 쪽 첫 행은 새 행이다."""
     (t,) = merge_parts(list(_split_parts(350)), _always)
     assert t.rows == 4
+
+
+def test_same_columns_drifting_between_pages_stay_same_columns():
+    """열 경계가 쪽마다 1~2pt 어긋난 표를 이어도 열 수가 늘지 않는다 (주택소유통계 48~51쪽: 10열 → 17열)."""
+    head = [PCell(0, 0, 1, 1, "지역"), PCell(0, 1, 1, 1, "주택"), PCell(0, 2, 1, 1, "비중")]
+    a = _part(1, 700, 60, [50, 150, 250, 350], head + [PCell(1, 0, 1, 1, "중구"), PCell(1, 1, 1, 1, "10"), PCell(1, 2, 1, 1, "1.0")])
+    b = _part(2, 760, 500, [50, 151.4, 248.7, 350], head + [PCell(1, 0, 1, 1, "동구"), PCell(1, 1, 1, 1, "20"), PCell(1, 2, 1, 1, "2.0")])
+    out = merge_parts([a, b], _always)
+    assert len(out) == 1 and (out[0].rows, out[0].cols) == (3, 3)

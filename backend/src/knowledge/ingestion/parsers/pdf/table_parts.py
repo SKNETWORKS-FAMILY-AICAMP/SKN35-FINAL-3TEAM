@@ -145,8 +145,11 @@ def row_rules(cells, bbox: Rect, hs) -> RowRules:
 # ------------------------------------------------------------------ 열 경계 합집합 (unionCoords)
 def _union_coords(a: list[float], b: list[float]):
     """앞 조각 경계는 그대로, 뒤 조각 경계는 가까운 쌍부터 앞 조각 경계와 짝짓는다. 짝 없는 뒤 경계는 새 경계."""
-    drift = len(a) == len(b) and all(abs(x - y) <= PART_COL_TOL for x, y in zip(a, b))
-    tol = PART_COL_TOL if drift else PART_COL_SNAP
+    # 열 수가 같고 경계가 모두 이음 오차(_shifted_same 과 같은 값) 안이면 같은 열이 쪽마다 조금 어긋난 것 → 순서대로 짝짓는다.
+    # 전에는 1.0pt 를 넘으면 새 열로 세어, 이어진 10열 표가 17열이 됐다 (v8 주택소유 48~51쪽: 어긋남 1.4pt, 2026-12-22)
+    if len(a) == len(b) and all(abs(x - y) <= CONTINUATION_COL_TOL for x, y in zip(a, b)):
+        return list(a), dict(zip(b, a))
+    tol = PART_COL_SNAP
     pairs = sorted((abs(x - v), i, v, x) for i, v in enumerate(b) for x in a if abs(x - v) <= tol)
     mp, taken = {}, set()
     for _, _, v, x in pairs:
