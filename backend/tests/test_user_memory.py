@@ -92,11 +92,12 @@ async def test_app_saves_agent_only_reads_and_user_manages_memory(db_sessions):
     outcome = await run(model, "t1")
     assert (await memos(), outcome.state["memory_result"]) == ({}, None)
 
-    # 직원이 기억해 달라고 하면 답이 끝난 뒤 서버가 공통·에이전트 메모로 나눠 저장한다
+    # 직원이 기억해 달라고 하면 답하기 전에 서버가 공통·에이전트 메모로 나눠 저장하고, 이번 답부터 그 메모가 들어온다
     outcome = await run(scripted(AIMessage(content="알겠어요")), "t2",
                         extracted=f"- 답 형식: 표\n- {MEMORY.agent_mark} 금액: 원 단위")
     assert outcome.reply == "알겠어요" and outcome.state["memory_result"] == {"saved": True, "reason": None}
     assert await memos() == {None: "- 답 형식: 표", agent.id: "- 금액: 원 단위"}
+    assert outcome.state["memory_contents"] == {"/memories/me.md": "- 답 형식: 표", "/memories/agent.md": "- 금액: 원 단위"}
 
     # 다음 대화: 두 메모가 처음부터 들어온다. 시험(read)에서는 저장하지 않는다
     outcome = await run(scripted(AIMessage(content="네")), "t3", "read", extracted="- 답 형식: 줄글")
@@ -173,7 +174,7 @@ def test_split_lines_sends_marked_lines_to_agent_memo():
     assert split_lines(text, "[이 에이전트]") == {"me.md": ["- 직급: 과장"], "agent.md": ["- 답 형식: 표", "- 금액: 원 단위"]}
 
 
-async def test_after_agent_saves_only_what_the_employee_asked_to_remember():
+async def test_saves_only_what_the_employee_asked_to_remember():
     from langchain.agents import create_agent
     from langchain_core.messages import HumanMessage
 
@@ -221,3 +222,58 @@ async def test_after_agent_saves_only_what_the_employee_asked_to_remember():
     assert (await run(extracted=MEMORY.none_answer))[:2] == ({}, None)
     # 뽑는 모델이 실패해도 실행은 끝나고, 저장하지 못했다고 알린다
     assert (await run(fail=True))[:2] == ({}, {"saved": False, "reason": MEMORY.failed_text})
+
+
+async def test_model_answers_after_saving_and_knows_the_result():
+    """저장이 먼저다: 답하는 모델은 방금 저장한 메모와 저장 결과를 보고 답한다. 같은 대화의 다음 차례에는 결과가 남지 않는다."""
+    from langchain.agents import create_agent
+    from langchain_core.messages import HumanMessage
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from permission.contracts import Principal
+
+    class Memos(NoMemos):
+        """DB 없이: 넣은 줄이 바로 메모가 되는 저장소."""
+
+        content, problem = "", None
+
+        async def adownload_files(self, paths):
+            found = await super().adownload_files(paths)
+            if self.content:
+                found[0].content, found[0].error = self.content.encode("utf-8"), None
+            return found
+
+        async def amerge(self, name, lines):
+            if self.problem is None:
+                self.content = "\n".join(lines)
+            return self.problem
+
+    class Extractor:
+        async def ainvoke(self, messages):
+            return AIMessage(content="- 답 형식: 표")
+
+    model = scripted(*[AIMessage(content=str(n)) for n in range(3)])
+    seen: list[str] = []
+
+    class Spy(UserMemoryMiddleware):
+        async def awrap_model_call(self, request, handler):
+            async def heard(prepared):
+                seen.append(prepared.system_message.text)
+                return await handler(prepared)
+            return await super().awrap_model_call(request, heard)
+
+    backend = Memos(MEMORY, sessions=None)
+    agent = create_agent(model=model, tools=[], middleware=[Spy(backend, extractor=Extractor)], context_schema=RunContext,
+                         checkpointer=InMemorySaver())
+    ctx = RunContext(Principal(user_id="G1002"), session_id="t", agent_id="1", run_id="t", memory="write")
+    for said in ("금리가 뭐야?", "표로 받는 걸 좋아해. 기억해 줘", "고마워"):
+        await agent.ainvoke({"messages": [HumanMessage(said)]}, {"configurable": {"thread_id": "t"}}, context=ctx)
+    before, saved, after = seen
+    assert "- 답 형식: 표" not in before and MEMORY.saved_note not in before
+    assert "- 답 형식: 표" in saved and MEMORY.saved_note in saved
+    assert "- 답 형식: 표" in after and MEMORY.saved_note not in after
+
+    backend.problem, model_failed = MEMORY.blocked_text, scripted(AIMessage(content="네"))
+    agent = create_agent(model=model_failed, tools=[], middleware=[Spy(backend, extractor=Extractor)], context_schema=RunContext)
+    await agent.ainvoke({"messages": [HumanMessage("이 번호 기억해 줘")]}, context=ctx)
+    assert MEMORY.failed_note.format(reason=MEMORY.blocked_text) in seen[-1] and MEMORY.saved_note not in seen[-1]

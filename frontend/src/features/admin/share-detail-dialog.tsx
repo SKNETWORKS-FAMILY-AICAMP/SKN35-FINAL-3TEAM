@@ -41,7 +41,7 @@ export function ShareDetailDialog({ request, onClose }: { request: ShareRequest;
         {d && !spec && <p className="text-sm text-muted-foreground">{t('제출한 버전을 찾을 수 없어요.')}</p>}
         {d && spec && (
           <div className="grid gap-5">
-            {d.safeguard?.flagged && (
+            {!!d.safeguard?.flagged.length && (
               <p className="flex items-start gap-2 rounded-lg bg-warning/10 px-3 py-2 text-[13px] text-warning">
                 <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />{t('지시문에 모델을 속이려는 것으로 의심되는 문장이 있어요. 아래 지시문을 꼭 읽어 보세요.')}
               </p>

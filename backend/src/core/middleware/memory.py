@@ -7,9 +7,10 @@
 조립 함수(agents/deep/builder.py)가 /memories/ 경로를 이 저장소로 잇는다.
 
 저장은 애플리케이션만 한다. 에이전트는 읽기만 하고, 파일 도구로 고치려 하면 거절한다.
-  직원이 기억해 달라고 하면(memory.request_patterns) 실행이 끝난 뒤(after_agent) 사내 모델(memory.extract_model)이
+  직원이 기억해 달라고 하면(memory.request_patterns) 답하기 전에(before_agent) 사내 모델(memory.extract_model)이
   직원의 말에서만 기억할 줄을 뽑고, 서버가 공통·에이전트 메모로 나눠 저장한다. 문서·도구 결과·답변은 뽑는 모델에 주지 않는다.
-  '- 항목: 내용' 줄은 같은 항목 줄을 바꾸고, 나머지는 덧붙인다. 결과는 state 의 memory_result 에 남아 화면에 보인다.
+  '- 항목: 내용' 줄은 같은 항목 줄을 바꾸고, 나머지는 덧붙인다. 결과는 state 의 memory_result 에 남아 화면에 보이고,
+  답하는 모델에도 알려 준다 (saved_note·failed_note). 저장한 뒤에 답하므로 모델이 결과를 모른 채 지어내지 않는다.
 
 지키는 것:
 - 누구의 메모인지는 실행 컨텍스트(RunContext)의 사용자·에이전트로만 정한다. 모델이 고를 수 없다.
@@ -41,11 +42,13 @@ from deepagents.backends.protocol import (
     WriteResult,
 )
 from deepagents.backends.utils import create_file_data, slice_read_response
+from deepagents.middleware._utils import append_to_system_message
 from deepagents.middleware.memory import MemoryMiddleware, MemoryState
 from langchain.agents.middleware import ModelRequest, ModelResponse
 from langchain_core.language_models import BaseChatModel
 from langchain.agents.middleware import pii as lc_pii
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime, get_runtime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -72,6 +75,8 @@ class MemoryConfig:
     too_long_text: str
     readonly_text: str
     failed_text: str  # 뽑는 모델을 부르지 못해 저장하지 못했을 때 직원에게 보일 말
+    saved_note: str  # 저장한 뒤 답하는 모델에 알려 줄 말
+    failed_note: str  # 저장하지 못했을 때 답하는 모델에 알려 줄 말 ({reason}: 직원에게 보일 이유)
     detectors: tuple[Callable[[str], list], ...]
     path_mentions: tuple[tuple[re.Pattern, str], ...] = ()  # 답에서 메모 경로를 지우는 [찾을 글, 바꿀 글]
     requests: tuple[re.Pattern, ...] = ()  # 직원이 기억해 달라고 하는 말 (이게 있어야 서버가 뽑아 저장한다)
@@ -90,7 +95,8 @@ def memory_config(raw: Mapping[str, Any], pii: Mapping[str, Any]) -> MemoryConfi
     detectors += [_regex_detector(pattern) for pattern in (pii.get("patterns") or {}).values()]
     return MemoryConfig(max_chars=raw["max_chars"], system_prompt=raw["system_prompt"], blocked_text=raw["blocked_text"],
                         too_long_text=raw["too_long_text"], readonly_text=raw["readonly_text"],
-                        failed_text=raw["failed_text"], detectors=tuple(detectors),
+                        failed_text=raw["failed_text"], saved_note=raw["saved_note"], failed_note=raw["failed_note"],
+                        detectors=tuple(detectors),
                         path_mentions=tuple((re.compile(a), b) for a, b in raw.get("path_mentions") or []),
                         requests=tuple(re.compile(x) for x in raw.get("request_patterns") or []),
                         extract_model=raw.get("extract_model"), extract_prompt=(raw.get("extract_prompt") or "").strip(),
@@ -304,7 +310,7 @@ class UserMemoryState(MemoryState):
 
 class UserMemoryMiddleware(MemoryMiddleware):
     """두 메모를 시스템 프롬프트에 넣는다. 조립 함수가 memory_backend 로 /memories/ 경로를 잇는다.
-    실행이 끝나면(after_agent) 직원이 기억해 달라고 한 차례에서 기억할 줄을 뽑아 서버가 저장한다.
+    직원이 기억해 달라고 한 차례면 답하기 전에(before_agent) 기억할 줄을 뽑아 저장하고, 결과를 모델에 알려 준다.
     extractor 는 사내 모델(memory.extract_model)을 만드는 함수다. None 이면 저장하지 않는다."""
 
     state_schema = UserMemoryState
@@ -313,6 +319,21 @@ class UserMemoryMiddleware(MemoryMiddleware):
         super().__init__(backend=backend, sources=list(SOURCES), system_prompt=backend.config.system_prompt)
         self.memory_backend = backend
         self.extractor = extractor
+
+    async def abefore_agent(self, state: UserMemoryState, runtime: Runtime, config: RunnableConfig) -> dict[str, Any]:
+        result = await self._store(state, runtime.context)
+        if result and result["saved"]:  # 같은 대화에서 전에 읽어 둔 메모가 있어도, 방금 저장한 줄까지 다시 읽는다
+            state = {key: value for key, value in state.items() if key != "memory_contents"}
+        loaded = await super().abefore_agent(state, runtime, config)
+        return {**(loaded or {}), "memory_result": result}  # 앞 차례의 결과가 남지 않게 늘 새로 적는다
+
+    def modify_request(self, request: ModelRequest) -> ModelRequest:
+        request = super().modify_request(request)
+        if (result := request.state.get("memory_result")) is None:
+            return request
+        config = self.memory_backend.config
+        note = config.saved_note if result["saved"] else config.failed_note.format(reason=result["reason"])
+        return request.override(system_message=append_to_system_message(request.system_message, note))
 
     def _hide_paths(self, response: ModelResponse) -> ModelResponse:
         """직원에게 갈 답(도구 호출 없는 글)에서 메모 파일 경로를 지운다."""
@@ -347,9 +368,6 @@ class UserMemoryMiddleware(MemoryMiddleware):
         earlier = said[:-1][-config.earlier_messages:] if config.earlier_messages else []
         return "\n".join([*(f"[앞서 한 말] {text}" for text in earlier), f"[이번 말] {now}"])
 
-    async def aafter_agent(self, state: Mapping[str, Any], runtime: Runtime) -> dict[str, Any]:
-        return {"memory_result": await self._store(state, runtime.context)}  # 앞 차례의 결과가 남지 않게 늘 새로 적는다
-
     async def _store(self, state: Mapping[str, Any], context: Any) -> MemoryResult | None:
         if (said := self._said(state, context)) is None:
             return None
@@ -361,7 +379,7 @@ class UserMemoryMiddleware(MemoryMiddleware):
                 f"- {config.agent_mark} {line.removeprefix('-').strip()}" for line in memos.get(SOURCES[1], "").splitlines() if line.strip())])
             prompt = config.extract_prompt.format(memo=memo.strip() or "(없음)", agent_mark=config.agent_mark)
             reply = await self.extractor().ainvoke([SystemMessage(prompt), HumanMessage(said)])
-        except Exception:  # 답은 이미 나왔다. 저장만 실패로 알린다
+        except Exception:  # 저장하지 못해도 답은 한다. 저장만 실패로 알린다
             log.exception("기억할 줄을 뽑지 못했습니다")
             return {"saved": False, "reason": config.failed_text}
         if reply.text.strip().strip("'\" .-") == config.none_answer:

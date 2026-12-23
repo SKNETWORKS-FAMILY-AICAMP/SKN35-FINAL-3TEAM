@@ -653,7 +653,7 @@ export interface ShareRequest {
 export interface ShareRequestDetail extends ShareRequest {
   version_no: number | null
   description: string | null
-  safeguard: { flagged?: boolean } | null
+  safeguard: { checked: number; unchecked: number; flagged: { name: string; excerpt: string; where?: string }[] } | null // 지시문 판정. 걸린 문장이 없으면 flagged 가 빈 목록
   submitted_spec: (Partial<Omit<AgentSpec, 'subagents'>> & { subagents?: (string | { name?: string; system_prompt?: string })[] }) | null
   knowledge: { id: number; title: string; security_grade: number; scope: AgentScope }[]
   missing_knowledge: number // 제출한 뒤 지워진 문서 수
