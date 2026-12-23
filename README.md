@@ -7,7 +7,7 @@
 - **권한·승인·감사**: 도구를 부를 때마다 거친다. 순서는 ABAC 권한 검사 → 필요하면 승인 → 실행 → 감사 로그.
 - **모델**
   - 채팅: KRAFTON Raon-1-mini. RunPod 파드의 llama.cpp 서버에서 돈다.
-  - 검사: 도구 결과 지시문 검사와 발송 전 글 검사는 Kanana Safeguard로 한다.
+  - 검사: 도구 결과·문서 적재의 지시문 검사는 Raon이 공격 문장을 고르는 방식으로, 에이전트 게시 검사와 발송 전 글 검사는 Kanana Safeguard로 한다 (`backend/config/safeguard.yaml`).
   - 외부 모델(OpenAI)은 관리자가 허용한 경우에만 쓴다.
 
 ## 폴더 구조
@@ -125,7 +125,7 @@ docker compose run --rm --no-deps backend sh -c "alembic upgrade head && python 
 |---|---|---|
 | 채팅 모델 | `LLM_BASE_URL` · `LLM_MODEL` · `LLM_API_KEY` | Raon 서버 주소·모델·키 |
 | 외부 모델 | `OPENAI_MODEL` · `OPENAI_API_KEY` | 관리자가 허용할 때만 쓴다 |
-| 검사 | `INJECTION_GUARD_*` · `SIREN_GUARD_*` | Kanana 지시문 검사 · 발송 전 글 검사 |
+| 검사 | `INJECTION_GUARD_*` · `SIREN_GUARD_*` | Kanana 게시 검사 · 발송 전 글 검사 (도구 결과·문서 적재 검사는 `LLM_*` 서버를 쓴다) |
 | 설정 파일 | `CONFIG_PROFILE` | `backend/config/profiles/<이름>/` 을 겹쳐 읽는다 (예: bank) |
 | DB·문서 | `DATABASE_URL` · `EMBEDDING_MODEL_PATH` · `RERANKER_MODEL_PATH` · `PARSER_MODELS_DIR` | 임베딩 모델이 없으면 문서 검색 도구를 등록하지 않는다 |
 | MCP | `GMAIL_MCP_URL` · `MARKET_MCP_URL` · `GDRIVE_MCP_URL` · `ARGUS_MCP_PROFILES` | 비우면 그 도구를 등록하지 않는다 |

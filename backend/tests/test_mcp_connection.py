@@ -78,7 +78,7 @@ async def gmail_server(tmp_path):
 
 async def test_search_runs_and_send_waits_for_approval(tmp_path, monkeypatch):
     for name in ("GDRIVE_MCP_URL", "MARKET_MCP_URL", "EXTRA_MCP_URLS", "GMAIL_MCP_USER_MAP",
-                 "INJECTION_GUARD_BASE_URL"):
+                 "LLM_MODEL", "INJECTION_GUARD_BASE_URL"):
         monkeypatch.delenv(name, raising=False)
     send = {"to": ["kim@example.com"], "subject": "회의", "body": "10시에 뵙겠습니다."}
     models = {

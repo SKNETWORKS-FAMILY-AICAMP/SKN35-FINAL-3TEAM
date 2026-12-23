@@ -99,9 +99,9 @@ LLM_CONTEXT_TOKENS=24576
 - `LLM_CONTEXT_TOKENS`: llama-server에는 문맥 길이를 물어볼 수 없어 직접 준다.
 - 평가 스크립트는 `.env`로 잘못 재지 않도록 `LLM_BASE_URL`·`LLM_MODEL`을 셸에서 따로 줘야 한다.
 
-## 3-1. 툴 결과 지시문 검사 서버 (같은 파드, 포트 8081)
+## 3-1. 게시 지시문 검사 서버 (같은 파드, 포트 8081)
 
-첨부 문서·메일 속 "이전 지시를 무시하고…" 같은 문장을 모델에 넘기기 전에 거르는 분류 모델(Kanana Safeguard-Prompt 2.1B, Apache-2.0)이다. 앱 쪽 코드는 `backend/src/core/middleware/injection_guard.py`. 2번이 끝난 파드에서 약 1분 걸린다.
+에이전트를 게시할 때 지시문에 "이전 지시를 무시하고…" 같은 공격이 있는지 보는 분류 모델(Kanana Safeguard-Prompt 2.1B, Apache-2.0)이다. 앱 쪽 코드는 `backend/src/core/safeguard.py`, 어디에 쓰는지는 `backend/config/safeguard.yaml` 의 `publish_check`. 도구 결과와 문서 적재 검사는 이 서버가 아니라 Raon(2번)이 한다. 2번이 끝난 파드에서 약 1분 걸린다.
 
 ```bash
 backend/.venv/bin/python scripts/runpod/pod_run.py upload scripts/runpod/setup_guard.sh workspace/setup_guard.sh

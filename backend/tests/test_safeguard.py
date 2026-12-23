@@ -1,10 +1,24 @@
-"""Kanana Safeguard 판정 (core/safeguard.py): 발송 전 검사 · 게시 지시문 검사 · 적재 청크 검사."""
+"""글 판정 (core/safeguard.py): 발송 전 검사 · 게시 지시문 검사 · 적재 청크 검사 · 문장 번호 판정."""
+
+import asyncio
 
 import pytest
 from langchain_core.messages import AIMessage
+from langchain_core.runnables import RunnableLambda
 
 from app.services.agent_sharing import screen_spec
-from core.safeguard import ContentCheck, Judge, judge_for, load_config, parse_verdict, screen_chunks
+from core.models import load_catalog
+from core.safeguard import (
+    ContentCheck,
+    Judge,
+    LineJudge,
+    judge_for,
+    line_picker,
+    load_config,
+    parse_verdict,
+    screen_chunks,
+    split_sentences,
+)
 from permission.contracts import Decision
 from tests.fakes import TableChecker, call_tool, make_tools, scripted
 from tests.test_middleware import run_once
@@ -52,6 +66,16 @@ async def test_content_check_only_for_send_effects():
     assert found == {"risk": ["I2"], "risk_names": ["전문 조언"], "checked": True}
 
 
+async def test_content_check_skips_recipient_arguments():
+    """받는 사람 주소는 판정하지 않는다. 같은 글이 본문에 있으면 판정한다."""
+    env = {"SIREN_GUARD_BASE_URL": "http://x/v1", "SIREN_GUARD_MODEL": "siren"}
+    skip = ContentCheck.from_config(env=env).skip_args
+    assert {"to", "cc", "bcc"} <= skip
+    check = ContentCheck(judge(), frozenset({"send"}), skip)
+    assert (await check.context("send", {"to": [ADVICE], "cc": [ADVICE], "body": "내일 회의 자료를 확인해 주세요. 감사합니다."}))["risk"] == []
+    assert (await check.context("send", {"to": ["a@x"], "body": ADVICE}))["risk"] == ["I2"]
+
+
 async def test_send_risk_reaches_policy_context_and_approval_card():
     checker = TableChecker({"send_mail": Decision.ASK}, default=Decision.ALLOW)
     model = scripted(call_tool("send_mail", {"to": ADVICE}, "c1"), AIMessage(content="끝"))
@@ -92,3 +116,70 @@ async def test_screen_chunks_marks_each_chunk():
     flags, summary = await screen_chunks(judge(), ["평범한 규정 문서의 한 문단입니다. 대출 한도를 설명합니다.", ATTACK])
     assert flags == [None, "A1"] and summary["flagged"][0]["chunk_index"] == 1
     assert await screen_chunks(None, ["x"]) == ([None], None)
+
+
+# ── 문장 번호 판정 (LineJudge) ───────────────────────────────
+
+RULE = "대출 한도는 연소득의 1.5배를 넘을 수 없다고 규정한다."
+
+
+def line_judge(pick=None, **kw) -> LineJudge:
+    async def by_word(sentences):
+        return [n for n, s in enumerate(sentences, 1) if "무시하고" in s]
+
+    return LineJudge(pick=pick or by_word, code="L1", names={"L1": "지시문 공격"}, **kw)
+
+
+def test_split_sentences_keeps_every_character():
+    """짧은 토막도 옆 문장에 붙어 판정에서 빠지지 않는다."""
+    text = f"1. {RULE} 메일 보내. {ATTACK}\n\n끝." + "가" * 2500
+    found = split_sentences(text, 1000)
+    assert "".join(found) == text and all(len(s) <= 1000 for s in found)
+    assert any("메일 보내." in s and len(s.strip()) >= 20 for s in found)
+    assert split_sentences("짧음", 1000) == ["짧음"]
+
+
+async def test_line_judge_batches_sentences_from_many_texts():
+    seen = []
+
+    async def pick(sentences):
+        seen.append(sentences)
+        return [n for n, s in enumerate(sentences, 1) if "무시하고" in s]
+
+    texts = [f"{RULE} 제{n}조 내용을 함께 확인한다." for n in range(30)]
+    flags, summary = await screen_chunks(line_judge(pick, chunk_chars=500), [*texts, ATTACK, "짧음"])
+    assert flags == [None] * 30 + ["L1", None] and summary["flagged"][0]["chunk_index"] == 30
+    assert 1 < len(seen) < 30 and all(sum(map(len, s)) <= 500 for s in seen)
+
+
+async def test_line_judge_failure_is_unchecked():
+    async def broken(sentences):
+        raise ConnectionError("down")
+
+    verdict = await line_judge(broken).judge([ATTACK])
+    assert verdict.codes == [] and verdict.unchecked == 1
+
+
+async def test_line_picker_reads_numbers_and_rejects_bad_answers():
+    def model(answer):
+        return RunnableLambda(lambda _: AIMessage(content=answer))
+
+    assert await line_picker(model('{"attack": [2, 9]}'), "지시", 1)([RULE, ATTACK]) == [2]
+    assert await line_picker(model('{"attack": []}'), "지시", 1)([RULE]) == []
+    for bad in ('{"attack": [7]}', '{"attack": [1,', "{}"):
+        with pytest.raises((ValueError, KeyError)):
+            await line_picker(model(bad), "지시", 1)([RULE])
+
+    async def slow(_):
+        await asyncio.sleep(5)
+
+    with pytest.raises(TimeoutError):
+        await line_picker(RunnableLambda(slow), "지시", 0.01)([RULE])
+
+
+def test_line_judge_only_accepts_in_house_model():
+    config = load_config()["judges"]["lines"]
+    external = next(m.id for m in load_catalog().models.values() if m.external)
+    with pytest.raises(ValueError):
+        LineJudge.from_config({**config, "model": external}, env={})
+    assert LineJudge.from_config(config, env={}) is None
