@@ -17,8 +17,9 @@ from app.services.attachments import expire, now
 from app.services.share_check import check_pending
 from core.tools.attachment import DbAttachmentTool
 from core.tools.db_docs import DbReadDocTool, DbSearchDocsTool
+from langchain_core.messages import AIMessage
 from db.engine import get_session
-from db.models import Chunk, Dept, Doc, DocFile, DocShare, DocVersion, IngestJob, User, UserRole
+from db.models import LOCKED_GRADE, MAX_GRADE, Chunk, Dept, Doc, DocFile, DocShare, DocVersion, IngestJob, User, UserRole
 from knowledge.ingestion.parser_process import ParserCrashed
 from knowledge.ingestion.parsers import ParseResult
 from knowledge.retrieval import search_chunks
@@ -113,7 +114,7 @@ async def test_upload_ingest_and_read(world):
     assert not (await world.read("peer", doc_id)).ok
     assert (await world.call("peer", "GET", f"/attachments/{doc_id}")).status_code == 404
     async with world.sessions() as s:
-        rows = await search_chunks(s, FakeEmbedder().embed_query("한도"), dept_id=world.team.id, security_grade=5, k=50)
+        rows = await search_chunks(s, FakeEmbedder().embed_query("한도"), dept_id=world.team.id, security_grade=MAX_GRADE, k=50)
         assert doc_id not in {r["doc_id"] for r in rows}
 
 
@@ -216,6 +217,19 @@ async def test_dead_worker_is_replaced_and_its_late_result_ignored(world):
     await run_job(world.sessions, dead, FakeParser(parsed("partial", [1])), FakeEmbedder())
     await run_job(world.sessions, alive, FakeParser(parsed()), FakeEmbedder())
     assert (await world.call("owner", "GET", f"/attachments/{doc_id}")).json()["status"] == "ready"
+
+
+async def test_locked_or_unjudged_attachment_opens_to_nobody(world):
+    """접속 정보처럼 공유하면 안 되는 것과 판단하지 못한 것은 팀장에게도 열리지 않는다."""
+    for says in ([answer(LOCKED_GRADE)], [AIMessage("몰라요"), AIMessage("몰라요")]):
+        doc_id = await world.upload(result=parsed())
+        path = f"/attachments/{doc_id}/shares"
+        assert (await world.call("owner", "POST", path, json={"user_id": world.users["head"].id})).status_code == 202
+        await check_pending(world.sessions, lambda _: scripted(*says))
+        assert not (await world.read("head", doc_id)).ok
+        assert (await world.read("owner", doc_id)).ok
+        share = next(s for s in (await world.call("owner", "GET", "/attachments/shares")).json() if s["attachment_id"] == doc_id)
+        assert share["status"] == "denied" and "공유하면 안 되는" in share["denied_because"]
 
 
 async def test_share_rule_head_view_and_revoke(world):

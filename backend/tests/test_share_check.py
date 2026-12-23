@@ -6,6 +6,7 @@ import pytest
 from langchain_core.messages import AIMessage
 
 from app.services.share_check import check_model, judge, load_config
+from db.models import LOCKED_GRADE, MAX_GRADE
 from core.models import ModelCatalog, ModelSpec
 from tests.fakes import scripted
 
@@ -24,7 +25,7 @@ async def test_highest_grade_of_all_parts_wins():
 async def test_unreadable_answer_falls_back_to_highest_grade():
     for bad in ("몰라요", '{"grade": 9, "customer_info": false}', '{"grade": true, "customer_info": false}'):
         verdict = await judge(scripted(AIMessage(bad), AIMessage(bad)), ["내용"], CONFIG, [])
-        assert (verdict.grade, verdict.customer_info) == (5, None)
+        assert (verdict.grade, verdict.customer_info) == (LOCKED_GRADE, None)
 
 
 async def test_customer_info_raises_grade_even_if_ai_misses_it():

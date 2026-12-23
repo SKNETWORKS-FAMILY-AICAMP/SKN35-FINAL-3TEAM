@@ -14,15 +14,14 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from sqlalchemy import and_, select
 
 from app.services.attachments import decide_share
-from app.services.doc_intake import UNKNOWN_GRADE
 from app.services.model_usage import DbUsageStore, measure
 from core.config import load_yaml
 from core.models import ModelCatalog, build_chat_model, load_catalog
-from db.models import Chunk, DocShare, DocVersion, User
+from db.models import LOCKED_GRADE, Chunk, DocShare, DocVersion, User
 from permission.store import load_permission_config
 
 log = logging.getLogger(__name__)
-FAILED_REASON = "AI 가 판단하지 못해 가장 높은 등급으로 봤습니다."
+FAILED_REASON = "AI 가 판단하지 못해 공유하지 않았습니다."
 
 
 @dataclass(frozen=True)
@@ -59,13 +58,13 @@ def _verdict(text: str) -> Verdict:
     """모델 답 → 판단. 모양이 조금이라도 다르면 ValueError."""
     value = json.loads(text[text.index("{"):text.rindex("}") + 1])
     grade, customer = value.get("grade"), value.get("customer_info")
-    if type(grade) is not int or not 1 <= grade <= 5 or type(customer) is not bool:
+    if type(grade) is not int or not 1 <= grade <= LOCKED_GRADE or type(customer) is not bool:
         raise ValueError("판단 모양이 다릅니다")
     return Verdict(grade, customer, str(value.get("reason") or "")[:500])
 
 
 async def judge(model: BaseChatModel, texts: list[str], config: dict, patterns: Iterable[str]) -> Verdict:
-    """문서 전체를 나눠 읽고 가장 높은 등급을 쓴다. 한 부분이라도 판단하지 못하면 가장 높은 등급."""
+    """문서 전체를 나눠 읽고 가장 높은 등급을 쓴다. 한 부분이라도 판단하지 못하면 공유하지 않는다 (LOCKED_GRADE)."""
     worst = Verdict(1, False, "")
     for batch in _batches(texts, config["batch_chars"]):
         messages = [SystemMessage(config["system_prompt"]), HumanMessage(f"<문서>\n{batch}\n</문서>")]
@@ -76,10 +75,10 @@ async def judge(model: BaseChatModel, texts: list[str], config: dict, patterns: 
             except Exception:  # 모델 서버 오류와 틀린 답 모두 다시 묻고, 그래도 안 되면 막는다
                 log.warning("첨부 등급 판단 실패 (%d번째)", attempt, exc_info=True)
         else:
-            return Verdict(UNKNOWN_GRADE, None, FAILED_REASON)
+            return Verdict(LOCKED_GRADE, None, FAILED_REASON)
         customer = bool(worst.customer_info or found.customer_info)
         worst = Verdict(max(worst.grade, found.grade), customer, found.reason if found.grade > worst.grade or not worst.reason else worst.reason)
-        if worst.grade == UNKNOWN_GRADE:
+        if worst.grade == LOCKED_GRADE:
             break  # 더 올라갈 등급이 없다
     body = "\n".join(texts)
     customer = bool(worst.customer_info or any(re.search(p, body) for p in patterns))
@@ -108,14 +107,14 @@ async def check_pending(sessions, model_factory: Callable[[dict], BaseChatModel]
         if before is not None:
             verdict = Verdict(*before)
         elif not texts:
-            verdict = Verdict(UNKNOWN_GRADE, None, "판단할 내용이 없습니다.")
+            verdict = Verdict(LOCKED_GRADE, None, "판단할 내용이 없습니다.")
         else:
             try:
                 async with measure(DbUsageStore(sessions), "share_check", requester):
                     verdict = await judge(model_factory(config), texts, config, patterns)
             except Exception:
                 log.exception("첨부 등급 판단을 시작하지 못했습니다")
-                verdict = Verdict(UNKNOWN_GRADE, None, FAILED_REASON)
+                verdict = Verdict(LOCKED_GRADE, None, FAILED_REASON)
         async with sessions() as session:
             status = await decide_share(session, share_id, grade=verdict.grade, customer_info=verdict.customer_info,
                                         reason=verdict.reason)

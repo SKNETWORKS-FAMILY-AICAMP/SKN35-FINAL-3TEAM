@@ -68,7 +68,7 @@ export function ShareDetailDialog({ request, onClose }: { request: ShareRequest;
                 {d.knowledge.map((doc) => (
                   <li key={doc.id} className="flex items-center gap-2 px-3 py-2">
                     <span className="min-w-0 flex-1 truncate">{doc.title}</span>
-                    <Badge variant="outline">{t(SCOPE[doc.scope])}</Badge><Badge variant="secondary">{t('{n}등급', { n: doc.security_grade })}</Badge>
+                    <Badge variant="outline">{t(SCOPE[doc.scope])}</Badge>{doc.scope !== 'personal' && <Badge variant="secondary">{t('{n}등급', { n: doc.security_grade })}</Badge>}
                   </li>
                 ))}
                 {d.missing_knowledge > 0 && <li className="px-3 py-2 text-warning">{t('지워진 문서 {n}개', { n: d.missing_knowledge })}</li>}

@@ -16,7 +16,7 @@ from app.services.mcp_servers import McpHub, profiles
 from app.services.screen_access import screen_permissions
 from app.settings import settings
 from db.models import (
-    Agent, AgentShareRequest, AgentVersion, ApprovalRequest, AuditLog, Dept, PasswordReset, PolicyRule, ScreenRole,
+    MAX_GRADE, Agent, AgentShareRequest, AgentVersion, ApprovalRequest, AuditLog, Dept, PasswordReset, PolicyRule, ScreenRole,
     ScreenRoleAssignment, User, UserAdditionalDept, UserRole, WorkflowRun,
 )
 from permission.checker import validate_rules
@@ -234,9 +234,9 @@ async def set_user_departments(user_id: int, body: UserDepartmentsIn, actor: Cur
     known = set((await session.scalars(select(Dept.id).where(Dept.id.in_(wanted)))).all()) if wanted else set()
     if known != wanted:
         raise HTTPException(422, "선택한 부서가 없습니다.")
-    if set(body.department_grades) != wanted or any(type(grade) is not int or not 1 <= grade <= 5
+    if set(body.department_grades) != wanted or any(type(grade) is not int or not 1 <= grade <= MAX_GRADE
                                                    for grade in body.department_grades.values()):
-        raise HTTPException(422, "추가 부서마다 1~5 등급을 지정해 주세요.")
+        raise HTTPException(422, f"추가 부서마다 1~{MAX_GRADE} 등급을 지정해 주세요.")
     current = (await session.scalars(select(UserAdditionalDept).where(UserAdditionalDept.user_id == user.id))).all()
     current_by_dept = {row.dept_id: row for row in current}
     for dept_id, row in current_by_dept.items():
@@ -455,7 +455,7 @@ class McpServerIn(BaseModel):
     profile: str | None = Field(default=None, max_length=50)  # 범용 서버: ARGUS_MCP_PROFILES 의 이름 (기본 서버는 비운다)
     enabled: bool = True
     external: bool | None = None  # 반출 검사: 회사 밖 서버인지 (새 서버는 비우면 외부)
-    max_doc_grade: int | None = Field(default=None, ge=1, le=5)  # 보낼 수 있는 최고 문서 등급. null 로 보내면 문서를 못 보냄
+    max_doc_grade: int | None = Field(default=None, ge=1, le=MAX_GRADE)  # 보낼 수 있는 최고 문서 등급. null 로 보내면 문서를 못 보냄
     tools: list[McpToolIn] | None = None
 
     def changes(self) -> dict:

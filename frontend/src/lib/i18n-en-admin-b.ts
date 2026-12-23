@@ -45,6 +45,7 @@ export const EN_ADMIN_B: Record<string, string> = {
   '공개 범위': 'Visibility',
   '전 직원': 'All employees',
   '보안 등급': 'Security grade',
+  '등급 고르기': 'Pick a grade', '일반': 'General', '제한': 'Restricted', '기밀': 'Confidential',
   '{n}등급 이상 직원만 검색돼요': 'Searchable only by employees with grade {n} or higher',
   '파일': 'File',
   '{n}쪽': '{n} pages',

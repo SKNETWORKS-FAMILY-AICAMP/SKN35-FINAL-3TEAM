@@ -16,7 +16,6 @@ from db.models import Doc, DocFile, DocVersion, IngestJob, User
 ATTACHMENT_PRIORITY = 0  # 기다리는 사람이 있으니 먼저
 LIBRARY_PRIORITY = 10
 PERSONAL = "personal"
-UNKNOWN_GRADE = 5  # 아직 판단하지 않은 첨부는 가장 높은 등급으로 본다 (middleware.yaml doc_label.unknown_grade 와 같은 뜻)
 
 
 async def read_upload(file: UploadFile) -> tuple[str, bytes]:

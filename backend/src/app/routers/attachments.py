@@ -9,8 +9,8 @@ from sqlalchemy import or_, select
 
 from app.routers.auth import CurrentUser, Database
 from app.services import attachments as service
-from app.services.doc_intake import PERSONAL, UNKNOWN_GRADE, read_upload, register
-from db.models import Dept, Doc, DocFile, DocVersion, User
+from app.services.doc_intake import PERSONAL, read_upload, register
+from db.models import LOCKED_GRADE, Dept, Doc, DocFile, DocVersion, User
 
 router = APIRouter(prefix="/api/attachments", tags=["attachments"])
 library_router = APIRouter(prefix="/api/document-uploads", tags=["personal documents"])
@@ -32,7 +32,7 @@ async def upload(file: UploadFile, user: CurrentUser, session: Database):
 
 async def _upload(file: UploadFile, user: CurrentUser, session: Database, category: str):
     filename, data = await read_upload(file)
-    doc = await register(session, user, filename, data, scope=PERSONAL, category=category, security_grade=UNKNOWN_GRADE)
+    doc = await register(session, user, filename, data, scope=PERSONAL, category=category, security_grade=LOCKED_GRADE)
     result = await service.get_attachment(session, doc.id, user)
     await session.commit()
     return result

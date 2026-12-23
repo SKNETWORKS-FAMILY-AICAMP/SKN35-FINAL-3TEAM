@@ -61,7 +61,7 @@ async def test_draft_edit_reads_json_after_think_block_and_retries_bad_answers()
 
 async def test_draft_edit_edits_middleware_and_knowledge_within_choices():
     documents = [{"id": 1, "title": "내규", "category": "내규", "security_grade": 2},
-                 {"id": 2, "title": "비밀", "category": "내규", "security_grade": 5}]
+                 {"id": 2, "title": "비밀", "category": "내규", "security_grade": 3}]
     answer = json.dumps({"middleware": [{"key": "tool_call_limit", "params": {"run_limit": 3, "몰래": 1}},
                                         {"key": "없는것"}, "todo_list"],
                          "knowledge": [1, 2, 99, "x"], "summary": "s"})

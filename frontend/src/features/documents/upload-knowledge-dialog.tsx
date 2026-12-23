@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { GradeSelect } from '@/features/admin/employee-sheet'
 import { useT } from '@/lib/i18n'
 import { errorMessage } from '@/lib/utils'
 
@@ -35,13 +36,13 @@ function UploadForm({ scope, onClose }: { scope: Scope; onClose: () => void }) {
   const [file, setFile] = useState<File | null>(null)
   const [title, setTitle] = useState('')
   const [category, setCategory] = useState('')
-  const [grade, setGrade] = useState('')
+  const [grade, setGrade] = useState<number | null>(null)
   const [departmentId, setDepartmentId] = useState('')
   const categories = useQuery({ queryKey: ['doc-categories'], queryFn: documentsApi.categories, staleTime: Infinity })
   const departments = useQuery({ queryKey: ['managed-departments'], queryFn: documentsApi.deptDocs.departments, enabled: scope === 'dept' })
   const upload = useMutation({
     mutationFn: () => (scope === 'company' ? documentsApi.companyDocs : documentsApi.deptDocs)
-      .upload({ file: file!, title, category, security_grade: Number(grade), department_id: scope === 'dept' ? Number(departmentId) : undefined }),
+      .upload({ file: file!, title, category, security_grade: grade!, department_id: scope === 'dept' ? Number(departmentId) : undefined }),
     onSuccess: () => {
       toast.success(t(copy.done))
       for (const key of ['company-docs', 'company-doc', 'library', 'documents']) void qc.invalidateQueries({ queryKey: [key] })
@@ -49,7 +50,7 @@ function UploadForm({ scope, onClose }: { scope: Scope; onClose: () => void }) {
     },
     onError: (e) => toast.error(errorMessage(e)),
   })
-  const ready = !!file && !!category && Number.isInteger(Number(grade)) && Number(grade) >= 1 && Number(grade) <= 5 && (scope !== 'dept' || !!departmentId)
+  const ready = !!file && !!category && grade !== null && (scope !== 'dept' || !!departmentId)
   const submit = (e: FormEvent) => {
     e.preventDefault()
     if (ready && !upload.isPending) upload.mutate()
@@ -77,8 +78,8 @@ function UploadForm({ scope, onClose }: { scope: Scope; onClose: () => void }) {
           </Select>
         </div>
         <div className="grid gap-1.5">
-          <Label htmlFor="doc-grade">{t('보안 등급')}</Label>
-          <Input id="doc-grade" type="number" min={1} max={5} step={1} value={grade} onChange={(e) => setGrade(e.target.value)} />
+          <Label>{t('보안 등급')}</Label>
+          <GradeSelect label={t('보안 등급')} value={grade} onChange={setGrade} />
         </div>
       </div>
       {scope === 'dept' && <div className="grid gap-1.5">

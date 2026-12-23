@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from app.routers.admin import issue_reset_code, require_admin
 from app.routers.auth import CurrentUser, Database
 from db.models import (
-    Agent, AgentShareRequest, ApprovalRequest, AuditLog, Dept, LoginSession, PasswordReset, ScreenRoleAssignment, User,
+    MAX_GRADE, Agent, AgentShareRequest, ApprovalRequest, AuditLog, Dept, LoginSession, PasswordReset, ScreenRoleAssignment, User,
     UserAdditionalDept, UserRole, Workflow, WorkflowTrigger,
 )
 from permission.contracts import ADMIN, BUILTIN_ROLES, DEPT_HEAD, MEMBER
@@ -25,7 +25,7 @@ router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(re
 
 Name = Annotated[str, Field(min_length=1, max_length=100)]
 Position = Annotated[str, Field(max_length=50)]
-Grade = Annotated[int, Field(ge=1, le=5)]
+Grade = Annotated[int, Field(ge=1, le=MAX_GRADE)]
 PRIVILEGED = {"is_admin", "is_dept_head", "security_grade", "is_active"}  # 본인이 스스로 바꿀 수 없는 것
 
 

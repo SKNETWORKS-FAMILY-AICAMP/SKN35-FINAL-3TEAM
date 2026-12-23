@@ -17,7 +17,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
 import { useT } from '@/lib/i18n'
-import { errorMessage, formatTime, GRADES } from '@/lib/utils'
+import { errorMessage, formatTime, GRADE_NAME, GRADES } from '@/lib/utils'
 
 // 직원 정보가 바뀌면 목록·역할별 인원·부서장·내 권한까지 다시 읽는다
 function useRefresh() {
@@ -25,12 +25,12 @@ function useRefresh() {
   return () => ['employees', 'employee', 'admin-departments', 'admin-roles', 'user-departments', 'me'].forEach((key) => qc.invalidateQueries({ queryKey: [key] }))
 }
 
-export function GradeSelect({ value, onChange, disabled, label }: { value: number; onChange: (n: number) => void; disabled?: boolean; label: string }) {
+export function GradeSelect({ value, onChange, disabled, label }: { value: number | null; onChange: (n: number) => void; disabled?: boolean; label: string }) {
   const t = useT()
   return (
-    <Select value={String(value)} disabled={disabled} onValueChange={(v) => onChange(Number(v))}>
-      <SelectTrigger aria-label={label} className="w-full"><SelectValue /></SelectTrigger>
-      <SelectContent>{GRADES.map((n) => <SelectItem key={n} value={String(n)}>{t('{n}등급', { n })}</SelectItem>)}</SelectContent>
+    <Select value={value === null ? '' : String(value)} disabled={disabled} onValueChange={(v) => onChange(Number(v))}>
+      <SelectTrigger aria-label={label} className="w-full"><SelectValue placeholder={t('등급 고르기')} /></SelectTrigger>
+      <SelectContent>{GRADES.map((n) => <SelectItem key={n} value={String(n)}>{t('{n}등급', { n })} · {t(GRADE_NAME[n])}</SelectItem>)}</SelectContent>
     </Select>
   )
 }
@@ -184,7 +184,7 @@ function ExtraDepartmentsForm({ id, data }: { id: number; data: UserDepartments 
               })} />
               <span className="truncate">{d.name}</span>
             </label>
-            {d.id in grades && <div className="w-24 shrink-0"><GradeSelect label={t('{name} 보안 등급', { name: d.name })} value={grades[d.id]} onChange={(n) => setGrades({ ...grades, [d.id]: n })} /></div>}
+            {d.id in grades && <div className="w-32 shrink-0"><GradeSelect label={t('{name} 보안 등급', { name: d.name })} value={grades[d.id]} onChange={(n) => setGrades({ ...grades, [d.id]: n })} /></div>}
           </li>
         ))}
       </ul>

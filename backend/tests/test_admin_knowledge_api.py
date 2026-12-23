@@ -9,7 +9,7 @@ from app.main import app
 from app.routers.auth import current_user
 from app.routers.screen_roles import enforce_screen
 from db.engine import get_session
-from db.models import Dept, DocVersion, IngestJob, User, UserRole
+from db.models import MAX_GRADE, Dept, DocVersion, IngestJob, User, UserRole
 from knowledge.retrieval import search_chunks
 from tests.conftest import needs_db
 from tests.test_attachments import FakeEmbedder, FakeParser, parsed
@@ -46,7 +46,7 @@ async def test_library_upload_retry_download_and_search(db_sessions, monkeypatch
         dept = Dept(name="문서 적재 시험")
         session.add(dept)
         await session.flush()
-        admin = User(login_id=f"test-{uuid4().hex}", name="시험 관리자", dept_id=dept.id, security_grade=5)
+        admin = User(login_id=f"test-{uuid4().hex}", name="시험 관리자", dept_id=dept.id, security_grade=MAX_GRADE)
         session.add(admin)
         await session.flush()
         session.add(UserRole(role="admin", user_id=admin.id))
@@ -89,10 +89,10 @@ async def test_library_upload_retry_download_and_search(db_sessions, monkeypatch
         assert (await client.get(f"{path}/files/parsed")).status_code == 200
         async with db_sessions() as session:
             hits = await search_chunks(session, FakeEmbedder().embed_query("한도"), dept_id=dept.id,
-                                       security_grade=5, doc_ids=[doc_id])
+                                       security_grade=MAX_GRADE, doc_ids=[doc_id])
             assert hits and hits[0]["doc_id"] == doc_id
         assert (await client.patch(path, json={"enabled": False})).status_code == 200
         async with db_sessions() as session:
             hits = await search_chunks(session, FakeEmbedder().embed_query("한도"), dept_id=dept.id,
-                                       security_grade=5, doc_ids=[doc_id])
+                                       security_grade=MAX_GRADE, doc_ids=[doc_id])
             assert hits == []

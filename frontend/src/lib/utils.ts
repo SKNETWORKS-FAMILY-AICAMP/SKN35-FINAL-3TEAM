@@ -24,4 +24,5 @@ export const APPROVAL_STATUS: Record<string, string> = { pending: "대기", appr
 // 기본 역할 (user_role.role). 직접 만든 화면 역할은 이름 그대로 보인다
 export const ROLE_LABEL: Record<string, string> = { admin: "관리자", member: "직원", dept_head: "부서장" }
 // 보안 등급 (users.security_grade · doc.security_grade, 숫자가 클수록 더 많이 본다)
-export const GRADES = [1, 2, 3, 4, 5] as const
+export const GRADES = [1, 2, 3] as const // 서버 db/models.py 의 MAX_GRADE
+export const GRADE_NAME: Record<number, string> = { 1: "일반", 2: "제한", 3: "기밀" }

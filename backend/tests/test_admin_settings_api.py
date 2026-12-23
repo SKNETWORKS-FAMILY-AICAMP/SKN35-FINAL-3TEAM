@@ -33,7 +33,7 @@ async def test_policy_rules_and_knowledge_documents(db_sessions):
             password_hash=hash_password(password), failed_login_count=0, locked_until=None))
         g2 = await session.scalar(select(User).where(User.login_id == "G1002"))
         title = f"시험 문서 {token_urlsafe(6)}"
-        for grade, name in ((2, title), (5, f"{title} 비밀")):
+        for grade, name in ((2, title), (3, f"{title} 비밀")):
             doc = Doc(owner_user_id=g2.id, owner_dept_id=g2.dept_id, title=name, category="내규", security_grade=grade)
             session.add(doc)
             await session.flush()

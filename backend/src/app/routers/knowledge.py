@@ -17,7 +17,7 @@ from app.services.attachments import knowledge_docs
 from app.services.auth import principal_for
 from app.services.doc_intake import read_upload, register
 from app.settings import settings
-from db.models import (Agent, AgentTemplate, AgentVersion, AuditLog, Dept, Doc, DocFile, DocVersion, IngestJob, Notification,
+from db.models import (MAX_GRADE, Agent, AgentTemplate, AgentVersion, AuditLog, Dept, Doc, DocFile, DocVersion, IngestJob, Notification,
                        User, UserAdditionalDept, UserRole)
 from knowledge.retrieval import doc_conditions, principal_access
 from permission.contracts import ADMIN, DEPT_HEAD
@@ -97,7 +97,7 @@ async def document_categories(_user: CurrentUser):
 async def create_document(
     file: UploadFile, user: CurrentUser, session: Database,
     scope: Annotated[Literal["company", "dept"], Form()],
-    security_grade: Annotated[int, Form(ge=1, le=5)],
+    security_grade: Annotated[int, Form(ge=1, le=MAX_GRADE)],
     category: Annotated[str, Form(max_length=50)],
     title: Annotated[str | None, Form(max_length=255)] = None,
     department_id: Annotated[int | None, Form(gt=0)] = None,
@@ -148,7 +148,7 @@ async def managed_departments(user: CurrentUser, session: Database):
 @dept_router.post("", status_code=202)
 async def upload_department_document(file: UploadFile, user: CurrentUser, session: Database,
                                      department_id: Annotated[int, Form(gt=0)],
-                                     security_grade: Annotated[int, Form(ge=1, le=5)],
+                                     security_grade: Annotated[int, Form(ge=1, le=MAX_GRADE)],
                                      category: Annotated[str, Form(max_length=50)],
                                      title: Annotated[str | None, Form(max_length=255)] = None):
     if department_id not in await _managed_dept_ids(session, user):

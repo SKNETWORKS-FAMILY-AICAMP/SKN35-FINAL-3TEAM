@@ -23,6 +23,7 @@ from core.middleware.injection_guard import (
 from core.middleware.label import result_doc_ids
 from core.middleware.permission import PermissionMiddleware
 from core.middleware.call_limit import hit_call_limit
+from db.models import LOCKED_GRADE
 from core.middleware.stack import (
     GuardDeps,
     MiddlewareChoice,
@@ -340,7 +341,7 @@ async def test_label_is_highest_grade_and_reaches_permission_check():
 
 async def test_unknown_grade_counts_as_highest():
     state = await run_once(make_reader(json.dumps({"doc_id": "zz", "text": NORMAL})), None, doc_grades=grades)
-    assert state["doc_label"] == CONFIG.always["doc_label"]["unknown_grade"]
+    assert state["doc_label"] == CONFIG.always["doc_label"]["unknown_grade"] == LOCKED_GRADE
 
 
 async def test_no_label_without_documents():

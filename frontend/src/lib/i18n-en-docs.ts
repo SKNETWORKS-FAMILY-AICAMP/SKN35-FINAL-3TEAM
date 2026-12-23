@@ -161,6 +161,7 @@ export const EN_DOCS: Record<string, string> = {
   '공유함': 'Shared',
   '내가 연 공유예요. 부서장이면 우리 부서 사람이 연 공유도 보이고 취소할 수 있어요.': 'Shares you opened. Department heads also see and can revoke shares opened by their team.',
   '등급 확인 중': 'Checking grade',
+  '공유하면 안 되는 내용이 있거나 내용을 판단하지 못했습니다.': "It has content that can't be shared, or it couldn't be checked.",
   '맞는 사람이나 부서가 없어요.': 'No matching people or departments.',
   '문서 공유 현황': 'Document shares',
   '문서 삭제됨': 'Document deleted',

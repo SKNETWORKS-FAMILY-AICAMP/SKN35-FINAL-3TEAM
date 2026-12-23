@@ -50,7 +50,7 @@ always:
 
   # 문서 등급 라벨·외부 전송 검사 (core/middleware/label.py)
   doc_label:
-    unknown_grade: 5          # 등급을 모르는 문서는 이 등급으로 본다 (가장 높은 등급)
+    unknown_grade: 4          # 등급을 모르는 문서는 어느 등급보다 높게 봐 외부로 보내지 않는다 (db/models.py 의 LOCKED_GRADE)
     withheld_text: 외부 모델에는 이 등급의 사내 문서를 보낼 수 없어 결과를 넘기지 않았습니다. 사내 모델로 바꿔 실행해 주세요.
 
   # 외부 모델 사용 권한·외부 MCP 반출 검사 (core/middleware/egress.py). 권한 규칙은 관리자 정책 화면에서 tool 을 'model:<모델 id>' 로 적는다

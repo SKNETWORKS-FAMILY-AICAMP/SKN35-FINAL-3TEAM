@@ -18,7 +18,10 @@ from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 EMBEDDING_DIM = 2048  # chunk.embedding 차원 — KURE-v3, halfvec(2048)
-GRADE_CHECK = "security_grade BETWEEN 1 AND 5"
+MAX_GRADE = 3  # 직원·문서 보안등급: 1 일반(사원부터) · 2 제한(대리부터) · 3 기밀(팀장)
+LOCKED_GRADE = MAX_GRADE + 1  # 등급이 아니라 '공유 안 함' 표시. 직원은 가질 수 없어 아무에게도 열리지 않는다 (판단 전 첨부, 접속 정보 등)
+GRADE_CHECK = f"security_grade BETWEEN 1 AND {MAX_GRADE}"
+DOC_GRADE_CHECK = f"security_grade BETWEEN 1 AND {LOCKED_GRADE}"
 
 
 class Base(DeclarativeBase):
@@ -58,7 +61,7 @@ class User(Base):
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     dept_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("dept.id"), nullable=False)
     position: Mapped[str | None] = mapped_column(String(50))
-    security_grade: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))  # 1~5
+    security_grade: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))  # 1~MAX_GRADE
     # [DB 추가] 사내 통합 로그인(SSO) 연결용. 로그인 방식이 정해지기 전까지 비어 있다.
     auth_provider: Mapped[str | None] = mapped_column(String(30))   # 예: ldap, saml, oidc
     external_id: Mapped[str | None] = mapped_column(String(255))    # SSO 쪽 계정 ID
@@ -454,7 +457,7 @@ class ModelUsage(Base):
 class Doc(Base):
     __tablename__ = "doc"
     __table_args__ = (
-        CheckConstraint(GRADE_CHECK, name="ck_doc_security_grade"),
+        CheckConstraint(DOC_GRADE_CHECK, name="ck_doc_security_grade"),
         CheckConstraint("scope IN ('dept', 'company', 'personal')", name="ck_doc_scope"),
     )
     id: Mapped[int] = _id()
@@ -508,7 +511,7 @@ class Chunk(Base):
     """청킹 확정 때 바뀔 수 있는 표 (벡터 위치·칸 구성)."""
     __tablename__ = "chunk"
     __table_args__ = (
-        CheckConstraint(GRADE_CHECK, name="ck_chunk_security_grade"),
+        CheckConstraint(DOC_GRADE_CHECK, name="ck_chunk_security_grade"),
         CheckConstraint("scope IN ('dept', 'company', 'personal')", name="ck_chunk_scope"),
     )
     id: Mapped[int] = _id()
@@ -552,7 +555,7 @@ class DocShare(Base):
     __table_args__ = (
         CheckConstraint("status IN ('pending', 'active', 'denied', 'revoked')", name="ck_doc_share_status"),
         CheckConstraint("num_nonnulls(target_user_id, target_dept_id) = 1", name="ck_doc_share_target"),
-        CheckConstraint("ai_grade BETWEEN 1 AND 5", name="ck_doc_share_ai_grade"),
+        CheckConstraint(f"ai_grade BETWEEN 1 AND {LOCKED_GRADE}", name="ck_doc_share_ai_grade"),
         Index("uq_doc_share_user", "doc_id", "target_user_id", unique=True,
               postgresql_where=text("status IN ('pending', 'active')")),
         Index("uq_doc_share_dept", "doc_id", "target_dept_id", unique=True,
@@ -860,7 +863,7 @@ class McpServerRow(Base):
     __tablename__ = "mcp_server"
     __table_args__ = (CheckConstraint("status IN ('connected', 'unreachable', 'unconfigured', 'disabled', 'error')",
                                       name="ck_mcp_server_status"),
-                      CheckConstraint("max_doc_grade BETWEEN 1 AND 5", name="ck_mcp_server_max_doc_grade"))
+                      CheckConstraint(f"max_doc_grade BETWEEN 1 AND {MAX_GRADE}", name="ck_mcp_server_max_doc_grade"))
     id: Mapped[str] = mapped_column(String(40), primary_key=True)
     label: Mapped[str] = mapped_column(String(100), nullable=False)
     profile: Mapped[str | None] = mapped_column(String(50))  # builtin 은 비운다

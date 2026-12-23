@@ -20,7 +20,7 @@ from app.services.agent_sharing import ShareDenied, ShareError, ShareNotFound
 from app.services.doc_intake import PERSONAL
 from app.services.uploads import UNUSED_DAYS
 from core.safeguard import hide_flagged
-from db.models import Chunk, Dept, Doc, DocFile, DocShare, DocVersion, IngestJob, User, UserRole
+from db.models import MAX_GRADE, Chunk, Dept, Doc, DocFile, DocShare, DocVersion, IngestJob, User, UserRole
 from permission.contracts import DEPT_HEAD
 
 OPEN = ("pending", "active")
@@ -255,6 +255,11 @@ def _headed_by(user: User):
         exists().where(UserRole.user_id == user.id, UserRole.role == DEPT_HEAD))
 
 
+def _denied_because(grade: int) -> str:
+    return ("공유하면 안 되는 내용이 있거나 내용을 판단하지 못했습니다." if grade > MAX_GRADE
+            else f"받는 쪽의 보안등급이 문서 등급({grade})보다 낮습니다.")
+
+
 async def list_shares(session: AsyncSession, user: User, *, doc_id: int | None = None) -> list[dict]:
     """내가 연 공유 + (부서장이면) 우리 부서 사람이 연 공유. 첨부 내용은 주지 않는다."""
     owner, target, revoker = aliased(User), aliased(User), aliased(User)
@@ -271,8 +276,7 @@ async def list_shares(session: AsyncSession, user: User, *, doc_id: int | None =
         else {"type": "dept", "id": s.target_dept_id, "name": dept_name},
         "status": "expired" if deleted_at and s.status == "active" else s.status, "ai_grade": s.ai_grade,
         "has_customer_info": s.has_customer_info, "reason": s.reason, "created_at": s.created_at,
-        "denied_because": f"받는 쪽의 보안등급이 문서 등급({s.ai_grade})보다 낮습니다."
-        if s.status == "denied" and s.ai_grade else None,
+        "denied_because": _denied_because(s.ai_grade) if s.status == "denied" and s.ai_grade else None,
         "decided_at": s.decided_at, "revoked_by": revoker_name, "revoked_at": s.revoked_at, "revoke_reason": s.revoke_reason,
     } for s, title, deleted_at, owner_name, target_name, dept_name, revoker_name in await session.execute(query)]
 
