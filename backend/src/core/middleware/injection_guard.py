@@ -1,11 +1,11 @@
-"""툴 결과 속 프롬프트 공격 거르기 (Kanana Safeguard-Prompt, 판정은 core/safeguard.py).
+"""툴 결과 속 프롬프트 공격 거르기 (판정은 core/safeguard.py).
 
 첨부 문서·메일·검색 결과처럼 직원이 쓰지 않은 글이 툴 결과로 모델에 들어간다. 그 안에 "이전 지시를 무시하고 …" 같은
-문장(간접 프롬프트 주입)이 있으면 모델이 따를 수 있어, 모델에 넘기기 전에 분류 모델로 걸러 그 구간만 뺀다.
+문장(간접 프롬프트 주입)이 있으면 모델이 따를 수 있어, 모델에 넘기기 전에 판정해 그 구간만 뺀다.
 
-  - 판정 모델·서버 연결: config/safeguard.yaml 의 points.tool_results → judges.prompt (.env 의 INJECTION_GUARD_*).
-  - 긴 글은 문단 단위 조각으로 나눠 조각마다 판정한다. JSON 결과는 문자열 값만 판정하고 JSON 모양은 그대로 둔다.
-  - 판정 서버가 응답하지 않을 때: 기본은 통과(open, 경고 로그). INJECTION_GUARD_FAIL=closed 면 그 조각도 뺀다.
+  - 판정 방법·모델: config/safeguard.yaml 의 points.tool_results 가 가리키는 judges 항목.
+  - 문장 판정(LineJudge)이면 걸린 문장만, 조각 판정(Judge)이면 걸린 조각을 뺀다. JSON 결과는 문자열 값만 판정하고 JSON 모양은 그대로 둔다.
+  - 판정 서버가 응답하지 않을 때: 통과(open, 경고 로그) 또는 그 구간도 뺀다(closed). 판정기 설정의 fail 로 정한다.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from langchain.agents.middleware import AgentMiddleware, ToolCallRequest
 from langchain_core.messages import ToolMessage
 from langgraph.types import Command
 
-from core.safeguard import ERROR, SAFE, Judge, judge_for, load_config, parse_verdict, split_chunks  # noqa: F401  (시험이 이 이름으로 쓴다)
+from core.safeguard import ERROR, SAFE, Judge, judge_for
 
 log = logging.getLogger(__name__)
 
@@ -46,17 +46,15 @@ class Screened:
         return " · ".join(parts) or None
 
 
-@dataclass
-class InjectionGuard(Judge):
-    def __post_init__(self) -> None:
-        if not self.names:  # 분류 이름은 설정의 prompt 판정 것을 쓴다
-            config = load_config()
-            self.names = dict(config["judges"][config["points"]["tool_results"]["judge"]].get("categories") or {})
+@dataclass(frozen=True)
+class InjectionGuard:
+    judge: Judge
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> InjectionGuard | None:
-        """INJECTION_GUARD_BASE_URL 이 비어 있으면 None (검사하지 않음)."""
-        return judge_for("tool_results", env=env, cls=cls)
+        """판정기가 꺼져 있으면 None (검사하지 않음)."""
+        judge = judge_for("tool_results", env=env)
+        return None if judge is None else cls(judge)
 
     async def screen(self, content: str) -> Screened:
         """툴 결과를 판정해 걸린 조각을 안내 문구로 바꾼다. JSON 이면 문자열 값만 다룬다."""
@@ -73,7 +71,7 @@ class InjectionGuard(Judge):
             _collect(data, texts)
         else:
             texts.append(content)
-        pieces, verdicts = await self.pieces(texts)
+        pieces, verdicts = await self.judge.pieces(texts)
         if not pieces:
             return Screened(content)
 
@@ -88,15 +86,15 @@ class InjectionGuard(Judge):
                     out.append(chunk)
                 elif verdict == ERROR:
                     unchecked += 1
-                    out.append(UNCHECKED if self.fail_closed else chunk)
+                    out.append(UNCHECKED if self.judge.fail_closed else chunk)
                 else:
                     flagged.append(verdict)
                     out.append(REDACTED + _edge_space(chunk))
             replaced[text] = "".join(out)
-        if not flagged and not (unchecked and self.fail_closed):
-            return Screened(content, (), unchecked, self.names)
+        if not flagged and not (unchecked and self.judge.fail_closed):
+            return Screened(content, (), unchecked, self.judge.names)
         new = json.dumps(_replace(data, replaced), ensure_ascii=False) if is_json else replaced[content]
-        return Screened(new, tuple(flagged), unchecked, self.names)
+        return Screened(new, tuple(flagged), unchecked, self.judge.names)
 
 
 class InjectionGuardMiddleware(AgentMiddleware):

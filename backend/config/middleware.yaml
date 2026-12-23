@@ -2,7 +2,7 @@
 # 업종 프로필(profiles/<이름>/)에 같은 이름 파일이 있으면 그 값으로 덮어쓴다 (core/config.py).
 #
 # always    : 서버가 모든 에이전트·서브에이전트에 항상 거는 가드. 사용자가 뺄 수 없다.
-#             권한(permission)과 주입 거르기(injection_guard)도 항상 붙는다 (주입 거르기 연결은 .env 의 INJECTION_GUARD_*).
+#             권한(permission)과 주입 거르기(injection_guard)도 항상 붙는다 (주입 거르기 설정은 safeguard.yaml 의 tool_results).
 # selectable: 빌더에서 사용자가 고를 수 있는 미들웨어. 여기 없는 것은 고를 수 없다.
 #             항상 거는 가드 안쪽에 붙어서 가드를 건너뛸 수 없다.
 

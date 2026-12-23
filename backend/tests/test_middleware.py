@@ -19,8 +19,6 @@ from core.middleware.injection_guard import (
     UNCHECKED,
     InjectionGuard,
     InjectionGuardMiddleware,
-    parse_verdict,
-    split_chunks,
 )
 from core.middleware.label import result_doc_ids
 from core.middleware.permission import PermissionMiddleware
@@ -34,6 +32,7 @@ from core.middleware.stack import (
     selected_middleware,
 )
 from core.run_context import RunContext
+from core.safeguard import Judge, LineJudge, load_config, parse_verdict, split_chunks
 from permission.contracts import Decision, Principal
 from tests.fakes import ListAudit, TableChecker, call_tool, make_tools, scripted, test_catalog
 
@@ -53,7 +52,8 @@ async def fake_classify(text: str) -> str:
 
 
 def guard(**kw) -> InjectionGuard:
-    return InjectionGuard(classify=kw.pop("classify", fake_classify), **kw)
+    names = load_config()["judges"]["prompt"]["categories"]
+    return InjectionGuard(Judge(classify=kw.pop("classify", fake_classify), names=names, **kw))
 
 
 def deps(tools=None, injection_guard=None, doc_grades=None, checker=None, egress=None, content_check=None) -> GuardDeps:
@@ -134,12 +134,22 @@ async def test_fail_open_and_closed():
 
 
 def test_from_env():
+    """툴 결과는 사내 채팅 모델의 문장 판정을 쓴다. 모델 환경변수가 비어 있으면 검사하지 않는다."""
     assert InjectionGuard.from_env({}) is None
-    with pytest.raises(RuntimeError):
-        InjectionGuard.from_env({"INJECTION_GUARD_BASE_URL": "http://x/v1"})
-    built = InjectionGuard.from_env({"INJECTION_GUARD_BASE_URL": "http://x/v1", "INJECTION_GUARD_MODEL": "m",
-                                     "INJECTION_GUARD_FAIL": "closed"})
-    assert built is not None and built.fail_closed
+    built = InjectionGuard.from_env({"LLM_MODEL": "m", "LLM_API_KEY": "k", "LLM_BASE_URL": "http://x/v1"})
+    assert built is not None and isinstance(built.judge, LineJudge)
+
+
+async def test_line_judge_removes_only_the_attack_sentence():
+    async def pick(sentences):
+        return [n for n, s in enumerate(sentences, 1) if "무시하고" in s]
+
+    guard = InjectionGuard(LineJudge(pick=pick, code="L1", names={"L1": "지시문 공격"}))
+    data = {"matches": [{"text": f"{NORMAL} {ATTACK} {NORMAL}", "score": 0.3}, {"text": NORMAL}]}
+    out = await guard.screen(json.dumps(data, ensure_ascii=False))
+    first, second = json.loads(out.content)["matches"]
+    assert ATTACK not in first["text"] and REDACTED in first["text"] and first["text"].count(NORMAL) == 2
+    assert second["text"] == NORMAL and out.flagged == ("L1",) and "지시문 공격" in out.summary
 
 
 # ── 묶음 구성 ───────────────────────────────────────────────
