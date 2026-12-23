@@ -363,6 +363,7 @@ def _insert_unpaired(doc: DoclingDocument, cands: list[dict], used: set, tables:
             log.kept.append({**info, "why": f"짝 없는 클립 표: 자리 밖 글자({extra:.2f})"})
             continue
         new_t = apply.insert_table(doc, pg, box, d, first_items[0])     # ④ 반영 (pdf/apply.py)
+        apply.add_pages(new_t, later_items)
         gone_all += first_items + later_items
         taken_boxes.setdefault(pg, []).append(box)
         used.add(j)

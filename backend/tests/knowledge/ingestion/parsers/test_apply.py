@@ -49,3 +49,15 @@ def test_remove_items_accepts_the_same_item_twice():
     it = d.texts[1]
     apply.remove_items(d, [it, it, d.texts[2]])
     assert [t.text for t in d.texts] == ["앞 문단"]
+
+
+def test_add_pages_gives_table_the_boxes_of_absorbed_pieces():
+    """여러 쪽 표가 뒤 쪽 조각을 흡수하면 그 쪽 위치를 물려받는다 — 쪽마다 하나, 이미 있는 쪽은 그대로."""
+    d = _doc()
+    d.add_page(page_no=2, size=Size(width=600, height=800))
+    for t_, b_ in ((700, 600), (590, 500)):
+        d.add_text(label=DocItemLabel.TEXT, text="뒤 쪽", prov=ProvenanceItem(page_no=2, charspan=(0, 0),
+                   bbox=BoundingBox(l=100, t=t_, r=400, b=b_, coord_origin=CoordOrigin.BOTTOMLEFT)))
+    t = apply.insert_table(d, 1, (100, 120, 400, 200), _data(), d.texts[1])
+    apply.add_pages(t, d.texts[1:])
+    assert [p.page_no for p in t.prov] == [1, 2] and (t.prov[1].bbox.t, t.prov[1].bbox.b) == (700, 500)

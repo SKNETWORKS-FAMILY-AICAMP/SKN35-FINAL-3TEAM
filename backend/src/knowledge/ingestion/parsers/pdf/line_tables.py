@@ -48,6 +48,7 @@ from docling_core.types.doc import BoundingBox, CoordOrigin, DoclingDocument, Ta
 
 SNAP = 2.0          # 이만큼 안의 선 위치는 같은 경계로 본다 (pt)
 TOUCH = 3.0         # 선 끝이 이만큼 안이면 닿았다고 본다 (pt)
+PIECE_GAP = 0.5     # 세로선 토막 사이가 이만큼 안이면 이어진 한 선 (pt, _greedy_vkind 의 토막 잇기와 같은 값)
 COVER = 0.6         # 경계 길이의 이 비율 이상 선이 있어야 '칸을 가르는 선'
 MIN_CELL = 4.0      # 이보다 좁은 행·열은 이중선 틈으로 보고 합친다 (pt)
 BORDER = 0.8        # 바깥 테두리 네 변이 각각 이 비율 이상 그려져 있어야 '선이 다 그려진 표'
@@ -106,6 +107,16 @@ def _groups(pl: PageLines) -> list[tuple[list, list]]:
         for j, (x, y0, y1) in enumerate(vs):
             if x0 - TOUCH <= x <= x1 + TOUCH and y0 - TOUCH <= y <= y1 + TOUCH:
                 parent[find(i)] = find(len(hs) + j)
+    # 글자 줄마다 토막으로 그린 세로선: 가로선에 안 닿는 가운데 토막도 끝이 맞닿은 토막과 한 선이다. 따로 두면 그 토막들이
+    # 묶음에서 빠져 이름 열과 첫 숫자 열이 한 칸이 됐다 (v8 임금근로 12~16쪽 '86.보건업 113.5', 2026-12-22)
+    order = sorted(range(len(vs)), key=lambda j: vs[j][1])
+    for n_, j in enumerate(order):
+        x, _, y1 = vs[j]
+        for k in order[n_ + 1:]:
+            if vs[k][1] > y1 + PIECE_GAP:
+                break
+            if abs(vs[k][0] - x) <= SNAP:
+                parent[find(len(hs) + j)] = find(len(hs) + k)
     out: dict[int, tuple[list, list]] = {}
     for i, h in enumerate(hs):
         out.setdefault(find(i), ([], []))[0].append(h)

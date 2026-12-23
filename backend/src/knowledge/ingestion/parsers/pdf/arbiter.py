@@ -183,6 +183,7 @@ def arrange_tables(doc: DoclingDocument, lc: LineCandidates, clip_cands: list, t
             for new_t in _put_clip_table(doc, t, clip, line, clip_cands, words.get(pg)):
                 clog.items.append(new_t)
                 tag(new_t, source="칸 클립")
+            apply.add_pages(t, clip["group"] + clip["text_group"])     # 지울 뒤 쪽 조각의 위치를 물려받는다
             gone_text += clip["text_group"]
             clog.replaced.append(clip["rec"])
             clog.items.append(t)
