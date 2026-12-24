@@ -19,7 +19,7 @@ from permission.contracts import ToolCall
 
 log = logging.getLogger(__name__)
 
-NUMBER_FIELDS = ("previous", "change", "change_pct")
+NUMBER_FIELDS = ("previous", "change", "change_pct", "period_first", "period_change", "period_change_pct")
 MAX_ITEMS = 200
 MAX_ROWS = 2000
 
