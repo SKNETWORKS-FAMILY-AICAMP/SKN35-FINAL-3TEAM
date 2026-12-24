@@ -126,6 +126,7 @@ export const EN_DOCS: Record<string, string> = {
   'CSV 파일': 'CSV file', '그림 파일': 'Image file', '시트': 'Sheet', '옮길 시트': 'Target sheet', '셀 범위': 'Range', '시작 칸': 'Start cell', '칸': 'Cell',
   '넣을 값': 'Values to write', '새 이름': 'New name', '있던 파일 덮어쓰기': 'Overwrite existing file', '행·열': 'Rows/columns', '시작 위치': 'Start', '개수': 'Count',
   '찾을 값': 'Find', '바꿀 값': 'Replace with', '참조': 'Cc', '본문': 'Body', '내용': 'Message', '보낼 시각': 'Send at', '알릴 시각': 'Notify at', '예약 번호': 'Schedule ID', '종류': 'Type', '예정 시각': 'Scheduled for',
+  '알리는 때': 'When', '며칠 전 (영업일)': 'Business days before', '알릴 시간': 'Notify time', '몇 분 뒤': 'Minutes from now', '기한 며칠 전': 'Days before the deadline', '정한 시각': 'At a set time', '이 실행이 끝났을 때': 'When this run finishes',
   '있던 내용을 덮어쓰거나 지울 수 있고, 되돌릴 수 없어요. 대상이 맞는지 확인해 주세요.': "This may overwrite or delete existing content and can't be undone. Check the target first.",
   '보낸 뒤에는 되돌릴 수 없어요. 받는 사람과 내용을 확인해 주세요.': "This can't be undone once sent. Check the recipients and content.",
   '승인하면 자료를 새로 만들거나 바꿔요. 대상이 맞는지 확인해 주세요.': 'Approving will create or change data. Check the target first.',

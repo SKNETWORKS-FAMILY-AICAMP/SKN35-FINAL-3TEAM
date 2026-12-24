@@ -234,6 +234,11 @@ async def test_due_alert_waits_for_result_and_then_enters_inbox_once():
     select_calls = 0
     assert await dispatch_scheduled_action_once(None, sessions=sessions, inbox=Inbox()) is False
 
+    row.status, row.payload = "scheduled", {**row.payload, "run_status": "failed"}
+    select_calls = 0
+    assert await dispatch_scheduled_action_once(None, sessions=sessions, inbox=Inbox())
+    assert "실행 상태: 실패" in inbox_calls[1][0][3]
+
 
 def test_schedule_time_rejects_too_soon_and_over_one_year():
     now = datetime(2026, 12, 17, tzinfo=timezone.utc)

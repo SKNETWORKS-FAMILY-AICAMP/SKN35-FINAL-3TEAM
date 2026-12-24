@@ -36,6 +36,11 @@ const ARG_LABEL: Record<string, string> = {
   rows: '넣을 값', new_name: '새 이름', overwrite: '있던 파일 덮어쓰기', axis: '행·열', start: '시작 위치', count: '개수', query: '찾을 값', replacement: '바꿀 값',
   to: '받는 사람', cc: '참조', subject: '제목', body: '본문', title: '제목', message: '내용', send_at: '보낼 시각', notify_at: '알릴 시각',
   scheduled_action_id: '예약 번호', kind: '종류', due_at: '예정 시각',
+  trigger: '알리는 때', deadline: '기한', business_days_before: '며칠 전 (영업일)', notify_time: '알릴 시간', delay_minutes: '몇 분 뒤',
+}
+// 정해진 값 중에서 고르는 인자 → 화면 말 (알림 예약의 trigger: 서버 core/tools/scheduled_actions.py 의 NotificationArgs)
+const ARG_VALUE: Record<string, Record<string, string>> = {
+  trigger: { before_deadline: '기한 며칠 전', at_time: '정한 시각', after_minutes: '몇 분 뒤', run_complete: '이 실행이 끝났을 때' },
 }
 
 function showValue(value: unknown, t: T) {
@@ -137,7 +142,8 @@ function ArgList({ args, toolRow, table }: { args: Record<string, unknown>; tool
   const rows = entries.map(([key, value]) => {
     const label = <span className={cn(!ARG_LABEL[key] && /^\w+$/.test(key) && 'font-mono text-xs')} title={key}>{ARG_LABEL[key] ? t(ARG_LABEL[key]) : key}</span>
     if (isTable(value)) return { key, label, value: <ValueTable rows={value} /> }
-    const text = showValue(value, t)
+    const shown = ARG_VALUE[key]?.[String(value)]
+    const text = shown ? t(shown) : showValue(value, t)
     const long = text.length > ARG_MAX && !open.includes(key)
     return { key, label, value: <>
       {long ? `${text.slice(0, ARG_MAX)}…` : text}

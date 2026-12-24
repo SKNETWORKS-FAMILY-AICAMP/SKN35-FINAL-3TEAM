@@ -30,6 +30,7 @@ from permission.contracts import ToolCall
 log = logging.getLogger(__name__)
 SessionFactory = Callable[[], AbstractAsyncContextManager]
 CANCELLABLE = ("scheduled", "awaiting_run")
+RUN_STATUS = {"failed": "실패", "cancelled": "중지됨", "waiting": "승인 대기"}  # 알림에 적을, 끝까지 가지 못한 실행의 상태
 
 
 class MailArgs(BaseModel):
@@ -239,7 +240,7 @@ class ListScheduledActionsTool:
     def __init__(self, *, sessions: SessionFactory = session_scope):
         self.spec = ToolSpec(
             name="list_scheduled_actions", display_name="예약한 알림·메일 확인", effect="read", domain="예약",
-            description="본인의 최근 예약 알림·메일 작업 30건을 조회합니다. ID와 상태를 확인할 때 사용합니다.",
+            description="본인의 최근 예약 알림·메일 작업 30건을 조회합니다. 상태를 확인하거나 취소할 예약의 ID를 찾을 때 사용합니다. ID는 답에 적지 않습니다.",
             parameters={"type": "object", "properties": {}, "additionalProperties": False},
         )
         self.sessions = sessions
@@ -366,7 +367,7 @@ async def dispatch_scheduled_action_once(server: McpServer | None, *, enabled_ma
         if payload.get("run_result"):
             body += f"\n\n작업 결과\n{payload['run_result']}"
         if payload.get("run_status") not in (None, "completed"):
-            body += f"\n\n실행 상태: {payload['run_status']}"
+            body += f"\n\n실행 상태: {RUN_STATUS.get(payload['run_status'], payload['run_status'])}"
         try:
             await inbox.add(user_login_id, "agent_reminder", title, body, False,
                             {"scheduled_action_id": str(action_id), "thread_id": thread_id,

@@ -35,25 +35,6 @@ _MAX_RESULT_CHARS = 12000  # LLM 에 돌려줄 결과 길이 상한 (긴 웹 페
 
 _READ_NAMES = {"add_business_days", "count_business_days", "is_business_day", "next_business_day", "previous_business_day", "country_rule"}
 
-# 화면·LLM 에 보일 한글 이름과 설명 ("서버__도구" 기준). 없는 도구는 MCP 서버가 준 영어 설명을 그대로 쓴다
-KO_LABELS: dict[str, tuple[str, str]] = {
-    "fetch__fetch": ("웹 페이지 읽기", "인터넷 주소(URL)의 웹 페이지를 읽어 본문을 마크다운 텍스트로 가져옵니다."),
-    "excel__create_workbook": ("엑셀 파일 만들기", "빈 엑셀 파일(xlsx)을 새로 만듭니다."),
-    "excel__list_workbooks": ("엑셀 파일 목록", "엑셀 작업 폴더에 있는 파일 목록과 크기를 봅니다."),
-    "excel__write_range": ("엑셀에 값 쓰기", "지정한 시트·칸부터 표 형태의 값을 씁니다. 기존 값은 덮어씁니다."),
-    "excel__format_range": ("엑셀 서식 지정", "칸 범위의 글꼴·채우기·테두리·정렬·숫자 형식을 바꿉니다."),
-    "excel__create_chart": ("엑셀 차트 넣기", "시트의 데이터 범위로 막대·선·원형 등 차트를 만들어 넣습니다."),
-    "bizdays__add_business_days": ("영업일 더하기", "기준 날짜에 영업일 수를 더하거나 뺍니다. 나라별 주말·공휴일을 반영합니다 (한국: KR)."),
-    "bizdays__count_business_days": ("영업일 수 세기", "두 날짜 사이의 영업일 수를 셉니다. 주말·공휴일은 뺍니다."),
-    "bizdays__is_business_day": ("영업일인지 확인", "특정 날짜가 영업일인지 묻는 질문(예: '그날 영업일이야?')에는 이 도구를 호출해 확인합니다. 주말·공휴일 여부를 알려 줍니다."),
-    "bizdays__next_business_day": ("다음 영업일", "그 날짜 다음에 오는 첫 영업일을 찾습니다."),
-    "bizdays__previous_business_day": ("이전 영업일", "그 날짜 앞의 가장 가까운 영업일을 찾습니다."),
-    "bizdays__country_rule": ("나라별 영업일 규칙", "그 나라의 주말 요일과 공휴일 반영 여부를 봅니다."),
-    "mermaid__generate_mermaid_diagram": ("흐름도 그리기", "Mermaid 문법으로 흐름도·순서도·조직도 같은 그림을 만듭니다."),
-    "screenshot__capture_screenshot": ("웹 화면 캡처", "웹 페이지 화면을 이미지로 캡처합니다. 일부 영역을 가릴 수 있습니다."),
-}
-
-
 def _effect(tool_name: str) -> str:
     name = tool_name.lower()
     return "read" if name in _READ_NAMES or name.startswith(_READ_PREFIXES) else "write"
@@ -63,6 +44,12 @@ def _effect(tool_name: str) -> str:
 def _error_texts() -> list[tuple[re.Pattern, str]]:
     raw = load_yaml("tools.yaml")["mcp_servers"]["extra"].get("error_texts") or []
     return [(re.compile(entry["match"], re.DOTALL), entry["text"]) for entry in raw]
+
+
+@cache
+def _tool_texts() -> dict[str, dict[str, str]]:
+    """외부 MCP 도구의 한국어 이름·설명 ("서버__도구" 기준, tools.yaml 의 tool_texts)."""
+    return load_yaml("tools.yaml")["mcp_servers"]["extra"].get("tool_texts") or {}
 
 
 def _friendly(text: str) -> str:
@@ -85,13 +72,15 @@ class ExtraMCPTool:
                  title: str | None = None, read_only: bool | None = None, destructive: bool | None = None):
         """title·read_only: MCP 서버가 도구에 붙인 이름(title)과 조회 전용 표시(annotations.readOnlyHint).
         destructive: 덮어쓰거나 지우는 도구라는 표시(annotations.destructiveHint). 승인 카드에 보인다.
-        서버가 알려 주면 그대로 쓰고, 없으면 KO_LABELS·도구 이름으로 짐작한다."""
+        한국어 이름은 tools.yaml 의 tool_texts 에서 찾고, 없으면 서버가 준 이름을 쓴다."""
         self.server_name, self.server, self.mcp_name = server_name, server, mcp_name
         name = f"{server_name}__{mcp_name}"
         params = schema if isinstance(schema, dict) and schema.get("type") == "object" else {"type": "object", "properties": {}}
-        label, ko_description = KO_LABELS.get(name, (title or f"{server_name}: {mcp_name}", description or mcp_name))
+        texts = _tool_texts().get(name, {})
+        self.summary = texts.get("summary")  # 직원이 보는 한 줄
         effect = _effect(mcp_name) if read_only is None else ("read" if read_only else "write")
-        self.spec = ToolSpec(name, ko_description[:1000], params, label, effect, "외부 MCP",
+        self.spec = ToolSpec(name, (texts.get("description") or description or mcp_name)[:1000], params,
+                             texts.get("name") or title or f"{server_name}: {mcp_name}", effect, "외부 MCP",
                              destructive=bool(destructive) and effect != "read")
 
     async def run(self, call: ToolCall) -> ToolResult:

@@ -280,6 +280,7 @@ async def test_only_readers_can_query_and_flagged_text_stays_out(world):  # noqa
     out = (await ask("owner", conditions='[{"column": "물품", "op": "=", "value": "의자"}]', number_columns="금액(원)")).data  # 글자로 온 배열
     assert out["matched_rows"] == 2 and sums(out) == {"금액(원)": "1,600,000"} and out["doc_id"] == str(doc_id)
     assert "있는 열" in (await ask("owner", sort_by="없는 열")).content
+    assert (await ask("owner", table=1, group_by="null", sort_by="null")).data["matched_rows"] == len(ROWS)  # 비울 자리에 적은 "null"
     assert not (await ask("peer")).ok and not (await ask("owner", file_id="x")).ok
 
     # 지시문 판정에 걸린 문단이 있으면 표로도 내보내지 않는다 (parse_doc 이 그 문단을 빼고 읽는다)

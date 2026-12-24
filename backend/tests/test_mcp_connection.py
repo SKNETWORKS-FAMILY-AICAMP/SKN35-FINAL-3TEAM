@@ -122,6 +122,18 @@ async def test_search_runs_and_send_waits_for_approval(tmp_path, monkeypatch):
     assert sent.approval == "approved" and sent.executed and sent.tool_ok
 
 
+def test_extra_mcp_tools_have_korean_names():
+    """직원은 한국어 이름·한 줄을 보고, 모델은 서버가 준 설명을 읽는다 (tools.yaml 의 tool_texts). 없는 도구는 서버가 준 이름."""
+    from core.tools.extra_mcp import ExtraMCPTool
+
+    sort = ExtraMCPTool("excel", None, "sort_range", "Sort a range's rows.", {}, "Sort range")
+    assert sort.spec.label == "범위 정렬" and sort.summary and sort.spec.description == "Sort a range's rows."
+    page = ExtraMCPTool("fetch", None, "fetch", "Fetches a URL.", {})
+    assert page.spec.label == "웹 페이지 읽기" and "웹 페이지" in page.spec.description and page.summary is None
+    new = ExtraMCPTool("excel", None, "brand_new", "New.", {}, "Brand new")
+    assert (new.spec.label, new.spec.description, new.summary) == ("Brand new", "New.", None)
+
+
 def test_extra_mcp_errors_become_reason_and_next_step():
     """영어 오류를 직원이 읽을 말로 바꾼다 (tools.yaml 의 error_texts). 모르는 오류는 받은 글 그대로 둔다."""
     from core.tools.extra_mcp import _friendly

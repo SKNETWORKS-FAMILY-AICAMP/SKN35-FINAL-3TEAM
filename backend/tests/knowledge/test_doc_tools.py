@@ -98,6 +98,9 @@ async def test_named_document_that_is_missing_is_said_so(monkeypatch):
 
     missing = await run("'예외 승인 기록' 문서에 뭘 적어?", "예외 승인 기록")
     assert "'예외 승인 기록'" in missing["note"] and missing["query"] == "예외 승인 기록 적을 내용" and missing["matches"]
+    only_name = await run("'여비지급규정' 내용 알려줘", "여비지급규정", query="")  # 문서 이름만 말하면 이름으로 찾는다
+    assert only_name["query"] == "여비지급규정" and only_name["matches"] and "note" not in only_name
+    asked.remove("여비지급규정")
     assert "note" not in await run("여비지급규정에서 일비가 얼마야?", "여비지급규정")
     guessed = await run("출장 가면 얼마 줘?", "출장비규정")
     assert "note" not in guessed and guessed["query"] == "적을 내용"

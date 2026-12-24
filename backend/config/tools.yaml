@@ -17,6 +17,13 @@ renamed_tools:
   add: calculate
   subtract: calculate
   multiply: calculate
+  # 외부 영업일 MCP(bizdays)는 today 와 겹쳐 껐다 (2026-12-24)
+  bizdays__add_business_days: today
+  bizdays__count_business_days: today
+  bizdays__is_business_day: today
+  bizdays__next_business_day: today
+  bizdays__previous_business_day: today
+  bizdays__country_rule: today
 
 tools:
   # 사내 문서·첨부·서식
@@ -181,6 +188,59 @@ mcp_servers:
     enabled: true
     discovery_env: EXTRA_MCP_URLS
     implementation: core.tools.extra_mcp:build_extra_mcp_tools
+    # 외부 MCP 도구의 한국어 이름("서버__도구" 기준). 관리자가 MCP 화면에서 이름·설명을 적으면 그것이 먼저다. 없는 도구는 서버가 준 이름을 쓴다
+    #   summary      직원이 보는 한 줄. 모델은 서버가 준 설명을 그대로 읽는다
+    #   description  직원과 모델이 함께 읽는 설명 (서버가 준 설명 대신 쓴다)
+    tool_texts:
+      fetch__fetch: {name: 웹 페이지 읽기, description: '인터넷 주소(URL)의 웹 페이지를 읽어 본문을 마크다운 텍스트로 가져옵니다.'}
+      excel__create_workbook: {name: 엑셀 파일 만들기, description: '빈 엑셀 파일(xlsx)을 새로 만듭니다.'}
+      excel__list_workbooks: {name: 엑셀 파일 목록, description: '엑셀 작업 폴더에 있는 파일 목록과 크기를 봅니다.'}
+      excel__write_range: {name: 엑셀에 값 쓰기, description: '지정한 시트·칸부터 표 형태의 값을 씁니다. 기존 값은 덮어씁니다.'}
+      excel__format_range: {name: 엑셀 서식 지정, description: '칸 범위의 글꼴·채우기·테두리·정렬·숫자 형식을 바꿉니다.'}
+      excel__create_chart: {name: 엑셀 차트 넣기, description: '시트의 데이터 범위로 막대·선·원형 등 차트를 만들어 넣습니다.'}
+      mermaid__generate_mermaid_diagram: {name: 흐름도 그리기, description: 'Mermaid 문법으로 흐름도·순서도·조직도 같은 그림을 만듭니다.'}
+      screenshot__capture_screenshot: {name: 웹 화면 캡처, description: '웹 페이지 화면을 이미지로 캡처합니다. 일부 영역을 가릴 수 있습니다.'}
+      excel__describe_workbook: {name: 엑셀 파일 살펴보기, summary: '파일에 어떤 시트와 이름이 있는지 봐요.'}
+      excel__set_workbook_settings: {name: 엑셀 파일 설정, summary: '문서 정보와 계산 방식, 구조 보호를 바꿔요.'}
+      excel__export_workbook: {name: 엑셀 파일 내보내기, summary: '엑셀 파일을 통째로 꺼내요.'}
+      excel__import_workbook: {name: 엑셀 파일 가져오기, summary: '다른 엑셀 파일을 작업 폴더로 가져와요.'}
+      excel__import_csv: {name: CSV 가져오기, summary: 'CSV 파일을 시트에 넣어요. 있던 값은 덮어써요.'}
+      excel__export_csv: {name: CSV로 내보내기, summary: '시트의 범위를 CSV 파일로 저장해요.'}
+      excel__describe_sheet: {name: 시트 살펴보기, summary: '시트에 있는 범위와 표·차트를 봐요.'}
+      excel__create_sheet: {name: 시트 추가, summary: '빈 시트를 더해요.'}
+      excel__rename_sheet: {name: 시트 이름 바꾸기, summary: '시트 이름을 바꿔요.'}
+      excel__copy_sheet: {name: 시트 복사, summary: '시트를 통째로 복사해요.'}
+      excel__delete_sheet: {name: 시트 삭제, summary: '시트와 그 안의 내용을 지워요.'}
+      excel__insert_rows_or_columns: {name: 행·열 넣기, summary: '빈 행이나 열을 끼워 넣어요.'}
+      excel__delete_rows_or_columns: {name: 행·열 삭제, summary: '행이나 열을 지워요.'}
+      excel__read_range: {name: 엑셀 값 읽기, summary: '시트의 범위에 있는 값을 읽어요.'}
+      excel__clear_range: {name: 범위 비우기, summary: '범위의 값이나 서식을 지워요.'}
+      excel__copy_range: {name: 범위 복사, summary: '범위를 다른 자리에 붙여 넣어요. 있던 값은 덮어써요.'}
+      excel__sort_range: {name: 범위 정렬, summary: '범위의 줄을 열 기준으로 정렬해요.'}
+      excel__transform_range: {name: 중복 제거·나누기·채우기, summary: '중복 줄을 지우거나 글을 열로 나누거나 값을 이어서 채워요.'}
+      excel__find_cells: {name: 엑셀에서 찾기, summary: '찾는 값이 든 칸을 시트별로 보여 줘요.'}
+      excel__replace_cells: {name: 엑셀에서 바꾸기, summary: '칸에 든 글을 찾아 다른 글로 바꿔요.'}
+      excel__trace_formula: {name: 수식 살펴보기, summary: '수식이 어떤 칸을 써서 어떻게 계산되는지 봐요.'}
+      excel__goal_seek: {name: 목표값 찾기, summary: '수식 결과가 원하는 값이 되도록 칸 하나를 바꿔요.'}
+      excel__merge_cells: {name: 칸 합치기·나누기, summary: '여러 칸을 하나로 합치거나 다시 나눠요.'}
+      excel__set_sheet_layout: {name: 시트 모양 바꾸기, summary: '열 너비, 행 높이, 틀 고정, 필터를 바꿔요.'}
+      excel__add_conditional_format: {name: 조건부 서식 넣기, summary: '조건에 맞는 칸의 모양이 달라지게 해요.'}
+      excel__add_data_validation: {name: 입력 제한 넣기, summary: '목록·숫자·날짜처럼 넣을 수 있는 값을 정해요.'}
+      excel__set_table: {name: 엑셀 표 만들기·바꾸기, summary: '범위를 엑셀 표로 만들거나 표 설정을 바꿔요.'}
+      excel__delete_chart: {name: 차트 삭제, summary: '차트를 지워요. 데이터는 남아요.'}
+      excel__add_sparklines: {name: 작은 차트 넣기, summary: '칸 안에 작은 추이 차트를 넣어요.'}
+      excel__delete_sparklines: {name: 작은 차트 삭제, summary: '칸 안의 작은 차트를 지워요.'}
+      excel__create_pivot_table: {name: 피벗 테이블 만들기, summary: '데이터를 요약하는 피벗 테이블을 만들어요.'}
+      excel__delete_pivot_table: {name: 피벗 테이블 삭제, summary: '피벗 테이블을 지워요. 원본은 남아요.'}
+      excel__add_slicer: {name: 슬라이서 넣기, summary: '표나 피벗 테이블을 거르는 단추를 넣어요.'}
+      excel__delete_slicer: {name: 슬라이서 삭제, summary: '슬라이서를 지워요.'}
+      excel__set_defined_name: {name: 범위 이름 정하기, summary: '수식에서 쓸 이름을 범위에 붙여요.'}
+      excel__delete_defined_name: {name: 범위 이름 삭제, summary: '범위에 붙인 이름을 지워요.'}
+      excel__set_note: {name: 메모 넣기, summary: '칸에 메모를 달아요. 있던 메모는 바뀌어요.'}
+      excel__delete_note: {name: 메모 삭제, summary: '칸의 메모를 지워요.'}
+      excel__insert_image: {name: 그림 넣기, summary: '칸 위치에 그림을 넣어요.'}
+      excel__delete_image: {name: 그림 삭제, summary: '시트의 그림을 지워요.'}
+      excel__read_vba: {name: 매크로 보기, summary: '엑셀 매크로(VBA)의 코드를 봐요.'}
     # 외부 MCP 가 준 영어 오류를 이유와 다음에 할 일로 바꾼다. match 는 정규식이고 위에서부터 처음 맞는 것을 쓴다 (원래 글은 서버 로그에 남는다)
     # 아래는 웹 페이지 읽기(mcp-server-fetch)의 오류들이다. robots.txt 는 페이지를 읽기 전에 사이트가 허용하는지 확인하는 파일이다
     error_texts:

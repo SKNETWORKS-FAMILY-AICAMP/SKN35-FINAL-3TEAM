@@ -593,6 +593,12 @@ def _list(value: Any) -> list:
     return value if isinstance(value, list) else [value]
 
 
+def _column(value: Any) -> str | None:
+    """열 이름 하나. 작은 모델은 비울 자리에 "null" 이라고 적기도 한다."""
+    name = str(value or "").strip()
+    return None if name.casefold() in ("", "null", "none") else name
+
+
 class TableQueryTool:
     spec = TABLE_QUERY_SPEC
 
@@ -623,8 +629,7 @@ class TableQueryTool:
                 return ToolResult(call.call_id, False, "이 서류에서 표를 찾지 못했습니다. parse_doc 으로 읽어 주세요.")
             ask = {"conditions": _list(args.get("conditions")), "columns": [str(c) for c in _list(args.get("columns"))],
                    "number_columns": [str(c) for c in _list(args.get("number_columns"))], "computed": _list(args.get("computed")),
-                   "limit": limit, "group_by": args.get("group_by") or None,
-                   "sort_by": args.get("sort_by") or None}
+                   "limit": limit, "group_by": _column(args.get("group_by")), "sort_by": _column(args.get("sort_by"))}
             asked = any(ask.values()) or table is not None
             answer = query(tables, **ask, descending=bool(args.get("descending")), table=table, offset=offset,
                            question=str(call.context.get("question") or "")[:2000],

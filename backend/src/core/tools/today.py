@@ -12,6 +12,7 @@ WEEKDAYS = (
     "금요일", "토요일", "일요일",
 )
 
+AHEAD_DAYS = 7  # 오늘을 물으면 며칠 앞까지 쉬는 날을 함께 알려 줄지
 MAX_SKIPPED_DAYS = 31  # 영업일을 세며 건너뛴 날을 하나씩 적는 최대 개수 (넘으면 몇 일인지만)
 
 TODAY_SPEC = ToolSpec(
@@ -22,11 +23,9 @@ TODAY_SPEC = ToolSpec(
     description=(
         "한국 시간 기준 오늘 날짜와 요일을 확인하고, 기준일에서 N일 뒤 날짜를 계산합니다. "
         "달력일 계산과 영업일 계산(주말과 휴일 제외)을 모두 할 수 있습니다. "
-        "days 없이 부르면 오늘(date·weekday·is_business_day)을 주고, "
-        "days를 넣으면 기준일(base_ 로 시작)과 계산 결과(target_ 으로 시작)의 날짜·요일·영업일 여부를 줍니다. "
-        "영업일 여부가 "
-        "null이면 휴일 목록에 없는 해라 모르는 것입니다. "
-        "어떤 날이 영업일인지 확인할 때는 mode 없이(달력일로) 그 날짜를 계산해 이 값을 봅니다. "
+        f"days 없이 부르면 오늘(date·weekday·day_type)과 앞으로 {AHEAD_DAYS}일 안의 쉬는 날(days_off_ahead)을 주고, "
+        "days를 넣으면 기준일(base_ 로 시작)과 계산 결과(target_ 으로 시작)의 날짜·요일·영업일 여부(day_type)를 줍니다. "
+        "내일이나 어떤 날이 영업일인지, 그날 일정을 잡아도 되는지 물으면 mode 없이 그 날짜를 계산해 target_day_type을 봅니다 (내일은 {\"days\": 1}). "
         "mode가 business이면 쉬는 날을 건너뛴 결과를 주고, 건너뛴 날은 skipped_days에 있습니다. "
         "오늘 날짜와 요일만 물으면 반드시 빈 객체 {}로 호출하세요. "
         "날짜 계산이 필요할 때만 days를 넣으세요. "
@@ -50,7 +49,7 @@ TODAY_SPEC = ToolSpec(
             "mode" : {
                 "type": "string",
                 "enum": ["calendar", "business"],
-                "description": "사용자가 영업일로 세어 달라고 했을 때만 business(주말과 서버의 테스트용 휴일 파일에 있는 날짜를 "
+                "description": "'3영업일 뒤'처럼 영업일 수를 세어 달라고 했을 때만 business(주말과 서버의 테스트용 휴일 파일에 있는 날짜를 "
                                "제외한 일수). 그 밖의 날짜 계산은 모두 calendar(달력일)",
             },
         },
@@ -98,11 +97,14 @@ def load_holidays(path: Path) -> set[date]:
     return holidays
 
 
-def is_business_day(day: date, holidays: set[date]) -> bool | None:
-    """영업일인지. 휴일 목록에 없는 해의 평일은 공휴일인지 알 수 없어 None."""
-    if day.weekday() >= 5 or day in holidays:
-        return False
-    return True if day.year in {h.year for h in holidays} else None
+def day_type(day: date, holidays: set[date]) -> str:
+    """영업일인지를 글로. true·false 로 주면 모델이 false 를 보고도 영업일이라고 답했다 (12-24 실측: 성탄절).
+    휴일 목록에 없는 해의 평일은 공휴일인지 알 수 없다."""
+    if day in holidays:
+        return "휴일이라 영업일이 아님"
+    if day.weekday() >= 5:
+        return "주말이라 영업일이 아님"
+    return "영업일" if day.year in {h.year for h in holidays} else "휴일 목록에 없는 해라 영업일인지 모름"
 
 
 def calculate_business_date(base_date: str, days: int, holidays: set[date],) -> str:
@@ -125,7 +127,7 @@ def calculate_business_date(base_date: str, days: int, holidays: set[date],) -> 
     return target.isoformat()
 
 def skipped_days(base_date: str, target_date: str, holidays: set[date]) -> list[dict]:
-    """영업일을 세면서 건너뛴 쉬는 날 (기준일은 빼고). 결과 날짜만 주면 모델이 그 사이 쉬는 날을 영업일로 안다."""
+    """두 날 사이의 쉬는 날 (두 날은 빼고). 영업일을 세면서 건너뛴 날을 알릴 때 쓴다. 결과 날짜만 주면 모델이 그 사이 쉬는 날을 영업일로 안다."""
     start, end = date.fromisoformat(base_date), date.fromisoformat(target_date)
     step = timedelta(days=1 if end >= start else -1)
     days = [start + step * n for n in range(1, abs((end - start).days))]
@@ -146,11 +148,14 @@ class TodayTool:
             holidays = load_holidays(self.holiday_path)
         except (OSError, UnicodeError, ValueError, AttributeError):  # 파일이 없거나 설정되지 않음
             return {}
-        found = {name: is_business_day(date.fromisoformat(payload[key]), holidays)
-                 for name, key in (("is_business_day", "date"), ("base_is_business_day", "base_date"),
-                                   ("target_is_business_day", "target_date")) if key in payload}
+        found = {name: day_type(date.fromisoformat(payload[key]), holidays)
+                 for name, key in (("day_type", "date"), ("base_day_type", "base_date"), ("target_day_type", "target_date"))
+                 if key in payload}
         if payload.get("mode") == "business" and payload["days"]:
-            del found["target_is_business_day"]
+            del found["target_day_type"]
+        if "date" in payload:  # '내일 영업일이야?' 에 오늘만 물어보고 '금요일이니 영업일'이라고 짐작했다 (12-24 실측: 성탄절)
+            end = date.fromisoformat(payload["date"]) + timedelta(days=AHEAD_DAYS + 1)
+            found["days_off_ahead"] = skipped_days(payload["date"], end.isoformat(), holidays)
         return found
 
     async def run(self, call: ToolCall) -> ToolResult:
@@ -220,6 +225,11 @@ class TodayTool:
             if mode == "business":
                 skipped = skipped_days(base_date, target_date, holidays)
                 payload["skipped_days"] = skipped if len(skipped) <= MAX_SKIPPED_DAYS else f"쉬는 날 {len(skipped)}일"
+                plain = date.fromisoformat(calculate_target_date(base_date, days))
+                if days and (plain.weekday() >= 5 or plain in holidays):
+                    # '내일 영업일이야?' 를 1영업일 뒤로 물어보고 그 결과(다음 영업일)를 내일이라고 답했다 (12-24 실측)
+                    payload["note"] = (f"달력으로 {abs(days)}일 {'뒤' if days > 0 else '전'}은 {plain} {WEEKDAYS[plain.weekday()]}이고 "
+                                       f"{day_type(plain, holidays)}. target_date 는 쉬는 날을 건너뛰고 센 다른 날")
 
         payload.update(await asyncio.to_thread(self._business_days, payload))
         return ToolResult(call.call_id, True, json.dumps(payload, ensure_ascii=False), data=payload,)

@@ -78,7 +78,8 @@ FIND_DOCS_SPEC = ToolSpec(
         "사용자가 볼 수 있는 문서의 목록을 제목·부서·등록일로 찾습니다. 어떤 문서가 있는지, 언제 등록됐는지, 어느 부서 문서인지 물을 때 씁니다. "
         "사내 문서와 사용자의 문서함에 올라온 문서(직접 올린 것·공유받은 것)가 나오고, 에이전트가 만든 문서는 나오지 않습니다. "
         "문서에 적힌 내용은 주지 않습니다. 내용을 물으면 문서 검색 도구를 씁니다. "
-        "total 은 조건에 맞는 전체 개수이고 documents 는 최근 등록한 순서로 앞부분만 줍니다."
+        "total 은 조건에 맞는 전체 개수이고 documents 는 최근 등록한 순서로 앞부분만 줍니다. "
+        "doc_id 는 시스템이 쓰는 번호이니 답에 적지 않습니다."
     ),
     parameters={
         "type": "object",
@@ -209,7 +210,8 @@ class DbSearchDocsTool(_PinnedScope):
         query = call.arguments.get("query")
         if not isinstance(query, str):
             return ToolResult(call.call_id, False, "검색어를 문자열로 입력해 주세요.")
-        query = query.strip()
+        document = call.arguments.get("document")
+        query = query.strip() or (document.strip() if isinstance(document, str) else "")  # 문서 이름만 말한 질문
         if not query:
             return ToolResult(call.call_id, False, "검색어를 입력해 주세요.")
 
@@ -284,7 +286,7 @@ class DbReadDocTool(_PinnedScope):
             except Exception:
                 return ToolResult(call.call_id, False, "문서를 열 수 없습니다. 잠시 뒤 다시 시도해 주세요.")
         if row is None:  # 없는 문단과 권한 없는 문단을 같은 문구로 (존재 여부를 숨김)
-            return ToolResult(call.call_id, False, "문단을 찾을 수 없습니다.")
+            return ToolResult(call.call_id, False, "문단을 찾을 수 없습니다. 문서 검색 결과의 chunk_id 를 그대로 넣어 주세요 (doc_id 가 아닙니다).")
 
         payload = {
             "doc_id": str(row["doc_id"]),

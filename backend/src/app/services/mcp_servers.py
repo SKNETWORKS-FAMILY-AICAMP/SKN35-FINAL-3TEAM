@@ -284,7 +284,7 @@ class McpHub:
             if own.get("effect") in ("read", "write", "send"):
                 tool.spec = dataclasses.replace(tool.spec, effect=own["effect"])
             made.append(tool)
-        row.tools = [_tool_out(t.spec.name, t.mcp_name, None, t.spec) for t in made]
+        row.tools = [{**_tool_out(t.spec.name, t.mcp_name, None, t.spec), "summary": t.summary} for t in made]
         clash = [t.spec.name for t in made if t.spec.name in self.live]
         if clash:
             row.status, row.error = "error", f"다른 도구와 이름이 겹쳐요: {', '.join(clash)}"
@@ -294,8 +294,9 @@ class McpHub:
             if name := (settings.get(t.spec.name) or {}).get("display_name"):
                 t.spec = dataclasses.replace(t.spec, display_name=name)
         registered = tool_registry(self.wrap(t) for t in enabled)
-        for name, tool in registered.items():
-            if summary := (settings.get(name) or {}).get("summary"):
+        for t in enabled:
+            if summary := (settings.get(t.spec.name) or {}).get("summary") or t.summary:
+                tool = registered[t.spec.name]
                 tool.metadata = {**(tool.metadata or {}), "summary": summary}
         self.live.update(registered)
         self.generic[row.id] = [t.spec.name for t in enabled]

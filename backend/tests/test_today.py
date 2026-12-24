@@ -5,7 +5,8 @@ from datetime import date
 import pytest
 
 from core.config import config_dir
-from core.tools.today import TodayTool, calculate_business_date, is_business_day
+from core.tools import today
+from core.tools.today import TodayTool, calculate_business_date, day_type
 from permission.contracts import Principal, ToolCall
 
 HOLIDAYS = {date(2026, 12, 25)}
@@ -28,10 +29,10 @@ def test_business_days_must_be_int():
 
 
 def test_business_day_is_unknown_outside_the_holiday_list():
-    assert is_business_day(date(2026, 12, 24), HOLIDAYS) is True
-    assert is_business_day(date(2026, 12, 25), HOLIDAYS) is False
-    assert is_business_day(date(2026, 12, 26), HOLIDAYS) is False
-    assert is_business_day(date(2027, 1, 1), HOLIDAYS) is None  # 목록에 2027년이 없으면 신정인지 모른다
+    assert day_type(date(2026, 12, 24), HOLIDAYS) == "영업일"
+    assert day_type(date(2026, 12, 25), HOLIDAYS) == "휴일이라 영업일이 아님"
+    assert day_type(date(2026, 12, 26), HOLIDAYS) == "주말이라 영업일이 아님"
+    assert "모름" in day_type(date(2027, 1, 1), HOLIDAYS)  # 목록에 2027년이 없으면 신정인지 모른다
 
 
 async def test_tool_says_whether_the_day_is_a_business_day():
@@ -39,13 +40,21 @@ async def test_tool_says_whether_the_day_is_a_business_day():
         return (await tool.run(ToolCall("c", "today", args, Principal("u"), "s"))).data
 
     tool = TodayTool(holiday_path=config_dir() / "holidays.json")
-    assert (await run(tool, base_date="2026-12-24", days=1))["target_is_business_day"] is False
-    assert (await run(tool, base_date="2026-12-24", days=7))["target_is_business_day"] is True
+    assert (await run(tool, base_date="2026-12-24", days=1))["target_day_type"] == "휴일이라 영업일이 아님"
+    assert (await run(tool, base_date="2026-12-24", days=7))["target_day_type"] == "영업일"
     asked = await run(tool, base_date="2026-10-09", days=0)
-    assert asked["base_is_business_day"] is False
-    assert not {"date", "weekday", "is_business_day"} & asked.keys()  # 물어본 날과 헷갈릴 오늘 값은 주지 않는다
-    assert "is_business_day" in await run(tool)
-    assert "is_business_day" not in await run(TodayTool())  # 휴일 목록이 없어도 날짜는 답한다
+    assert asked["base_day_type"] == "휴일이라 영업일이 아님"
+    assert not {"date", "weekday", "day_type"} & asked.keys()  # 물어본 날과 헷갈릴 오늘 값은 주지 않는다
+    assert "day_type" in await run(tool)
+    assert "day_type" not in await run(TodayTool())  # 휴일 목록이 없어도 날짜는 답한다
+
+
+async def test_today_also_tells_the_days_off_ahead(monkeypatch):
+    """'내일 영업일이야?' 에 모델이 오늘만 물어도 내일이 쉬는 날인지 알 수 있다."""
+    monkeypatch.setattr(today, "get_today", lambda: {"date": "2026-12-24", "weekday": "목요일", "timezone": "Asia/Seoul"})
+    data = (await TodayTool(holiday_path=config_dir() / "holidays.json").run(ToolCall("c", "today", {}, Principal("u"), "s"))).data
+    assert [(d["date"], d["reason"]) for d in data["days_off_ahead"]] == [
+        ("2026-12-25", "휴일"), ("2026-12-26", "주말"), ("2026-12-27", "주말")]
 
 
 async def test_business_count_tells_the_days_it_skipped():
@@ -56,9 +65,11 @@ async def test_business_count_tells_the_days_it_skipped():
         return (await tool.run(ToolCall("c", "today", args, Principal("u"), "s"))).data
 
     counted = await run(base_date="2026-12-24", days=1, mode="business")
-    assert counted["target_date"] == "2026-12-28" and "target_is_business_day" not in counted
+    assert counted["target_date"] == "2026-12-28" and "target_day_type" not in counted
     assert [(d["date"], d["reason"]) for d in counted["skipped_days"]] == [
         ("2026-12-25", "휴일"), ("2026-12-26", "주말"), ("2026-12-27", "주말")]
+    assert "2026-12-25 금요일이고 휴일이라 영업일이 아님" in counted["note"]  # 달력으로 1일 뒤(내일)와 헷갈리지 않게
+    assert "note" not in await run(base_date="2026-12-21", days=1, mode="business")
     same = await run(base_date="2026-12-25", days=0, mode="business")
-    assert same["base_is_business_day"] is False and same["target_is_business_day"] is False
+    assert same["base_day_type"] == same["target_day_type"] == "휴일이라 영업일이 아님"
     assert (await run(base_date="2026-12-24", days=200, mode="business"))["skipped_days"].startswith("쉬는 날 ")
