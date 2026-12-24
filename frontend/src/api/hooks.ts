@@ -21,7 +21,7 @@ export const useMe = () => useQuery({ queryKey: ['me'], queryFn: api.me, staleTi
 export const useCatalog = () => useQuery({ queryKey: ['catalog'], queryFn: api.catalog, staleTime: Infinity })
 export const usePendingApprovals = () =>
   useQuery({ queryKey: ['approvals', 'to_decide', 'pending'], queryFn: () => api.approvals.list('to_decide', 'pending') })
-// 내가 결정할 에이전트 공유 요청 수 (부서 공유 → 그 부서장, 전사 공유 → 관리자). 메뉴 숫자로 알린다
+// 내가 결정할 에이전트·워크플로 공유 요청 수 (부서 공유 → 그 부서장, 전사 공유 → 관리자). 메뉴 숫자로 알린다
 export const useSharesToDecide = (enabled = true) =>
   useQuery({ queryKey: ['share-requests', 'pending'], queryFn: () => api.admin.shareRequests('pending'), enabled, refetchInterval: 30000,
     select: (rows) => rows.filter((r) => r.can_decide).length })

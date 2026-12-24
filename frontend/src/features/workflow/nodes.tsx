@@ -10,7 +10,7 @@ import { translate, useT, type T as TFn } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
 
 export type RunStatus = Extract<StreamEvent, { type: 'node' }>['status']
-type Live = { status?: RunStatus; caption?: string } // 실행 중 표시·화면용 보조 값 (저장하지 않는다)
+type Live = { status?: RunStatus; caption?: string; problem?: string } // 실행 중 표시·이름·고칠 곳 (화면용. 저장하지 않는다)
 type DataOf<T extends WorkflowNodeType> = Extract<WorkflowNode, { type: T }>['data']
 export type FlowNode = { [T in WorkflowNodeType]: Node<Extract<DataOf<T> & Live, Record<string, unknown>>, T> }[WorkflowNodeType]
 export type Branch = { id?: string; label: string } // 나가는 갈래 (id 가 없으면 하나뿐인 출구)
@@ -190,13 +190,11 @@ function FlowNodeView({ type, data, selected }: NodeProps<FlowNode>) {
   }
   const branches = k.branches(data, t)
   const many = branches.length > 1
-  // 프롬프트(task)를 받는 칸인데 비어 있으면 카드에도 빨갛게 표시 (서버가 비면 실행을 막는다)
-  const noTask = 'task' in data && typeof data.task === 'string' && !data.task.trim()
   return (
     <>
       {k.target && <Handle type="target" position={Position.Left} className={HANDLE} />}
-      <div className={cn('w-[200px] overflow-hidden rounded-xl border bg-card text-xs shadow-sm', noTask && 'border-destructive/60',
-        selected && 'border-2 border-primary ring-3 ring-ring/20', selected && noTask && 'border-destructive ring-destructive/20', data.status && STATUS_RING[data.status])}>
+      <div className={cn('w-[200px] overflow-hidden rounded-xl border bg-card text-xs shadow-sm', data.problem && 'border-destructive/60',
+        selected && 'border-2 border-primary ring-3 ring-ring/20', selected && data.problem && 'border-destructive ring-destructive/20', data.status && STATUS_RING[data.status])}>
         <div aria-hidden className={cn('h-1', TILE[type])} />
         <div className="flex items-center gap-2.5 px-3 py-2.5">
           <span className={cn('grid size-7 shrink-0 place-items-center rounded-lg text-white [&_svg]:size-4', TILE[type])}><Icon /></span>
@@ -208,7 +206,7 @@ function FlowNodeView({ type, data, selected }: NodeProps<FlowNode>) {
           </span>
         </div>
         <div className="line-clamp-2 border-t bg-surface-2 px-3 py-2 text-muted-foreground">{k.summary(data, t)}</div>
-        {noTask && <div className="border-t border-destructive/30 bg-destructive/10 px-3 py-1.5 text-[11px] text-destructive">{t('프롬프트를 적어 주세요')}</div>}
+        {data.problem && <div className="border-t border-destructive/30 bg-destructive/10 px-3 py-1.5 text-[11px] text-destructive">{data.problem}</div>}
         {many && (
           <div className="border-t py-1">
             {branches.map((b) => (
@@ -267,7 +265,7 @@ export function fromFlow(nodes: FlowNode[], edges: Edge[], inputs: WorkflowGraph
   return {
     inputs,
     nodes: nodes.map(({ id, type, position, data }) => {
-      const { status: _s, caption: _c, ...rest } = data
+      const { status: _s, caption: _c, problem: _p, ...rest } = data
       return { id, type, position: { x: Math.round(position.x), y: Math.round(position.y) }, data: rest } as WorkflowNode
     }),
     edges: edges.map((e) => ({ id: e.id, source: e.source, target: e.target, ...(e.sourceHandle ? { branch: e.sourceHandle } : {}) })),

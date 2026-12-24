@@ -1,4 +1,4 @@
-// 관리자: 화면 권한. 행 = 화면, 열 = 역할. 칸마다 쓰기(보기·쓰기)·보기만·못 봄을 고른다.
+// 관리자: 역할별 화면 권한. 행 = 화면, 열 = 역할. 칸마다 쓰기(보기·쓰기)·보기만·못 봄을 고른다.
 // 한 사람이 역할을 여럿 가지면 가장 좁은 권한이 적용된다. 화면 권한을 정하지 않은 칸은 로그인 역할의 기본 권한으로 결정된다.
 // 바꾼 칸은 표시해 두었다가 역할별로 한 번에 저장한다. 누구에게 역할을 줄지는 '직원 관리'에서 정한다 (인원 수를 누르면 그 사람들이 보인다).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -19,11 +19,11 @@ import { cn, errorMessage, ROLE_LABEL } from '@/lib/utils'
 
 const SECTIONS: { title: string; tone: string; screens: [Screen, string][] }[] = [
   { title: '업무 화면 (사용자 앱)', tone: 'bg-accent text-accent-foreground', screens: [
-    ['chat', '작업 채팅'], ['documents', '내 문서함'], ['approvals', '승인함'], ['inbox', '알림 표시'], ['agents', '에이전트 만들기·편집'],
+    ['chat', '대화'], ['documents', '문서함'], ['approvals', '승인함'], ['inbox', '알림 표시'], ['agents', '에이전트 만들기·편집'],
     ['workflows', '워크플로'], ['templates', '템플릿 사용'], ['sharing', '부서·전사 공유 요청'],
   ] },
   { title: '관리자 콘솔', tone: 'bg-warning/10 text-warning', screens: [
-    ['dashboard', '대시보드'], ['admin_templates', '추천 템플릿'], ['admin_knowledge', '전사 문서'], ['mcp', 'MCP 서버'], ['policy', '정책 규칙'], ['audit', '감사 로그'],
+    ['dashboard', '대시보드'], ['admin_templates', '템플릿 관리'], ['admin_knowledge', '전사 문서'], ['mcp', 'MCP 서버'], ['policy', '정책 규칙'], ['audit', '감사 로그'],
   ] },
 ]
 // 칸 모양: 쓰기 = 채운 칩, 보기만 = 옅은 칩, 못 봄 = 회색, 제한 없음 = 점선
@@ -80,7 +80,7 @@ export default function PermissionsPage() {
 
   return (
     <div className="pb-10">
-      <PageHeader title={t('화면 권한')} description={t('역할마다 화면을 쓰기·보기만·못 봄으로 정해요. 업무 화면과 관리자 콘솔은 따로예요.')}>
+      <PageHeader title={t('역할별 화면 권한')} description={t('역할마다 화면을 쓰기·보기만·못 봄으로 정해요. 업무 화면과 관리자 콘솔은 따로예요.')}>
         <Button variant="outline" disabled={!q.data} onClick={() => setCreating(true)}><Plus /> {t('역할 만들기')}</Button>
         <Button variant="secondary" disabled={!changed.length || save.isPending} onClick={() => setDraft({})}><RotateCcw /> {t('되돌리기')}</Button>
         <Button disabled={!changed.length || save.isPending} onClick={() => save.mutate()}><Save /> {changed.length ? t('{n}개 역할 저장', { n: changed.length }) : t('변경 저장')}</Button>

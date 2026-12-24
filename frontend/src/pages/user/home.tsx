@@ -1,6 +1,6 @@
 // 홈 (피그마 U02): 인사 + 맡길 일 입력창 + 바로 가기 + 추천 템플릿 3개.
 // 입력창에 적은 글은 기본 에이전트(GET /api/agents/default)와 새 대화를 열어 첫 질문으로 보낸다 (router state, 주소에 안 남김).
-// 기본 에이전트가 없거나 채팅 권한이 없으면 예전처럼 새 에이전트 화면의 'AI로 생성' 칸으로 넘긴다. 입력칸 아래 링크로도 갈 수 있다.
+// 기본 에이전트가 없거나 채팅 권한이 없으면 예전처럼 새로 만들기 화면의 'AI로 생성' 칸으로 넘긴다. 입력칸 아래 링크로도 갈 수 있다.
 // 맨 위 '사내 메일·드라이브 연결' 안내는 연결 안 된 계정이 있을 때만 보인다 (features/connections). 시안의 모델 고르기는 아직 안 그렸다.
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { ArrowRight, ArrowUp, Bot, ChevronRight, FileText, LayoutTemplate, MessageSquare, Workflow } from 'lucide-react'
@@ -37,8 +37,8 @@ export default function HomePage() {
   const shortcuts = [
     { to: '/new?pick=text', label: t('에이전트 만들기'), icon: Bot, ok: canNew },
     { to: '/workflows', label: t('워크플로 만들기'), icon: Workflow, ok: can('workflows') },
-    { to: '/chat', label: t('작업 채팅'), icon: MessageSquare, ok: can('chat') },
-    { to: '/documents', label: t('내 문서함'), icon: FileText, ok: can('documents') },
+    { to: '/chat', label: t('대화'), icon: MessageSquare, ok: can('chat') },
+    { to: '/documents', label: t('문서함'), icon: FileText, ok: can('documents') },
     { to: '/templates', label: t('템플릿 보기'), icon: LayoutTemplate, ok: can('templates') },
   ].filter((s) => s.ok)
 

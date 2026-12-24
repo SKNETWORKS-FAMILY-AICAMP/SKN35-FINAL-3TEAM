@@ -204,7 +204,7 @@ function ScreenRoles({ person }: { person: EmployeeDetail }) {
     onError: (e) => toast.error(errorMessage(e)),
   })
   return (
-    <Section title={t('화면 역할')} hint={t("'화면 권한'에서 직접 만든 역할이에요. 대시보드·정책 규칙·감사 로그 보기를 주면 관리자 콘솔의 그 화면만 열려요.")}>
+    <Section title={t('화면 역할')} hint={t("'역할별 화면 권한'에서 직접 만든 역할이에요. 대시보드·정책 규칙·감사 로그 보기를 주면 관리자 콘솔의 그 화면만 열려요.")}>
       {person.screen_roles.length > 0 && (
         <ul className="flex flex-wrap gap-1.5">
           {person.screen_roles.map((role) => (
@@ -220,7 +220,7 @@ function ScreenRoles({ person }: { person: EmployeeDetail }) {
           <SelectTrigger className="w-full" aria-label={t('화면 역할')}><SelectValue placeholder={t('역할을 골라 배정')} /></SelectTrigger>
           <SelectContent>{free.map((name) => <SelectItem key={name} value={name}>{name}</SelectItem>)}</SelectContent>
         </Select>
-      ) : !person.screen_roles.length && <p className="text-sm text-muted-foreground">{t("직접 만든 역할이 없어요. '화면 권한'에서 먼저 만들어 주세요.")}</p>}
+      ) : !person.screen_roles.length && <p className="text-sm text-muted-foreground">{t("직접 만든 역할이 없어요. '역할별 화면 권한'에서 먼저 만들어 주세요.")}</p>}
     </Section>
   )
 }

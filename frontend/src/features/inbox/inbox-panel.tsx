@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 import { api } from '@/api/client'
 import { useCan } from '@/api/hooks'
 import type { InboxDetail, InboxItem } from '@/api/types'
+import { workflowApi, type TriggerKind } from '@/api/workflows'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { useT, type T } from '@/lib/i18n'
@@ -14,7 +15,7 @@ import { useConfirm } from '@/components/confirm-dialog'
 
 const KIND_LABEL: Record<string, string> = {
   maturity_alert: '만기 알림', notice_result: '안내 발송 결과', workflow: '워크플로', agent_reminder: '에이전트 알림',
-  share_request: '에이전트 공유 요청', share_result: '공유 요청 결과',
+  share_request: '공유 요청', share_result: '공유 요청 결과',
 }
 const kindLabel = (kind: string, t: T) => KIND_LABEL[kind] ? t(KIND_LABEL[kind], undefined, '하나') : kind
 
@@ -54,6 +55,21 @@ export function InboxPanel({ open: shown, onOpenChange }: { open: boolean; onOpe
     },
     onError: (error) => { refresh(); toast.error(errorMessage(error)) },
   })
+  // 저절로 돈 워크플로가 실패한 알림에서 바로 그 자동 실행을 끈다 (시각·입력값은 그대로 두고 켬만 끔)
+  const turnOff = useMutation({
+    mutationFn: async ({ workflowId, kind }: { workflowId: string; kind: TriggerKind }) => {
+      const row = (await workflowApi.triggers(workflowId)).find((x) => x.kind === kind)
+      if (row?.enabled) await workflowApi.saveTrigger(workflowId, kind, { ...row.configuration, enabled: false })
+      return workflowId
+    },
+    onSuccess: (id) => {
+      void qc.invalidateQueries({ queryKey: ['workflow', id, 'triggers'] })
+      void qc.invalidateQueries({ queryKey: ['workflows'] })
+      toast.success(t('자동 실행을 껐어요. 워크플로의 시작 단계에서 다시 켤 수 있어요.'))
+    },
+    onError: (error) => toast.error(errorMessage(error)),
+  })
+  const failed = detail?.payload?.workflow_run_id ? detail.payload : null
   const remove = useMutation({
     mutationFn: api.inbox.remove,
     onSuccess: (_, id) => {
@@ -71,7 +87,7 @@ export function InboxPanel({ open: shown, onOpenChange }: { open: boolean; onOpe
         {detail ? (
           <>
             <SheetHeader className="border-b pr-14">
-              <Button variant="ghost" size="sm" className="-ml-2 mb-1 w-fit" onClick={() => setDetail(null)}><ArrowLeft /> {t('알림 목록')}</Button>
+              <Button variant="ghost" size="sm" className="-ml-2 mb-1 w-fit" onClick={() => { setDetail(null); turnOff.reset() }}><ArrowLeft /> {t('알림 목록')}</Button>
               <SheetTitle>{detail.title}</SheetTitle>
               <SheetDescription>{kindLabel(detail.kind, t)} · {formatTime(detail.created_at)}</SheetDescription>
             </SheetHeader>
@@ -79,6 +95,16 @@ export function InboxPanel({ open: shown, onOpenChange }: { open: boolean; onOpe
               <div className="whitespace-pre-wrap break-words text-sm">
                 {detail.summary || (detail.summary_dropped ? t('알림 본문이 가려졌어요.') : t('표시할 본문이 없어요.'))}
               </div>
+              {failed?.workflow_id && (
+                <div className="mt-4 flex flex-wrap gap-2">
+                  <Button size="sm" onClick={() => { setDetail(null); onOpenChange(false); navigate(`/workflows/${failed.workflow_id}?run=${failed.workflow_run_id}`) }}>{t('그때 결과 보기')}</Button>
+                  {can('workflows.triggers') && failed.trigger && (
+                    <Button size="sm" variant="outline" disabled={turnOff.isPending || turnOff.isSuccess} onClick={() => turnOff.mutate({ workflowId: failed.workflow_id!, kind: failed.trigger as TriggerKind })}>
+                      {turnOff.isSuccess ? t('자동 실행 꺼짐') : t('자동 실행 끄기')}
+                    </Button>
+                  )}
+                </div>
+              )}
             </div>
             <div className="flex justify-end border-t p-4"><Button onClick={() => setDetail(null)}>{t('닫기')}</Button></div>
           </>

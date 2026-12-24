@@ -1,7 +1,7 @@
 // 관리자: MCP 서버. 등록하면 서버가 연결해 도구 목록을 받아 오고, 켠 서버의 켠 도구만 빌더 '도구' 단계에 보인다.
 // 주소·토큰은 화면에서 넣지 않는다. 운영자가 서버 환경변수(ARGUS_MCP_PROFILES)로 정해 둔 프로필 중에서 고른다.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Clock, History, KeyRound, Plug, Plus, RefreshCw, Settings2, Trash2, Zap } from 'lucide-react'
+import { Clock, History, KeyRound, Pencil, Plug, Plus, RefreshCw, Settings2, Trash2, Zap } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { api } from '@/api/client'
@@ -59,7 +59,8 @@ function ServerSheet({ server, onClose }: { server: McpServer | null; onClose: (
   const isNew = !server
   const profiles = useQuery({ queryKey: ['admin-mcp-profiles'], queryFn: api.admin.mcpProfiles, enabled: !server?.builtin })
   const tool = (id: string) => form.tools?.find((x) => x.id === id)
-  const setTool = (id: string, patch: { effect?: ToolEffect; enabled?: boolean }) =>
+  const [naming, setNaming] = useState<string | null>(null) // 이름·설명 칸을 펼친 도구
+  const setTool = (id: string, patch: { effect?: ToolEffect; enabled?: boolean; display_name?: string; summary?: string }) =>
     setForm({ ...form, tools: form.tools?.map((x) => (x.id === id ? { ...x, ...patch } : x)) })
   const save = useMutation({
     mutationFn: () => (isNew ? api.admin.createMcpServer(form) : api.admin.updateMcpServer(server.id, form)),
@@ -143,16 +144,29 @@ function ServerSheet({ server, onClose }: { server: McpServer | null; onClose: (
               <div className="overflow-hidden rounded-xl border">
                 <ul className="divide-y">
                   {server.tools.map((tl) => (
-                    <li key={tl.id} className={cn('flex items-center gap-3 px-4 py-2.5', !tool(tl.id)?.enabled && 'opacity-55')}>
+                    <li key={tl.id} className={cn('flex flex-wrap items-center gap-3 px-4 py-2.5', !tool(tl.id)?.enabled && 'opacity-55')}>
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm font-semibold">{tl.display_name} <code className="text-xs font-normal text-muted-foreground">{tl.id}</code></span>
-                        {tl.description && <span className="block truncate text-xs text-muted-foreground">{tl.description}</span>}
+                        <span className="block truncate text-sm font-semibold">{tool(tl.id)?.display_name || tl.display_name} <code className="text-xs font-normal text-muted-foreground">{tl.id}</code></span>
+                        <span className="block truncate text-xs text-muted-foreground">{tool(tl.id)?.summary || tl.summary || tl.description}</span>
                       </span>
+                      {!server.builtin && (
+                        <Button size="icon-sm" variant="ghost" aria-expanded={naming === tl.id} title={t('이름·설명 고치기')} aria-label={t('{name} 이름·설명 고치기', { name: tl.display_name })}
+                          onClick={() => setNaming(naming === tl.id ? null : tl.id)}><Pencil /></Button>
+                      )}
                       <Select value={tool(tl.id)?.effect} disabled={server.builtin} onValueChange={(v) => setTool(tl.id, { effect: v as ToolEffect })}>
                         <SelectTrigger className="w-32"><SelectValue /></SelectTrigger>
                         <SelectContent>{EFFECTS.map((e) => <SelectItem key={e.value} value={e.value}>{t(e.label)}</SelectItem>)}</SelectContent>
                       </Select>
                       <Switch aria-label={t('{name} 켜기', { name: tl.display_name })} checked={!!tool(tl.id)?.enabled} onCheckedChange={(on) => setTool(tl.id, { enabled: on })} />
+                      {naming === tl.id && (
+                        <div className="grid w-full gap-2 rounded-lg bg-surface-2 p-3">
+                          <Input aria-label={t('직원에게 보일 이름')} placeholder={t('직원에게 보일 이름')} maxLength={100}
+                            value={tool(tl.id)?.display_name ?? tl.display_name} onChange={(e) => setTool(tl.id, { display_name: e.target.value })} />
+                          <Input aria-label={t('직원에게 보일 한 줄 설명')} placeholder={t('직원에게 보일 한 줄 설명')} maxLength={200}
+                            value={tool(tl.id)?.summary ?? tl.summary ?? ''} onChange={(e) => setTool(tl.id, { summary: e.target.value })} />
+                          <p className="text-xs text-muted-foreground">{t('도구를 고르는 화면과 실행 기록에 이 이름과 설명이 보여요. 비우고 저장하면 서버가 준 것으로 돌아가요.')}</p>
+                        </div>
+                      )}
                     </li>
                   ))}
                   {!server.tools.length && <li className="px-4 py-6 text-center text-sm text-muted-foreground">{t("받은 도구가 없어요. 연결을 확인한 뒤 '다시 연결'을 눌러 주세요.")}</li>}

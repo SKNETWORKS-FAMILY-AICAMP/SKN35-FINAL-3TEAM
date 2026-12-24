@@ -43,7 +43,7 @@ export default function NewPage() {
 
   return (
     <div className="mx-auto max-w-5xl pb-14">
-      <PageHeader title={t('새 에이전트')} description={t('무엇을, 어떻게 만들까요? 어떤 방법이든 만든 뒤에 얼마든지 바꿀 수 있어요.')} />
+      <PageHeader title={t('새로 만들기')} description={t('무엇을, 어떻게 만들까요? 어떤 방법이든 만든 뒤에 얼마든지 바꿀 수 있어요.')} />
       <div className="grid grid-cols-3 gap-3.5 px-8">
         {!ways.length && <p className="col-span-full text-muted-foreground">{t('만들 수 있는 방법이 없어요. 관리자에게 화면 권한을 요청해 주세요.')}</p>}
         {ways.map((w) => (

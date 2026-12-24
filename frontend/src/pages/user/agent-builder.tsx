@@ -79,8 +79,8 @@ function AgentRail({ currentId }: { currentId: number }) {
       <div className="flex items-center justify-between px-4 pt-4 pb-3">
         <h2 className="text-lg font-bold tracking-tight">{t('에이전트')}</h2>
         {can('new') && (
-          <Button variant="outline" size="icon-sm" asChild title={t('새 에이전트')}>
-            <Link to="/new" aria-label={t('새 에이전트')}><Plus /></Link>
+          <Button variant="outline" size="icon-sm" asChild title={t('새로 만들기')}>
+            <Link to="/new" aria-label={t('새로 만들기')}><Plus /></Link>
           </Button>
         )}
       </div>
@@ -279,7 +279,11 @@ function Builder({ agent, catalog, blockedReason }: { agent: AgentDetail; catalo
   const modelId = spec.model_id ?? catalog.default_model
   const model = catalog.models.find((m) => m.id === modelId)
   const tools = spec.tools.map((id) => catalog.tools.find((tl) => tl.id === id) ?? { id, display_name: id, description: t('카탈로그에 없는 도구'), effect: 'read' as const, needs_approval: false })
-  const mates = spec.subagents.map((id) => catalog.subagents.find((s) => s.id === id) ?? { id, label: id, description: '', tools: [] })
+  const mates = spec.subagents.map((s) => {
+    if (typeof s === 'string') return catalog.subagents.find((x) => x.id === s) ?? { id: s, label: s, description: '', tools: [] }
+    const agent = catalog.published_agents.find((x) => x.id === s.agent_id)
+    return { id: `agent-${s.agent_id}`, label: `${s.name ?? agent?.name ?? s.agent_id} v${s.version_no}`, description: s.description ?? agent?.description ?? '', tools: agent?.tools ?? [] }
+  })
   // 목록에 없는 키(예전에 고르던 사용자 기억처럼 이제 항상 켜지는 것)는 보이지 않는다. 서버도 건너뛴다
   const middleware = spec.middleware.flatMap((m) => { const o = catalog.middleware.find((x) => x.key === m.key); return o ? [{ ...m, label: o.label }] : [] })
   const knowledgeTool = catalog.tools.some((tl) => tl.uses_knowledge && spec.tools.includes(tl.id))
@@ -483,7 +487,7 @@ function Builder({ agent, catalog, blockedReason }: { agent: AgentDetail; catalo
       {/* 고르기 창들 */}
       <ToolPicker open={picker === 'tools'} onOpenChange={(o) => setPicker(o ? 'tools' : null)} catalog={catalog} selected={spec.tools} onApply={setTools} />
       <PickerDialog open={picker === 'team'} onOpenChange={(o) => setPicker(o ? 'team' : null)} title={t('서브에이전트')} description={t('메인 에이전트가 맡길 일이 있는 서브에이전트만 골라요.')}>
-        <TeamStep spec={spec} catalog={catalog} onChange={setSpec} />
+        <TeamStep spec={spec} catalog={catalog} onChange={setSpec} agentId={agent.id} />
       </PickerDialog>
       <PickerDialog open={picker === 'middleware'} onOpenChange={(o) => setPicker(o ? 'middleware' : null)} title={t('미들웨어')} description={t('권한 검사·문서 등급·개인정보 가리기·쓰기 전 승인은 늘 켜져 있어요. 여기서는 더할 것만 골라요.')}>
         <SafetyStep spec={spec} catalog={catalog} onChange={setSpec} />

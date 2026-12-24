@@ -3,7 +3,7 @@
 // 값 끼우기: t('{name}님', { name }) — 한국어 원문과 영어 번역 양쪽에 같은 {이름}을 쓴다.
 // 같은 한국어가 자리마다 영어가 다르면 문맥을 붙인다: t('취소', undefined, '상태') → EN['취소@상태'] ('Cancelled'), 없으면 EN['취소'] ('Cancel').
 // 번역은 i18n-en.ts 한 곳에 한국어 원문을 키로 모은다. 화면을 옮길 때 그 화면 문구만 t() 로 감싸고 거기에 영어를 더하면 된다.
-// 채팅(작업 채팅 화면, 빌더 시험 대화, 템플릿 미리보기 대화)은 언제나 한국어: <KoreanOnly> 안에서는 언어를 골라도 t() 가 한국어를 돌려준다.
+// 채팅(대화 화면, 빌더 시험 대화, 템플릿 미리보기 대화)은 언제나 한국어: <KoreanOnly> 안에서는 언어를 골라도 t() 가 한국어를 돌려준다.
 // 문자열을 만드는 일반 함수(포맷터 등)는 t 를 인자로 받아 쓴다. getLang() 같은 전역 읽기는 KoreanOnly 를 모르니 쓰지 않는다.
 import { createContext, createElement, useContext, useSyncExternalStore, type ReactNode } from 'react'
 import { EN } from './i18n-en'

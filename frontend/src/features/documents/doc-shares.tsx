@@ -1,5 +1,5 @@
 // [hm] 개인 문서 공유 (routers/attachments.py · services/attachments.py).
-// 내 문서함에서 내가 올린 문서를 사람이나 부서에 연다. 바로 열리지 않고 적재 워커가 문서 등급을 판단해,
+// 문서함에서 내가 올린 문서를 사람이나 부서에 연다. 바로 열리지 않고 적재 워커가 문서 등급을 판단해,
 // 받는 쪽 보안등급이 되면 열리고(active) 아니면 거절(denied)된다. 연 사람이나 그 부서장이 취소할 수 있다.
 // ShareDocDialog = 문서 하나의 공유(대상 고르기·공유·취소), SharesOverviewDialog = 내 공유 전체(부서장이면 우리 부서 사람 것까지).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'

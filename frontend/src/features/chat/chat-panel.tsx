@@ -29,19 +29,20 @@ const STEP_ICON: Record<RunStep['status'], React.ReactNode> = {
 }
 const STEP_KIND = { tool: '도구', subagent: '서브에이전트', todo: '할 일', model: '' }
 
-// 만든 문서 카드: 서버 내려받기(권한 검사·내려받기 기록)를 그대로 쓴다. 같은 문서는 내 문서함에도 있다
+// 만든 문서 카드: 서버 내려받기(권한 검사·내려받기 기록)를 그대로 쓴다. 같은 문서는 문서함에도 있다
 function DocumentCard({ doc }: { doc: MadeDocument }) {
   const file = !!doc.file_name || doc.kind === 'file'
   const name = doc.file_name ?? doc.title
   const ext = name.includes('.') ? name.split('.').pop()?.toUpperCase() : undefined
   const link = 'inline-flex h-7 shrink-0 items-center gap-1 rounded-md border bg-background px-2 text-xs font-medium whitespace-nowrap hover:bg-surface-2'
   return (
-    <div className="flex w-full max-w-md items-center gap-3 rounded-xl border bg-card px-3 py-2.5 shadow-xs">
+    <div className="flex w-full max-w-md flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border bg-card px-3 py-2.5 shadow-xs">
       <FileText className="size-5 shrink-0 text-muted-foreground" />
       <div className="grid min-w-24 flex-1">
         <span className="truncate text-sm font-semibold" title={doc.title}>{doc.title}</span>
-        <Link to="/documents" className="w-fit text-[11px] whitespace-nowrap text-muted-foreground hover:text-foreground">내 문서함에 저장됨</Link>
+        <Link to="/documents" className="w-fit text-[11px] whitespace-nowrap text-muted-foreground hover:text-foreground">문서함에 저장됨</Link>
       </div>
+      <span className="ml-auto flex gap-2">
       {file ? (
         <a className={link} href={documentsApi.library.downloadUrl(doc.document_id, 'pdf')} download><Download className="size-3.5" /> {ext ?? '받기'}</a>
       ) : (['pdf', 'docx'] as const).map((format) => (
@@ -49,6 +50,7 @@ function DocumentCard({ doc }: { doc: MadeDocument }) {
           <Download className="size-3.5" /> {format.toUpperCase()}
         </a>
       ))}
+      </span>
     </div>
   )
 }
@@ -123,7 +125,7 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
   disabled?: boolean
   agentId?: number | null // 답 옆 아이콘 색 (채팅 목록과 같은 색)
   agentName?: string | null // 답 말풍선 위에 붙는 이름
-  attachments?: boolean // 파일 붙이기 (작업 채팅만. 빌더 시험 대화는 서버가 첨부를 안 받는다)
+  attachments?: boolean // 파일 붙이기 (대화만. 빌더 시험 대화는 서버가 첨부를 안 받는다)
   tools?: string[] // 이 에이전트가 쓰는 도구 id. 연결하지 않은 계정이 필요하면 입력칸 위에 알려 준다
   initialText?: string // 열자마자 한 번 보낼 글 (홈 입력칸에서 넘어온 첫 질문)
   onInitialSent?: () => void // initialText 를 보냈다 (다시 열어도 또 보내지 않게 부모가 지운다)
@@ -177,7 +179,7 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
         qc.invalidateQueries({ queryKey: ['memories'] })
         return updateAssistant(e.message_id, (m) => ({ ...m, memory: { saved: e.saved, reason: e.reason } }))
       case 'documents':
-        qc.invalidateQueries({ queryKey: ['library'] }) // 내 문서함 목록
+        qc.invalidateQueries({ queryKey: ['library'] }) // 문서함 목록
         qc.invalidateQueries({ queryKey: ['form-fill'] }) // 채우는 중인 양식 카드
         return updateAssistant(e.message_id, (m) => ({ ...m, documents: e.documents }))
       case 'approval_required':
@@ -274,7 +276,7 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
           // 에이전트 답: 왼쪽 아이콘 + 이름 + 흰 말풍선
           <div key={m.id} className="grid grid-cols-[32px_minmax(0,1fr)] items-start gap-3 pr-[6%]">
             <AgentIcon agentId={agentId} />
-            <div className="grid min-w-0 justify-items-start gap-1.5">
+            <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] justify-items-start gap-1.5">
               <span className="text-xs font-semibold text-strong">{agentName ?? '에이전트'}</span>
               {m.id === pendingId
                 ? !!m.steps?.length && <div className="grid w-full grid-cols-[minmax(0,1fr)] justify-items-start gap-2"><AgentFlow steps={m.steps} /><FlowLegend /></div>

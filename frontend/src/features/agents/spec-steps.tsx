@@ -5,7 +5,7 @@ import { Check, RotateCcw, Search } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { api } from '@/api/client'
 import { documentsApi, LIBRARY_SCOPES, type LibraryScope } from '@/api/documents'
-import type { AgentSpec, Catalog, KnowledgeDoc, McpStatus, MiddlewareChoice, ModelOption, ToolEffect } from '@/api/types'
+import type { AgentSpec, Catalog, KnowledgeDoc, McpStatus, MiddlewareChoice, ModelOption, PublishedAgentOption, ToolEffect } from '@/api/types'
 import { QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -17,7 +17,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { StatusPill } from '@/features/agents/agent-tile'
 import { SubagentIcon, ToolTile } from '@/features/templates/template-icon'
 import { useT } from '@/lib/i18n'
-import { cn, formatTime } from '@/lib/utils'
+import { cn, formatTime, SCOPE } from '@/lib/utils'
 
 export type StepKey = 'role' | 'model' | 'tools' | 'knowledge' | 'team' | 'safety' | 'test'
 
@@ -36,7 +36,7 @@ const EFFECT: Record<ToolEffect, string> = { read: '읽기', write: '쓰기', se
 const MATE_TONES = ['text-chart-1', 'text-chart-2', 'text-chart-3', 'text-chart-4', 'text-chart-5']
 const mateTone = (catalog: Catalog, id: string) => MATE_TONES[Math.max(0, catalog.subagents.findIndex((s) => s.id === id)) % MATE_TONES.length]
 
-const toggle = (list: string[], id: string) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id])
+const toggle = <T,>(list: T[], id: T) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id])
 
 type StepProps = { spec: AgentSpec; catalog: Catalog; onChange: (s: AgentSpec) => void }
 
@@ -289,7 +289,7 @@ const EMPTY_TAB: Record<LibraryScope, string> = {
   mine: "'내 문서'에 올린 문서나 나에게 공유된 문서가 아직 없어요.", dept: '우리 부서에 올라온 문서가 아직 없어요.', company: '맞는 문서가 없어요.',
 }
 
-// 지식 문서: 묶음집 · 내 문서 · 부서 · 전사로 나눠 고른다 (내 문서함과 같은 칸). 검색어와 분류는 지금 고른 칸 안에서만 거른다.
+// 지식 문서: 묶음집 · 내 문서 · 부서 · 전사로 나눠 고른다 (문서함과 같은 칸). 검색어와 분류는 지금 고른 칸 안에서만 거른다.
 // 내 문서 = 내가 '내 문서'에 올린 것 + 나에게 공유된 것. 실행 때는 실행자가 볼 수 있는 것만 찾는다 (서버 knowledge_docs).
 // 묶음집을 고르면 그 안에서 지식으로 쓸 수 있는 문서(사내 문서·올린 문서)가 들어간다. 에이전트가 만든 문서는 지식이 안 된다.
 export function KnowledgeStep({ spec, catalog, onChange }: StepProps) {
@@ -394,7 +394,7 @@ export function KnowledgeStep({ spec, catalog, onChange }: StepProps) {
                     </li>
                   )
                 })}
-                {!collections.data.length && <li className="px-4 py-8 text-center text-sm text-muted-foreground">{t('아직 묶음집이 없어요. 내 문서함에서 만들 수 있어요.')}</li>}
+                {!collections.data.length && <li className="px-4 py-8 text-center text-sm text-muted-foreground">{t('아직 묶음집이 없어요. 문서함에서 만들 수 있어요.')}</li>}
               </ul>
             </div>
           )}
@@ -438,9 +438,15 @@ export function KnowledgeStep({ spec, catalog, onChange }: StepProps) {
   )
 }
 
-export function TeamStep({ spec, catalog, onChange }: StepProps) {
+// agentId 를 주면 (에이전트 빌더) 내가 볼 수 있는 게시 에이전트도 서브에이전트로 고를 수 있다. 템플릿에는 기본 서브에이전트만 넣는다
+export function TeamStep({ spec, catalog, onChange, agentId }: StepProps & { agentId?: number }) {
+  const t = useT()
   const toolName = (id: string) => catalog.tools.find((tool) => tool.id === id)?.display_name ?? id
   return (
+    <div className="space-y-6">
+    {agentId != null && <PublishedAgents spec={spec} catalog={catalog} onChange={onChange} agentId={agentId} />}
+    <section className="space-y-2.5">
+    {agentId != null && <h3 className="text-sm font-bold">{t('기본 서브에이전트')}</h3>}
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
       {catalog.subagents.map((s) => (
         <Choice key={s.id} tone="success" on={spec.subagents.includes(s.id)} onClick={() => onChange({ ...spec, subagents: toggle(spec.subagents, s.id) })}>
@@ -453,10 +459,66 @@ export function TeamStep({ spec, catalog, onChange }: StepProps) {
           <p className="mt-2.5 text-xs text-muted-foreground">{s.description}</p>
           <div className="mt-2 flex flex-wrap gap-1">
             {s.tools.map((id) => <span key={id} className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">{toolName(id)}</span>)}
+            {!s.tools.length && <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">{t('도구 없이 글만 써요')}</span>}
           </div>
         </Choice>
       ))}
     </div>
+    </section>
+    </div>
+  )
+}
+
+// 게시된 에이전트를 서브에이전트로 쓰기. 고를 때의 최신 버전으로 고정하고, 새 버전이 나오면 눌러서 바꾼다
+function PublishedAgents({ spec, catalog, onChange, agentId }: StepProps & { agentId: number }) {
+  const t = useT()
+  const [query, setQuery] = useState('')
+  const all = catalog.published_agents.filter((a) => a.id !== agentId)
+  const refs = spec.subagents.filter((s) => typeof s !== 'string')
+  const refOf = (a: PublishedAgentOption) => refs.find((r) => r.agent_id === a.id)
+  const q = query.trim().toLowerCase()
+  const shown = all.filter((a) => !q || [a.name, a.description, a.creator_name].some((v) => v?.toLowerCase().includes(q)))
+    .sort((a, b) => Number(!!refOf(b)) - Number(!!refOf(a)) || Number(b.mine) - Number(a.mine))
+  const without = (id: number) => spec.subagents.filter((s) => typeof s === 'string' || s.agent_id !== id)
+  const choose = (a: PublishedAgentOption) => {
+    // 이름으로 부르므로 겹치면 번호를 붙인다
+    const taken = without(a.id).map((s) => (typeof s === 'string' ? s : s.name))
+    onChange({ ...spec, subagents: [...without(a.id), { agent_id: a.id, version_no: a.latest_version_no, name: taken.includes(a.name) ? `${a.name} #${a.id}` : a.name }] })
+  }
+  const gone = refs.filter((r) => !all.some((a) => a.id === r.agent_id))
+  if (!all.length && !gone.length) return null
+  return (
+    <section className="space-y-2.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="text-sm font-bold">{t('게시한 에이전트')}</h3>
+        <p className="min-w-0 flex-1 text-xs text-muted-foreground">{t('이미 만들어 둔 에이전트에게 일을 맡겨요. 고른 버전으로 고정돼요.')}</p>
+        {all.length > 6 && <Input className="h-8 w-52" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t('에이전트 찾기')} aria-label={t('에이전트 찾기')} />}
+      </div>
+      {gone.map((r) => (
+        <div key={r.agent_id} className="flex items-center gap-2 rounded-lg bg-warning/10 px-3 py-2 text-xs text-warning">
+          <span className="min-w-0 flex-1">{t("'{name}'은(는) 지워졌거나 더는 볼 수 없는 에이전트예요. 이대로는 실행할 수 없어요.", { name: r.name ?? `#${r.agent_id}` })}</span>
+          <Button size="sm" variant="outline" onClick={() => onChange({ ...spec, subagents: without(r.agent_id) })}>{t('빼기')}</Button>
+        </div>
+      ))}
+      <div className="grid max-h-80 gap-3 overflow-y-auto p-0.5 sm:grid-cols-2 xl:grid-cols-3">
+        {shown.map((a) => {
+          const ref = refOf(a)
+          return (
+            <div key={a.id} className="grid content-start gap-1.5">
+              <Choice tone="success" on={!!ref} disabled={!ref && !a.subagent_ok} onClick={() => (ref ? onChange({ ...spec, subagents: without(a.id) }) : choose(a))}>
+                <div className="truncate pr-7 text-[15px] font-bold">{a.name}</div>
+                <p className="mt-0.5 text-[11px] text-muted-foreground">{[a.mine ? t('내 것') : a.creator_name, t(SCOPE[a.scope]), `v${ref?.version_no ?? a.latest_version_no}`].join(' · ')}</p>
+                <p className="mt-2 line-clamp-2 text-xs text-muted-foreground">{a.subagent_ok ? a.description || t('설명이 없어요.') : t('다른 에이전트를 쓰고 있어 서브에이전트로 고를 수 없어요.')}</p>
+              </Choice>
+              {ref && a.subagent_ok && ref.version_no < a.latest_version_no && (
+                <Button size="sm" variant="ghost" className="h-7 justify-self-start text-xs" onClick={() => choose(a)}>{t('최신 v{n}로 바꾸기', { n: a.latest_version_no })}</Button>
+              )}
+            </div>
+          )
+        })}
+        {!shown.length && <p className="col-span-full py-6 text-center text-sm text-muted-foreground">{t('맞는 에이전트가 없어요.')}</p>}
+      </div>
+    </section>
   )
 }
 

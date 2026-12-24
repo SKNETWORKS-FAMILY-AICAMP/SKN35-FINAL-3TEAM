@@ -1,4 +1,5 @@
 // 도구 고르기 창. 이름·설명·분류로 찾고, 분류별로 묶어 설명과 함께 보인다. 쓰기·발송 도구는 '승인 필요' 표시.
+// 외부 MCP 도구는 넘길 값이 영문 그대로라 여기서 고르지 않는다 (에이전트에 넣어 쓴다). 전에 골라 둔 칸은 그대로 돌고 안내만 보인다.
 import { Search, Wrench } from 'lucide-react'
 import { useState } from 'react'
 import type { ToolOption } from '@/api/types'
@@ -17,7 +18,7 @@ export function ToolPicker({ tools, value, onChange }: { tools: ToolOption[]; va
   const [query, setQuery] = useState('')
   const current = tools.find((o) => o.id === value)
   const q = query.trim().toLowerCase()
-  const hits = tools.filter((o) => !q || [o.display_name, o.id, o.description, o.category].some((x) => x?.toLowerCase().includes(q)))
+  const hits = tools.filter((o) => !o.mcp_extra && (!q || [o.display_name, o.id, o.description, o.category].some((x) => x?.toLowerCase().includes(q))))
   const groups = [...new Set(hits.map((o) => o.category || OTHER))].sort((a, b) => (a === OTHER ? 1 : b === OTHER ? -1 : a.localeCompare(b)))
   const pick = (o: ToolOption) => { onChange(o); setOpen(false); setQuery('') }
   return (
@@ -32,6 +33,7 @@ export function ToolPicker({ tools, value, onChange }: { tools: ToolOption[]; va
           </span>
         ) : <span className="text-sm text-muted-foreground">{t('도구 고르기')}</span>}
       </button>
+      {current?.mcp_extra && <p className="rounded-md bg-warning/10 px-2 py-1.5 text-xs text-warning">{t('외부 MCP 도구예요. 이 도구를 넣은 에이전트를 만들어 에이전트 단계로 옮기는 것을 권해요.')}</p>}
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="flex max-h-[80vh] flex-col sm:max-w-xl">
           <DialogHeader>

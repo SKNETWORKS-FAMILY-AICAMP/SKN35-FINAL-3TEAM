@@ -1,5 +1,5 @@
 // 관리자: 직원 관리. 계정을 찾고, 추가하고, 부서·권한·비밀번호·퇴사를 한 사람 창(EmployeeSheet)에서 처리한다.
-// '화면 권한' 표의 역할 이름을 누르면 ?role= 로 넘어와 그 역할을 가진 사람만 보인다.
+// '역할별 화면 권한' 표의 역할 이름을 누르면 ?role= 로 넘어와 그 역할을 가진 사람만 보인다.
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Search, UserPlus } from 'lucide-react'
 import { useDeferredValue, useState } from 'react'

@@ -1,12 +1,13 @@
-// 에이전트 공유 요청 (agent_share_request). 승인하면 에이전트 공개 범위가 요청한 범위로 바뀐다.
-// 부서 공유는 그 부서장이 업무 화면 '공유 요청'(/shares)에서, 전사 공유는 관리자가 관리자 콘솔에서 결정한다 (서버 can_decide).
+// 에이전트·워크플로 공유 요청 (agent_share_request, workflow_share_request). 승인하면 요청한 범위의 사람들이 그 버전을 쓸 수 있다.
+// 부서 공유는 그 부서장이 업무 화면 '에이전트·워크플로 공유'(/shares)에서, 전사 공유는 관리자가 관리자 콘솔에서 결정한다 (서버 can_decide).
 // 화면 모양은 피그마 시안 A02 기준: 왼쪽 요청 카드, 오른쪽 검토 안내·최근 처리.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bot, Check, ChevronRight } from 'lucide-react'
+import { Bot, Check, ChevronRight, Workflow } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { api } from '@/api/client'
+import { useMe } from '@/api/hooks'
 import type { ShareRequest } from '@/api/types'
 import { PageHeader, QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
@@ -18,7 +19,9 @@ import { cn, errorMessage, formatTime, SCOPE } from '@/lib/utils'
 
 type Tab = 'pending' | 'approved' | 'rejected'
 const TILES = ['bg-tile-violet', 'bg-tile-green', 'bg-tile-orange', 'bg-tile-pink', 'bg-tile-blue', 'bg-tile-cyan']
-const tile = (id: number) => TILES[id % TILES.length]
+const tile = (r: ShareRequest) => TILES[(typeof r.id === 'number' ? r.id : Number(r.id.slice(1))) % TILES.length]
+// 끝난 요청의 상태. 'revoked' = 승인됐다가 새 버전 승인이나 '공유 그만하기'로 끝난 공유
+const RESULT: Record<ShareRequest['status'], string> = { pending: '대기', approved: '승인', rejected: '거절', revoked: '공유 종료' }
 
 // 검토할 때 보는 것: 공유 전에 관리자가 직접 확인할 항목 (안내 글)
 const CHECKS = ['쓰는 도구에 승인 필요 규칙이 걸려 있는지', '읽는 문서 등급이 공유 범위에 맞는지', '시스템 프롬프트에 개인정보·비밀값이 없는지', '테스트 실행 기록이 있는지']
@@ -41,6 +44,8 @@ function Pill({ tone = 'muted', dot, children }: { tone?: 'muted' | 'brand' | 's
 export default function SharesPage() {
   const t = useT()
   const qc = useQueryClient()
+  const me = useMe().data
+  const reviewer = !!me && (me.is_admin || me.roles.includes('dept_head')) // 그 밖의 직원은 내가 보낸 요청의 결과만 본다
   const [tab, setTab] = useState<Tab>('pending')
   const [deciding, setDeciding] = useState<{ req: ShareRequest; outcome: 'approved' | 'rejected' } | null>(null)
   const [comment, setComment] = useState('')
@@ -50,9 +55,9 @@ export default function SharesPage() {
   const pending = useQuery({ queryKey: ['share-requests', 'pending'], queryFn: () => api.admin.shareRequests('pending') })
   const done = useQuery({ queryKey: ['share-requests', 'done'], queryFn: () => api.admin.shareRequests('done') })
   const linkedRequest = requestedId ? [...(pending.data ?? []), ...(done.data ?? [])].find((item) => String(item.id) === requestedId) : undefined
-  const activeTab = linkedRequest ? (linkedRequest.status === 'pending' ? 'pending' : linkedRequest.status) : tab
+  const activeTab = linkedRequest ? (linkedRequest.status === 'revoked' ? 'approved' : linkedRequest.status) : tab
   const q = activeTab === 'pending' ? pending : done
-  const rows = activeTab === 'pending' ? pending.data ?? [] : (done.data ?? []).filter((r) => r.status === activeTab)
+  const rows = activeTab === 'pending' ? pending.data ?? [] : (done.data ?? []).filter((r) => r.status === activeTab || (activeTab === 'approved' && r.status === 'revoked'))
 
   useEffect(() => {
     if (!requestedId || !pending.isSuccess || !done.isSuccess) return
@@ -65,9 +70,10 @@ export default function SharesPage() {
     onSuccess: (r) => {
       qc.invalidateQueries({ queryKey: ['share-requests'] })
       qc.invalidateQueries({ queryKey: ['agents'] })
+      qc.invalidateQueries({ queryKey: ['workflows'] })
       setDeciding(null)
       setComment('')
-      toast.success(r.status === 'approved' ? t('{name} 을(를) {scope}에 공유했어요.', { name: r.agent.name, scope: t(SCOPE[r.requested_scope]) }) : t('거절했어요.'))
+      toast.success(r.status === 'approved' ? t('{name} 을(를) {scope}에 공유했어요.', { name: r.name, scope: t(SCOPE[r.requested_scope]) }) : t('거절했어요.'))
     },
     onError: (e) => toast.error(errorMessage(e)),
   })
@@ -76,7 +82,8 @@ export default function SharesPage() {
 
   return (
     <div className="pb-10">
-      <PageHeader title={t('공유 요청 승인')} description={t('직원이 만든 에이전트를 부서·전사에 공유하기 전에 검토해요.')} />
+      <PageHeader title={reviewer ? t('공유 요청 승인') : t('에이전트·워크플로 공유')}
+        description={reviewer ? t('직원이 만든 에이전트와 워크플로를 부서·전사에 공유하기 전에 검토해요.') : t('내가 보낸 공유 요청이 어디까지 왔는지 봐요.')} />
       <nav role="tablist" aria-label={t('요청 상태')} className="mx-8 flex gap-6 border-b">
         {([['pending', '대기', pending.data?.length], ['approved', '승인함'], ['rejected', '거절함']] as [Tab, string, number?][]).map(([key, label, n]) => (
           <button key={key} type="button" role="tab" aria-selected={activeTab === key} onClick={() => setTab(key)}
@@ -92,11 +99,11 @@ export default function SharesPage() {
           {rows.map((r) => (
             <article id={`share-request-${r.id}`} key={r.id} className="rounded-xl border bg-card p-5">
               <div className="flex flex-wrap items-start gap-3">
-                <span aria-hidden className={cn('grid size-10 shrink-0 place-items-center rounded-[10px] text-white', tile(r.agent.id))}><Bot className="size-5" /></span>
+                <span aria-hidden className={cn('grid size-10 shrink-0 place-items-center rounded-[10px] text-white', tile(r))}>{r.kind === 'workflow' ? <Workflow className="size-5" /> : <Bot className="size-5" />}</span>
                 <div className="min-w-0 flex-1">
                   <h2 className="truncate text-base font-bold">
-                    {r.agent.name}
-                    {r.agent.latest_version_no != null && <span className="ml-1.5 text-xs font-normal text-muted-foreground">v{r.agent.latest_version_no}</span>}
+                    {r.name}
+                    <span className="ml-1.5 text-xs font-normal text-muted-foreground">{t(r.kind === 'workflow' ? '워크플로' : '에이전트')}{r.version_no != null && ` · v${r.version_no}`}</span>
                   </h2>
                   <p className="mt-0.5 truncate text-xs text-muted-foreground">
                     {[r.requester.name, r.requester.dept_name].filter(Boolean).join(' · ')} · {formatTime(r.requested_at)}
@@ -104,7 +111,7 @@ export default function SharesPage() {
                 </div>
                 <span className="flex items-center gap-1.5">
                   {r.stage && r.status === 'pending' && <Pill>{r.stage === 'admin' ? t('관리자 승인 단계') : t('팀장 승인 단계')}</Pill>}
-                  <ChevronRight aria-hidden className="size-4 text-muted-foreground" />
+                  {r.stage && <ChevronRight aria-hidden className="size-4 text-muted-foreground" />}
                   <Pill tone="brand" dot>{t('{scope} 공유', { scope: t(SCOPE[r.requested_scope]) })}</Pill>
                 </span>
               </div>
@@ -119,7 +126,7 @@ export default function SharesPage() {
                 <div className="mt-4 flex flex-wrap items-center gap-2">
                   <p className="min-w-0 flex-1 text-xs text-muted-foreground">
                     {r.can_decide === false ? (r.stage === 'admin' ? t('관리자 승인을 기다리고 있어요.') : t('팀장 승인을 기다리고 있어요.'))
-                      : t('승인하면 {scope} 사용자가 이 에이전트의 저장된 버전을 쓸 수 있어요.', { scope: t(SCOPE[r.requested_scope]) })}
+                      : t(r.kind === 'workflow' ? '승인하면 {scope} 사용자가 이 워크플로의 이 버전을 실행할 수 있어요.' : '승인하면 {scope} 사용자가 이 에이전트의 저장된 버전을 쓸 수 있어요.', { scope: t(SCOPE[r.requested_scope]) })}
                   </p>
                   {r.can_decide !== false && (
                     <>
@@ -130,7 +137,7 @@ export default function SharesPage() {
                 </div>
               ) : (
                 <div className="mt-4 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                  <Pill tone={r.status === 'approved' ? 'success' : 'muted'} dot>{r.status === 'approved' ? t('승인', undefined, '상태') : t('거절', undefined, '상태')}</Pill>
+                  <Pill tone={r.status === 'approved' ? 'success' : 'muted'} dot>{t(RESULT[r.status], undefined, '상태')}</Pill>
                   <span>{r.decided_by?.name ?? '-'} · {formatTime(r.decided_at)}</span>
                   {r.decision_comment && <span className="w-full text-sm text-foreground">{r.decision_comment}</span>}
                 </div>
@@ -139,14 +146,14 @@ export default function SharesPage() {
           ))}
           {q.isSuccess && !rows.length && (
             <p className="rounded-xl border bg-card py-12 text-center text-sm text-muted-foreground">
-            {activeTab === 'pending' ? t('검토할 공유 요청이 없어요.') : activeTab === 'approved' ? t('승인한 요청이 없어요.') : t('거절한 요청이 없어요.')}
+            {activeTab === 'pending' ? (reviewer ? t('검토할 공유 요청이 없어요.') : t('기다리는 요청이 없어요. 에이전트나 워크플로 편집 화면에서 공유를 요청할 수 있어요.')) : activeTab === 'approved' ? t('승인한 요청이 없어요.') : t('거절한 요청이 없어요.')}
             </p>
           )}
         </div>
 
         <aside className="grid content-start gap-3">
           <section className="rounded-xl border bg-card p-5">
-            <h2 className="text-base font-bold">{t('검토할 때 보는 것')}</h2>
+            <h2 className="text-base font-bold">{reviewer ? t('검토할 때 보는 것') : t('승인하는 사람이 보는 것')}</h2>
             <ul className="mt-3 grid gap-2.5 text-[13px]">
               {CHECKS.map((c) => <li key={c} className="flex gap-2"><Check aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />{t(c)}</li>)}
             </ul>
@@ -157,8 +164,8 @@ export default function SharesPage() {
               <ul className="grid gap-2">
                 {done.data?.slice(0, 5).map((r) => (
                   <li key={r.id} className="flex items-center gap-2 text-[13px]">
-                    <span className="min-w-0 flex-1 truncate">{r.agent.name} → {t(SCOPE[r.requested_scope])}</span>
-                    <Pill tone={r.status === 'approved' ? 'success' : 'muted'} dot>{r.status === 'approved' ? t('승인', undefined, '상태') : t('거절', undefined, '상태')}</Pill>
+                    <span className="min-w-0 flex-1 truncate">{r.name} → {t(SCOPE[r.requested_scope])}</span>
+                    <Pill tone={r.status === 'approved' ? 'success' : 'muted'} dot>{t(RESULT[r.status], undefined, '상태')}</Pill>
                   </li>
                 ))}
               </ul>
@@ -173,9 +180,9 @@ export default function SharesPage() {
           {deciding && (
             <>
               <DialogHeader>
-                <DialogTitle>{deciding.outcome === 'approved' ? t('{name} 공유를 승인할까요?', { name: deciding.req.agent.name }) : t('{name} 공유를 거절할까요?', { name: deciding.req.agent.name })}</DialogTitle>
+                <DialogTitle>{deciding.outcome === 'approved' ? t('{name} 공유를 승인할까요?', { name: deciding.req.name }) : t('{name} 공유를 거절할까요?', { name: deciding.req.name })}</DialogTitle>
                 <DialogDescription>
-                  {deciding.outcome === 'approved' ? t('{scope} 사용자가 이 에이전트의 저장된 버전을 쓸 수 있게 돼요.', { scope: t(SCOPE[deciding.req.requested_scope]) }) : t('요청자에게 사유가 전달돼요.')}
+                  {deciding.outcome === 'approved' ? t(deciding.req.kind === 'workflow' ? '{scope} 사용자가 이 워크플로의 이 버전을 실행할 수 있게 돼요.' : '{scope} 사용자가 이 에이전트의 저장된 버전을 쓸 수 있게 돼요.', { scope: t(SCOPE[deciding.req.requested_scope]) }) : t('요청자에게 사유가 전달돼요.')}
                 </DialogDescription>
               </DialogHeader>
               <Textarea placeholder={t('메모 (선택)')} value={comment} onChange={(e) => setComment(e.target.value)} />

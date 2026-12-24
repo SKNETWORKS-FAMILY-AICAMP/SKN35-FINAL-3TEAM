@@ -1,7 +1,7 @@
 // 영어 번역 (docs 화면 묶음): 한국어 원문 → 영어. 합치는 곳은 i18n-en.ts
 // 참고: '취소'·'승인'·'거절' 은 공통 사전에서 상태 이름(Cancelled·Approved·Rejected)이라, 단추 글자는 승인 카드·문서함에서 언어를 보고 직접 고른다.
 export const EN_DOCS: Record<string, string> = {
-  // 내 문서함 (pages/user/my-documents.tsx, api/documents.ts 의 값)
+  // 문서함 (pages/user/my-documents.tsx, api/documents.ts 의 값)
   '직접 올린 문서, 에이전트가 만든 문서, 읽을 수 있는 사내 문서를 한곳에서 봐요.': 'See your uploads, agent-made documents, and company documents you can read, all in one place.',
   '문서 올리기': 'Upload document',
   '전체': 'All',
@@ -29,7 +29,7 @@ export const EN_DOCS: Record<string, string> = {
   '묶음집에 담기': 'Add to collection',
   '문서를 올렸어요. 파싱 상태는 내 문서에서 확인할 수 있어요.': 'Document uploaded. You can check its parsing status in My documents.',
   '비어 있지 않은 20MB 이하의 파일을 골라 주세요.': 'Choose a non-empty file up to 20MB.',
-  '내 문서함에 개인 문서로 저장해요. 파일당 최대 20MB까지 올릴 수 있어요.': 'Saved to your documents as a personal document. Up to 20MB per file.',
+  '문서함에 개인 문서로 저장해요. 파일당 최대 20MB까지 올릴 수 있어요.': 'Saved to your documents as a personal document. Up to 20MB per file.',
   '파일': 'File',
   '올리는 중…': 'Uploading…',
   '올리기': 'Upload',
@@ -48,6 +48,7 @@ export const EN_DOCS: Record<string, string> = {
   '업무서식': 'Business form',
   '시장 리포트': 'Market report',
   '만든 파일': 'Agent file',
+  '만든 문서': 'Agent document',
   '지우기': 'Delete',
   "'{title}'을(를) 지울까요? 묶음집에서도 빠져요.": "Delete '{title}'? It will also be removed from collections.",
   '묶음집에서 빼기': 'Remove from collection',
@@ -174,7 +175,7 @@ export const EN_DOCS: Record<string, string> = {
   '아직 연 공유가 없어요.': 'No shares yet.',
   '열리지 않음': 'Not opened',
   '올렸어요. 다 읽으면 부서 칸에 나와요.': 'Uploaded. It appears under Department once processed.',
-  '우리 부서 사람만 볼 수 있는 문서로 올라가요. 다 읽으면 내 문서함 부서 칸과 에이전트 지식 고르기에 나와요.': 'Uploaded as a document only your department can see. Once processed, it appears under Department and in agent knowledge.',
+  '우리 부서 사람만 볼 수 있는 문서로 올라가요. 다 읽으면 문서함 부서 칸과 에이전트 지식 고르기에 나와요.': 'Uploaded as a document only your department can see. Once processed, it appears under Department and in agent knowledge.',
   '이 문서의 공유': 'Shares of this document',
   '이름이나 부서로 찾기': 'Search by name or department',
   '취소함': 'Revoked',

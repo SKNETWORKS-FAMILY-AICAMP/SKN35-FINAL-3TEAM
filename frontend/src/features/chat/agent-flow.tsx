@@ -102,7 +102,7 @@ function sides(source: Spot, target: Spot): [string, string] {
   return ['b', 't']
 }
 
-const FIT = { padding: 0.06 }
+const FIT = { padding: '3%' as const }
 
 // 그래프 칸 크기가 바뀌면(말풍선 폭·창 크기) 다시 맞춘다
 function FitOnResize({ box }: { box: RefObject<HTMLDivElement | null> }) {

@@ -15,12 +15,16 @@ import { ValueText } from './value-text'
 import { Textarea } from '@/components/ui/textarea'
 import { useT } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
+import { AgentPreview } from './agent-preview'
 import { kindOf, OPS, type FlowNode } from './nodes'
+import { useAgentOrigin } from './palette'
 import { ToolPicker } from './tool-picker'
 
-const FIELD_TYPES: Record<FieldDef['type'], string> = { string: '글', number: '숫자', boolean: '참/거짓', file: '공유 파일' }
+const FIELD_TYPES: Record<FieldDef['type'], string> = { string: '글', number: '숫자', boolean: '참/거짓', date: '날짜', file: '공유 파일' }
+const INPUT_TYPES = { ...FIELD_TYPES, file: '파일' } // 실행할 때는 사람이 파일을 올린다
 const SELF = 'self' // 승인자·받는 사람 = 실행한 사람
 const ON_ERROR = { stop: '실행 멈춤', continue: '다음 단계로 계속' } as const
+const MAX_RETRY = 5 // 서버(RunPolicy.retry)가 받는 가장 큰 값
 const CHANNELS = { inbox: '알림함', mail: '메일' } as const
 // 도구 인자 타입마다 무엇을 적으면 되는지 (글은 따로 안내하지 않는다)
 const PARAM_HINT: Record<string, string> = {
@@ -62,13 +66,14 @@ function Section({ title, children }: { title: string; children: React.ReactNode
   )
 }
 
-// 접어 두는 고급 설정 (기본은 닫힘)
-function Advanced({ children }: { children: React.ReactNode }) {
+// 접어 두는 고급 설정 (기본은 닫힘). summary: 펴지 않아도 지금 설정을 알 수 있는 한 줄
+function Advanced({ summary, children }: { summary: string; children: React.ReactNode }) {
   const t = useT()
   return (
     <details className="group border-t">
       <summary className="flex cursor-pointer list-none items-center gap-1 px-4 py-3 text-xs font-semibold text-muted-foreground hover:text-foreground">
-        <ChevronRight className="size-3.5 transition group-open:rotate-90" />{t('고급 설정')}
+        <ChevronRight className="size-3.5 shrink-0 transition group-open:rotate-90" />{t('고급 설정')}
+        <span className="ml-auto truncate font-normal group-open:hidden">{summary}</span>
       </summary>
       <div className="space-y-4 px-4 pb-4">{children}</div>
     </details>
@@ -82,7 +87,7 @@ function Template({ value, onChange, vars, rows, placeholder, invalid }: { value
 
 const keyOf = (s: string) => s.replace(/\W/g, '_')
 
-function FieldsEditor({ fields, onChange, base, addLabel = '추가' }: { fields: FieldDef[]; onChange: (f: FieldDef[]) => void; base: string; addLabel?: string }) {
+function FieldsEditor({ fields, onChange, base, addLabel = '추가', types = FIELD_TYPES }: { fields: FieldDef[]; onChange: (f: FieldDef[]) => void; base: string; addLabel?: string; types?: typeof FIELD_TYPES }) {
   const t = useT()
   const set = (i: number, f: Partial<FieldDef>) => onChange(fields.map((x, j) => (j === i ? { ...x, ...f } : x)))
   return (
@@ -93,7 +98,7 @@ function FieldsEditor({ fields, onChange, base, addLabel = '추가' }: { fields:
             <Input className="h-7 font-mono text-xs" aria-label={t('이름 (영문)')} placeholder={t('이름 (영문)')} value={f.key} onChange={(e) => set(i, { key: keyOf(e.target.value) })} />
             <Select value={f.type} onValueChange={(v) => set(i, { type: v as FieldDef['type'] })}>
               <SelectTrigger size="sm" className="w-28"><SelectValue /></SelectTrigger>
-              <SelectContent>{Object.entries(FIELD_TYPES).map(([k, v]) => <SelectItem key={k} value={k}>{t(v)}</SelectItem>)}</SelectContent>
+              <SelectContent>{Object.entries(types).map(([k, v]) => <SelectItem key={k} value={k}>{t(v)}</SelectItem>)}</SelectContent>
             </Select>
             <Button size="icon-sm" variant="ghost" aria-label={t('빼기')} onClick={() => onChange(fields.filter((_, j) => j !== i))}><X /></Button>
           </div>
@@ -224,13 +229,26 @@ function RunPolicyFields({ data, onChange }: { data: RunPolicy; onChange: (p: Ru
   return (
     <Field label="실패했을 때" hint="정한 횟수만큼 다시 해 보고, 그래도 안 되면 고른 대로 해요.">
       <div className="flex gap-1">
-        <Input type="number" min={0} className="h-8 w-20" value={data.retry ?? 0} onChange={(e) => onChange({ retry: Math.max(0, Number(e.target.value)) })} />
+        <Input type="number" min={0} max={MAX_RETRY} className="h-8 w-20" value={data.retry ?? 0} onChange={(e) => onChange({ retry: Math.min(MAX_RETRY, Math.max(0, Math.trunc(Number(e.target.value)))) })} />
         <span className="self-center text-xs whitespace-nowrap text-muted-foreground">{t('번 다시')}</span>
         <Select value={data.on_error ?? 'stop'} onValueChange={(v) => onChange({ on_error: v as RunPolicy['on_error'] })}>
           <SelectTrigger size="sm" className="flex-1"><SelectValue /></SelectTrigger>
           <SelectContent>{Object.entries(ON_ERROR).map(([k, v]) => <SelectItem key={k} value={k}>{t(v)}</SelectItem>)}</SelectContent>
         </Select>
       </div>
+    </Field>
+  )
+}
+
+// 정한 시각까지 기다리기: 달력에서 고르거나, 앞 단계가 낸 시각을 쓴다
+function UntilField({ value, vars, onChange }: { value: string; vars: Var[]; onChange: (v: string) => void }) {
+  const t = useT()
+  const [byStep, setByStep] = useState(value.includes('{{'))
+  return (
+    <Field label="시각" hint={byStep ? '앞 단계가 낸 시각이에요 (예: 2027-01-02T09:00, 한국 시간).' : '한국 시간이에요.'}>
+      {byStep ? <Template value={value} vars={vars} onChange={onChange} />
+        : <Input type="datetime-local" className="h-8" value={value.slice(0, 16)} onChange={(e) => onChange(e.target.value)} />}
+      <button type="button" className="text-xs text-primary hover:underline" onClick={() => { setByStep(!byStep); onChange('') }}>{t(byStep ? '달력에서 고르기' : '앞 단계 값으로 정하기')}</button>
     </Field>
   )
 }
@@ -250,24 +268,30 @@ export function Inspector({ node, inputs, agents, users, tools, workflows, vars,
   onDelete: () => void
 }) {
   const t = useT()
+  const originOf = useAgentOrigin()
   const agentId = node?.type === 'agent' || node?.type === 'loop' ? node.data.agent_id : null
   const versions = useQuery({ queryKey: ['agent-versions', agentId], queryFn: () => api.agents.versions(agentId!), enabled: !!agentId }).data ?? []
   const subId = node?.type === 'subworkflow' ? node.data.workflow_id : ''
   const sub = useQuery({ queryKey: ['workflow', subId], queryFn: () => api.workflows.get(subId), enabled: !!subId }).data
+  // 넘길 값은 지금 초안이 아니라 고정한 버전이 받는 값이다
+  const subInputs = node.type === 'subworkflow' ? sub?.releases.find((x) => x.release_no === node.data.release_no)?.inputs : undefined
 
   const k = kindOf(node.type)
   const set = (p: Partial<FlowNode['data']>) => onNode({ ...node.data, ...p } as FlowNode['data'])
   const comparable = vars.filter((v) => v.type !== 'file')
   const typeOf = (path: string) => vars.find((v) => v.path === path)?.type
+  // 고른 것의 이름을 단계 이름으로 쓴다. 직접 적은 이름은 그대로 둔다
+  const labelFor = (before: string | undefined, next: string) => ([before, k.label, ''].includes(node.data.label.trim()) ? next : node.data.label)
+  const policyText = (d: RunPolicy) => t(d.on_error === 'continue' ? '다시 시도 {n}번 · 실패해도 계속' : '다시 시도 {n}번 · 실패하면 멈춤', { n: d.retry ?? 0 })
 
   const agentPicker = (d: { agent_id: number }) => (
     <Field label="에이전트" hint="게시된 에이전트만 고를 수 있어요.">
       <Select value={String(d.agent_id)} onValueChange={(v) => {
         const a = agents.find((x) => x.id === Number(v))!
-        set({ agent_id: a.id, version_no: a.latest_version_no!, label: a.name })
+        set({ agent_id: a.id, version_no: a.latest_version_no!, label: labelFor(agents.find((x) => x.id === d.agent_id)?.name, a.name) })
       }}>
         <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-        <SelectContent>{agents.map((a) => <SelectItem key={a.id} value={String(a.id)}>{a.name}</SelectItem>)}</SelectContent>
+        <SelectContent>{agents.map((a) => <SelectItem key={a.id} value={String(a.id)}>{a.name} <span className="text-xs text-muted-foreground">{originOf(a)}</span></SelectItem>)}</SelectContent>
       </Select>
     </Field>
   )
@@ -289,7 +313,7 @@ export function Inspector({ node, inputs, agents, users, tools, workflows, vars,
     <div className="pb-4">
       <Section title="기본">
         <p className="text-xs text-muted-foreground">{t(k.hint)}</p>
-        <Field label="단계 이름" hint="캔버스와 실행 결과에 보이는 이름이에요.">
+        <Field label="단계 이름" hint="캔버스와 실행 결과에 보이는 이름이에요. 직접 적은 이름은 에이전트나 도구를 바꿔도 그대로 남아요.">
           <Input value={node.data.label} onChange={(e) => set({ label: e.target.value })} />
         </Field>
       </Section>
@@ -298,7 +322,7 @@ export function Inspector({ node, inputs, agents, users, tools, workflows, vars,
         <>
           <Section title="실행할 때 받을 값">
             <p className="text-xs text-muted-foreground">{t('실행할 때마다 바뀌는 값을 정해요 (예: 문의 내용, 기준일). 뒤 단계에서 앞 단계 값 넣기로 골라 써요.')}</p>
-            <FieldsEditor fields={inputs} onChange={onInputs} base="value" addLabel="받을 값 추가" />
+            <FieldsEditor fields={inputs} onChange={onInputs} base="value" addLabel="받을 값 추가" types={INPUT_TYPES} />
           </Section>
           <Section title="언제 실행할까요">
             <p className="text-xs text-muted-foreground">{t('켜 둔 트리거가 없으면 실행 버튼으로만 돌아요.')}</p>
@@ -326,6 +350,8 @@ export function Inspector({ node, inputs, agents, users, tools, workflows, vars,
           <>
             <Section title="에이전트에게 시킬 일">
               {agentPicker(node.data)}
+              <AgentPreview agentId={node.data.agent_id} versionNo={node.data.version_no} name={agents.find((a) => a.id === node.data.agent_id)?.name}
+                latestNo={agents.find((a) => a.id === node.data.agent_id)?.latest_version_no} onLatest={(version_no) => set({ version_no })} />
               <div className="flex items-start gap-3 rounded-lg border bg-background p-3">
                 <div className="grid flex-1 gap-0.5">
                   <Label htmlFor={`loop-${node.id}`} className="text-xs">{t('목록 항목마다 반복')}</Label>
@@ -339,7 +365,7 @@ export function Inspector({ node, inputs, agents, users, tools, workflows, vars,
                 </Field>
               )}
               <Field label={looping ? '항목마다 시킬 일' : '시킬 일'} error={node.data.task.trim() ? undefined : NO_TASK}
-                hint={looping ? '{{item}} 자리에 지금 항목이 들어가요.' : '공유 파일 값은 파일 경로로 들어가요.'}>
+                hint={looping ? '{{item}} 자리에 지금 항목이 들어가요.' : '받은 파일을 넣으면 에이전트가 그 파일을 읽을 수 있어요.'}>
                 <Template rows={5} value={node.data.task} invalid={!node.data.task.trim()} onChange={(task) => set({ task })}
                   vars={looping ? [{ path: 'item', label: t('지금 항목 (item)'), type: 'string' }, ...vars] : vars}
                   placeholder="예: 아래 문의에 내규를 근거로 답해 줘. 문의: (앞 단계 값 넣기로 고르기)" />
@@ -351,7 +377,7 @@ export function Inspector({ node, inputs, agents, users, tools, workflows, vars,
                 : t('에이전트 답에서 따로 뽑아 뒤 단계가 쓸 값이에요. 답 전체는 늘 reply 로 넘어가요. 긴 산출물은 공유 파일로 넘겨요.')}</p>
               <FieldsEditor fields={node.data.outputs} onChange={(outputs) => set({ outputs })} base="result" addLabel="넘길 값 추가" />
             </Section>
-            <Advanced>
+            <Advanced summary={`v${node.data.version_no} · ${policyText(node.data)}`}>
               {versionPicker(node.data)}
               {node.type === 'loop' && (
                 <Field label="동시에 실행할 개수">
@@ -381,7 +407,7 @@ export function Inspector({ node, inputs, agents, users, tools, workflows, vars,
               <Template rows={3} value={node.data.message} vars={vars} onChange={(message) => set({ message })} />
             </Field>
           </Section>
-          <Advanced>
+          <Advanced summary={node.data.timeout_hours ? t('기한 {n}시간', { n: node.data.timeout_hours }) : t('기한 없음')}>
             <Field label="결정 기한 (시간)" hint="비우면 기한 없음. 지나면 반려로 처리해요.">
               <Input type="number" min={1} className="h-8" value={node.data.timeout_hours ?? ''} onChange={(e) => set({ timeout_hours: e.target.value ? Number(e.target.value) : null })} />
             </Field>
@@ -485,9 +511,7 @@ export function Inspector({ node, inputs, agents, users, tools, workflows, vars,
               <Input type="number" min={1} className="h-8" value={node.data.minutes} onChange={(e) => set({ minutes: Math.max(1, Number(e.target.value)) })} />
             </Field>
           ) : (
-            <Field label="시각" hint="예: 2027-01-02T09:00 (한국 시간), 또는 앞 단계 값">
-              <Template value={node.data.until} vars={vars} onChange={(until) => set({ until })} />
-            </Field>
+            <UntilField value={node.data.until ?? ''} vars={vars} onChange={(until) => set({ until })} />
           )}
         </Section>
       )}
@@ -495,7 +519,9 @@ export function Inspector({ node, inputs, agents, users, tools, workflows, vars,
       {node.type === 'tool' && (
         <>
           <Section title="어떤 도구를 쓸까요">
-            <ToolPicker tools={tools} value={node.data.tool_id} onChange={(o) => set({ tool_id: o.id, label: o.display_name, args: [] })} />
+            <ToolPicker tools={tools} value={node.data.tool_id} onChange={(o) => set({
+              tool_id: o.id, label: labelFor(tool?.display_name, o.display_name), args: node.data.args.filter((a) => o.params?.some((p) => p.name === a.key)), // 이름이 같은 값은 남긴다
+            })} />
             {tool?.needs_approval && <p className="rounded-md bg-warning/10 px-2 py-1.5 text-xs text-warning">{t('쓰기·발송 도구라 실행 전에 승인을 받아요.')}</p>}
           </Section>
           {tool && (
@@ -504,7 +530,7 @@ export function Inspector({ node, inputs, agents, users, tools, workflows, vars,
               <ToolArgs tool={tool} args={node.data.args} vars={vars} onChange={(args) => set({ args })} />
             </Section>
           )}
-          <Advanced><RunPolicyFields data={node.data} onChange={set} /></Advanced>
+          <Advanced summary={policyText(node.data)}><RunPolicyFields data={node.data} onChange={set} /></Advanced>
         </>
       )}
 
@@ -528,16 +554,16 @@ export function Inspector({ node, inputs, agents, users, tools, workflows, vars,
             <Field label="워크플로" hint="게시된 워크플로만 부를 수 있어요.">
               <Select value={node.data.workflow_id} onValueChange={(id) => {
                 const w = workflows.find((x) => x.id === id)!
-                set({ workflow_id: w.id, release_no: w.latest_release_no!, label: w.name, inputs: [] })
+                set({ workflow_id: w.id, release_no: w.latest_release_no!, label: labelFor(workflows.find((x) => x.id === node.data.workflow_id)?.name, w.name), inputs: [] })
               }}>
                 <SelectTrigger className="w-full"><SelectValue placeholder={t('워크플로 고르기')} /></SelectTrigger>
                 <SelectContent>{workflows.map((w) => <SelectItem key={w.id} value={w.id}>{w.name}</SelectItem>)}</SelectContent>
               </Select>
             </Field>
             {node.data.workflow_id && (
-              <Field label="넘길 값" hint={sub && !sub.draft_graph.inputs.length ? '이 워크플로는 받는 값이 없어요.' : undefined}>
+              <Field label="넘길 값" hint={subInputs && !subInputs.length ? '이 워크플로는 받는 값이 없어요.' : undefined}>
                 <div className="space-y-2">
-                  {sub?.draft_graph.inputs.map((f) => {
+                  {subInputs?.map((f) => {
                     const cur = node.data.inputs.find((p) => p.key === f.key)?.value ?? ''
                     const others = node.data.inputs.filter((p) => p.key !== f.key)
                     return (
@@ -551,7 +577,7 @@ export function Inspector({ node, inputs, agents, users, tools, workflows, vars,
               </Field>
             )}
           </Section>
-          <Advanced>
+          <Advanced summary={node.data.workflow_id ? `v${node.data.release_no} · ${policyText(node.data)}` : policyText(node.data)}>
             {node.data.workflow_id && (
               <Field label="워크플로 버전" hint="고른 버전으로만 돌아요.">
                 <Select value={String(node.data.release_no)} onValueChange={(v) => set({ release_no: Number(v) })}>
@@ -595,8 +621,8 @@ export function Inspector({ node, inputs, agents, users, tools, workflows, vars,
               </Select>
             </div>
           </Field>
-          <Field label="제목">
-            <Template value={node.data.title} vars={vars} onChange={(title) => set({ title })} />
+          <Field label="제목" error={node.data.title.trim() ? undefined : '제목을 적어 주세요.'}>
+            <Template value={node.data.title} invalid={!node.data.title.trim()} vars={vars} onChange={(title) => set({ title })} />
           </Field>
           <Field label="내용">
             <Template rows={3} value={node.data.message} vars={vars} onChange={(message) => set({ message })} />

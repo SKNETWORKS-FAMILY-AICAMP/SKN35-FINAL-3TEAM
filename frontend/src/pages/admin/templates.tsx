@@ -1,4 +1,4 @@
-// 관리자: 추천 템플릿. 사용자는 '새로 만들기 → 템플릿 고르기'에서 켠 템플릿만 본다.
+// 관리자: 템플릿 관리. 사용자는 '새로 만들기 → 템플릿 고르기'에서 켠 템플릿만 본다.
 // 편집 칸은 빌더 단계(프롬프트·모델·도구·서브에이전트·미들웨어)를 그대로 쓴다. 등록 안 된 도구를 쓰면 서버가 '준비 중'으로 표시한다.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { LayoutTemplate, Plus } from 'lucide-react'
@@ -124,7 +124,7 @@ export default function TemplatesAdminPage() {
 
   return (
     <div className="pb-10">
-      <PageHeader title={t('추천 템플릿')} description={t("직원이 '새로 만들기 → 템플릿 고르기'에서 보는 시작점이에요. 켠 템플릿만 보이고, 등록 안 된 도구를 쓰면 '준비 중'으로 막혀요.")}>
+      <PageHeader title={t('템플릿 관리')} description={t("직원이 '새로 만들기 → 템플릿 고르기'에서 보는 시작점이에요. 켠 템플릿만 보이고, 등록 안 된 도구를 쓰면 '준비 중'으로 막혀요.")}>
         <Button disabled={!catalog} onClick={() => catalog && setEditing({ id: null, initial: blank(catalog) })}><Plus /> {t('템플릿 등록')}</Button>
       </PageHeader>
       <div className="grid gap-4 px-8 xl:grid-cols-[minmax(0,1fr)_340px]">

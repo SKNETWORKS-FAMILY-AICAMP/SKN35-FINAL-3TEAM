@@ -1,5 +1,5 @@
 // 앱 틀 (피그마 시안 '에이전트 빌더 페이지 레이아웃' 기준).
-// 사용자: 왼쪽 메뉴(로고·새 에이전트·메뉴·최근·계정) + 위쪽 줄(경로·검색·승인 알림). 접으면 아이콘만 있는 64px 레일.
+// 사용자: 왼쪽 메뉴(로고·새로 만들기·메뉴·최근·계정) + 위쪽 줄(경로·검색·승인 알림). 접으면 아이콘만 있는 64px 레일.
 // 관리자 콘솔: 왼쪽 메뉴(관리자 모드 표시·묶음 제목 있는 메뉴·계정)만 있고 위쪽 줄은 없다.
 // 메뉴 묶음은 app.tsx 가 정해서 넘긴다.
 import { useQuery } from '@tanstack/react-query'
@@ -123,7 +123,7 @@ export function Shell({ admin, home, groups, counts, switchTo, crumbs, me, onLog
           )}
         </div>
 
-        {/* 사용자: 새 에이전트 / 관리자: 관리자 모드 표시 */}
+        {/* 사용자: 새로 만들기 / 관리자: 관리자 모드 표시 */}
         <div className={cn('shrink-0', collapsed ? 'flex justify-center pb-2' : 'px-3 pb-2')}>
           {admin ? (
             !collapsed ? (
@@ -134,11 +134,11 @@ export function Shell({ admin, home, groups, counts, switchTo, crumbs, me, onLog
               </div>
             ) : <span title={t('관리자 모드')} className="grid size-10 place-items-center rounded-[10px] bg-tile-orange/10 text-tile-orange"><ShieldCheck className="size-[18px]" /></span>
           ) : (
-            <Link to="/new" title={collapsed ? t('새 에이전트') : undefined}
+            <Link to="/new" title={collapsed ? t('새로 만들기') : undefined}
               className={cn('flex items-center gap-2.5 rounded-[10px] border border-input bg-card text-sm font-medium hover:bg-muted',
                 collapsed ? 'size-10 justify-center' : 'h-10 px-3')}>
               <span className="grid size-5 place-items-center rounded-md bg-primary text-primary-foreground"><Plus className="size-3.5" /></span>
-              {!collapsed && <span className="flex-1">{t('새 에이전트')}</span>}
+              {!collapsed && <span className="flex-1">{t('새로 만들기')}</span>}
             </Link>
           )}
         </div>

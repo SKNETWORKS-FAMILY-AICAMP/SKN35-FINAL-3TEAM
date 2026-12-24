@@ -1,4 +1,4 @@
-// 내 문서함: 에이전트가 만든 내 문서 + 내가 볼 수 있는 부서·전사 문서를 한곳에. 묶음집(재생목록처럼 문서를 골라 모아 두기)도 여기서.
+// 문서함: 에이전트가 만든 내 문서 + 내가 볼 수 있는 부서·전사 문서를 한곳에. 묶음집(재생목록처럼 문서를 골라 모아 두기)도 여기서.
 // 전체는 섞어서 최근 순, 범위를 고르면 그 범위의 규칙대로 정렬한다 (아래 RULES).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Download, FileText, Info, Layers, ListPlus, Plus, Search, Share2, SlidersHorizontal, Trash2, Upload, Users, X } from 'lucide-react'
@@ -56,7 +56,7 @@ export default function MyDocumentsPage() {
 
   return (
     <div>
-      <PageHeader title={t('내 문서함')}
+      <PageHeader title={t('문서함')}
         description={t('직접 올린 문서, 에이전트가 만든 문서, 읽을 수 있는 사내 문서를 한곳에서 봐요.')}>
         <Button variant="outline" onClick={() => setSharesOpen(true)}><Users />{t('공유 현황')}</Button>
         {head && <Button variant="outline" onClick={() => setDeptUpload(true)}><Upload />{t('부서 문서 올리기')}</Button>}
@@ -197,7 +197,7 @@ function UploadDocumentDialog({ open, onOpenChange, onUploaded }: {
     <DialogContent>
       <DialogHeader>
         <DialogTitle>{t('문서 올리기')}</DialogTitle>
-        <DialogDescription>{t('내 문서함에 개인 문서로 저장해요. 파일당 최대 20MB까지 올릴 수 있어요.')}</DialogDescription>
+        <DialogDescription>{t('문서함에 개인 문서로 저장해요. 파일당 최대 20MB까지 올릴 수 있어요.')}</DialogDescription>
       </DialogHeader>
       <form className="grid gap-4" onSubmit={(event) => {
         event.preventDefault()

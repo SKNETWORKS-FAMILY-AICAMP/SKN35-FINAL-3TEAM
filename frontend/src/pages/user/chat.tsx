@@ -179,7 +179,7 @@ export default function ChatPage() {
     <div className="grid h-full grid-cols-[minmax(0,1fr)] @2xl:grid-cols-[284px_minmax(0,1fr)]">
       <div className={cn('min-h-0 flex-col bg-sidebar @2xl:flex @2xl:border-r', sessionId ? 'hidden' : 'flex')}>
         <div className="flex items-center justify-between gap-2 px-3.5 pt-4 pb-3">
-          <h1 className="text-base font-bold tracking-tight">작업 채팅</h1>
+          <h1 className="text-base font-bold tracking-tight">대화</h1>
           <div className="flex items-center gap-1">
             {can('chat.delete') && (selecting || kept.length > 0) && (
               <Button size="sm" variant="ghost" aria-pressed={selecting} onClick={() => (selecting ? stopSelecting() : setSelecting(true))}>

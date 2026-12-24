@@ -70,6 +70,7 @@ export interface ToolOption {
   category?: string | null // 업무 분류 (예: 사내 문서·메일·여신). 빌더에서 묶어 보이고 검색한다
   description?: string | null // 한 줄 설명. 빌더에서 도구 이름 아래 보인다
   mcp_server?: string | null // 이 도구를 주는 MCP 서버 id. 사내 내장 도구면 null
+  mcp_extra?: boolean // 관리자가 등록한 외부 MCP 도구. 워크플로 도구 칸에서는 고를 수 없고 에이전트에 넣어 쓴다
   uses_knowledge?: boolean // 지식(고정 문서) 안에서 찾는 문서 검색 도구
   params?: ToolParam[]
 }
@@ -98,6 +99,19 @@ export interface MiddlewareOption {
   params: string[] // 사용자가 채울 값 이름
 }
 
+// 서브에이전트로 쓸 수 있는 게시 에이전트 (내가 볼 수 있는 것)
+export interface PublishedAgentOption {
+  id: number
+  name: string
+  description: string | null
+  scope: AgentScope
+  creator_name: string
+  mine: boolean
+  latest_version_no: number
+  subagent_ok: boolean // 다른 게시 에이전트를 쓰고 있으면 false (한 단계만 쓸 수 있다)
+  tools: string[]
+}
+
 // GET /api/catalog
 export interface Catalog {
   default_model: string
@@ -106,6 +120,7 @@ export interface Catalog {
   subagents: SubagentOption[]
   middleware: MiddlewareOption[]
   mcp_servers: McpServerOption[]
+  published_agents: PublishedAgentOption[]
 }
 
 // ── 딥에이전트 (agent, agent_version) ──
@@ -115,13 +130,21 @@ export interface MiddlewareChoice {
   params: Record<string, string | number>
 }
 
+// 서브에이전트로 쓰는 게시 에이전트. 고른 버전으로 고정한다
+export interface AgentRef {
+  agent_id: number
+  version_no: number
+  name?: string // 메인이 부를 이름 (진행 표시에도 보인다)
+  description?: string // 메인이 언제 맡길지 정하는 설명. 비우면 그 에이전트의 설명
+}
+
 // agents/deep/builder.py 의 AgentSpec. agent.draft_spec 과 agent_version.spec 에 이 모양으로 저장한다.
 export interface AgentSpec {
   name: string
   system_prompt: string
   model_id: string | null // null 이면 카탈로그 default_model
   tools: string[]
-  subagents: string[] // 기본 서브에이전트 id
+  subagents: (string | AgentRef)[] // 기본 서브에이전트 id 또는 게시 에이전트
   middleware: MiddlewareChoice[]
   model_params?: ModelParams // temperature·최대 출력 토큰·추론 강도
   knowledge?: number[] // 지식(RAG): 고정한 doc.id. 문서 검색 도구가 이 안에서만 찾는다 (agent_knowledge). 비면 권한 안의 전체 문서
@@ -136,6 +159,18 @@ export interface AgentVersionSummary {
   note: string | null
   published_by: UserRef | null
   published_at: ISODate
+}
+
+// GET /api/agents/:id/versions/:no → 그 버전이 무슨 일을 하는지 (워크플로 칸 설정의 미리보기)
+export interface AgentVersionPreview {
+  agent_id: number
+  version_no: number
+  description: string | null
+  can_edit: boolean
+  system_prompt: string
+  tools: string[]
+  subagents: number
+  knowledge: number
 }
 
 // GET /api/agents/default → 홈 입력칸·새 대화 맨 위의 기본 에이전트 (없으면 null)
@@ -229,13 +264,13 @@ export interface InboxItem {
   created_at: string
   read_at: string | null
   counts?: Record<string, number>
-  payload?: { thread_id?: string; approval_id?: number; share_request_id?: number }
 }
 
 export interface InboxDetail extends InboxItem {
   summary: string
   summary_dropped: boolean
-  payload?: { thread_id?: string; approval_id?: number; share_request_id?: number } // 알림 종류에 따라 대화·승인·공유 요청으로 이동한다
+  // 알림 종류에 따라 대화·승인·공유 요청으로 이동한다. workflow_* 는 저절로 돈 워크플로가 실패한 알림 (trigger: 어떤 자동 실행인지)
+  payload?: { thread_id?: string; approval_id?: number; share_request_id?: ShareRequest['id']; workflow_id?: string; workflow_run_id?: string; trigger?: string }
 }
 export type ScreenAccess = 'read' | 'write' | 'none'
 export type ScreenPermissions = Partial<Record<Screen, ScreenAccess>>
@@ -339,7 +374,7 @@ export interface MadeDocument {
   document_id: string
   title: string
   file_name?: string
-  kind?: string // 지난 대화를 읽을 때 내 문서함의 종류를 붙인다 (form · market_report · file)
+  kind?: string // 지난 대화를 읽을 때 문서함의 종류를 붙인다 (form · market_report · file)
   fillable_form?: boolean // 대화로 채우는 중인 회사 양식: 질문·확인 단추가 있는 카드로 보인다 (form-fill-card.tsx)
 }
 
@@ -417,7 +452,7 @@ export type ConditionOp = 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte' | 'in' | 'no
 // 노드 사이로 넘기는 값. 짧은 값은 구조화 출력, 긴 산출물은 공유 파일(type: file → 파일 경로)
 export interface FieldDef {
   key: string
-  type: 'string' | 'number' | 'boolean' | 'file'
+  type: 'string' | 'number' | 'boolean' | 'date' | 'file' // date: YYYY-MM-DD 글자
   description: string
 }
 
@@ -542,7 +577,15 @@ export interface WorkflowReleaseSummary {
   note: string | null
   published_by: UserRef | null
   published_at: ISODate
+  inputs: FieldDef[] // 이 버전을 실행할 때 물을 값
 }
+
+// 공유 상태: approved = 지금 열린 공유, pending = 승인을 기다리는 요청
+export interface WorkflowShare { scope: 'dept' | 'company'; release_no: number }
+export interface WorkflowShareState { approved?: WorkflowShare; pending?: WorkflowShare }
+
+// 워크플로가 쓰는 에이전트와, 그것을 부서·전사 사람들이 쓸 수 있는지
+export interface WorkflowUsedAgent { id: number; name: string | null; scope: AgentScope | null; dept: boolean; company: boolean }
 
 // GET /api/workflows
 export interface WorkflowSummary {
@@ -556,6 +599,7 @@ export interface WorkflowSummary {
 export interface WorkflowDetail extends WorkflowSummary {
   draft_graph: WorkflowGraph
   releases: WorkflowReleaseSummary[]
+  share: WorkflowShareState
 }
 
 // PUT /api/workflows/:id
@@ -651,11 +695,13 @@ export interface Page<T> {
 
 // GET /api/admin/share-requests?status=pending|done
 export interface ShareRequest {
-  id: number
-  agent: { id: number; name: string; latest_version_no: number | null }
+  id: number | string // 워크플로 요청은 'w12' 처럼 앞에 w 가 붙는다
+  kind: 'agent' | 'workflow'
+  name: string
+  version_no: number | null
   requester: UserRef
   requested_scope: 'dept' | 'company'
-  status: 'pending' | 'approved' | 'rejected'
+  status: 'pending' | 'approved' | 'rejected' | 'revoked' // revoked: 승인됐다가 끝난 공유 (새 버전 승인·공유 그만하기)
   comment: string | null
   requested_at: ISODate
   decided_at: ISODate | null
@@ -666,12 +712,13 @@ export interface ShareRequest {
 }
 // GET /api/share-requests/:id: 결정하기 전에 보는 제출본. 게시본이라 서브에이전트는 id 또는 풀어 쓴 설정이다
 export interface ShareRequestDetail extends ShareRequest {
-  version_no: number | null
+  submitted_graph?: WorkflowGraph | null // 워크플로 요청일 때
+  agents?: WorkflowUsedAgent[]
   description: string | null
   safeguard: { checked: number; unchecked: number; flagged: { name: string; excerpt: string; where?: string }[] } | null // 지시문 판정. 걸린 문장이 없으면 flagged 가 빈 목록
   submitted_spec: (Partial<Omit<AgentSpec, 'subagents'>> & { subagents?: (string | { name?: string; system_prompt?: string })[] }) | null
-  knowledge: { id: number; title: string; security_grade: number; scope: AgentScope }[]
-  missing_knowledge: number // 제출한 뒤 지워진 문서 수
+  knowledge?: { id: number; title: string; security_grade: number; scope: AgentScope }[]
+  missing_knowledge?: number // 제출한 뒤 지워진 문서 수
 }
 
 // POST /api/admin/share-requests/:id/decision
@@ -721,6 +768,7 @@ export interface McpTool {
   name: string // 서버가 준 이름
   description: string | null
   display_name: string
+  summary: string | null // 직원에게 보일 한 줄 설명. 없으면 description
   effect: ToolEffect // 서버가 이름으로 짐작하고 관리자가 고칠 수 있다. 모르면 write
   enabled: boolean // 끄면 빌더에 안 보인다
 }
@@ -731,5 +779,6 @@ export interface McpServerSaveRequest {
   enabled: boolean
   external: boolean
   max_doc_grade: number | null
-  tools?: Pick<McpTool, 'id' | 'effect' | 'enabled'>[] // 도구별 효과·켜기 고치기
+  // 도구별 효과·켜기와 직원에게 보일 이름·설명 고치기. 이름·설명은 고친 것만 보내고, 빈 글이면 서버가 준 것으로 돌아간다
+  tools?: (Pick<McpTool, 'id' | 'effect' | 'enabled'> & { display_name?: string; summary?: string })[]
 }

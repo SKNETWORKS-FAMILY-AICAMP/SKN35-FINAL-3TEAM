@@ -63,7 +63,7 @@ export function FormFillCard({ documentId, busy }: { documentId: string; busy: b
     onSuccess: (next) => qc.setQueryData(key, next),
     onError: (e) => toast.error(errorMessage(e)),
   })
-  if (error) return <p className="text-xs text-muted-foreground">양식 초안을 열지 못했어요. 내 문서함에서 지웠다면 다시 만들어 달라고 말해 주세요.</p>
+  if (error) return <p className="text-xs text-muted-foreground">양식 초안을 열지 못했어요. 문서함에서 지웠다면 다시 만들어 달라고 말해 주세요.</p>
   if (!form) return null
 
   const locked = busy || answer.isPending
@@ -78,7 +78,7 @@ export function FormFillCard({ documentId, busy }: { documentId: string; busy: b
         <FileText className="size-5 shrink-0 text-muted-foreground" />
         <div className="grid min-w-0 flex-1">
           <span className="truncate text-sm font-semibold" title={form.title}>{form.title}</span>
-          <span className="text-[11px] text-muted-foreground">{form.filled}칸 채움 · 내 문서함에 저장됨</span>
+          <span className="text-[11px] text-muted-foreground">{form.filled}칸 채움 · 문서함에 저장됨</span>
         </div>
         <Button asChild size="sm" variant="outline">
           <a href={documentsApi.library.downloadUrl(documentId, 'docx')} download><Download /> {form.file_kind.toUpperCase()} 받기</a>

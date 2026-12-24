@@ -1,4 +1,4 @@
-// 관리자 대시보드 · 전사 문서 관리 · 내 문서함 · 묶음집 화면이 쓰는 API.
+// 관리자 대시보드 · 전사 문서 관리 · 문서함 · 묶음집 화면이 쓰는 API.
 //
 // 서버 주소
 //   GET    /api/admin/dashboard?days=  (export_csv=true 면 CSV)
@@ -75,7 +75,7 @@ export interface ManagedDocQuery { q?: string; category?: string; status?: strin
 
 export interface DocUpload { file: File; title?: string; category: string; security_grade: number; department_id?: number }
 
-// 내 문서함 한 줄. generated = 에이전트가 만든 내 문서, knowledge = 사내 문서
+// 문서함 한 줄. generated = 에이전트가 만든 내 문서, knowledge = 사내 문서
 export type LibraryScope = 'mine' | 'dept' | 'company'
 export interface LibraryItem {
   key: string // `${source}:${id}` — 묶음집이 이 값으로 문서를 가리킨다 (백엔드 services/bundles.py 의 '데이터 묶음'과는 다른 것)
@@ -97,7 +97,7 @@ export type CollectionSave = Pick<DocCollection, 'name' | 'description' | 'item_
 type KnowledgeRow = { id: number; title: string; category: string; security_grade: number; owner_dept: string; updated_at: string; scope: DocScope; owner_name?: string | null }
 type GeneratedRow = { document_id: string; kind: string; title: string; created_at: string; has_customer_info: boolean }
 // 에이전트가 만든 문서의 종류 (백엔드 output_file.kind) → 화면 이름
-const GENERATED_KIND: Record<string, string> = { form: '업무서식', market_report: '시장 리포트', file: '만든 파일' }
+const GENERATED_KIND: Record<string, string> = { form: '업무서식', market_report: '시장 리포트', document: '만든 문서', file: '만든 파일' }
 const LIBRARY_SCOPE: Record<DocScope, LibraryScope | null> = { company: 'company', dept: 'dept', personal: null }
 const ADMIN_DOCS = '/admin/knowledge/documents'
 
@@ -145,7 +145,7 @@ export const documentsApi = {
     finalize: (id: number) => http.post<void>(`${ADMIN_DOCS}/${id}/finalize-delete`, {}),
   },
 
-  // 내 문서함: 내 문서(/api/documents) + documents 화면 권한으로 읽는 사내 문서
+  // 문서함: 내 문서(/api/documents) + documents 화면 권한으로 읽는 사내 문서
   library: {
     list: async (q: string): Promise<{ items: LibraryItem[] }> => {
       const [mine, shared, uploads] = await Promise.all([
@@ -186,7 +186,7 @@ export const documentsApi = {
 }
 
 export const LIBRARY_SCOPE_LABEL: Record<LibraryScope, string> = { mine: '내 문서', dept: '부서', company: '전사' }
-// 내 문서함·묶음집·에이전트 지식 창이 같이 쓰는 범위 칸 (문서가 없어도 늘 보인다)
+// 문서함·묶음집·에이전트 지식 창이 같이 쓰는 범위 칸 (문서가 없어도 늘 보인다)
 export const LIBRARY_SCOPES: LibraryScope[] = ['mine', 'dept', 'company']
 export const formatDate = (iso: string | null | undefined) => {
   const en = getChosenLang() === 'en'

@@ -49,16 +49,16 @@ const BRAND = 'Agent Argus'
 const USER_GROUPS: Group[] = [
   { title: '업무', screens: [
     { path: '/home', name: '홈', icon: House, element: <HomePage /> },
-    { path: '/chat', route: '/chat/:sessionId?', name: '작업 채팅', icon: MessageSquare, perm: 'chat', element: <KoreanOnly><ChatPage /></KoreanOnly> }, // 채팅은 언제나 한국어
-    { path: '/documents', name: '내 문서함', icon: FileText, perm: 'documents', element: <MyDocumentsPage /> },
+    { path: '/chat', route: '/chat/:sessionId?', name: '대화', icon: MessageSquare, perm: 'chat', element: <KoreanOnly><ChatPage /></KoreanOnly> }, // 채팅은 언제나 한국어
+    { path: '/documents', name: '문서함', icon: FileText, perm: 'documents', element: <MyDocumentsPage /> },
     { path: '/approvals', name: '승인함', icon: CircleCheck, perm: 'approvals', element: <ApprovalsPage /> },
-    { path: '/shares', name: '공유 요청', icon: Share2, perm: 'approvals', element: <SharesPage /> }, // 팀장이 부서·전사 공유 요청을 결정하는 곳
+    { path: '/shares', name: '에이전트·워크플로 공유', icon: Share2, perm: 'approvals', element: <SharesPage /> }, // 팀장이 부서·전사 공유 요청을 결정하는 곳
     { path: '/agents', name: '에이전트', icon: Bot, perm: 'agents', element: <AgentsPage /> },
     { path: '/agents/:agentId', name: '에이전트', perm: 'agents', element: <AgentBuilderPage /> },
     { path: '/workflows', name: '워크플로', icon: Workflow, perm: 'workflows', element: <WorkflowsPage /> },
     { path: '/workflows/:workflowId', name: '워크플로', perm: 'workflows', element: <WorkflowEditorPage /> },
     { path: '/templates', name: '템플릿', icon: LayoutTemplate, perm: 'templates', element: <TemplatesPage /> },
-    { path: '/new', name: '새 에이전트', perm: 'new', element: <NewPage /> }, // 왼쪽 위 '새 에이전트' 단추로 연다
+    { path: '/new', name: '새로 만들기', perm: 'new', element: <NewPage /> }, // 왼쪽 위 '새로 만들기' 단추로 연다
     { path: '/memories', name: '내 기억', element: <MemoriesPage /> }, // 아래 둘은 왼쪽 아래 내 이름 메뉴에서 연다 (components/account-menu.tsx)
     { path: '/connections', name: '연결된 계정', element: <ConnectionsPage /> },
   ] },
@@ -70,12 +70,12 @@ const ADMIN_GROUPS: Group[] = [
     { path: '/admin/employees', name: '직원 관리', icon: Users, element: <EmployeesPage /> },
     { path: '/admin/shares', name: '공유 요청 승인', icon: Share2, element: <SharesPage /> },
     { path: '/admin/documents', name: '전사 문서', icon: FileText, element: <CompanyDocsPage /> },
-    { path: '/admin/templates', name: '추천 템플릿', icon: LayoutTemplate, element: <TemplatesAdminPage /> },
+    { path: '/admin/templates', name: '템플릿 관리', icon: LayoutTemplate, element: <TemplatesAdminPage /> },
   ] },
   { title: '연결·보안', screens: [
     { path: '/admin/mcp', name: 'MCP 서버', icon: Plug, element: <McpServersPage /> },
     { path: '/admin/policies', name: '정책 규칙', icon: ShieldCheck, view: 'policy', element: <PoliciesPage /> },
-    { path: '/admin/permissions', name: '화면 권한', icon: KeyRound, element: <PermissionsPage /> },
+    { path: '/admin/permissions', name: '역할별 화면 권한', icon: KeyRound, element: <PermissionsPage /> },
   ] },
   { title: '기록', screens: [
     { path: '/admin/audit', name: '감사 로그', icon: ListChecks, view: 'audit', element: <AuditPage /> },

@@ -1,6 +1,6 @@
 // [hm] 사내 문서 올리기 (routers/knowledge.py create_document). 관리자는 전사 문서, 부서장은 우리 부서 문서를 올린다.
 // 분류는 서버 설정(app.yaml doc_categories)에서 받아 고르게 하고, 등급·역할·범위는 서버가 다시 검사한다.
-// 올리면 적재 워커가 읽고, 다 읽으면 검색과 내 문서함(부서·전사 칸)에 나온다.
+// 올리면 적재 워커가 읽고, 다 읽으면 검색과 문서함(부서·전사 칸)에 나온다.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
@@ -17,7 +17,7 @@ import { errorMessage } from '@/lib/utils'
 type Scope = 'company' | 'dept'
 const COPY: Record<Scope, { title: string; description: string; done: string }> = {
   company: { title: '전사 문서 올리기', description: '공개 범위는 전 직원으로 정해져요. 분류·등급이 맞지 않으면 서버가 이유를 알려 줘요.', done: '올렸어요. 처리가 끝나면 검색에 반영돼요.' },
-  dept: { title: '부서 문서 올리기', description: '우리 부서 사람만 볼 수 있는 문서로 올라가요. 다 읽으면 내 문서함 부서 칸과 에이전트 지식 고르기에 나와요.', done: '올렸어요. 다 읽으면 부서 칸에 나와요.' },
+  dept: { title: '부서 문서 올리기', description: '우리 부서 사람만 볼 수 있는 문서로 올라가요. 다 읽으면 문서함 부서 칸과 에이전트 지식 고르기에 나와요.', done: '올렸어요. 다 읽으면 부서 칸에 나와요.' },
 }
 
 export function UploadKnowledgeDialog({ scope, open, onOpenChange }: { scope: Scope; open: boolean; onOpenChange: (open: boolean) => void }) {

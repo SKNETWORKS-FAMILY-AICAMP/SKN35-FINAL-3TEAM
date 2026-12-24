@@ -40,7 +40,7 @@ export default function AgentsPage() {
       <PageHeader title={t('에이전트')} description={t('시스템 프롬프트·모델·도구·서브에이전트를 골라 나만의 에이전트를 만들어요')}>
         {can('new') && <>
           <Button variant="secondary" className="h-9 border-input bg-surface-3 hover:bg-surface-3/70" asChild><Link to="/new?pick=template">{t('템플릿에서 시작')}</Link></Button>
-          <Button className="h-9" asChild><Link to="/new"><Plus /> {t('새 에이전트')}</Link></Button>
+          <Button className="h-9" asChild><Link to="/new"><Plus /> {t('새로 만들기')}</Link></Button>
         </>}
       </PageHeader>
 

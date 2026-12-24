@@ -102,6 +102,7 @@ export const api = {
     },
     publish: (id: number, b: T.PublishRequest) => post<T.AgentVersionSummary>(`/agents/${id}/publish`, b), // POST /api/agents/:id/publish
     versions: async (id: number) => (await getAgent(id)).versions, // 상세(GET /api/agents/:id)에 들어 있다
+    version: (id: number, no: number) => get<T.AgentVersionPreview>(`/agents/${id}/versions/${no}`), // GET /api/agents/:id/versions/:no
     draftEdit: (b: T.DraftEditRequest) => post<T.DraftEditResponse>('/agents/draft-edit', b), // POST /api/agents/draft-edit
     requestShare: (id: number, b: T.ShareRequestCreate) => // POST /api/agents/:id/share-requests
       post<T.ShareRequest>(`/agents/${id}/share-requests`, { scope: b.requested_scope, comment: b.comment }),
@@ -162,12 +163,12 @@ export const api = {
       const shares = await get<LiveShare[]>('/share-requests')
       return shares.filter((share) => (share.status === 'pending') === (status === 'pending')).map(shareOut)
     },
-    decideShare: async (id: number, b: T.ShareDecisionRequest) => { // POST /api/share-requests/:id/decision
+    decideShare: async (id: T.ShareRequest['id'], b: T.ShareDecisionRequest) => { // POST /api/share-requests/:id/decision
       return shareOut(await post<LiveShare>(`/share-requests/${id}/decision`, {
         approved: b.outcome === 'approved', comment: b.comment,
       }))
     },
-    shareRequest: (id: number) => get<T.ShareRequestDetail>(`/share-requests/${id}`), // GET /api/share-requests/:id (제출본)
+    shareRequest: (id: T.ShareRequest['id']) => get<T.ShareRequestDetail>(`/share-requests/${id}`), // GET /api/share-requests/:id (제출본)
     templates: () => get<T.AgentTemplate[]>('/admin/templates'), // GET /api/admin/templates
     createTemplate: (b: T.TemplateSaveRequest) => post<T.AgentTemplate>('/admin/templates', b), // POST /api/admin/templates
     updateTemplate: (id: number, b: T.TemplateSaveRequest) => put<T.AgentTemplate>(`/admin/templates/${id}`, b), // PUT /api/admin/templates/:id
