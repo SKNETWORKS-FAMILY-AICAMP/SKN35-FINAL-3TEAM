@@ -133,10 +133,13 @@ class DepartmentPolicyChecker(CachedPolicyChecker):
                     return PermissionResult(Decision.DENY, "확인된 내부 메일 주소로만 발송할 수 있습니다.", "org-unverified-recipient")
                 envelope = call.context.get("envelope", {})
                 grade = envelope.get("label")
-                if (grade is not None and type(grade) is not int) or (
-                    grade is None and envelope.get("sources")
-                ) or (type(grade) is int and grade > min(recipient_grades.values())):
-                    return PermissionResult(Decision.DENY, "받는 사람의 문서 열람 등급을 확인해 주세요.", "org-recipient-grade")
+                if (grade is not None and type(grade) is not int) or (grade is None and envelope.get("sources")):
+                    return PermissionResult(Decision.DENY, "읽은 문서의 등급을 확인할 수 없어 메일을 보낼 수 없습니다.",
+                                            "org-recipient-grade")
+                if grade is not None and grade > min(recipient_grades.values()):
+                    # 누구의 등급이 낮은지는 알리지 않는다 (남의 열람 등급을 떠볼 수 없게)
+                    return PermissionResult(Decision.DENY, "읽은 문서의 등급이 받는 사람의 열람 등급보다 높아 메일을 보낼 수 없습니다. "
+                                            "받는 사람이 여러 명이면 한 명만 등급이 낮아도 보낼 수 없습니다.", "org-recipient-grade")
 
             approver = await session.scalar(text("""
                 SELECT candidate.login_id

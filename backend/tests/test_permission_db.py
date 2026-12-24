@@ -11,7 +11,8 @@ from sqlalchemy import text
 from agents.deep.builder import AgentSpec, build_agent
 from core.middleware.stack import GuardDeps, load_middleware_config, middleware_factory
 from core.run_context import RunContext
-from permission.contracts import Decision, Principal, ToolCall
+from permission.checker import CachedPolicyChecker
+from permission.contracts import Decision, PermissionResult, Principal, ToolCall
 from permission.store import build_permission_stores, load_permission_config
 from tests.conftest import needs_db
 from tests.fakes import call_tool, make_tools, scripted, test_catalog
@@ -122,3 +123,39 @@ async def test_escalate_rule_only_makes_decisions_stricter(sessions):
     assert kept.reason.startswith("검토 필요 위험 분류")  # 공용 DB 의 org-content-risk 도 맞으면 그 사유가 뒤에 붙는다
     denied = await checker.check(send("send_mail", ["I3"], envelope={"label": 4}))
     assert (denied.decision, denied.rule_id) == (Decision.DENY, "deny-send-high-label")
+
+
+async def test_internal_mail_is_denied_when_document_grade_is_above_recipient(sessions, monkeypatch):
+    """읽은 문서의 등급이 받는 사람보다 높으면 막고 그 이유를 말한다. 한 명만 낮아도 막고, 등급을 모르면 막는다."""
+    async with sessions() as s:
+        dept = await s.scalar(text("SELECT dept_id FROM users WHERE login_id = 't-alice'"))
+        for login, grade in (("t-head", 3), ("t-low", 1), ("t-same", 2)):
+            user = await s.scalar(text("INSERT INTO users (login_id, name, dept_id, security_grade) "
+                                       "VALUES (:l, '시험', :d, :g) RETURNING id"), {"l": login, "d": dept, "g": grade})
+            await s.execute(text("INSERT INTO mail_account (owner_user_id, email) VALUES (:u, :e)"),
+                            {"u": user, "e": f"{login}@example.test"})
+            if login == "t-head":
+                await s.execute(text("INSERT INTO user_role (user_id, role) VALUES (:u, 'dept_head')"), {"u": user})
+                await s.execute(text("UPDATE dept SET head_user_id = :u WHERE id = :d"), {"u": user, "d": dept})
+        await s.commit()
+
+    async def internal_mail(self, call):
+        return PermissionResult(Decision.ASK, "사내 메일", "org-internal-mail")
+
+    monkeypatch.setattr(CachedPolicyChecker, "check", internal_mail)
+    checker = build_permission_stores(load_permission_config(), sessions).checker
+    alice = Principal(user_id="t-alice", roles=("member",), attributes={"security_grade": 2})
+
+    async def send(*to, **envelope):
+        return await checker.check(ToolCall("c", "send_mail", {"to": [f"{t}@example.test" for t in to]}, alice, "s",
+                                            context={"tool": {"effect": "send"}, "envelope": envelope}))
+
+    assert (await send("t-same", label=2)).approver == "t-head"
+    assert (await send("t-low", label=1)).approver == "t-head"
+    for to in (("t-low",), ("t-same", "t-low")):
+        denied = await send(*to, label=2)
+        assert (denied.decision, denied.rule_id) == (Decision.DENY, "org-recipient-grade")
+        assert "받는 사람의 열람 등급보다 높아" in denied.reason and "t-low" not in denied.reason
+    unknown = await send("t-same", sources=["1"])
+    assert (unknown.decision, unknown.rule_id) == (Decision.DENY, "org-recipient-grade")
+    assert "등급을 확인할 수 없어" in unknown.reason
