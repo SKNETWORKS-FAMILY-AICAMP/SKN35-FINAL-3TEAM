@@ -1,5 +1,6 @@
 from dataclasses import replace
 
+import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from sqlalchemy import func, select
@@ -134,7 +135,14 @@ async def test_inbox_notice_is_blocked_when_document_grade_is_above_recipient(db
     assert "열람 등급보다 높아" in await send(same, low, label=2, sources=["1"])
     assert "확인할 수 없어" in await send(same, sources=["1"])
 
+    # 승인 요청도 같은 기준. 승인자가 본인이면 이미 읽은 문서라 막지 않는다
+    high = {"label": 2, "sources": ["1"]}
+    await resolver._check_approver(same.id, None, high)
+    await resolver._check_approver(me.id, None, high)
+    with pytest.raises(StepError, match="열람 등급보다 높아"):
+        await resolver._check_approver(low.id, None, high)
+
     async with db_sessions() as session:
-        audits = (await session.scalars(select(AuditLog).where(
-            AuditLog.user_id == me.id, AuditLog.tool_name == "notify_inbox"))).all()
-    assert [(a.decision, a.executed, a.rule_id) for a in audits] == [("deny", False, "org-recipient-grade")] * 3
+        audits = (await session.scalars(select(AuditLog).where(AuditLog.user_id == me.id).order_by(AuditLog.id))).all()
+    assert [(a.tool_name, a.decision, a.executed, a.rule_id) for a in audits] == [
+        (name, "deny", False, "org-recipient-grade") for name in ["notify_inbox"] * 3 + ["workflow_approval"]]

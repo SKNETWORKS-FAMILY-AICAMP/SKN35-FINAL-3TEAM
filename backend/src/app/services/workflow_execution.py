@@ -62,6 +62,7 @@ class _Resolver:
             mail={node.id: (self._tool(node, mail_tool), await self._emails(node)) for node in graph.of_type("notify")
                   if node.data.channel == "mail"},
             notifier=self._notify,
+            approver_check=self._check_approver,
         )
         return compile_workflow(graph, parts, config=self.config,
                                 checkpointer=None if nested else self.execution.checkpointer)
@@ -123,18 +124,32 @@ class _Resolver:
             raise GraphError(f"{node.name}: 메일 계정을 연결하지 않은 받는 사람이 있습니다 ({', '.join(map(str, missing))}).")
         return [rows[i] for i in ids]
 
+    async def _grade_denial(self, user_ids: Sequence[int], run_id: str | None, envelope: Mapping[str, Any],
+                            action: str) -> str | None:
+        """읽은 문서의 등급이 받는 사람보다 높으면 감사 기록(action)을 남기고 이유를 돌려준다. 보여도 되면 None."""
+        others = [uid for uid in user_ids if uid != self.user.id]  # 본인은 이미 읽은 문서라 검사하지 않는다
+        if not others:
+            return None
+        async with self.sessions() as session:
+            grades = (await session.scalars(select(User.security_grade).where(User.id.in_(others)))).all()
+            if not grades or (denied := recipient_grade_denial(envelope, grades)) is None:
+                return None
+            session.add(AuditLog(event_type="tool_call", user_id=self.user.id, tool_name=action,
+                                 run_id=UUID(run_id) if run_id else None, decision=denied.decision.value,
+                                 reason=denied.reason, rule_id=denied.rule_id, executed=False,
+                                 context={"envelope": dict(envelope), "to_user_ids": list(user_ids)}))
+            await session.commit()
+        return denied.reason
+
+    async def _check_approver(self, user_id: int, run_id: str | None, envelope: Mapping[str, Any]) -> None:
+        if reason := await self._grade_denial([user_id], run_id, envelope, "workflow_approval"):
+            raise n.StepError(f"승인 요청: {reason} 승인자를 바꾸거나, 승인자에게 보일 설명에서 앞 단계 값을 빼 주세요.")
+
     async def _notify(self, user_ids: Sequence[int], title: str, body: str, run_id: str | None,
                       envelope: Mapping[str, Any]) -> None:
-        others = [uid for uid in user_ids if uid != self.user.id]  # 본인은 이미 읽은 문서라 검사하지 않는다
+        if reason := await self._grade_denial(user_ids, run_id, envelope, "notify_inbox"):
+            raise n.StepError(f"알림: {reason}")
         async with self.sessions() as session:
-            grades = (await session.scalars(select(User.security_grade).where(User.id.in_(others)))).all() if others else []
-            if grades and (denied := recipient_grade_denial(envelope, grades)):
-                session.add(AuditLog(event_type="tool_call", user_id=self.user.id, tool_name="notify_inbox",
-                                     run_id=UUID(run_id) if run_id else None, decision=denied.decision.value,
-                                     reason=denied.reason, rule_id=denied.rule_id, executed=False,
-                                     context={"envelope": dict(envelope), "to_user_ids": list(user_ids)}))
-                await session.commit()
-                raise n.StepError(f"알림: {denied.reason}")
             session.add_all([Notification(user_id=uid, kind="workflow", title=title[:200], body=body,
                                           run_id=UUID(run_id) if run_id else None) for uid in user_ids])
             await session.commit()

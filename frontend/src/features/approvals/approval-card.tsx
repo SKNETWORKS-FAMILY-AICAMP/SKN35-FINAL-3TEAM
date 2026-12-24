@@ -242,7 +242,7 @@ export function ApprovalCard({ approval: initial, compact }: { approval: Approva
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{t('이 요청을 거절할까요?')}</DialogTitle>
-            <DialogDescription>{t('요청자에게 사유가 전달되고, 이 작업은 실행되지 않아요.')}</DialogDescription>
+            <DialogDescription>{t('이 작업은 실행되지 않아요. 적은 사유는 아직 요청자에게 전달되지 않으니 따로 알려 주세요.')}</DialogDescription>
           </DialogHeader>
           <Textarea placeholder={t('거절 사유 (선택)')} value={comment} onChange={(e) => setComment(e.target.value)} />
           <DialogFooter>
@@ -327,7 +327,7 @@ export function ApprovalDetail({ approval: initial }: { approval: Approval }) {
 
       {canDecide && (
         <footer className="flex items-center gap-2.5 border-t bg-surface-2/60 px-5 py-3.5">
-          <input value={comment} onChange={(e) => setComment(e.target.value)} placeholder={t('거절 사유 (선택)')} aria-label={t('거절 사유')}
+          <input value={comment} onChange={(e) => setComment(e.target.value)} placeholder={t('거절 사유 (선택, 요청자에게는 전달되지 않아요)')} aria-label={t('거절 사유')}
             className="h-9 min-w-0 flex-1 rounded-lg border bg-card px-3 text-[13px] outline-none placeholder:text-muted-foreground focus:border-ring" />
           <Button variant="ghost" disabled={decide.isPending} onClick={() => decide.mutate({ outcome: 'rejected', comment })}>{t('거절')}</Button>
           <Button disabled={decide.isPending} onClick={() => decide.mutate({ outcome: 'approved' })}>{t('승인')}</Button>

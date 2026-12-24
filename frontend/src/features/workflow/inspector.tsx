@@ -3,6 +3,7 @@
 // 이름 칸(입력·출력 변수, 결과 값)은 추가할 때 기본 이름(value·result …)을 채워 둔다.
 import { useQuery } from '@tanstack/react-query'
 import { ChevronRight, Plus, Trash2, X } from 'lucide-react'
+import { useState } from 'react'
 import { api } from '@/api/client'
 import type { AgentNodeData, AgentSummary, ConditionOp, FieldDef, KeyValue, LoopNodeData, RunPolicy, ToolOption, ToolParam, UserRef, WorkflowSummary } from '@/api/types'
 import { Button } from '@/components/ui/button'
@@ -186,17 +187,34 @@ function ValuePicker({ value, vars, onChange, placeholder = '값 고르기' }: {
   )
 }
 
-const asValue = (s: string) => (s !== '' && !Number.isNaN(Number(s)) ? Number(s) : s)
+const asValue = (s: string) => (s.trim() !== '' && Number.isFinite(Number(s)) ? Number(s) : s)
 
-function OpValue({ op, value, onOp, onValue }: { op: ConditionOp; value: unknown; onOp: (o: ConditionOp) => void; onValue: (v: string | number) => void }) {
+// type: 비교할 값의 종류. 참/거짓은 글로 적지 않고 고른다
+function OpValue({ op, value, type, onOp, onValue }: {
+  op: ConditionOp; value: unknown; type?: FieldDef['type']; onOp: (o: ConditionOp) => void; onValue: (v: string | number | boolean) => void
+}) {
   const t = useT()
+  // 숫자로 저장하되 칸에는 적은 그대로 보인다 ('3.' 을 곧바로 3 으로 바꾸면 소수점을 적을 수 없다)
+  const [typed, setTyped] = useState(String(value))
+  const ops = Object.entries(OPS).filter(([k]) => type !== 'boolean' || ['eq', 'ne', op].includes(k))
   return (
     <>
       <Select value={op} onValueChange={(v) => onOp(v as ConditionOp)}>
         <SelectTrigger size="sm" className="w-32"><SelectValue /></SelectTrigger>
-        <SelectContent>{Object.entries(OPS).map(([k, v]) => <SelectItem key={k} value={k}>{t(v)}</SelectItem>)}</SelectContent>
+        <SelectContent>{ops.map(([k, v]) => <SelectItem key={k} value={k}>{t(v)}</SelectItem>)}</SelectContent>
       </Select>
-      <Input className="h-7" placeholder={t('비교할 값')} value={String(value)} onChange={(e) => onValue(asValue(e.target.value))} />
+      {type === 'boolean' ? (
+        <Select value={String(value)} onValueChange={(v) => onValue(v === 'true')}>
+          <SelectTrigger size="sm" className="flex-1" aria-label={t('비교할 값')}><SelectValue placeholder={t('고르기')} /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="true">{t('참')}</SelectItem>
+            <SelectItem value="false">{t('거짓')}</SelectItem>
+          </SelectContent>
+        </Select>
+      ) : (
+        <Input className="h-7" placeholder={t('비교할 값')} value={asValue(typed) === value ? typed : String(value)}
+          onChange={(e) => { setTyped(e.target.value); onValue(asValue(e.target.value)) }} />
+      )}
     </>
   )
 }
@@ -240,6 +258,7 @@ export function Inspector({ node, inputs, agents, users, tools, workflows, vars,
   const k = kindOf(node.type)
   const set = (p: Partial<FlowNode['data']>) => onNode({ ...node.data, ...p } as FlowNode['data'])
   const comparable = vars.filter((v) => v.type !== 'file')
+  const typeOf = (path: string) => vars.find((v) => v.path === path)?.type
 
   const agentPicker = (d: { agent_id: number }) => (
     <Field label="에이전트" hint="게시된 에이전트만 고를 수 있어요.">
@@ -391,7 +410,7 @@ export function Inspector({ node, inputs, agents, users, tools, workflows, vars,
                   <div key={i} className="space-y-1 rounded-lg border bg-background p-2">
                     <ValuePicker value={r.attr} vars={comparable} onChange={(attr) => setRule({ attr })} />
                     <div className="flex gap-1">
-                      <OpValue op={r.op} value={r.value} onOp={(op) => setRule({ op })} onValue={(value) => setRule({ value })} />
+                      <OpValue op={r.op} value={r.value} type={typeOf(r.attr)} onOp={(op) => setRule({ op })} onValue={(value) => setRule({ value })} />
                       <Button size="icon-sm" variant="ghost" aria-label={t('빼기')} onClick={() => set({ rules: rules.filter((_, j) => j !== i) })}><X /></Button>
                     </div>
                   </div>
@@ -423,7 +442,7 @@ export function Inspector({ node, inputs, agents, users, tools, workflows, vars,
                 </div>
                 <ValuePicker value={c.attr || node.data.attr} vars={comparable} onChange={(attr) => setCase(i, { attr })} placeholder="비교할 값 고르기" />
                 {!(c.attr || node.data.attr) && <p role="alert" className="text-xs text-destructive">{t('비교할 값을 골라 주세요.')}</p>}
-                <div className="flex gap-1"><OpValue op={c.op} value={c.value} onOp={(op) => setCase(i, { op })} onValue={(value) => setCase(i, { value })} /></div>
+                <div className="flex gap-1"><OpValue op={c.op} value={c.value} type={typeOf(c.attr || node.data.attr)} onOp={(op) => setCase(i, { op })} onValue={(value) => setCase(i, { value })} /></div>
               </div>
             ))}
             <Button size="sm" variant="outline" onClick={() => {
@@ -466,7 +485,7 @@ export function Inspector({ node, inputs, agents, users, tools, workflows, vars,
               <Input type="number" min={1} className="h-8" value={node.data.minutes} onChange={(e) => set({ minutes: Math.max(1, Number(e.target.value)) })} />
             </Field>
           ) : (
-            <Field label="시각" hint="예: 2027-01-02T09:00, 또는 앞 단계 값">
+            <Field label="시각" hint="예: 2027-01-02T09:00 (한국 시간), 또는 앞 단계 값">
               <Template value={node.data.until} vars={vars} onChange={(until) => set({ until })} />
             </Field>
           )}

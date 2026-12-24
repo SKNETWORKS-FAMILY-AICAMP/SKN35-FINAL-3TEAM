@@ -19,13 +19,14 @@ from typing import Annotated, Any, Literal, NotRequired, TypedDict
 from langchain.agents.middleware import AgentMiddleware, ToolCallRequest
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import BaseTool
-from langgraph.errors import GraphBubbleUp
+from langgraph.errors import GraphBubbleUp, GraphInterrupt
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolRuntime
 from langgraph.runtime import Runtime
 from langgraph.types import Command, interrupt
 from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
 
+from app.settings import settings
 from core.config import load_yaml
 from core.middleware.call_limit import hit_call_limit
 from core.run_context import RunContext
@@ -275,11 +276,26 @@ def _text(value: Any) -> str:
     return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
 
 
+def _typed_like(left: Any, expected: Any) -> Any:
+    """글자로 저장된 비교값('true', '3.50')을 실제 값의 종류로. 바꿀 수 없으면 그대로 둔다."""
+    if not isinstance(expected, str):
+        return expected
+    if isinstance(left, bool):
+        return {"true": True, "false": False}.get(expected.strip().lower(), expected)
+    if isinstance(left, (int, float)):
+        try:
+            return float(expected)
+        except ValueError:
+            return expected
+    return expected
+
+
 def holds(attr: str, op: str, expected: Any, state: Mapping[str, Any]) -> bool:
     """규칙 하나. 값이 없으면 거짓 (정책 규칙과 같은 연산자)."""
     left = lookup(attr, state)
     if left is _MISSING:
         return False
+    expected = _typed_like(left, expected)
     if isinstance(expected, (int, float)) and not isinstance(expected, bool) and isinstance(left, str):
         try:
             left = float(left)
@@ -289,6 +305,11 @@ def holds(attr: str, op: str, expected: Any, state: Mapping[str, Any]) -> bool:
         return bool(OPS[op](left, expected))
     except TypeError:
         return False
+
+
+def _read_docs(state: Mapping[str, Any]) -> dict[str, Any]:
+    """이번 실행이 읽은 문서의 등급·출처. 다른 사람에게 내용을 보이기 전 등급 검사에 쓴다."""
+    return {"label": state.get("doc_label"), "sources": state.get("doc_sources") or []}
 
 
 def cast(value: Any, kind: str) -> Any:
@@ -410,15 +431,28 @@ def agent_node(node_id: str, data: AgentData, agent: PublishedAgent, timeout: fl
     return policy(node_id, data, run)
 
 
-def approval_node(node_id: str, data: ApprovalData, approver: str | None, has_rejected: bool) -> Node:
+# (승인자 users.id, run_id, 읽은 문서 label·sources). 승인자가 볼 수 없는 등급이면 StepError
+ApproverCheck = Callable[[int, str | None, Mapping[str, Any]], Awaitable[None]]
+
+
+def approval_node(node_id: str, data: ApprovalData, approver: str | None, has_rejected: bool,
+                  check: ApproverCheck | None = None) -> Node:
     """사람 승인. 승인 대기함(kind workflow_step)에 쌓이고, 결정이 오면 approved / rejected 갈래로 간다.
-    기한(timeout_hours)이 지나면 반려와 같다. 반려 갈래를 잇지 않았으면 반려 때 실행을 멈춘다."""
+    기한(timeout_hours)이 지나면 반려와 같다. 반려 갈래를 잇지 않았으면 반려 때 실행을 멈춘다.
+    설명에 앞 칸의 값이 들어가면 읽은 문서 내용이 보일 수 있어, 승인자가 볼 수 있는 등급인지 먼저 본다."""
+    shows_values = bool(data.message and TEMPLATE.search(data.message))
+
     async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
-        decision = interrupt({
-            "type": "workflow_approval", "node_id": node_id, "title": data.label or "워크플로 승인",
-            "approver": approver, "reason": _text(render(data.message, state)) if data.message else None,
-            "timeout_hours": data.timeout_hours,
-        })
+        try:
+            decision = interrupt({
+                "type": "workflow_approval", "node_id": node_id, "title": data.label or "워크플로 승인",
+                "approver": approver, "reason": _text(render(data.message, state)) if data.message else None,
+                "timeout_hours": data.timeout_hours,
+            })
+        except GraphInterrupt:  # 처음 묻는 자리다 (결정 뒤 이어 갈 때는 결정이 바로 돌아온다)
+            if check is not None and shows_values and data.approver_user_id is not None:
+                await check(data.approver_user_id, runtime.context.run_id, _read_docs(state))
+            raise
         outcome = decision.get("outcome") if isinstance(decision, Mapping) else decision
         branch = "approved" if outcome == "approved" else "rejected"
         update: dict = {"values": {node_id: {"outcome": outcome or "rejected", "branch": branch}}}
@@ -502,7 +536,7 @@ def wait_node(node_id: str, data: WaitData) -> Node:
             due = datetime.now(timezone.utc) + timedelta(minutes=data.minutes or 0)
         else:
             due = datetime.fromisoformat(_text(render(data.until or "", state)))
-            due = due if due.tzinfo else due.replace(tzinfo=timezone.utc)
+            due = due if due.tzinfo else due.replace(tzinfo=settings().timezone)  # 시간대를 적지 않았으면 서울 시간
         interrupt({"type": "workflow_wait", "node_id": node_id, "title": data.label or "대기",
                    "due_at": due.isoformat()})
         return {"values": {node_id: {"waited_until": due.isoformat()}}}
@@ -640,8 +674,7 @@ def notify_node(node_id: str, data: NotifyData, *, recipients: Sequence[int], no
                 return {"values": {node_id: {"error": str(error)}}}
             return {"values": {node_id: {"sent": value}}, **update}
         try:
-            await notifier(recipients, title, body, runtime.context.run_id,
-                           {"label": state.get("doc_label"), "sources": state.get("doc_sources") or []})
+            await notifier(recipients, title, body, runtime.context.run_id, _read_docs(state))
         except StepError as error:
             return {"values": {node_id: {"error": str(error)}}}
         return {"values": {node_id: {"notified": len(recipients)}}}

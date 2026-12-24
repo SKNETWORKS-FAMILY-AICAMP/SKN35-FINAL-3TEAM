@@ -33,10 +33,11 @@ type Kind<T extends WorkflowNodeType> = {
 
 export const KO: TFn = (ko, vars) => translate('ko', ko, vars) // t 를 안 넘긴 호출은 한국어
 const ONE: Branch[] = [{ label: '' }]
-const rule = (attr: string, op: keyof typeof OPS, value: unknown, t: TFn) => `${attr} ${t(OPS[op])} ${String(value)}`
+const valueText = (value: unknown, t: TFn) => (typeof value === 'boolean' ? t(value ? '참' : '거짓') : String(value))
+const rule = (attr: string, op: keyof typeof OPS, value: unknown, t: TFn) => `${attr} ${t(OPS[op])} ${valueText(value, t)}`
 // 분기 갈래 이름: 값 경로의 마지막 이름만 (예: input.amount ≥ 100)
 const caseText = (attr: string, op: keyof typeof OPS, value: unknown, t: TFn) =>
-  `${attr ? attr.split('.').pop() : '…'} ${t(OPS[op])} ${value === '' ? '…' : String(value)}`
+  `${attr ? attr.split('.').pop() : '…'} ${t(OPS[op])} ${value === '' ? '…' : valueText(value, t)}`
 
 export const KINDS: { [T in WorkflowNodeType]: Kind<T> } = {
   start: {

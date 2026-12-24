@@ -100,6 +100,45 @@ def test_parse_rejects_bad_graphs(raw, message):
         EditorGraph.parse(raw)
 
 
+def _lanes(*edges, wait: str = "all") -> dict:
+    """갈래 칸 c 와 일하는 칸 a·b·x, 합치기 m. 이어진 칸만 넣는다."""
+    used = {i for e in edges for i in e[:2]} - {"s"}
+    kinds = {"c": ("switch", {"attr": "input.k", "cases": [{"id": "yes", "op": "eq", "value": "1"}]}), "ap": ("approval", {}),
+             "p": ("parallel", {}), "m": ("merge", {"wait": wait}), "j": ("merge", {"wait": "any"}), "e": ("end", {}), "e2": ("end", {})}
+    work = ("transform", {"assignments": [{"key": "v", "value": "1"}]})
+    return wf(*(node(i, kind, **data) for i in sorted(used) for kind, data in [kinds.get(i, work)]), edges=list(edges), inputs=("k",))
+
+
+@pytest.mark.parametrize("edges", [
+    # 갈래마다 다른 길로 합치기에 온다
+    [("s", "c"), ("c", "a", "yes"), ("c", "b", "default"), ("a", "m"), ("b", "m"), ("m", "e")],
+    # 동시에 도는 한쪽이 갈래에 따라 합치기로 오지 않는다 (다른 칸으로 가거나, 이어진 칸이 없거나)
+    [("s", "p"), ("p", "c"), ("p", "b"), ("c", "a", "yes"), ("c", "e2", "default"), ("a", "m"), ("b", "m"), ("m", "e")],
+    [("s", "p"), ("p", "c"), ("p", "b"), ("c", "a", "yes"), ("a", "m"), ("b", "m"), ("m", "e")],
+    [("s", "p"), ("p", "ap"), ("p", "b"), ("ap", "a", "approved"), ("ap", "e2", "rejected"), ("a", "m"), ("b", "m"), ("m", "e")],
+])
+def test_merge_all_that_can_never_be_filled_is_rejected(edges):
+    """모두 기다리는 합치기에 일부만 오면 뒤 칸이 조용히 안 돈 채 '완료'가 된다. 게시할 때 막는다."""
+    with pytest.raises(GraphError, match="m: '(c|ap)'"):
+        EditorGraph.parse(_lanes(*edges))
+    EditorGraph.parse(_lanes(*edges, wait="any"))
+
+
+@pytest.mark.parametrize("edges", [
+    # 갈래 안에서 나눴다 모은다: 고르면 다 오고, 안 고르면 하나도 안 온다
+    [("s", "c"), ("c", "p", "yes"), ("c", "e2", "default"), ("p", "a"), ("p", "b"), ("a", "m"), ("b", "m"), ("m", "e")],
+    # 어느 갈래든 같은 칸(j)을 거쳐 온다
+    [("s", "p"), ("p", "c"), ("p", "x"), ("c", "a", "yes"), ("c", "b", "default"), ("a", "j"), ("b", "j"), ("j", "y"), ("y", "m"),
+     ("x", "m"), ("m", "e")],
+    # 반려를 잇지 않은 승인은 반려 때 실행을 멈춘다
+    [("s", "p"), ("p", "ap"), ("p", "b"), ("ap", "a", "approved"), ("a", "m"), ("b", "m"), ("m", "e")],
+    # 반려되면 앞 칸으로 돌아가 다시 온다
+    [("s", "p"), ("p", "x"), ("p", "b"), ("x", "ap"), ("ap", "x", "rejected"), ("ap", "a", "approved"), ("a", "m"), ("b", "m"), ("m", "e")],
+])
+def test_merge_all_behind_a_branch_is_fine_when_every_lane_arrives(edges):
+    EditorGraph.parse(_lanes(*edges))
+
+
 def test_note_nodes_and_their_edges_are_ignored():
     graph = EditorGraph.parse(wf(node("e", "end"), node("memo", "note", text="설명"),
                                  edges=[("s", "e"), ("memo", "e")]))
@@ -117,6 +156,13 @@ def test_templates_and_rules():
     assert n.holds("input.amount", "gt", 1000, state)  # 글자 숫자도 숫자와 비교
     assert not n.holds("input.missing", "eq", 1, state)
     assert n.holds("input.names", "contains", "가", state)
+    # 편집기가 글자로 저장한 비교값도 실제 값의 종류에 맞춘다
+    state["values"]["b"] = {"ok": True, "no": False, "rate": 3.5}
+    assert n.holds("b.ok", "eq", "true", state) and n.holds("b.ok", "eq", True, state)
+    assert not n.holds("b.no", "eq", "true", state) and n.holds("b.no", "eq", "false", state)
+    assert not n.holds("b.ok", "ne", "true", state) and n.holds("b.ok", "ne", "false", state)
+    assert n.holds("b.rate", "eq", "3.50", state) and n.holds("b.rate", "lt", "4", state)
+    assert not n.holds("b.rate", "eq", "높음", state) and not n.holds("b.ok", "eq", "", state)
     assert n.cast("3", "number") == 3 and n.cast("2.5", "number") == 2.5 and n.cast("예", "boolean") is True
 
 
@@ -207,6 +253,35 @@ async def test_approval_branches_and_stop_without_rejected_edge():
     assert state.values["stopped"]["node_id"] == "ap" and "ok" not in state.values["values"]
 
 
+async def test_approver_grade_is_checked_only_when_the_message_shows_values():
+    """설명에 앞 칸의 값이 들어가면 승인자 등급을 먼저 본다. 막히면 묻지 않고 이유와 함께 실패한다."""
+    env, seen = Env(), []
+
+    async def check(user_id, run_id, envelope):
+        seen.append((user_id, envelope))
+        if envelope["label"] == 3:
+            raise n.StepError("승인 요청: 등급이 높아 보낼 수 없습니다.")
+
+    async def ask(thread: str, message: str, label: int, approver: int | None = 7):
+        raw = wf(node("ap", "approval", approver_user_id=approver, message=message), node("e", "end"),
+                 edges=[("s", "ap"), ("ap", "e", "approved")], inputs=("doc",))
+        graph = env.compile(raw, approvers={"ap": "boss" if approver else None}, approver_check=check)
+        config = {"configurable": {"thread_id": thread}}
+        await graph.ainvoke({"inputs": {"doc": "본문"}, "doc_label": label, "doc_sources": ["1"]}, config=config, context=CTX)
+        return graph, await graph.aget_state(config), config
+
+    with pytest.raises(n.StepError, match="승인 요청"):
+        await ask("high", "검토: {{input.doc}}", 3)
+    assert seen == [(7, {"label": 3, "sources": ["1"]})]
+    graph, state, config = await ask("ok", "검토: {{input.doc}}", 2)
+    assert state.tasks[0].interrupts[0].value["reason"] == "검토: 본문" and len(seen) == 2
+    await graph.ainvoke(Command(resume={"outcome": "approved"}), config=config, context=CTX)
+    assert len(seen) == 2  # 결정한 뒤 이어 갈 때는 다시 보지 않는다
+    for thread, message, approver in (("text", "보고서를 봐 주세요", 7), ("none", "", 7), ("self", "{{input.doc}}", None)):
+        assert (await ask(thread, message, 3, approver))[1].tasks[0].interrupts
+    assert len(seen) == 2
+
+
 async def test_parallel_then_merge_all_waits_for_every_branch():
     env = Env()
     raw = wf(node("p", "parallel"),
@@ -278,6 +353,14 @@ async def test_wait_until_given_time():
                                          "due_at": "2027-01-02T09:00:00+09:00"}
     state = await run(graph, resume={state.interrupts[0].id: {"outcome": "timeout"}})
     assert state.values["values"]["w"]["waited_until"].startswith("2027-01-02")
+
+
+async def test_wait_time_without_zone_is_seoul_time():
+    graph = Env().compile(wf(node("w", "wait", mode="until", until="{{input.at}}"), node("e", "end"),
+                             edges=[("s", "w"), ("w", "e")], inputs=("at",)))
+    for at, due in (("2027-01-02T09:00", "2027-01-02T09:00:00+09:00"), ("2027-01-02T09:00:00+00:00", "2027-01-02T09:00:00+00:00")):
+        state = await run(graph, {"at": at}, thread=at)
+        assert state.tasks[0].interrupts[0].value["due_at"] == due
 
 
 async def test_tool_node_goes_through_permission_approval_and_audit():
