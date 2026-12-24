@@ -17,10 +17,13 @@ from permission.contracts import ToolCall
 log = logging.getLogger(__name__)
 
 
+def listed(fills: FormFills) -> str:
+    return "; ".join(f"{form.title}(form_id: {form.form_id})" for form in fills.forms.values())
+
+
 class FillFormTool:
     def __init__(self, fills: FormFills) -> None:
         self.fills, self.timeout = fills, fills.settings["timeout_seconds"]
-        listed = "; ".join(f"{form.form_id}({form.title})" for form in fills.forms.values())
         self.spec = ToolSpec(
             name="fill_form",
             display_name="회사 양식 채우기",
@@ -31,7 +34,8 @@ class FillFormTool:
                 "직원이 아래 양식의 문서를 만들어 달라고 할 때, 그리고 채우는 중인 양식을 두고 직원이 답하거나 고쳐 달라고 할 때마다 부르세요. "
                 "직원의 말은 이 도구가 직접 읽으므로 내용을 넘기지 말고, 정보가 모자라도 먼저 묻지 말고 바로 부르세요. "
                 "이 도구의 결과가 그대로 직원에게 답으로 나가고 차례가 끝나므로, 함께 맡은 다른 일이 있으면 먼저 하고 마지막에 부르세요. "
-                f"쓸 수 있는 양식: {listed}. 여기 없는 양식이면 부르지 말고 없다고 답하세요."
+                f"쓸 수 있는 양식: {listed(fills)}. 직원이 말한 문서가 여기 없으면 비슷한 양식을 대신 열지 말고 없다고 답하세요. "
+                "직원에게 양식을 알려 줄 때는 한국어 이름만 적고 form_id 는 적지 않습니다."
             ),
             parameters={"type": "object", "required": ["form_id"], "additionalProperties": False, "properties": {
                 "form_id": {"type": "string", "enum": list(fills.forms), "description": "양식 id"}}},
@@ -40,7 +44,7 @@ class FillFormTool:
     async def run(self, call: ToolCall) -> ToolResult:
         form_id, said = call.arguments.get("form_id"), str(call.context.get("question") or "").strip()
         if form_id not in self.fills.forms:
-            return ToolResult(call.call_id, False, f"없는 양식입니다. 쓸 수 있는 양식: {', '.join(self.fills.forms)}")
+            return ToolResult(call.call_id, False, f"없는 양식입니다. 쓸 수 있는 양식: {listed(self.fills)}")
         if not said:
             return ToolResult(call.call_id, False, "이 도구는 직원과 대화하는 채팅에서만 쓸 수 있습니다.")
         try:

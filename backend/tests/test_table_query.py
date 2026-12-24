@@ -190,6 +190,14 @@ def test_limit_keeps_ties_and_counts_everything():
     assert out["rows"].splitlines()[2:] == ["| 나 | 1 |", "| 라 | 1 |"] and out["matched_rows"] == 4 and out["next_offset"] is None
 
 
+def test_words_never_outrank_numbers_when_sorting():
+    """숫자 열에 섞인 '확인중' 같은 글은 큰 값부터든 작은 값부터든 숫자 뒤, 빈칸은 맨 뒤."""
+    t = tables(element([["이름", "값"], ["가", "확인중"], ["나", "5"], ["다", ""], ["라", "30"], ["마", "12"]]))
+    for descending, order in ((True, "라마나가다"), (False, "나마라가다")):
+        rows = query(t, sort_by="값", descending=descending, columns=["이름"])["rows"].splitlines()[2:]
+        assert "".join(row.strip("| ") for row in rows) == order
+
+
 def test_no_match_shows_what_the_column_holds():
     out = query(tables(element([HEAD, *ROWS])), conditions=[{"column": "물품", "op": "=", "value": "소파"}])
     assert out["matched_rows"] == 0 and out["column_examples"] == {"물품": ["의자", "책상", "모니터"]}

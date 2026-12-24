@@ -529,8 +529,14 @@ def query(tables: list[Table], *, conditions: list | None = None, columns: list[
         return {name: sum((v for _, row in rows if (v := as_number(row[at[name]])) is not None), Decimal(0)) for name in numbers}
 
     if sort_by:
-        filled = sorted((h for h in hits if h[1][at[sort_by]]), key=lambda h: _sort_key(h[1][at[sort_by]]), reverse=bool(descending))
-        hits = filled + [h for h in hits if not h[1][at[sort_by]]]  # 빈칸은 늘 맨 뒤
+        # 숫자·날짜 → 글 → 빈칸. 큰 값부터 볼 때도 이 차례라 '확인중' 같은 글이 1위로 올라오지 않는다
+        ranked: dict[int, list] = {0: [], 1: [], 2: []}
+        for hit in hits:
+            text = hit[1][at[sort_by]]
+            ranked[2 if not text else 1 if _sort_key(text)[0] == 2 else 0].append(hit)
+        for part in (ranked[0], ranked[1]):
+            part.sort(key=lambda h: _sort_key(h[1][at[sort_by]]), reverse=bool(descending))
+        hits = [*ranked[0], *ranked[1], *ranked[2]]
     result: dict[str, Any] = {
         "hint": (f"전체 {len(every)}줄을 모두 검사해 {len(hits)}줄이 맞았습니다. 먼저 질문의 조건이 아래 conditions 에 모두 들어갔는지 보고, 빠졌으면 넣어 다시 부르세요. "
                  "건수(matched_rows)와 집계(stats)는 서버가 맞은 줄 전체로 낸 값이니 다시 세거나 계산하지 말고 필요한 것만 그대로 쓰세요. "

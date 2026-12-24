@@ -559,6 +559,14 @@ async def test_current_date_is_told_on_every_model_call():
         await middleware.awrap_model_call(request, handler)
     assert seen == ["기본 지시\n\n오늘은 2026년 12월 31일 목요일이다.", "기본 지시\n\n오늘은 2027년 1월 1일 금요일이다."]
 
+    ahead = CurrentDateMiddleware("{month}월 {day}일부터 {year}년, 그 앞은 {next_year}년, 1월은 {next_january}년",
+                                  today=lambda: next(days))
+    days = iter([date(2026, 12, 24), date(2027, 1, 5)])
+    for _ in range(2):
+        await ahead.awrap_model_call(request, handler)
+    assert [x.split("\n\n")[1] for x in seen[-2:]] == [
+        "12월 24일부터 2026년, 그 앞은 2027년, 1월은 2027년", "1월 5일부터 2027년, 그 앞은 2028년, 1월은 2027년"]
+
     [configured] = current_date(load_middleware_config())  # 설정 문장이 실제 날짜로 채워진다
     await configured.awrap_model_call(request, handler)
     today = kst_today()
