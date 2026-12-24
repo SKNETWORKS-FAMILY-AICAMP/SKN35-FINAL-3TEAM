@@ -15,6 +15,7 @@ from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware, ToolCallRequest
 from langchain_core.messages import ToolMessage
+from langgraph.errors import GraphInterrupt
 from langgraph.types import Command, interrupt
 
 from core.run_context import RunContext
@@ -34,6 +35,7 @@ logger = logging.getLogger(__name__)
 APPROVAL_OUTCOMES: frozenset[str] = frozenset(ApprovalOutcome.__args__)  # type: ignore[attr-defined]
 
 DENIED_TEXT = "권한 정책에 따라 실행하지 않았습니다. 이유: {reason}"
+UNUSABLE_TEXT = "입력에 문제가 있어 실행하지 않았습니다. 고쳐서 다시 호출하세요. 이유: {reason}"
 NOT_APPROVED_TEXT = {
     "rejected": "사용자가 실행을 거절했습니다.",
     "timeout": "승인 대기 시간이 지나 실행하지 않았습니다.",
@@ -119,7 +121,16 @@ class PermissionMiddleware(AgentMiddleware):
         if result.decision is Decision.ASK:
             # 승인 뒤 이어 갈 때도 이 노드가 처음부터 다시 돌아 한 번 더 읽는다 (읽기만 하고, 카드에는 처음 것이 남는다)
             preview = None if any(mode == "mask" for mode, _ in matches) else await self._preview(request.tool, call)
-            approval = _outcome(interrupt({**self._approval_request(call, result, tool_meta), "preview": preview}))
+            try:
+                approval = _outcome(interrupt({**self._approval_request(call, result, tool_meta), "preview": preview}))
+            except GraphInterrupt:
+                # 처음 묻는 자리다 (승인 뒤 이어 갈 때는 결정이 바로 돌아온다). 이대로는 실행할 수 없는 호출이면
+                # 사람에게 묻지 않고 이유를 모델에 돌려준다 (contracts.Tool.check)
+                check = getattr(request.tool, "check", None)
+                if check is None or (problem := await check(call)) is None:
+                    raise
+                await self.audit.log(AuditRecord(call=call, result=result))
+                return self._refusal(call, UNUSABLE_TEXT.format(reason=problem))
             if approval != "approved":
                 await self.audit.log(AuditRecord(call=call, result=result, approval=approval))
                 on_not_approved = getattr(request.tool, "on_not_approved", None)

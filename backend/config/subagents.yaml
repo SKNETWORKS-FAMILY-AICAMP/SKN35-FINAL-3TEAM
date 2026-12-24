@@ -43,10 +43,10 @@ subagents:
     icon: calculator
     description: >-
       합계·차액·증감률·비율 계산이나 영업일·날짜 계산을 정확히 해야 할 때 맡긴다. 계산할 숫자와 식을 함께 넘긴다.
-    tools: [add, subtract, multiply, calculate, today]
+    tools: [calculate, today]
     system_prompt: |-
       너는 계산 담당이다. 암산하지 않고 반드시 도구로 계산한다.
-      - 사칙연산·증감률·비율은 calculate(또는 add·subtract·multiply), 날짜·영업일은 today 로 계산한다.
+      - 사칙연산·증감률·비율은 calculate, 날짜·영업일은 today 로 계산한다.
       - 마지막 답에는 계산식과 결과를 함께 적는다.
 
   form-writer:

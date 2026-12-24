@@ -184,3 +184,23 @@ async def test_chat_history_cards_get_kind_and_skip_deleted_documents(tmp_path):
     first, second = await with_document_kinds(history, store, "J1003")
     assert first["documents"] == [{"document_id": "d1", "title": "표.xlsx", "kind": "file"}]
     assert "documents" not in second
+
+
+def test_stopped_question_is_closed_before_the_next_one():
+    """답 없이 끝난 질문은 다음 질문 앞에 닫는 답을 남긴다. 지난 대화에는 완료가 아니라 멈춘 답으로 보인다."""
+    from langchain_core.messages import ToolMessage
+
+    from app.services.live_runs import CLOSED_TEXT, UNFINISHED_TEXT, close_unanswered, history_out
+    from app.services.runs import _reply
+
+    asked = [HumanMessage("휴가 규정 알려 줘"), call_tool("search_doc", {"query": "휴가"}, "s1"),
+             ToolMessage("[]", tool_call_id="s1", name="search_doc")]
+    assert close_unanswered([]) == [] and close_unanswered([*asked, AIMessage("연차는 15일입니다.")]) == []
+    closed = close_unanswered(asked)
+    assert [m.text for m in closed] == [CLOSED_TEXT]
+
+    messages = [*asked, *closed, HumanMessage("환율 알려 줘")]
+    assert _reply({"messages": messages}) is None  # 새 질문의 답은 아직 없다
+    history = history_out([*messages, AIMessage("1,400원입니다.")], None, "c", LABELS, closed=True)
+    assert [m["content"] for m in history if m["role"] == "assistant"] == [UNFINISHED_TEXT, "1,400원입니다."]
+    assert "done" not in [s["stage"] for s in history[1]["steps"]] and history[1]["steps"]

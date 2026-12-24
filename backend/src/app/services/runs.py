@@ -224,7 +224,10 @@ def run_usage(state: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _reply(state: Mapping[str, Any]) -> str | None:
+    """이번 질문의 답. 아직 답이 없으면(승인 대기) None — 앞 질문의 답을 이번 답처럼 내보내지 않는다."""
     for message in reversed(state.get("messages") or []):
+        if isinstance(message, HumanMessage):
+            return None
         if isinstance(message, AIMessage) and not message.tool_calls:
             return message.text if hasattr(message, "text") else str(message.content)
     return None

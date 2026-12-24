@@ -52,10 +52,13 @@ class ParserProcess:
         self._pool: ProcessPoolExecutor | None = None
         self._busy = threading.Lock()
         self._children: set = set()
+        self._closed = False
 
     def parse(self, data: bytes, file_name: str):
         """파싱이 끝날 때까지 기다린다 (스레드에서 부른다). ParseResult, 파서가 죽으면 ParserCrashed."""
         with self._busy:
+            if self._closed:  # 차례를 기다리던 문서가 끝내는 중에 파서를 다시 띄우지 않게
+                raise ParserCrashed("문서를 읽는 프로그램을 끝냈습니다.")
             if self._pool is None:
                 self._pool = ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"))
             before = set(multiprocessing.active_children())
@@ -76,4 +79,5 @@ class ParserProcess:
             pool.shutdown(wait=False, cancel_futures=True)
 
     def close(self) -> None:
+        self._closed = True
         self._reset()

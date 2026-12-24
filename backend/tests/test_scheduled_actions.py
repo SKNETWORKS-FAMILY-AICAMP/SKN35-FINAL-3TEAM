@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 
-from core.tools.scheduled_actions import (CancelScheduledActionTool, MailArgs, NotificationArgs, ScheduleNotificationTool, _future_time,
+from core.tools.scheduled_actions import (CancelScheduledActionTool, ListScheduledActionsTool, MailArgs, NotificationArgs, ScheduleNotificationTool, _future_time,
                                            build_scheduled_action_tools, complete_scheduled_notifications,
                                            dispatch_scheduled_action_once)
 from permission.contracts import Principal, ToolCall
@@ -269,3 +269,37 @@ async def test_cancel_preview_shows_what_will_be_cancelled():
     Session.row = None
     missing = await tool.approval_preview(call)
     assert missing["items"] == {} and missing["note"]
+
+
+async def test_unusable_schedule_is_reported_before_approval():
+    """빠진 입력·지난 시각은 실행(run)과 같은 이유로 승인 전에(check) 알려 준다."""
+    tool = ScheduleNotificationTool(sessions=None)
+
+    def call(**arguments):
+        return ToolCall("c", tool.spec.name, {"title": "회의", "message": "회의", **arguments}, Principal("employee"), "s")
+
+    missing = call(trigger="at_time")
+    assert await tool.check(missing) == (await tool.run(missing)).content == "언제 알릴지 notify_at을 지정해 주세요."
+    past = datetime.now(timezone.utc) - timedelta(hours=1)
+    assert "이후여야" in await tool.check(call(trigger="at_time", notify_at=past.isoformat()))
+    assert await tool.check(call(trigger="after_minutes", delay_minutes=5)) is None
+
+
+async def test_scheduled_list_shows_seoul_time():
+    row = SimpleNamespace(id=uuid4(), kind="notification", trigger="time", status="scheduled", payload={"title": "회의"},
+                          due_at=datetime(2027, 1, 10, 0, 0, tzinfo=timezone.utc))
+
+    class Session:
+        async def scalar(self, _query):
+            return 1
+
+        async def scalars(self, _query):
+            return SimpleNamespace(all=lambda: [row])
+
+    @asynccontextmanager
+    async def sessions():
+        yield Session()
+
+    tool = ListScheduledActionsTool(sessions=sessions)
+    result = await tool.run(ToolCall("c", tool.spec.name, {}, Principal("employee"), "s"))
+    assert result.data[0]["due_at"] == "2027-01-10T09:00+09:00"

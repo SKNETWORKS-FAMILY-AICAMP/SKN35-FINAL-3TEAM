@@ -102,43 +102,52 @@ class ScheduleNotificationTool:
         )
         self.sessions = sessions
 
-    async def run(self, call: ToolCall) -> ToolResult:
+    async def _plan(self, call: ToolCall) -> tuple[NotificationArgs, datetime | None]:
+        """입력을 확인하고 알릴 시각을 정한다. 승인 전 점검(check)과 실행(run)이 같이 쓴다. 쓸 수 없는 입력이면 ValueError(이유)."""
         try:
             args = NotificationArgs.model_validate(call.arguments)
         except ValidationError as error:
             fields = ", ".join(sorted({str(e["loc"][0]) for e in error.errors() if e["loc"]}))
-            return ToolResult(call.call_id, False, f"알림 예약 입력 형식을 확인해 주세요 ({fields}). "
-                                                   "날짜는 YYYY-MM-DD, 시각은 YYYY-MM-DDTHH:MM:00+09:00 형식입니다.")
+            raise ValueError(f"알림 예약 입력 형식을 확인해 주세요 ({fields}). "
+                             "날짜는 YYYY-MM-DD, 시각은 YYYY-MM-DDTHH:MM:00+09:00 형식입니다.") from error
         if args.trigger == "after_minutes" and args.delay_minutes is None:
-            return ToolResult(call.call_id, False, "몇 분 뒤 알릴지 delay_minutes를 지정해 주세요.")
+            raise ValueError("몇 분 뒤 알릴지 delay_minutes를 지정해 주세요.")
         if args.trigger == "at_time" and args.notify_at is None:
-            return ToolResult(call.call_id, False, "언제 알릴지 notify_at을 지정해 주세요.")
+            raise ValueError("언제 알릴지 notify_at을 지정해 주세요.")
         if args.trigger == "before_deadline" and (args.deadline is None or args.business_days_before is None):
-            return ToolResult(call.call_id, False, "기한(deadline)과 며칠 전(business_days_before)을 지정해 주세요.")
+            raise ValueError("기한(deadline)과 며칠 전(business_days_before)을 지정해 주세요.")
         if args.trigger != "before_deadline" and (args.deadline is not None or args.business_days_before is not None):
-            return ToolResult(call.call_id, False, "deadline·business_days_before는 trigger=before_deadline일 때만 넣습니다.")
+            raise ValueError("deadline·business_days_before는 trigger=before_deadline일 때만 넣습니다.")
         if args.trigger != "after_minutes" and args.delay_minutes is not None:
-            return ToolResult(call.call_id, False, "delay_minutes는 trigger=after_minutes일 때만 넣습니다.")
+            raise ValueError("delay_minutes는 trigger=after_minutes일 때만 넣습니다.")
         if args.trigger != "at_time" and args.notify_at is not None:
-            return ToolResult(call.call_id, False, "notify_at은 trigger=at_time일 때만 넣습니다.")
-        notify_at = None
+            raise ValueError("notify_at은 trigger=at_time일 때만 넣습니다.")
         if args.trigger == "before_deadline":
             # 모델이 날짜를 세지 않게 도구가 계산한다: 기한에서 영업일(주말·공휴일 제외)을 거꾸로 센다
             try:
                 holidays = await asyncio.to_thread(load_holidays, self.holiday_path)
-            except (OSError, UnicodeError, ValueError):
-                return ToolResult(call.call_id, False, "공휴일 데이터를 읽을 수 없어 영업일을 계산하지 못했습니다.")
+            except (OSError, UnicodeError, ValueError) as error:
+                raise ValueError("공휴일 데이터를 읽을 수 없어 영업일을 계산하지 못했습니다.") from error
             day = date.fromisoformat(calculate_business_date(args.deadline.isoformat(), -args.business_days_before, holidays))
             hour, minute = map(int, args.notify_time.split(":"))
             try:
-                notify_at = _future_time(datetime.combine(day, time(hour, minute)))
+                return args, _future_time(datetime.combine(day, time(hour, minute)))
             except ValueError as error:
-                return ToolResult(call.call_id, False, f"{day} {args.notify_time} 알림: {error}")
-        if args.trigger == "at_time":
-            try:
-                notify_at = _future_time(args.notify_at)  # 시간대 없으면 서울 시간, 1분 뒤~1년 이내
-            except ValueError as error:
-                return ToolResult(call.call_id, False, str(error))
+                raise ValueError(f"{day} {args.notify_time} 알림: {error}") from error
+        return args, _future_time(args.notify_at) if args.trigger == "at_time" else None  # 시간대 없으면 서울 시간, 1분 뒤~1년 이내
+
+    async def check(self, call: ToolCall) -> str | None:
+        try:
+            await self._plan(call)
+        except ValueError as error:
+            return str(error)
+        return None
+
+    async def run(self, call: ToolCall) -> ToolResult:
+        try:
+            args, notify_at = await self._plan(call)
+        except ValueError as error:
+            return ToolResult(call.call_id, False, str(error))
 
         async with self.sessions() as session:
             user = await session.scalar(select(User).where(User.login_id == call.principal.user_id, User.is_active))
@@ -180,13 +189,26 @@ class ScheduleMailTool:
         )
         self.user_map, self.account_resolver, self.sessions = user_map, account_resolver, sessions
 
-    async def run(self, call: ToolCall) -> ToolResult:
+    @staticmethod
+    def _plan(call: ToolCall) -> tuple[MailArgs, datetime]:
+        """입력과 발송 시각 확인. 승인 전 점검(check)과 실행(run)이 같이 쓴다. 쓸 수 없는 입력이면 ValueError(이유)."""
         try:
             args = MailArgs.model_validate(call.arguments)
-            send_at = _future_time(args.send_at)
+        except ValidationError as error:
+            raise ValueError("예약 메일 입력 형식을 확인해 주세요.") from error
+        return args, _future_time(args.send_at)
+
+    async def check(self, call: ToolCall) -> str | None:
+        try:
+            self._plan(call)
+        except ValueError as error:
+            return str(error)
+        return None
+
+    async def run(self, call: ToolCall) -> ToolResult:
+        try:
+            args, send_at = self._plan(call)
             mailbox_user_id = await resolve_gmail_requester_id(call.principal, self.user_map, self.account_resolver)
-        except ValidationError:
-            return ToolResult(call.call_id, False, "예약 메일 입력 형식을 확인해 주세요.")
         except ValueError as error:
             return ToolResult(call.call_id, False, str(error))
         except Exception as error:
@@ -231,8 +253,8 @@ class ListScheduledActionsTool:
                                                .order_by(ScheduledAction.created_at.desc()).limit(30))).all())
         items = [{"scheduled_action_id": str(row.id), "kind": row.kind,
                   "trigger": row.payload.get("notification_trigger", row.trigger),
-                  "due_at": row.due_at.isoformat() if row.due_at else None, "status": row.status,
-                  "title": row.payload.get("title") or row.payload.get("subject")} for row in rows]
+                  "due_at": row.due_at.astimezone(settings().timezone).isoformat(timespec="minutes") if row.due_at else None,
+                  "status": row.status, "title": row.payload.get("title") or row.payload.get("subject")} for row in rows]
         return ToolResult(call.call_id, True, json.dumps(items, ensure_ascii=False), data=items)
 
 

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
+from contextlib import asynccontextmanager
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -10,7 +13,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select, text, update
 
-from app.ingest_worker import LEASE, claim, run_job
+from app.ingest_worker import EMBED_TURN, LEASE, Job, Lanes, claim, run_job
 from app.main import app
 from app.routers.auth import current_user
 from app.services.attachments import expire, now
@@ -304,6 +307,100 @@ async def test_library_documents_need_scope_and_wait_behind_attachments(world):
     titles = lambda r: [d["title"] for d in r.json()]  # noqa: E731
     assert "규정" in titles(await world.call("owner", "GET", "/knowledge/documents?q=규정"))
     assert "규정" not in titles(await world.call("peer", "GET", "/knowledge/documents?q=규정"))
+
+
+async def test_small_file_finishes_while_big_one_is_read(world):
+    """큰 첨부를 먼저 맡았어도 작은 첨부가 끼어들어 먼저 끝난다. 사내 문서는 한 번에 하나만 맡는다."""
+    big, small = parsed(), parsed()
+    big.elements = [{"type": "section_header" if i % 2 == 0 else "text", "level": 1, "page": 1, "pages": [1],
+                     "text": f"제{i}조 큰문서" if i % 2 == 0 else "큰문서 본문이다. " * 30} for i in range(80)]
+    small_waiting, turns = threading.Event(), []
+
+    class ByName:
+        def parse(self, data, name):
+            if name == "작은.pdf":
+                return small
+            return big
+
+    class Turns(FakeEmbedder):
+        def embed_docs(self, texts):
+            turns.append(("큰" if "큰문서" in texts[0] else "작은", len(texts)))
+            if len(turns) == 1:
+                small_waiting.wait(10)  # 큰 첨부의 첫 차례 동안 작은 첨부가 올라온다
+            return super().embed_docs(texts)
+
+    async def put(name):
+        made = await world.call("owner", "POST", "/attachments", files={"file": (name, b"%PDF-1.4 " + name.encode())})
+        return made.json()["id"]
+
+    lanes = Lanes(world.sessions, ByName(), Turns(), None, lanes=2)
+    big_id = await put("큰.pdf")
+    assert await lanes.step()
+    small_id = await put("작은.pdf")
+    assert await lanes.step() and not await lanes.step()  # 자리가 다 찼다
+    asyncio.get_running_loop().call_later(0.5, small_waiting.set)
+    await asyncio.gather(*lanes.running)
+    whose = [who for who, _ in turns]
+    assert whose[0] == whose[-1] == "큰" and "작은" in whose and max(n for _, n in turns) <= EMBED_TURN
+    for doc_id in (big_id, small_id):
+        assert (await world.call("owner", "GET", f"/attachments/{doc_id}")).json()["status"] == "ready"
+    async with world.sessions() as s:
+        done = dict((await s.execute(select(DocVersion.doc_id, IngestJob.finished_at)
+                                     .join(IngestJob, IngestJob.doc_version_id == DocVersion.id))).all())
+    assert done[small_id] < done[big_id]
+
+    # 사내 문서 하나가 도는 동안 다음 사내 문서는 기다리고, 첨부는 바로 맡는다
+    small_waiting.clear()
+    turns.clear()
+    form = {"security_grade": "1", "category": "내규", "scope": "dept"}
+    for name in ("규정1.pdf", "규정2.pdf"):
+        assert (await world.call("head", "POST", "/knowledge/documents", files={"file": (name, b"%PDF-1.4 " + name.encode())},
+                                 data=form)).status_code == 202
+    assert await lanes.step() and not await lanes.step()
+    await put("작은.pdf")
+    assert await lanes.step()
+    small_waiting.set()
+    await asyncio.gather(*lanes.running)
+    assert await lanes.step()  # 이제 두 번째 사내 문서
+    await asyncio.gather(*lanes.running)
+    assert not await lanes.step() and not lanes.running
+
+
+async def test_worker_starts_lanes_and_stops_cleanly(monkeypatch):
+    """serve 가 줄에서 맡은 일을 lanes 개까지 같이 돌리고, 끝낼 때 돌던 일을 멈추고 파서를 닫는다 (DB 없이)."""
+    from app import ingest_worker
+    from app.settings import settings
+
+    started, cancelled, closed = [], [], []
+
+    async def claim_next(sessions, only=None):
+        return Job(len(started) + 1, 1, 1, "서류.pdf")
+
+    async def work(sessions, job, *args):
+        started.append(job.id)
+        try:
+            await asyncio.sleep(60)
+        finally:
+            cancelled.append(job.id)
+
+    async def nothing(*args):
+        return False
+
+    @asynccontextmanager
+    async def no_db():
+        raise ConnectionError
+        yield
+
+    monkeypatch.setattr(ingest_worker, "claim", claim_next)
+    monkeypatch.setattr(ingest_worker, "run_job", work)
+    monkeypatch.setattr(ingest_worker, "check_pending", nothing)
+    monkeypatch.setattr(ingest_worker, "dispose_engine", nothing)
+    monkeypatch.setattr(ingest_worker, "ParserProcess", lambda: SimpleNamespace(close=lambda: closed.append(1)))
+    monkeypatch.setattr("knowledge.ingestion.embedders.KureEmbedder", FakeEmbedder)
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(1.5):
+            await ingest_worker.serve(sessions=no_db)
+    assert len(started) == len(cancelled) == settings().ingest_lanes > 1 and closed == [1]
 
 
 async def test_message_is_refused_until_attachment_is_ready(world):

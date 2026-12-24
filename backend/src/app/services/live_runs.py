@@ -201,7 +201,22 @@ def removed_agent_graph(execution: AgentExecution) -> CompiledStateGraph:
     return execution.build({"name": "removed", "system_prompt": ""})
 
 
-UNFINISHED_TEXT = "답을 끝내기 전에 멈췄어요. 필요하면 다시 물어봐 주세요."
+UNFINISHED_TEXT = "답을 끝내기 전에 멈췄어요. 필요하면 다시 물어봐 주세요."  # 직원이 보는 말
+# 모델이 읽는 말. 위의 말을 그대로 두면 새 질문에 답하고 나서 멈춘 질문을 이어서 하기도 한다
+CLOSED_TEXT = "이 질문은 답하지 않은 채로 끝났습니다. 다시 요청받기 전에는 이어서 하지 않습니다."
+
+
+def is_answer(message: Any) -> bool:
+    """직원에게 보인 답인지 (도구를 부르며 적은 말은 빼고)."""
+    return isinstance(message, AIMessage) and not message.tool_calls and bool(message.text)
+
+
+def close_unanswered(messages: Sequence[Any]) -> list[AIMessage]:
+    """마지막 질문이 답 없이 끝났으면(멈춤·실패) 그 자리를 닫는 답. 다음 질문 앞에 넣어 대화 기록에 남긴다.
+    남기지 않으면 모델에게는 답할 질문이 둘로 보여, 새 질문 대신 멈춘 질문에 답한다."""
+    if not messages or is_answer(messages[-1]):
+        return []
+    return [AIMessage(CLOSED_TEXT, additional_kwargs={"unfinished": True})]
 
 
 def documents_made(messages: Sequence[Any]) -> list[dict]:
@@ -244,11 +259,15 @@ def history_out(messages: list, at: Any, session_id: str, labels: StepLabels | N
                         "attachments": files, "created_at": at})
             turn = []
             continue
-        if not (isinstance(message, AIMessage) and not message.tool_calls and message.text):
+        if not is_answer(message):
             turn.append(message)
             continue
-        out.append({"id": message.id or f"{session_id}:{index}", "role": "assistant", "content": message.text,
-                    "steps": steps_from_messages([*turn, message], labels), "created_at": at,
+        if message.additional_kwargs.get("unfinished"):  # close_unanswered 가 닫은 자리
+            content, steps = UNFINISHED_TEXT, steps_from_messages(turn, labels, completed=False) if turn else []
+        else:
+            content, steps = message.text, steps_from_messages([*turn, message], labels)
+        out.append({"id": message.id or f"{session_id}:{index}", "role": "assistant", "content": content,
+                    "steps": steps, "created_at": at,
                     **({"documents": docs} if (docs := documents_made(turn)) else {})})
         turn = []
     if closed and out and out[-1]["role"] == "user":
@@ -313,8 +332,13 @@ class LiveRuns:
 
     def start_chat(self, session_id: str, graph, ctx: RunContext, text: str) -> None:
         ctx = replace(ctx, question=split_attachment_context(text)[0].strip() or None)
-        go = lambda on_update: self.execution.runner.start(graph, thread_id=session_id, ctx=ctx,  # noqa: E731
-                                                           inputs={"messages": [("user", text)]}, on_update=on_update)
+
+        async def go(on_update: OnUpdate | None) -> RunOutcome:
+            before = (await graph.aget_state(Runner.config(session_id))).values or {}
+            messages = [*close_unanswered(before.get("messages") or []), ("user", text)]
+            return await self.execution.runner.start(graph, thread_id=session_id, ctx=ctx, inputs={"messages": messages},
+                                                     on_update=on_update)
+
         self._spawn(session_id, self._drive(session_id, "chat", go, reset=True, ctx=ctx))
 
     def start_test(self, thread_id: str, test: TestThread, graph, text: str) -> None:

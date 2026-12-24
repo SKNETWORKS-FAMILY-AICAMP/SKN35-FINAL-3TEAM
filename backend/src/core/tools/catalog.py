@@ -11,7 +11,6 @@ from app.services.form_fills import FormFills
 from app.services.mail_accounts import GmailAccountResolver
 from app.services.uploads import UploadStore
 from core.config import config_path, load_yaml
-from core.tools.arithmetic import arithmetic_tools
 from core.tools.calculate import CalculateTool
 from core.tools.contracts import Tool
 from core.tools.drive import build_drive_tools
@@ -60,7 +59,7 @@ async def build_tools(
     fill = FillDocumentTool(documents, {}, bundles)
 
     tools: list[Tool] = [
-        *arithmetic_tools(), CalculateTool(), TodayTool(holiday_path=config_dir() / "holidays.json"),
+        CalculateTool(), TodayTool(holiday_path=config_dir() / "holidays.json"),
         *(doc_tools or ()), attachments, fill, *([FillFormTool(form_fills)] if form_fills and form_fills.forms else []),
         *(build_gmail_tools(account_resolver=gmail_accounts) if mcp_settings["gmail"]["enabled"] else []),
         *build_scheduled_action_tools(account_resolver=gmail_accounts),

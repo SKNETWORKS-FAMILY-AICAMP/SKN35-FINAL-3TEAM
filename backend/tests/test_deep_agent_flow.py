@@ -238,3 +238,29 @@ def test_model_ids_include_published_agent_models():
     spec = AgentSpec(name="main", system_prompt="", model_id="main", subagents=(
         SubAgentSpec(name="a", description="", system_prompt="", tools=("search_doc",)), REF))
     assert model_ids(spec) == ["main", "main", "sub"]
+
+
+async def test_unusable_call_goes_back_to_the_model_without_asking_for_approval():
+    """도구가 이대로는 실행할 수 없다고 하면(check) 승인을 묻지 않고 이유를 모델에 돌려준다. 고쳐 부르면 그때 승인을 묻는다."""
+    executed: list[str] = []
+    models = {None: scripted(call_tool("send_mail", {"to": ""}, "c1"), call_tool("send_mail", {"to": "x"}, "c2"),
+                             AIMessage(content="끝"))}
+    tools = make_tools(executed)
+
+    late = False
+
+    async def check(call):
+        return None if call.arguments["to"] and not late else "받는 사람이 없습니다."
+
+    object.__setattr__(tools["send_mail"], "check", check)
+    agent, _, audit = build(SPEC, models, {"send_mail": Decision.ASK}, executed, tools)
+    state = await run(agent, {"messages": [{"role": "user", "content": "메일 보내줘"}]})
+
+    refused = tool_messages(state)[0]
+    assert refused.status == "error" and "실행하지 않았습니다" in refused.text and "받는 사람이 없습니다." in refused.text
+    assert [i.value["arguments"] for i in state["__interrupt__"]] == [{"to": "x"}]
+    assert executed == [] and not audit.records[0].executed
+
+    late = True  # 승인을 물은 뒤에는 점검하지 않는다: 늦게 온 결정도 그 결정대로 (거절이면 거절이라고) 전한다
+    state = await run(agent, Command(resume={"outcome": "rejected"}))
+    assert "사용자가 실행을 거절했습니다." in tool_messages(state)[-1].text and executed == []
