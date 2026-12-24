@@ -167,6 +167,7 @@ export const EN_WORKFLOW: Record<string, string> = {
   '맞는 기준': 'Match',
   'IF·ELSE 갈래는 노드 아래쪽 점에서 이어요.': 'Connect the IF and ELSE branches from the dots on the node.',
   '비교할 값': 'Value to compare',
+  '쉼표로 나눠요 (예: A, B)': 'Separate with commas (e.g. A, B)',
   '참': 'True',
   '거짓': 'False',
   '갈래': 'Branches',

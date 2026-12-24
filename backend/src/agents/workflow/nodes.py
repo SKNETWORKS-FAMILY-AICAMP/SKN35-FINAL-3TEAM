@@ -291,11 +291,18 @@ def _typed_like(left: Any, expected: Any) -> Any:
     return expected
 
 
+def _listed(text: str) -> list[str]:
+    """화면에 글로 적은 목록(\"A, B\")을 쉼표·줄바꿈으로 나눈다."""
+    return [part.strip() for part in re.split(r"[,\n]", text) if part.strip()]
+
+
 def holds(attr: str, op: str, expected: Any, state: Mapping[str, Any]) -> bool:
     """규칙 하나. 값이 없으면 거짓 (정책 규칙과 같은 연산자)."""
     left = lookup(attr, state)
     if left is _MISSING:
         return False
+    if op in ("in", "not_in"):  # 비교값은 글 하나로 저장된다
+        return bool(OPS[op](left, [_typed_like(left, item) for item in _listed(str(expected))]))
     expected = _typed_like(left, expected)
     if isinstance(expected, (int, float)) and not isinstance(expected, bool) and isinstance(left, str):
         try:
@@ -620,7 +627,7 @@ def _typed(value: Any, kind: str | None) -> Any:
     if ok:
         return parsed
     if kind == "array":
-        return [part.strip() for part in re.split(r"[,\n]", value) if part.strip()]
+        return _listed(value)
     return value
 
 

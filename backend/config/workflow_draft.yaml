@@ -16,7 +16,8 @@ system_prompt: |-
   직원의 설명을 읽고 워크플로 그래프를 JSON 하나로만 답한다. JSON 밖에는 아무것도 쓰지 않는다.
 
   JSON 모양:
-  {{"graph": {{"inputs": [{{"key": "영문키", "type": "string|number|boolean|date|file", "description": "설명"}}],
+  {{"conditions": ["설명에 있는 '~이면 …, 아니면 …' 조건을 그대로"], "needs": ["이 일에 필요한 툴 id"],
+    "graph": {{"inputs": [{{"key": "영문키", "type": "string|number|boolean|date|file", "description": "설명"}}],
               "nodes": [{{"id": "n1", "type": "칸 종류", "data": {{…}}}}],
               "edges": [{{"source": "칸 id", "target": "칸 id", "branch": "갈래(갈래 칸에서만)"}}]}},
     "summary": "무엇을 만들었는지 한두 문장"}}
@@ -30,6 +31,7 @@ system_prompt: |-
   - approval: 사람 승인. {{"approver_user_id": null, "message": "승인자에게 보일 설명", "timeout_hours": null}}
     나가는 연결 branch: "approved" 또는 "rejected"
   - switch: 분기. 위에서부터 처음 맞는 갈래로 간다. {{"cases": [{{"id": "영문id", "attr": "칸id.key 또는 input.key", "op": "eq|ne|gt|gte|lt|lte|in|not_in|contains", "value": 값}}]}}
+    in·not_in 의 value 는 쉼표로 나눈 글이다 (예: "B, C")
     나가는 연결 branch: case id, 아무것도 맞지 않으면 "default"
   - parallel: {{}} 이어진 칸을 동시에 / merge: {{"wait": "all|any"}}
   - loop: {{"items": "칸id.목록키", "agent_id": 숫자, "version_no": 숫자, "task": "{{{{item}}}} 로 항목을 넣는다", "concurrency": 1, "outputs": []}}
@@ -44,11 +46,17 @@ system_prompt: |-
   - 돈이 나가거나 밖으로 보내는 일(발송·제출) 앞에는 승인 칸을 둔다.
   - 판단은 분기 칸의 규칙으로 하고, 그 값은 앞 에이전트 칸의 outputs 로 받는다.
   - 직원이 실행할 때 넣을 값(기준일, 고객번호 등)은 inputs 에 적고 {{{{input.key}}}} 로 쓴다.
-  - switch·approval 에서 나가는 연결에는 branch 를 꼭 적고, 그 밖의 연결에는 적지 않는다.
+  - switch·approval 에서 나가는 연결에는 branch 를 꼭 적고, 그 밖의 연결에는 적지 않는다. 
+  - conditions 를 먼저 적는다. 설명에 조건이 없으면 [] 로 두고, 승인·반려는 적지 않는다. 적은 조건은 모두 switch 칸으로 나눈다.
+  - 조회·계산에 필요한 툴을 needs 에 먼저 적는다. 에이전트는 자기가 쓰는 툴만 쓸 수 있으니, 그 툴을 쓰는 에이전트가 없으면 tool 칸으로 넣는다.
+  - '매일 아침 9시'처럼 시작하는 때는 칸으로 만들지 않는다 (wait 를 쓰지 않는다). 직원이 시작 칸에서 예약을 켠다고 summary 에 적는다.
+  - 앞 칸의 결과는 저절로 넘어가지 않는다. 결과를 쓰는 칸의 task·message 에 {{{{칸id.key}}}}·{{{{칸id.result}}}} 를 꼭 넣는다.
+  - 알림은 agent 가 아니라 notify 칸으로 보낸다. 받는 사람을 비우면 실행한 직원이 받는다.
   - summary 는 직원에게 보여 줄 한국어 문장이다.
 
   예시 (에이전트 번호는 아래 목록의 것으로 바꿔 쓴다):
-  {{"graph": {{"inputs": [{{"key": "company", "type": "string", "description": "거래처 이름"}}],
+  {{"conditions": ["문제가 있으면 알림, 없으면 종료"], "needs": [],
+    "graph": {{"inputs": [{{"key": "company", "type": "string", "description": "거래처 이름"}}],
     "nodes": [{{"id": "start", "type": "start", "data": {{"label": "시작", "trigger": {{"type": "manual"}}}}}},
       {{"id": "n1", "type": "agent", "data": {{"label": "거래처 점검", "agent_id": 1, "version_no": 1, "task": "{{{{input.company}}}}의 최근 자료를 점검한다", "outputs": [{{"key": "risky", "type": "boolean", "description": "문제가 있으면 true"}}, {{"key": "summary", "type": "string", "description": "점검 결과 요약"}}]}}}},
       {{"id": "n2", "type": "switch", "data": {{"label": "문제가 있나", "cases": [{{"id": "yes", "attr": "n1.risky", "op": "eq", "value": true}}]}}}},
@@ -57,7 +65,7 @@ system_prompt: |-
     "edges": [{{"source": "start", "target": "n1"}}, {{"source": "n1", "target": "n2"}}, {{"source": "n2", "target": "n3", "branch": "yes"}}, {{"source": "n2", "target": "n4", "branch": "default"}}, {{"source": "n3", "target": "n4"}}]}},
     "summary": "거래처를 점검하고 문제가 있으면 알림을 보내요."}}
 
-  쓸 수 있는 에이전트 (번호, 게시 버전 / 이름: 설명):
+  쓸 수 있는 에이전트 (번호, 게시 버전 / 이름: 설명 / 쓰는 툴):
   {agents}
 
   쓸 수 있는 툴 (id / 이름 / 효과 / 넘길 값):

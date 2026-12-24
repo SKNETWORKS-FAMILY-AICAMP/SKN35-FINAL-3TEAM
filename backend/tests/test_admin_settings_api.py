@@ -188,7 +188,7 @@ async def test_workflow_draft_retries_until_graph_is_valid():
     assert [n["id"] for n in graph["nodes"]] == ["start", "n1", "n2"] and graph["edges"][0]["id"] == "e1"
 
     again = scripted(*[AIMessage(content=json.dumps(bad))] * load_yaml("workflow_draft.yaml")["max_attempts"])
-    with pytest.raises(DraftError, match="초안 그래프"):
+    with pytest.raises(DraftError, match="초안을 만들지 못했어요"):
         await draft_workflow(again, "고객 심사 요약", agents, make_tools([]))
 
 
@@ -200,7 +200,7 @@ async def test_workflow_draft_tidies_shape_mistakes_but_not_meaning():
         {"id": "start", "type": "start", "data": None},
         {"id": "n1", "type": "agent", "data": {"agent_id": "7", "version_no": "v1", "task": "요약", "outputs": None}},
         {"id": "n2", "type": "tool", "data": {"tool_id": "search_doc", "args": {"query": 3, "made_up": "x"}}},
-        {"id": "n3", "type": "notify", "data": {"title": "끝", "channel": None}},
+        {"id": "n3", "type": "notify", "data": {"title": "끝", "channel": None, "message": "{{n2.result}}"}},
         {"id": "n4", "type": "end", "data": {"outputs": [{"key": "ok", "value": True}]}}],
         "edges": [{"source": a, "target": b} for a, b in (("start", "n1"), ("n1", "n2"), ("n2", "n3"), ("n3", "n4"))]}
     made, _ = await draft_workflow(scripted(AIMessage(content=json.dumps({"graph": graph}))), "요약", agents, tools)
@@ -208,6 +208,47 @@ async def test_workflow_draft_tidies_shape_mistakes_but_not_meaning():
     assert (data["n1"]["agent_id"], data["n1"]["version_no"]) == (7, 2)
     assert data["n2"]["args"] == [{"key": "query", "value": "3"}] and data["n3"]["channel"] == "inbox"
     assert data["n4"]["outputs"] == [{"key": "ok", "value": "true"}]
+
+
+async def test_workflow_draft_sends_back_graphs_that_run_differently_from_the_request():
+    """요약에는 나뉜다고 적고 실제로는 모두 도는 연결, 조회만 하고 쓰지 않는 결과는 이유를 알려 주고 다시 시킨다."""
+    agents = [{"id": 7, "name": "메모 요약", "description": "", "latest_version_no": 1}]
+    memo = {"id": "n1", "type": "agent", "data": {"label": "메모 요약", "agent_id": 7, "version_no": 1, "task": "요약",
+                                                  "outputs": [{"key": "grade", "type": "string"}]}}
+    rest = [{"id": "start", "type": "start", "data": {}}, {"id": "ap", "type": "approval", "data": {}},
+            {"id": "no", "type": "notify", "data": {"title": "알림"}}, {"id": "end", "type": "end", "data": {}}]
+
+    def answer(nodes, *edges):
+        links = [dict(zip(("source", "target", "branch"), edge)) for edge in edges]
+        return AIMessage(content=json.dumps({"graph": {"nodes": [*rest, *nodes], "edges": links}}))
+
+    tail = (("ap", "end", "approved"), ("no", "end"))
+    skips = answer([memo], ("start", "n1"), ("n1", "ap", "gt"), ("n1", "no", "default"), *tail)
+    switch = {"id": "sw", "type": "switch", "data": {"cases": [{"id": "bc", "attr": "n1.grade", "op": "in", "value": ["B", "C"]}]}}
+    good = answer([memo, switch], ("start", "n1", "approved"), ("n1", "sw"), ("sw", "ap", "bc"), ("sw", "no", "default"), *tail)
+    made, _ = await draft_workflow(scripted(skips, good), "B나 C면 승인", agents, make_tools([]))
+    assert next(n for n in made["nodes"] if n["id"] == "sw")["data"]["cases"][0]["value"] == "B, C"
+    assert "branch" not in made["edges"][0]  # 갈 곳이 하나면 갈래 이름만 지운다
+
+    # 조건을 적어 놓고 나누지 않은 답도 다시 시킨다
+    flat = json.loads(answer([memo], ("start", "n1"), ("n1", "ap"), ("ap", "no", "rejected"), *tail).content)
+    forgot = AIMessage(content=json.dumps({"conditions": ["B나 C면 승인"], **flat}))
+    made, _ = await draft_workflow(scripted(forgot, good), "B나 C면 승인", agents, make_tools([]))
+    assert any(n["type"] == "switch" for n in made["nodes"])
+
+    # 필요하다고 적은 툴을 아무 칸도 쓰지 않으면 다시 시킨다. 고른 에이전트가 가진 툴이면 괜찮다
+    needs = AIMessage(content=json.dumps({"needs": ["search_doc", "없는툴"], **json.loads(good.content)}))
+    with pytest.raises(DraftError) as failed:
+        await draft_workflow(scripted(*[needs] * load_yaml("workflow_draft.yaml")["max_attempts"]), "찾기", agents, make_tools([]))
+    assert "needs" in str(failed.value.__cause__)  # 이유는 모델과 서버 기록에만 남긴다
+    holder = [{**agents[0], "published_spec": {"tools": ["search_doc"]}}]
+    assert (await draft_workflow(scripted(needs), "찾기", holder, make_tools([])))[0]["nodes"]
+
+    find = {"id": "n1", "type": "tool", "data": {"tool_id": "search_doc", "args": {"query": "여비"}}}
+    unused = answer([find], ("start", "n1"), ("n1", "ap"), ("ap", "no", "approved"), ("no", "end"))
+    with pytest.raises(DraftError) as failed:
+        await draft_workflow(scripted(*[unused] * load_yaml("workflow_draft.yaml")["max_attempts"]), "여비 찾기", agents, make_tools([]))
+    assert "{{n1.result}}" in str(failed.value.__cause__)
 
 
 async def test_workflow_draft_prompt_example_passes_the_same_check():

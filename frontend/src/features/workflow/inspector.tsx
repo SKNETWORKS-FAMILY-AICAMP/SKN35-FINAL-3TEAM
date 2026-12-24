@@ -217,7 +217,7 @@ function OpValue({ op, value, type, onOp, onValue }: {
           </SelectContent>
         </Select>
       ) : (
-        <Input className="h-7" placeholder={t('비교할 값')} value={asValue(typed) === value ? typed : String(value)}
+        <Input className="h-7" placeholder={t(op === 'in' || op === 'not_in' ? '쉼표로 나눠요 (예: A, B)' : '비교할 값')} value={asValue(typed) === value ? typed : String(value)}
           onChange={(e) => { setTyped(e.target.value); onValue(asValue(e.target.value)) }} />
       )}
     </>

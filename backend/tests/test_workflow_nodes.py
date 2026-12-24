@@ -163,6 +163,12 @@ def test_templates_and_rules():
     assert not n.holds("b.ok", "ne", "true", state) and n.holds("b.ok", "ne", "false", state)
     assert n.holds("b.rate", "eq", "3.50", state) and n.holds("b.rate", "lt", "4", state)
     assert not n.holds("b.rate", "eq", "높음", state) and not n.holds("b.ok", "eq", "", state)
+    # '목록에 있음/없음'의 비교값은 쉼표로 나눈 글이다
+    state["inputs"]["grade"] = "B"
+    assert n.holds("input.grade", "in", "B, C", state) and not n.holds("input.grade", "not_in", "B, C", state)
+    assert n.holds("input.grade", "not_in", "A", state) and not n.holds("input.grade", "in", "A", state)
+    assert n.holds("a.score", "in", "6, 7", state) and n.holds("a.score", "in", 7, state)
+    assert not n.holds("input.missing", "not_in", "A", state)
     assert n.cast("3", "number") == 3 and n.cast("2.5", "number") == 2.5 and n.cast("예", "boolean") is True
 
 
