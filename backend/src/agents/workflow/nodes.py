@@ -619,13 +619,15 @@ def subworkflow_node(node_id: str, data: SubworkflowData, child: CompiledStateGr
     return policy(node_id, data, run)
 
 
-Notifier = Callable[[Sequence[int], str, str, str | None], Awaitable[None]]  # (받는 사람 users.id, 제목, 본문, run_id)
+# (받는 사람 users.id, 제목, 본문, run_id, 읽은 문서 label·sources). 받는 사람이 볼 수 없는 등급이면 StepError
+Notifier = Callable[[Sequence[int], str, str, str | None, Mapping[str, Any]], Awaitable[None]]
 
 
 def notify_node(node_id: str, data: NotifyData, *, recipients: Sequence[int], notifier: Notifier | None = None,
                 mail: tuple[BaseTool, Sequence[str], ToolGuards] | None = None) -> Node:
     """알림함에 넣거나 메일을 보낸다. 메일은 send_mail 툴을 툴 가드와 함께 불러 정책에 따라 승인을 받는다.
-    메일이 거부·반려되면 실행을 멈추지 않고 이 칸에 오류로 남긴다 (진행 화면에 실패로 보인다)."""
+    읽은 문서의 등급이 받는 사람보다 높으면 둘 다 보내지 않는다.
+    거부·반려되면 실행을 멈추지 않고 이 칸에 오류로 남긴다 (진행 화면에 실패로 보인다)."""
     async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
         title, body = _text(render(data.title, state)), _text(render(data.message, state)) if data.message else ""
         if data.channel == "mail":
@@ -636,7 +638,11 @@ def notify_node(node_id: str, data: NotifyData, *, recipients: Sequence[int], no
             except StepError as error:
                 return {"values": {node_id: {"error": str(error)}}}
             return {"values": {node_id: {"sent": value}}, **update}
-        await notifier(recipients, title, body, runtime.context.run_id)
+        try:
+            await notifier(recipients, title, body, runtime.context.run_id,
+                           {"label": state.get("doc_label"), "sources": state.get("doc_sources") or []})
+        except StepError as error:
+            return {"values": {node_id: {"error": str(error)}}}
         return {"values": {node_id: {"notified": len(recipients)}}}
 
     return run

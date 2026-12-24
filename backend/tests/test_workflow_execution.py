@@ -2,15 +2,16 @@ from dataclasses import replace
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
-from sqlalchemy import select
+from sqlalchemy import func, select
 
+from agents.workflow.nodes import StepError
 from app.services.agent_execution import AgentExecution
 from app.services.runs import DbApprovalStore, Runner
-from app.services.workflow_execution import run_workflow
+from app.services.workflow_execution import _Resolver, run_workflow
 from core.middleware.stack import GuardDeps, load_middleware_config, middleware_factory
 from core.models import ModelCatalog, load_catalog
 from core.tools.registry import tool_registry
-from db.models import Agent, AgentVersion, AuditLog, User, Workflow, WorkflowRelease, WorkflowRun
+from db.models import Agent, AgentVersion, AuditLog, Dept, Notification, User, Workflow, WorkflowRelease, WorkflowRun
 from db.seed_org import seed_org
 from db.seed_department_policy import seed_department_policy
 from permission.store import build_permission_stores, load_permission_config
@@ -93,3 +94,47 @@ async def test_published_workflow_passes_results_and_uses_callers_department(db_
             assert audit.principal_snapshot["dept_id"] == user.dept_id
             assert (audit.decision, audit.executed) == (("allow", True) if index == 0 else ("deny", False))
 
+
+@needs_db
+async def test_inbox_notice_is_blocked_when_document_grade_is_above_recipient(db_sessions):
+    """메일과 같은 등급 기준으로 막고 감사 기록을 남긴다. 한 명만 낮아도 아무에게도 안 가고, 본인에게는 늘 간다."""
+    async with db_sessions() as session:
+        dept = Dept(name="시험부")
+        session.add(dept)
+        await session.flush()
+        people = [User(login_id=f"t-{name}", name="시험", dept_id=dept.id, security_grade=grade)
+                  for name, grade in (("me", 2), ("low", 1), ("same", 2))]
+        session.add_all(people)
+        await session.commit()
+        me, low, same = people
+    resolver = _Resolver(None, me, None, None, None, db_sessions)
+
+    ids = [user.id for user in people]
+
+    async def send(*to, **envelope) -> list[int] | str:
+        """새로 알림을 받은 사람. 막혔으면 이유."""
+        async with db_sessions() as session:
+            before = await session.scalar(select(func.max(Notification.id))) or 0
+        reason = None
+        try:
+            await resolver._notify([u.id for u in to], "보고", "본문", None, {"label": None, "sources": [], **envelope})
+        except StepError as error:
+            reason = str(error)
+        async with db_sessions() as session:
+            got = (await session.scalars(select(Notification.user_id).where(
+                Notification.id > before, Notification.user_id.in_(ids)).order_by(Notification.user_id))).all()
+        assert not (reason and got)  # 막혔으면 아무에게도 가지 않는다
+        return reason or list(got)
+
+    assert await send(low) == [low.id]  # 문서를 읽지 않은 실행
+    assert await send(low, label=1, sources=["1"]) == [low.id]
+    assert await send(same, label=2, sources=["1"]) == [same.id]
+    assert await send(me, label=4, sources=["1"]) == [me.id]
+    assert "열람 등급보다 높아" in await send(low, label=2, sources=["1"])
+    assert "열람 등급보다 높아" in await send(same, low, label=2, sources=["1"])
+    assert "확인할 수 없어" in await send(same, sources=["1"])
+
+    async with db_sessions() as session:
+        audits = (await session.scalars(select(AuditLog).where(
+            AuditLog.user_id == me.id, AuditLog.tool_name == "notify_inbox"))).all()
+    assert [(a.decision, a.executed, a.rule_id) for a in audits] == [("deny", False, "org-recipient-grade")] * 3

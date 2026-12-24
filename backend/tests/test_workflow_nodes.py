@@ -62,7 +62,7 @@ class Env:
     def guards(self):
         return tool_middleware(self.config, self.deps, None)
 
-    async def notifier(self, user_ids, title, body, run_id):
+    async def notifier(self, user_ids, title, body, run_id, envelope):
         self.notified.append((tuple(user_ids), title, body))
 
     def compile(self, raw: dict, **parts):
@@ -223,7 +223,7 @@ async def test_merge_any_goes_on_once():
     env = Env()
     counted: list[str] = []
 
-    async def count(user_ids, title, body, run_id):
+    async def count(user_ids, title, body, run_id, envelope):
         counted.append(title)
 
     raw = wf(node("p", "parallel"),
@@ -379,6 +379,24 @@ async def test_notify_inbox_and_mail():
     state = await run(graph, resume={state.interrupts[0].id: {"outcome": "rejected"}})
     assert env.executed == [] and "거절" in state.values["values"]["ml"]["error"]  # 반려돼서 안 나감, 실행은 끝까지
     assert len(env.notified) == 1  # 이어 갈 때 알림함 칸은 다시 돌지 않는다
+
+
+async def test_inbox_notice_carries_document_grade_and_denial_does_not_stop_the_run():
+    """읽은 문서의 등급·출처를 알림에 넘기고, 막히면 그 칸에 이유를 남긴 채 끝까지 간다."""
+    env, seen = Env(), []
+
+    async def deny(user_ids, title, body, run_id, envelope):
+        seen.append(envelope)
+        raise n.StepError("알림: 등급이 높아 보낼 수 없습니다.")
+
+    raw = wf(node("in", "notify", channel="inbox", title="보고"),
+             node("e", "end", outputs=[{"key": "done", "value": "끝"}]), edges=[("s", "in"), ("in", "e")])
+    graph = env.compile(raw, recipients={"in": [7]}, notifier=deny)
+    config = {"configurable": {"thread_id": "t"}}
+    await graph.ainvoke({"inputs": {}, "doc_label": 2, "doc_sources": ["1"]}, config=config, context=CTX)
+    values = (await graph.aget_state(config)).values
+    assert seen == [{"label": 2, "sources": ["1"]}]
+    assert values["values"]["in"] == {"error": "알림: 등급이 높아 보낼 수 없습니다."} and values["result"] == {"done": "끝"}
 
 
 async def test_progress_reports_each_step_as_it_starts_and_ends():

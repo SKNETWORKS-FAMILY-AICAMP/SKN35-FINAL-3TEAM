@@ -26,7 +26,8 @@ from core.config import load_yaml
 from core.models import ModelCatalog, load_catalog
 from core.run_context import RunContext, knowledge_of
 from db.engine import session_scope
-from db.models import AgentVersion, MailAccount, Notification, User, Workflow, WorkflowRelease, WorkflowRun
+from db.models import AgentVersion, AuditLog, MailAccount, Notification, User, Workflow, WorkflowRelease, WorkflowRun
+from permission.store import recipient_grade_denial
 
 UnsupportedGraph = GraphError  # 라우터가 422 로 돌려준다
 
@@ -122,8 +123,18 @@ class _Resolver:
             raise GraphError(f"{node.name}: 메일 계정을 연결하지 않은 받는 사람이 있습니다 ({', '.join(map(str, missing))}).")
         return [rows[i] for i in ids]
 
-    async def _notify(self, user_ids: Sequence[int], title: str, body: str, run_id: str | None) -> None:
+    async def _notify(self, user_ids: Sequence[int], title: str, body: str, run_id: str | None,
+                      envelope: Mapping[str, Any]) -> None:
+        others = [uid for uid in user_ids if uid != self.user.id]  # 본인은 이미 읽은 문서라 검사하지 않는다
         async with self.sessions() as session:
+            grades = (await session.scalars(select(User.security_grade).where(User.id.in_(others)))).all() if others else []
+            if grades and (denied := recipient_grade_denial(envelope, grades)):
+                session.add(AuditLog(event_type="tool_call", user_id=self.user.id, tool_name="notify_inbox",
+                                     run_id=UUID(run_id) if run_id else None, decision=denied.decision.value,
+                                     reason=denied.reason, rule_id=denied.rule_id, executed=False,
+                                     context={"envelope": dict(envelope), "to_user_ids": list(user_ids)}))
+                await session.commit()
+                raise n.StepError(f"알림: {denied.reason}")
             session.add_all([Notification(user_id=uid, kind="workflow", title=title[:200], body=body,
                                           run_id=UUID(run_id) if run_id else None) for uid in user_ids])
             await session.commit()

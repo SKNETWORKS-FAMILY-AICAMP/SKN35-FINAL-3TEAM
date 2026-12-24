@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -81,6 +81,19 @@ STRICTNESS = {Decision.ALLOW: 0, Decision.ASK: 1, Decision.DENY: 2}
 SUPERVISED_RULES = {"org-internal-mail", "org-credit-submit"}  # 이 규칙의 승인은 상급 승인자가 본다
 
 
+def recipient_grade_denial(envelope: Mapping[str, Any], recipient_grades: Iterable[int]) -> PermissionResult | None:
+    """이번 실행이 읽은 문서(envelope: label·sources)를 받는 사람에게 보내도 되는지. 안 되면 거부, 되면 None.
+    메일 발송과 워크플로 알림함이 같이 쓴다."""
+    grade = envelope.get("label")
+    if (grade is not None and type(grade) is not int) or (grade is None and envelope.get("sources")):
+        return PermissionResult(Decision.DENY, "읽은 문서의 등급을 확인할 수 없어 보낼 수 없습니다.", "org-recipient-grade")
+    if grade is not None and grade > min(recipient_grades):
+        # 누구의 등급이 낮은지는 알리지 않는다 (남의 열람 등급을 떠볼 수 없게)
+        return PermissionResult(Decision.DENY, "읽은 문서의 등급이 받는 사람의 열람 등급보다 높아 보낼 수 없습니다. "
+                                "받는 사람이 여러 명이면 한 명만 등급이 낮아도 보낼 수 없습니다.", "org-recipient-grade")
+    return None
+
+
 class DepartmentPolicyChecker(CachedPolicyChecker):
     """Resolve department-policy approvals using current staff and mail records."""
 
@@ -131,15 +144,8 @@ class DepartmentPolicyChecker(CachedPolicyChecker):
                 recipient_grades = dict(grades)
                 if any(address.strip().lower() not in recipient_grades for address in recipients):
                     return PermissionResult(Decision.DENY, "확인된 내부 메일 주소로만 발송할 수 있습니다.", "org-unverified-recipient")
-                envelope = call.context.get("envelope", {})
-                grade = envelope.get("label")
-                if (grade is not None and type(grade) is not int) or (grade is None and envelope.get("sources")):
-                    return PermissionResult(Decision.DENY, "읽은 문서의 등급을 확인할 수 없어 메일을 보낼 수 없습니다.",
-                                            "org-recipient-grade")
-                if grade is not None and grade > min(recipient_grades.values()):
-                    # 누구의 등급이 낮은지는 알리지 않는다 (남의 열람 등급을 떠볼 수 없게)
-                    return PermissionResult(Decision.DENY, "읽은 문서의 등급이 받는 사람의 열람 등급보다 높아 메일을 보낼 수 없습니다. "
-                                            "받는 사람이 여러 명이면 한 명만 등급이 낮아도 보낼 수 없습니다.", "org-recipient-grade")
+                if denied := recipient_grade_denial(call.context.get("envelope", {}), recipient_grades.values()):
+                    return denied
 
             approver = await session.scalar(text("""
                 SELECT candidate.login_id
