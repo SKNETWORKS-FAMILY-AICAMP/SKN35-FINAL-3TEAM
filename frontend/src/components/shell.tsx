@@ -48,8 +48,8 @@ function useNarrow() {
 
 function Logo({ size = 28 }: { size?: number }) {
   return (
-    <span aria-hidden className="grid shrink-0 place-items-center rounded-lg bg-gradient-to-br from-primary to-tile-violet font-bold text-white" style={{ width: size, height: size, fontSize: size * 0.5 }}>
-      A
+    <span aria-hidden className="grid shrink-0 place-items-center overflow-hidden rounded-lg" style={{ width: size, height: size }}>
+      <img src="/argus-eye-logo.svg" alt="" width={size} height={size} className="block size-full" />
     </span>
   )
 }
