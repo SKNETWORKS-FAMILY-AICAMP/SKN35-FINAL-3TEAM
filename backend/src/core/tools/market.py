@@ -45,9 +45,12 @@ class SnapshotInput(Input):
 
 
 class HistoryInput(Input):
-    start: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$", description="시작일 YYYY-MM-DD")
+    # level 은 비워도 되지만 모델에게는 필수로 보인다: 선택 칸이면 라온이 채우지 않고 줄인 표에서 짐작한다
+    model_config = ConfigDict(json_schema_extra={"required": ["start", "end", "level"]})
+    start: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$", description="시작일 YYYY-MM-DD. 사용자가 기간을 말하지 않고 언제였는지를 물으면 종료일에서 400일 전까지 넓게 잡는다")
     end: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$", description="종료일 YYYY-MM-DD (최대 400일)")
     codes: list[Code] | None = CODES_FIELD
+    level: float | None = Field(default=None, description="사용자가 어떤 값을 넘거나 그 아래로 내려간 때를 물었으면 그 값(숫자). 묻지 않았으면 null")
 
 
 class SaveInput(Input):
@@ -69,7 +72,7 @@ MARKET_TOOLS = {
     "search_report_templates": ("보고서 서식 검색", "업무 목적에 맞는 보고서 양식을 검색합니다. 검색 후보만으로 작성하지 말고 선택한 양식을 get_report_template으로 읽으세요.", SearchTemplateInput, "read"),
     "get_report_template": ("보고서 서식 열람", "선택한 양식의 전체 항목·필수 입력·버전을 읽습니다. template_selection_id를 저장 도구에 전달하면 읽은 버전으로 작성합니다.", GetTemplateInput, "read"),
     "market_snapshot": ("고시환율·기준금리 조회", "사내 시장 DB(매일 아침 한국은행 ECOS에서 수집)에서 하루치 USD·JPY(100엔)·EUR·CNY 환율과 기준금리를 조회합니다. 항목마다 실제 기준일·직전 대비 증감·출처를 반환합니다. codes 로 필요한 항목만 볼 수 있습니다.", SnapshotInput, "read"),
-    "market_history": ("환율·기준금리 기간 추이 조회", "사내 시장 DB에서 기간(최대 400일)의 날짜별 환율·기준금리를 조회합니다. 항목마다 기간 처음·마지막 값, 증감·증감률, 최고·최저를 계산해 반환합니다.", HistoryInput, "read"),
+    "market_history": ("환율·기준금리 기간 추이 조회", "사내 시장 DB에서 기간(최대 400일)의 날짜별 환율·기준금리를 조회합니다. 항목마다 마지막 값과 기간 첫날 값·첫날 대비 증감(period_), 최고·최저·평균을 계산해 반환합니다. level을 넣으면 그 값을 넘거나 내려간 날도 찾아 줍니다.", HistoryInput, "read"),
     "save_morning_report": ("일일 시장동향 보고 등록", "선택한 서식으로 일일 시장동향 보고서를 등록합니다. 본인 snapshot_id·template_selection_id와 요약을 넘기세요. 표와 필수 항목은 시스템에 보관된 조회 결과로 채우며 요약을 검사합니다.", SaveInput, "write"),
 }
 
@@ -119,7 +122,7 @@ class MarketTool:
         except ValidationError:
             return ToolResult(call.call_id, False, "시장 도구의 날짜·조회 결과 ID·요약 입력을 확인해 주세요.")
         args["requester_id"] = call.principal.user_id
-        codes = args.pop("codes", None)  # 플랫폼에서 거르는 값 (시장 MCP 에는 넘기지 않는다)
+        codes, level = args.pop("codes", None), args.pop("level", None)  # 플랫폼에서 쓰는 값 (시장 MCP 에는 넘기지 않는다)
         try:
             reply = await self.server.call(self.spec.name, args)
             if not reply.ok:
@@ -128,7 +131,7 @@ class MarketTool:
             if self.spec.name == "market_history":
                 if not isinstance(payload, dict) or not isinstance(payload.get("series"), list):
                     return ToolResult(call.call_id, False, "시장 MCP의 응답 형식을 확인할 수 없습니다.")
-                bundle = history_bundle(payload, codes)
+                bundle = history_bundle(payload, codes, level)
                 return ToolResult(call.call_id, True, json.dumps(bundle, ensure_ascii=False), data=bundle)
             if not isinstance(payload, dict) or not isinstance(payload.get("text", payload.get("markdown")), str):
                 return ToolResult(call.call_id, False, "시장 MCP의 응답 형식을 확인할 수 없습니다.")

@@ -42,3 +42,10 @@ def test_hang_is_cut():
         assert parser.parse(b"", "b")[1] == "b"
     finally:
         parser.close()
+
+
+def test_closed_parser_is_not_started_again():
+    parser = ParserProcess(_work)
+    parser.close()
+    with pytest.raises(ParserCrashed):
+        parser.parse(b"", "a")

@@ -16,6 +16,10 @@ from core.tools.contracts import ApprovalPreview, Tool
 from permission.contracts import ApprovalOutcome, AuditLogger, PermissionChecker, ToolCall
 
 
+# 모델은 결과 글만 받고 성공·실패 표시(ToolMessage.status)는 받지 못한다. 실패한 이유만 주면 된 줄 알고 '했습니다'라고 답하므로 글에 적는다
+FAILED_TEXT = "도구 실행에 실패했습니다. 이유: {reason}"
+
+
 class BusinessTool(StructuredTool):
     on_not_approved: Callable[[ToolCall, ApprovalOutcome], Awaitable[None]] | None = Field(
         default=None, exclude=True, repr=False
@@ -23,6 +27,7 @@ class BusinessTool(StructuredTool):
     approval_preview: Callable[[ToolCall], Awaitable[ApprovalPreview | None]] | None = Field(
         default=None, exclude=True, repr=False
     )
+    check: Callable[[ToolCall], Awaitable[str | None]] | None = Field(default=None, exclude=True, repr=False)
 
 
 def same_turn_tools(state: Any, call_id: str) -> list[str]:
@@ -71,7 +76,7 @@ def as_langchain_tool(tool: Tool) -> BaseTool:
         return ToolMessage(
             name=spec.name,
             tool_call_id=call.call_id,
-            content=result.content,
+            content=result.content if result.ok else FAILED_TEXT.format(reason=result.content),
             artifact=result.data,
             status="success" if result.ok else "error",
         )
@@ -90,6 +95,7 @@ def as_langchain_tool(tool: Tool) -> BaseTool:
         metadata=metadata,
         on_not_approved=getattr(tool, "on_not_approved", None),
         approval_preview=getattr(tool, "approval_preview", None),
+        check=getattr(tool, "check", None),
     )
 
 

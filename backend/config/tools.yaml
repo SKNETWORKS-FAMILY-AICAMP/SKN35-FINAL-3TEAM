@@ -11,6 +11,12 @@ platform_mail:
   send: send_mail          # 워크플로 메일 알림 칸이 부르는 발송 도구. 꺼져 있으면 예약 메일도 보내지 않는다
   schedule: schedule_mail  # 이 도구가 켜져 있을 때만 예약 메일 일꾼이 Gmail 서버에 붙는다
 
+# 없애거나 합친 도구: 예전 도구 ID → 지금 도구 ID. 저장된 에이전트에 예전 ID 가 남아 있으면 지금 도구로 읽는다 (core/renamed_tools.py)
+renamed_tools:
+  add: calculate
+  subtract: calculate
+  multiply: calculate
+
 tools:
   # 사내 문서·첨부·서식
   search_doc:
@@ -112,21 +118,6 @@ tools:
     mcp_server: drive
 
   # 계산·날짜
-  add:
-    display_name: 합계 계산
-    effect: read
-    enabled: true
-    implementation: core.tools.arithmetic:ArithmeticTool
-  subtract:
-    display_name: 차액 계산
-    effect: read
-    enabled: true
-    implementation: core.tools.arithmetic:ArithmeticTool
-  multiply:
-    display_name: 곱셈 계산
-    effect: read
-    enabled: true
-    implementation: core.tools.arithmetic:ArithmeticTool
   calculate:
     display_name: 계산
     effect: read

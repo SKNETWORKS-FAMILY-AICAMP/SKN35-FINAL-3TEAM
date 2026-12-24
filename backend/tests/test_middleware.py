@@ -536,6 +536,36 @@ async def test_reply_language_goes_last_in_system_prompt():
     assert response.result[0].content == "답이에요."
 
 
+async def test_current_date_is_told_on_every_model_call():
+    """오늘 날짜를 서버 시계로 매번 넣는다. 밤 12시가 지나면 켜 둔 서버도 새 날짜를 알려 준다."""
+    from datetime import date
+
+    from langchain.agents.middleware import ModelRequest, ModelResponse
+    from langchain_core.messages import AIMessage, SystemMessage
+
+    from core.middleware.current_date import CurrentDateMiddleware
+    from core.middleware.stack import MiddlewareConfig, current_date, load_middleware_config
+    from core.tools.today import kst_today
+
+    seen, days = [], iter([date(2026, 12, 31), date(2027, 1, 1)])
+
+    async def handler(request):
+        seen.append(request.system_prompt)
+        return ModelResponse(result=[AIMessage(content="답")])
+
+    request = ModelRequest(model=None, messages=[], system_message=SystemMessage("기본 지시"))
+    middleware = CurrentDateMiddleware("오늘은 {date} {weekday}이다.", today=lambda: next(days))
+    for _ in range(2):
+        await middleware.awrap_model_call(request, handler)
+    assert seen == ["기본 지시\n\n오늘은 2026년 12월 31일 목요일이다.", "기본 지시\n\n오늘은 2027년 1월 1일 금요일이다."]
+
+    [configured] = current_date(load_middleware_config())  # 설정 문장이 실제 날짜로 채워진다
+    await configured.awrap_model_call(request, handler)
+    today = kst_today()
+    assert f"{today.year}년 {today.month}월 {today.day}일" in seen[-1] and "{" not in seen[-1]
+    assert current_date(MiddlewareConfig(always={}, selectable={})) == []
+
+
 async def test_external_model_sees_placeholders_but_tools_get_real_values():
     """외부 모델에는 [이메일_1] 같은 가림말만 가고, 도구 실행·직원에게 보이는 답은 진짜 값으로 되돌린다."""
     from langchain.agents import create_agent

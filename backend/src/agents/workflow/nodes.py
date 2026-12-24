@@ -561,12 +561,13 @@ def _schema_type(prop: Mapping[str, Any]) -> str:
 
 
 def tool_params(tool: BaseTool) -> list[dict]:
-    """도구가 받는 인자 (모델에 보이는 스키마 그대로). 워크플로 도구 노드가 인자 칸을 만들 때 쓴다."""
+    """도구가 받는 인자 (모델에 보이는 스키마 그대로). 워크플로 도구 노드가 인자 칸을 만들 때 쓴다.
+    기본값이 있는 칸은 필수라도 비워 둘 수 있다."""
     schema = tool.tool_call_schema
     found = schema if isinstance(schema, dict) else schema.model_json_schema() if schema is not None else {}
     required = set(found.get("required", []))
     return [{"name": name, "type": _schema_type(prop), "description": prop.get("description") or None,
-             "required": name in required, "enum": prop.get("enum")}
+             "required": name in required and "default" not in prop, "enum": prop.get("enum")}
             for name, prop in found.get("properties", {}).items()]
 
 

@@ -13,9 +13,11 @@ from datetime import date, datetime
 
 from pgvector.sqlalchemy import HALFVEC
 from sqlalchemy import (CHAR, BigInteger, Boolean, CheckConstraint, Date, DateTime, Float, ForeignKey, Identity, Index, Integer, LargeBinary,
-                        Numeric, String, Text, text)
+                        Numeric, String, Text, TypeDecorator, text)
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from core.renamed_tools import with_current_tools
 
 EMBEDDING_DIM = 2048  # chunk.embedding 차원 — KURE-v3, halfvec(2048)
 MAX_GRADE = 3  # 직원·문서 보안등급: 1 일반(사원부터) · 2 제한(대리부터) · 3 기밀(팀장)
@@ -26,6 +28,21 @@ DOC_GRADE_CHECK = f"security_grade BETWEEN 1 AND {LOCKED_GRADE}"
 
 class Base(DeclarativeBase):
     pass
+
+
+class AgentSpecJSON(TypeDecorator):
+    """에이전트 설정 (JSONB 그대로). 없앤 도구의 예전 ID 가 남아 있으면 읽고 쓸 때 지금 ID 로 바꾼다 (core/renamed_tools.py)."""
+    impl = JSONB
+    cache_ok = True
+
+    def coerce_compared_value(self, op, value):  # spec["tools"] 처럼 안쪽을 꺼내는 질의는 JSONB 와 같게
+        return self.impl.coerce_compared_value(op, value)
+
+    def process_bind_param(self, value, dialect):
+        return with_current_tools(value)
+
+    def process_result_value(self, value, dialect):
+        return with_current_tools(value)
 
 
 def _id() -> Mapped[int]:
@@ -117,7 +134,7 @@ class Agent(Base):
     owner_user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), nullable=False)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
-    draft_spec: Mapped[dict] = mapped_column(JSONB, nullable=False)  # 편집 중인 설정 (게시 전)
+    draft_spec: Mapped[dict] = mapped_column(AgentSpecJSON, nullable=False)  # 편집 중인 설정 (게시 전)
     scope: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'personal'"))
     status: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'active'"))
     disabled_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
@@ -134,7 +151,7 @@ class AgentVersion(Base):
     id: Mapped[int] = _id()
     agent_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("agent.id", ondelete="CASCADE"), nullable=False)
     version_no: Mapped[int] = mapped_column(Integer, nullable=False)
-    spec: Mapped[dict] = mapped_column(JSONB, nullable=False)  # 지시문·모델·툴·서브에이전트·미들웨어 선택
+    spec: Mapped[dict] = mapped_column(AgentSpecJSON, nullable=False)  # 지시문·모델·툴·서브에이전트·미들웨어 선택
     note: Mapped[str | None] = mapped_column(String(200))
     published_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
     published_at: Mapped[datetime] = _now()
@@ -175,7 +192,7 @@ class AgentTemplate(Base):
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
     example: Mapped[str | None] = mapped_column(Text)  # '이렇게 써 보세요' 예시 요청
-    spec: Mapped[dict] = mapped_column(JSONB, nullable=False)  # 초안과 같은 모양 (서브에이전트는 기본 서브에이전트 id)
+    spec: Mapped[dict] = mapped_column(AgentSpecJSON, nullable=False)  # 초안과 같은 모양 (서브에이전트는 기본 서브에이전트 id)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))  # 끄면 사용자 목록에서 빠진다
     updated_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"))
     updated_at: Mapped[datetime] = _now()

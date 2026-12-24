@@ -25,6 +25,11 @@ always:
   # 남기는 것: read_file (큰 툴 결과를 /large_tool_results/ 에 옮겨 두면 read_file 로 이어 읽는다)
   hidden_tools: [ls, glob, grep, write_file, edit_file]
 
+  # 오늘 날짜: 모든 에이전트·서브에이전트가 모델을 부를 때마다 서버 시계(한국 시간)로 넣는다 (core/middleware/current_date.py).
+  # 모델은 오늘을 몰라서, 알려 주지 않으면 날짜 도구를 부르지 않고 지난 연도로 짐작한다. {date}·{weekday} 자리에 들어간다. 비우면 넣지 않는다.
+  current_date:
+    instruction: 오늘은 {date} {weekday}이다(한국 시간). 연도를 말하지 않은 날짜는 올해로 보고, 어제·내일·지난달·최근 같은 말은 오늘을 기준으로 푼다. 날짜나 영업일을 세어야 하면 어림하지 말고 날짜 도구로 계산한다.
+
   # 답 언어: 모든 에이전트·서브에이전트가 모델을 부를 때 시스템 지시 맨 끝에 붙인다 (core/middleware/reply_language.py).
   # deepagents 기본 지시·툴 결과가 영어라 사내 모델이 가끔 영어로 답해서 둔다. 비우면 붙이지 않는다.
   reply_language:

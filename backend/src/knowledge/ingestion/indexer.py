@@ -13,14 +13,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from db.models import Chunk, Doc, DocVersion
 
 
-def build_chunks(parsed: dict, embedder) -> list[dict]:
-    """(스레드에서 실행) 파서 결과 → 청크 + 벡터."""
+def build_chunks(parsed: dict) -> list[dict]:
+    """(스레드에서 실행) 파서 결과 → 청크. 벡터는 embed_chunks 가 채운다."""
     from knowledge.ingestion.chunkers import chunk_document
 
-    chunks = chunk_document(parsed)
-    for chunk, vector in zip(chunks, embedder.embed_docs([c["embed_text"] for c in chunks]) if chunks else [], strict=True):
+    return chunk_document(parsed)
+
+
+def embed_chunks(chunks: list[dict], embedder) -> None:
+    """(스레드에서 실행) 청크마다 벡터를 채운다."""
+    for chunk, vector in zip(chunks, embedder.embed_docs([c["embed_text"] for c in chunks]), strict=True):
         chunk["embedding"] = vector
-    return chunks
 
 
 def _clean(text: str) -> str:

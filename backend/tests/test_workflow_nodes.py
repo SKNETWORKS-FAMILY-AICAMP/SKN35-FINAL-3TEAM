@@ -166,7 +166,7 @@ async def test_switch_cases_can_compare_different_values():
 
 async def test_agent_task_template_and_structured_output_flow_to_next_step():
     env = Env()
-    first = env.agent(call_tool("output_a1", {"risk": 8.0, "summary": "위험"}, "o1"),
+    first = env.agent(answer("위험도는 8이고 위험합니다."), answer('{"risk": 8.0, "summary": "위험"}'),
                       outputs=[{"key": "risk", "type": "number"}, {"key": "summary", "type": "string"}], name="a1")
     second = env.agent(answer("보고서 완료"))
     raw = wf(node("a1", "agent", agent_id=1, version_no=1, task="{{input.case}} 심사",

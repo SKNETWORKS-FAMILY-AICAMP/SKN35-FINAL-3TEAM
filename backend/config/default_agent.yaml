@@ -7,7 +7,7 @@ description: 에이전트를 고르지 않고 바로 물어보는 기본 도우�
 spec:
   model_id: null             # null 이면 models.yaml 의 default
   # 조회만. 외부 MCP 도구(환율·영업일 등)는 그 서버가 꺼지면 이 에이전트 전체가 못 돌기 때문에 넣지 않는다
-  tools: [search_doc, get_doc_chunk, parse_doc, calculate, add, subtract, multiply, today]
+  tools: [search_doc, get_doc_chunk, parse_doc, calculate, today]
   subagents: []
   middleware: []
   system_prompt: |-

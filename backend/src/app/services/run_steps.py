@@ -24,6 +24,7 @@ from langchain_core.tools import BaseTool
 
 from agents.workflow.compiler import LOOP_DONE
 from agents.workflow.nodes import error_text
+from core.renamed_tools import renamed_tools
 
 logger = logging.getLogger(__name__)
 
@@ -60,11 +61,16 @@ class StepLabels:
             subagents = {}
         return cls(tools, subagents)
 
+    def _current(self, name: str) -> str:
+        """없앤 도구를 쓴 지난 대화도 지금 도구 이름으로 보이게."""
+        return name if name in self.tools else renamed_tools().get(name, name)
+
     def tool(self, name: str) -> str:
+        name = self._current(name)
         return self.tools.get(name) or BUILTIN_TOOLS.get(name, (name,))[0]
 
     def is_read(self, name: str) -> bool:
-        return name in self.reads or BUILTIN_TOOLS.get(name, ("", False))[1]
+        return self._current(name) in self.reads or BUILTIN_TOOLS.get(name, ("", False))[1]
 
     def subagent(self, name: str) -> str:
         return self.subagents.get(name) or name

@@ -23,13 +23,13 @@ from typing import Any
 from deepagents import SubAgent, create_deep_agent
 from deepagents.backends import CompositeBackend, StateBackend
 from deepagents.middleware.subagents import GENERAL_PURPOSE_SUBAGENT, CompiledSubAgent
-from langchain.agents.structured_output import ToolStrategy
 from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph.state import CompiledStateGraph
 
 from core.middleware.memory import UserMemoryMiddleware
+from core.middleware.output_fields import OutputFieldsMiddleware
 from core.middleware.stack import MiddlewareChoice, MiddlewareFactory
 from core.run_context import RunContext
 
@@ -98,7 +98,8 @@ def build_agent(
     user_memory: bool = True,
 ) -> CompiledStateGraph:
     """AgentSpec 하나를 실행 가능한 그래프로 만든다. 실행할 때 context=RunContext(...) 를 넘긴다.
-    response_format: 워크플로 칸이 받을 구조화 출력 (pydantic 모델). 결과는 state["structured_response"].
+    response_format: 워크플로 칸이 받을 구조화 출력 (pydantic 모델). 답을 마친 뒤 채운다 (core/middleware/output_fields.py).
+        결과는 state["structured_response"].
     actor: 이 에이전트의 실행 주체 (감사 기록용). 비우면 메인 에이전트.
     user_memory: 메인 에이전트에 사용자 기억을 붙일지. 서브에이전트에는 붙이지 않는다 (참조 에이전트·워크플로 칸은 False)."""
     actor = dict(actor or {"kind": "main", "name": spec.name})
@@ -142,11 +143,10 @@ def build_agent(
         model=main_model,
         tools=main_tools,
         system_prompt=spec.system_prompt,
-        middleware=main_middleware,
+        middleware=[*([OutputFieldsMiddleware(response_format)] if response_format else []), *main_middleware],
         subagents=subagents,
         backend=CompositeBackend(default=StateBackend(), routes={"/memories/": memory.memory_backend}) if memory else None,
         context_schema=RunContext,
-        response_format=ToolStrategy(response_format) if response_format else None,
         checkpointer=checkpointer,
         name=spec.name,
     )

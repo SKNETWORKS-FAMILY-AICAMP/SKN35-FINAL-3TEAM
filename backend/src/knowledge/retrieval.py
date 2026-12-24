@@ -22,6 +22,7 @@ pgvector HNSW 는 거리 순으로 후보를 뽑은 뒤 WHERE 조건을 거르�
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Iterable
 from typing import NamedTuple
 
@@ -99,6 +100,24 @@ def readable_conditions(*, dept_id: int | None, security_grade: int,
         allowed = or_(allowed, _personal(personal))
     return [allowed, *([Doc.id.in_(list(doc_ids))] if doc_ids is not None else []),
             *([Chunk.flagged.is_(None)] if hide_flagged() else [])]  # 적재 때 지시문 판정에 걸린 청크 (core/safeguard.py)
+
+
+def plain_name(text: str) -> str:
+    """이름 견주기용: 띄어쓰기·기호를 빼고 소문자로."""
+    return re.sub(r"[^0-9a-z가-힣]", "", text.casefold())
+
+
+async def has_document(session: AsyncSession, name: str, **scope) -> bool:
+    """볼 수 있는 문서(doc_conditions 와 같은 조건) 가운데 이 이름으로 부를 만한 문서가 있는지.
+    줄여 부른 이름(여비규정 → 여비지급규정)과 뒤에 말을 붙인 이름(여비지급규정 별표)도 같은 문서로 본다."""
+    asked = plain_name(name)
+    if not asked:
+        return False
+    title = func.regexp_replace(func.lower(Doc.title), "[^0-9a-z가-힣]", "", "g")
+    query = (select(Doc.id).join(DocVersion, DocVersion.doc_id == Doc.id)
+             .where(*doc_conditions(**scope), title != "",
+                    or_(title.like(f"%{'%'.join(asked)}%"), func.strpos(asked, title) > 0)).limit(1))
+    return (await session.scalar(query)) is not None
 
 
 def _base_select(*extra):

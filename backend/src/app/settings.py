@@ -26,6 +26,7 @@ class AppSettings:
     audit_csv_max_rows: int
     audit_csv_max_days: int
     doc_categories: tuple[str, ...]
+    ingest_lanes: int
 
 
 @cache
@@ -41,4 +42,5 @@ def settings(path: str | None = None) -> AppSettings:
         audit_csv_max_rows=csv["max_rows"],
         audit_csv_max_days=csv["max_days"],
         doc_categories=tuple(raw["doc_categories"]),
+        ingest_lanes=raw["ingest"]["lanes"],
     )

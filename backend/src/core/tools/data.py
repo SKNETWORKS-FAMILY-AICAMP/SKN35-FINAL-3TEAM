@@ -32,6 +32,11 @@ class DataItem(TypedDict, total=False):
     previous_as_of: str
     change: Any       # 직전 대비 증감 (코드가 계산)
     change_pct: Any   # 직전 대비 증감률 % (코드가 계산)
+    period_first: Any        # 기간 조회: 기간 첫 관측값 (직전 값이 아니다)
+    period_first_as_of: str
+    period_change: Any       # 기간 첫 관측 대비 증감 (코드가 계산)
+    period_change_pct: Any
+    level_note: str   # 기간 조회: 물어본 기준값을 넘거나 내려간 날
     note: str
     since: str        # 같은 값이 처음 관측된 날 (값이 오래 그대로일 때)
     status: str       # 요청 기준일 대비 확인 상태 (예: 요청일과 관측일 다름, 값 없음)

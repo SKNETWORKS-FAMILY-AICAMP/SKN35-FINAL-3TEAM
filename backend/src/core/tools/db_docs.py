@@ -23,6 +23,10 @@ DEFAULT_TOP_K = 5  # 검색 실험: 정답이 99% 이상 들어오는 가장 작
 SEARCH_MODES = ("vector", "hybrid")
 PREVIEW_LENGTH = 500
 
+# 직원이 이름을 말한 문서가 없을 때 결과에 붙이는 말. 없으면 모델이 뜻이 가까운 다른 문서의 내용을 그 문서의 내용이라고 답한다
+NO_DOCUMENT_NOTE = ("'{name}'이라는 이름의 문서는 찾지 못했습니다(없거나 볼 수 없는 문서). matches는 이름이 다른 문서이고 '{name}'의 내용이 아닙니다. "
+                    "'{name}'에 무엇이 적혀 있는지 물은 것이면 찾지 못했다고 답하고, 내용을 물은 것이면 matches로 답하세요.")
+
 SEARCH_DOC_SPEC = ToolSpec(
     name="search_doc",
     display_name="내규·지침 검색",
@@ -38,8 +42,13 @@ SEARCH_DOC_SPEC = ToolSpec(
     ),
     parameters={
         "type": "object",
-        "properties": {"query": {"type": "string", "description": "예시 : 서류 반려"}},
-        "required": ["query"],
+        "properties": {
+            # 필수로 둔다: 선택 칸이면 라온이 채우지 않는다. 기본값이 있어 워크플로 화면에서는 비워도 된다
+            "document": {"type": "string", "default": "", "description": "사용자가 말한 문서 이름 그대로. "
+                                                          "문서 이름을 말하지 않았으면 빈 글(\"\")"},
+            "query": {"type": "string", "description": "예시 : 서류 반려"},
+        },
+        "required": ["document", "query"],
     },
 )
 
@@ -112,6 +121,17 @@ def _source(row: dict) -> str:
     return "개인 문서" if row.get("scope") == "personal" else "사내 문서"
 
 
+def _said_name(call: ToolCall) -> str:
+    """직원이 실제로 말한 문서 이름. 모델이 짐작해 채운 이름(직원의 말에 없는 것)은 쓰지 않는다."""
+    from knowledge.retrieval import plain_name
+
+    name = call.arguments.get("document")
+    if not isinstance(name, str) or not plain_name(name):
+        return ""
+    words = [call.context.get("question") or "", *(call.context.get("earlier") or [])]
+    return name.strip() if any(plain_name(name) in plain_name(said) for said in words) else ""
+
+
 def _session_factory():
     from db.engine import session_scope
     return session_scope()
@@ -157,7 +177,7 @@ class DbSearchDocsTool(_PinnedScope):
             self.pinned_docs = pinned_docs
 
     async def run(self, call: ToolCall) -> ToolResult:
-        from knowledge.retrieval import hybrid_search, principal_access, search_chunks
+        from knowledge.retrieval import has_document, hybrid_search, plain_name, principal_access, search_chunks
 
         query = call.arguments.get("query")
         if not isinstance(query, str):
@@ -166,8 +186,12 @@ class DbSearchDocsTool(_PinnedScope):
         if not query:
             return ToolResult(call.call_id, False, "검색어를 입력해 주세요.")
 
+        name = _said_name(call)
+        if name and plain_name(name) not in plain_name(query):  # 문서 이름을 따로 넘기면 검색어에서 빠진다
+            query = f"{name} {query}"
         access = principal_access(call.principal)
         rows: list[dict] = []
+        named = True
         if access is not None:
             try:
                 doc_ids = await self._scope(call)
@@ -180,6 +204,8 @@ class DbSearchDocsTool(_PinnedScope):
                         rows = await hybrid_search(session, query, qvec, **scope)
                     else:
                         rows = await search_chunks(session, qvec, **scope)
+                    if name:
+                        named = await has_document(session, name, **access._asdict(), doc_ids=doc_ids, personal=personal)
                 if self.reranker is not None and rows:
                     rows = [{**r, "score": r["rerank_score"]} for r in
                             await asyncio.to_thread(self.reranker.rerank, query, rows, self.top_k)]
@@ -197,7 +223,8 @@ class DbSearchDocsTool(_PinnedScope):
             "score": r["score"],
         } for r in rows]
         backend = f"db_{self.mode}" + ("_rerank" if self.reranker is not None else "")
-        payload = {"query": query, "matches": matches, "search_backend": backend}
+        payload = {"query": query, **({} if named else {"note": NO_DOCUMENT_NOTE.format(name=name)}),
+                   "matches": matches, "search_backend": backend}
         return ToolResult(call.call_id, True, json.dumps(payload, ensure_ascii=False), data=payload)
 
 

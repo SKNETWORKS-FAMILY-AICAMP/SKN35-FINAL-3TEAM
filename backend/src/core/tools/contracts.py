@@ -41,7 +41,9 @@ class ApprovalPreview(TypedDict):
 
 
 class Tool(Protocol):
-    """선택: async def approval_preview(call) -> ApprovalPreview | None 를 두면 승인을 요청하기 직전에 부른다. 읽기만 해야 한다."""
+    """선택 1: async def approval_preview(call) -> ApprovalPreview | None 를 두면 승인을 요청하기 직전에 부른다. 읽기만 해야 한다.
+    선택 2: async def check(call) -> str | None 를 두면 승인을 처음 요청하기 전에 부른다. 이대로는 실행할 수 없으면 그 이유를 돌려준다
+    (빠진 입력, 지난 시각 등). 그러면 승인 카드를 띄우지 않고 이유를 모델에 돌려줘 고쳐 부르게 한다. 읽기만 해야 하고 run 과 같은 검사를 쓴다."""
 
     spec: ToolSpec
 

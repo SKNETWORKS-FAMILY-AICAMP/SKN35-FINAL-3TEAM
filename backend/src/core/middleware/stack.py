@@ -5,7 +5,7 @@
      · 문서 등급 라벨(외부 전송 검사) · 주입 거르기 · URL 검사(사내망·허용 도메인) · 권한 · 읽기 툴 재시도 · 툴 시간 제한
   B. 사용자가 빌더에서 고른 미들웨어 (config/middleware.yaml 의 selectable 안에서만).
      그 뒤에 사용자 기억(core/middleware/memory.py) — memory=True 로 부른 메인 에이전트에만, GuardDeps.memory 가 있을 때 붙는다.
-  C. 답 언어 지시·답 글 군더더기 지우기 (always.reply_language) — 맨 안쪽이라 시스템 지시의 맨 끝에 붙는다.
+  C. 오늘 날짜(always.current_date) → 답 언어 지시·답 글 군더더기 지우기(always.reply_language) — 맨 안쪽이라 시스템 지시의 맨 끝에 붙는다.
 B 는 A 안쪽에 붙으므로 A 를 건너뛸 수 없다. 설정 값은 config/middleware.yaml 에서 읽는다 (core/config.py 가 찾는다).
 """
 
@@ -28,6 +28,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import BaseTool
 
 from core.middleware.call_limit import CallLimitMiddleware
+from core.middleware.current_date import CurrentDateMiddleware
 from core.middleware.egress import EgressMiddleware, EgressPolicy
 from core.middleware.hidden_tools import hidden_tools
 from core.middleware.injection_guard import InjectionGuard, InjectionGuardMiddleware
@@ -137,6 +138,12 @@ def tool_middleware(config: MiddlewareConfig, deps: GuardDeps, model: ModelSpec 
     return stack
 
 
+def current_date(config: MiddlewareConfig) -> list[AgentMiddleware]:
+    """오늘 날짜 알림. 설정 문장이 비어 있으면 붙이지 않는다."""
+    instruction = ((config.always.get("current_date") or {}).get("instruction") or "").strip()
+    return [CurrentDateMiddleware(instruction)] if instruction else []
+
+
 def reply_language(config: MiddlewareConfig) -> list[AgentMiddleware]:
     """답 언어 지시. 설정 문장이 비어 있으면 붙이지 않는다."""
     raw = config.always.get("reply_language") or {}
@@ -190,6 +197,6 @@ def middleware_factory(config: MiddlewareConfig, deps: GuardDeps, catalog: Model
         return (always_middleware(config, deps, catalog.get(model_id), actor)
                 + selected_middleware(config, choices)
                 + ([UserMemoryMiddleware(deps.memory, extractor)] if memory and deps.memory is not None else [])
-                + reply_language(config))
+                + current_date(config) + reply_language(config))
 
     return build
