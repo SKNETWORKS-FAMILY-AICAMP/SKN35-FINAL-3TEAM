@@ -68,8 +68,8 @@ async def test_business_count_tells_the_days_it_skipped():
     assert counted["target_date"] == "2026-12-28" and "target_day_type" not in counted
     assert [(d["date"], d["reason"]) for d in counted["skipped_days"]] == [
         ("2026-12-25", "휴일"), ("2026-12-26", "주말"), ("2026-12-27", "주말")]
-    assert "2026-12-25 금요일이고 휴일이라 영업일이 아님" in counted["note"]  # 달력으로 1일 뒤(내일)와 헷갈리지 않게
-    assert "note" not in await run(base_date="2026-12-21", days=1, mode="business")
+    assert list(counted)[0] == "answer" and "2026-12-25 금요일): 휴일이라 영업일이 아님. 1영업일 뒤: 2026-12-28 월요일" in counted["answer"]  # 달력으로 1일 뒤(내일)와 헷갈리지 않게
+    assert "answer" not in await run(base_date="2026-12-21", days=1, mode="business")
     same = await run(base_date="2026-12-25", days=0, mode="business")
     assert same["base_day_type"] == same["target_day_type"] == "휴일이라 영업일이 아님"
     assert (await run(base_date="2026-12-24", days=200, mode="business"))["skipped_days"].startswith("쉬는 날 ")

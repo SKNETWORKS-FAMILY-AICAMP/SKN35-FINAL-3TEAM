@@ -12,6 +12,7 @@ WEEKDAYS = (
     "금요일", "토요일", "일요일",
 )
 
+RELATIVE_DAYS = {1: "내일", 2: "모레", -1: "어제", -2: "그저께"}  # 오늘을 기준으로 셀 때 직원이 쓰는 말
 AHEAD_DAYS = 7  # 오늘을 물으면 며칠 앞까지 쉬는 날을 함께 알려 줄지
 MAX_SKIPPED_DAYS = 31  # 영업일을 세며 건너뛴 날을 하나씩 적는 최대 개수 (넘으면 몇 일인지만)
 
@@ -227,9 +228,12 @@ class TodayTool:
                 payload["skipped_days"] = skipped if len(skipped) <= MAX_SKIPPED_DAYS else f"쉬는 날 {len(skipped)}일"
                 plain = date.fromisoformat(calculate_target_date(base_date, days))
                 if days and (plain.weekday() >= 5 or plain in holidays):
-                    # '내일 영업일이야?' 를 1영업일 뒤로 물어보고 그 결과(다음 영업일)를 내일이라고 답했다 (12-24 실측)
-                    payload["note"] = (f"달력으로 {abs(days)}일 {'뒤' if days > 0 else '전'}은 {plain} {WEEKDAYS[plain.weekday()]}이고 "
-                                       f"{day_type(plain, holidays)}. target_date 는 쉬는 날을 건너뛰고 센 다른 날")
+                    # '내일 영업일이야?' 를 1영업일 뒤로 물어보고 그 결과(다음 영업일)를 내일이라고 답했다 (12-24 서버: 7번 중 5번).
+                    # 그대로 옮기면 되는 문장을 맨 앞에 준다
+                    spoken = RELATIVE_DAYS.get(days) if base_date == get_today()["date"] else None
+                    payload = {"answer": (f"{spoken or f'달력으로 {abs(days)}일 ' + ('뒤' if days > 0 else '전')}({plain} {WEEKDAYS[plain.weekday()]}): "
+                                          f"{day_type(plain, holidays)}. {abs(days)}영업일 {'뒤' if days > 0 else '전'}: "
+                                          f"{target_date} {payload['target_weekday']}"), **payload}
 
         payload.update(await asyncio.to_thread(self._business_days, payload))
         return ToolResult(call.call_id, True, json.dumps(payload, ensure_ascii=False), data=payload,)
