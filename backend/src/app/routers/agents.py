@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import cast, func, or_, select, update
 from sqlalchemy.dialects.postgresql import JSONPATH
@@ -24,17 +24,21 @@ from app.services.agent_sharing import (
 )
 from app.services.auth import principal_for
 from app.services.live_runs import TestThread, new_test_thread, test_agent_id
+from app.services.mcp_servers import is_extra
 from app.services.runs import run_usage
 from app.services.template_icons import without_icon
+from app.services.workflow_sharing import decide_workflow_share, used_agents, visible_workflow_shares
 from app.settings import settings
 from core.middleware.stack import load_middleware_config
 from core.models import load_catalog, model_ready
 from core.run_context import RunContext, knowledge_of
 from db.models import (Agent, AgentShareRequest, AgentTemplate, AgentVersion, AuditLog, ChatSession, Dept, Doc, User,
-                       Workflow, WorkflowRelease)
+                       Workflow, WorkflowRelease, WorkflowShareRequest)
 from permission.contracts import ADMIN, DEPT_HEAD, Decision
 
 router = APIRouter(prefix="/api", tags=["agent sharing"])
+
+ShareId = Annotated[str, Path(pattern=r"^w?\d{1,18}$")]  # 숫자는 에이전트, w 로 시작하면 워크플로 공유 요청
 
 
 class AgentIn(BaseModel):
@@ -129,7 +133,7 @@ async def shares_out(session: Database, shares: list[AgentShareRequest], actor: 
                   .where(Agent.id.in_([share.agent_id for share in shares])))).all())
     decidable = {share.id: await can_decide_share(session, share, actor) for share in shares}
     return [{
-        "id": share.id, "agent_id": share.agent_id, "version_no": share.version_no,
+        "id": share.id, "kind": "agent", "name": names[share.agent_id], "agent_id": share.agent_id, "version_no": share.version_no,
         "scope": share.requested_scope, "status": share.status,
         "stage": (ADMIN if share.requested_scope == "company" else DEPT_HEAD) if share.status == "pending" else None,
         "requested_by": users.get(share.requester_id),
@@ -143,6 +147,23 @@ async def shares_out(session: Database, shares: list[AgentShareRequest], actor: 
         "requested_at": share.requested_at, "decided_at": share.decided_at,
         "decider": refs.get(share.decided_by),
         "can_decide": decidable[share.id],
+    } for share in shares]
+
+
+async def workflow_shares_out(session: Database, shares: list[WorkflowShareRequest], actor: User):
+    """shares_out 과 같은 모양. id 는 에이전트 요청과 겹치지 않게 앞에 w 를 붙인다."""
+    ids = {value for share in shares for value in (share.requester_id, share.decided_by) if value is not None}
+    refs = {user.id: {"id": user.id, "name": user.name, "dept_name": dept} for user, dept in await session.execute(
+        select(User, Dept.name).join(Dept, Dept.id == User.dept_id).where(User.id.in_(ids)))}
+    names = dict((await session.execute(select(Workflow.id, Workflow.name)
+                                        .where(Workflow.id.in_([share.workflow_id for share in shares])))).all())
+    return [{
+        "id": f"w{share.id}", "kind": "workflow", "name": names[share.workflow_id], "workflow_id": str(share.workflow_id),
+        "version_no": share.release_no, "requested_scope": share.requested_scope, "status": share.status,
+        "comment": share.comment, "decision_comment": share.decision_comment, "safeguard": None,
+        "requester": refs.get(share.requester_id), "decider": refs.get(share.decided_by),
+        "requested_at": share.requested_at, "decided_at": share.decided_at,
+        "can_decide": await can_decide_share(session, share, actor),
     } for share in shares]
 
 
@@ -208,9 +229,10 @@ async def get_catalog(user: CurrentUser, session: Database, request: Request):
                    "effect": (tool.metadata or {}).get("effect", "write"),
                    "needs_approval": (tool.metadata or {}).get("requires_approval", False)
                    or (tool.metadata or {}).get("effect") == "send",
-                   "category": (tool.metadata or {}).get("domain"), "description": tool.description,
+                   "category": (tool.metadata or {}).get("domain"),
+                   "description": (tool.metadata or {}).get("summary") or tool.description,
                    "uses_knowledge": bool((tool.metadata or {}).get("uses_knowledge")),
-                   "mcp_server": owner.get(name), "params": tool_params(tool)}
+                   "mcp_server": owner.get(name), "mcp_extra": is_extra(tool), "params": tool_params(tool)}
                   for name, tool in tools.items()],
         "subagents": [{"id": key, "label": entry.label, "icon": entry.icon, "description": entry.spec.description, "tools": entry.spec.tools}
                       for key, entry in load_subagents().items() if all(name in tools for name in entry.spec.tools)],
@@ -221,6 +243,8 @@ async def get_catalog(user: CurrentUser, session: Database, request: Request):
         # 서브에이전트로 쓸 수 있는 게시 에이전트. 초안 subagents 에 {agent_id, version_no, name?, description?} 로 넣는다.
         # 다른 게시 에이전트를 쓰는 에이전트는 서브에이전트로 쓸 수 없다 (한 단계만) — subagent_ok=false
         "published_agents": [{"id": row.id, "name": row.name, "description": row.description, "scope": row.scope,
+                              "creator_name": row.creator_name, "mine": row.creator_id == user.id,
+                              "tools": (row.published_spec or {}).get("tools") or [],
                               "latest_version_no": row.latest_version_no,
                               "subagent_ok": not any(is_agent_ref(item)
                                                      for item in (row.published_spec or {}).get("subagents") or [])}
@@ -329,6 +353,20 @@ async def get_agent(agent_id: int, user: CurrentUser, session: Database):
             "has_unpublished_changes": manages and (not versions or agent.updated_at > versions[0][0].published_at),
             "versions": [{"version_no": version.version_no, "note": version.note, "published_at": version.published_at,
                           "published_by": {"name": publisher} if publisher else None} for version, publisher in versions]}
+
+
+@router.get("/agents/{agent_id}/versions/{version_no}")
+async def get_agent_version(agent_id: int, version_no: int, user: CurrentUser, session: Database):
+    """게시 버전이 무슨 일을 하는지 (워크플로 칸의 미리보기). 쓸 수 있는 에이전트는 복사도 할 수 있으므로 설정을 그대로 보인다."""
+    spec = await session.scalar(select(AgentVersion.spec).where(
+        AgentVersion.agent_id == agent_id, AgentVersion.version_no == version_no))
+    if spec is None or not await can_use_agent(session, agent_id, user.login_id):
+        raise HTTPException(404, "볼 수 있는 에이전트 버전이 없습니다.")
+    agent = await session.get(Agent, agent_id)
+    return {"agent_id": agent_id, "version_no": version_no, "description": agent.description,
+            "can_edit": await can_manage_agent(session, agent, user), "system_prompt": spec.get("system_prompt") or "",
+            "tools": spec.get("tools") or [], "subagents": len(spec.get("subagents") or []),
+            "knowledge": len(spec.get("knowledge") or [])}
 
 
 @router.patch("/agents/{agent_id}")
@@ -491,14 +529,30 @@ async def create_share(agent_id: int, body: ShareIn, user: CurrentUser, session:
 @router.get("/share-requests")
 async def list_shares(user: CurrentUser, session: Database,
                       status: Literal["pending", "approved", "rejected"] | None = None):
-    requests = await visible_share_requests(session, user.login_id)
-    return await shares_out(session, [item for item in requests if status is None or item.status == status], user)
+    """에이전트와 워크플로의 공유 요청을 최근 순으로."""
+    items = [*await shares_out(session, await visible_share_requests(session, user.login_id), user),
+             *await workflow_shares_out(session, await visible_workflow_shares(session, user.login_id), user)]
+    return sorted((item for item in items if status is None or item["status"] == status),
+                  key=lambda item: item["requested_at"], reverse=True)
+
+
+async def _workflow_share_detail(session: Database, request_id: int, user: User) -> dict:
+    share = next((item for item in await visible_workflow_shares(session, user.login_id) if item.id == request_id), None)
+    if share is None:
+        raise HTTPException(404, "공유 요청을 찾을 수 없습니다.")
+    graph = await session.scalar(select(WorkflowRelease.graph).where(
+        WorkflowRelease.workflow_id == share.workflow_id, WorkflowRelease.release_no == share.release_no))
+    (item,) = await workflow_shares_out(session, [share], user)
+    return {**item, "submitted_graph": graph, "agents": await used_agents(session, graph, share.dept_id)}
 
 
 @router.get("/share-requests/{request_id}")
-async def share_detail(request_id: int, user: CurrentUser, session: Database):
-    """결정하기 전에 보는 제출본 (지시문·도구·지식 문서). 목록에 보이는 사람(요청자·결정하는 부서장·관리자)만 연다."""
-    share = next((item for item in await visible_share_requests(session, user.login_id) if item.id == request_id), None)
+async def share_detail(request_id: ShareId, user: CurrentUser, session: Database):
+    """결정하기 전에 보는 제출본 (지시문·도구·지식 문서, 워크플로는 단계와 쓰는 에이전트).
+    목록에 보이는 사람(요청자·결정하는 부서장·관리자)만 연다."""
+    if request_id.startswith("w"):
+        return await _workflow_share_detail(session, int(request_id[1:]), user)
+    share = next((item for item in await visible_share_requests(session, user.login_id) if item.id == int(request_id)), None)
     if share is None:
         raise HTTPException(404, "공유 요청을 찾을 수 없습니다.")
     agent = await session.get(Agent, share.agent_id)
@@ -516,8 +570,12 @@ async def share_detail(request_id: int, user: CurrentUser, session: Database):
 
 
 @router.post("/share-requests/{request_id}/decision")
-async def review_share(request_id: int, body: DecisionIn, user: CurrentUser, session: Database):
-    share = await decide_share(session, request_id, user.login_id, body.approved, body.comment)
-    (result,) = await shares_out(session, [share], user)
+async def review_share(request_id: ShareId, body: DecisionIn, user: CurrentUser, session: Database):
+    if request_id.startswith("w"):
+        share = await decide_workflow_share(session, int(request_id[1:]), user.login_id, body.approved, body.comment)
+        (result,) = await workflow_shares_out(session, [share], user)
+    else:
+        share = await decide_share(session, int(request_id), user.login_id, body.approved, body.comment)
+        (result,) = await shares_out(session, [share], user)
     await session.commit()
     return result

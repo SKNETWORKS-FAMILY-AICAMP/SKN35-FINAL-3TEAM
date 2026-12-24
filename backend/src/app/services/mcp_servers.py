@@ -5,7 +5,8 @@
 - 주소·토큰은 화면에서 넣지 않는다. 운영자가 환경변수로 정해 둔 것만 쓴다.
   기본 서버는 tools.yaml 의 url_env·token_env, 범용 서버는 ARGUS_MCP_PROFILES 의 프로필({이름: 접두어} → 접두어_URL·_TOKEN).
 - 기본 서버는 켜기와 도구별 켜기만 바꾼다. 효과(read/write/send)는 코드가 정하므로 바꾸지 않는다 (발송 툴을 조회로 바꿔 승인을 건너뛰지 못하게).
-- 범용 서버의 도구 이름은 '서버id__도구', 효과는 서버가 알려 준 값이나 이름으로 짐작하고 관리자가 고친다.
+- 범용 서버의 도구 id 는 '서버id__도구', 효과는 서버가 알려 준 값이나 이름으로 짐작하고 관리자가 고친다.
+  직원에게 보일 이름(display_name)과 한 줄 설명(summary)도 관리자가 고친다. 모델은 서버가 준 설명을 그대로 읽는다.
 - 연결해 볼 때마다 mcp_probe 에 상태·응답 시간을 남긴다.
 - 서버마다 외부 여부(external)·보낼 수 있는 최고 문서 등급(max_doc_grade)을 두고, 툴 이름 → 서버(destinations)를
   반출 검사(core/middleware/egress.py)에 넘긴다. 기본 서버는 tools.yaml 값을 뜰 때마다 옮겨 적고 화면에서 바꾸지 않는다.
@@ -44,6 +45,7 @@ ID_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 EXTRA_DOMAIN = "외부 MCP"
 HIDDEN_TOOLS = {"account_connection_status"}  # 서버가 내놓아도 에이전트에 주지 않는 도구
 Effect = Literal["read", "write", "send"]
+SHOWN = ("display_name", "summary")  # 관리자가 고치는, 직원에게 보일 이름·한 줄 설명
 Lister = Callable[[McpServer], Awaitable[list]]  # 서버 → MCP 도구 목록 (시험에서 바꾼다)
 
 
@@ -57,6 +59,11 @@ class McpError(ValueError):
 
 async def _list(server: McpServer) -> list:
     return await server.list_tools()
+
+
+def is_extra(tool: BaseTool) -> bool:
+    """관리자가 등록한 외부 MCP 의 도구인지. 워크플로 도구 칸에서는 고르지 않고 에이전트에 넣어 쓴다."""
+    return (tool.metadata or {}).get("domain") == EXTRA_DOMAIN
 
 
 def _now() -> datetime:
@@ -91,7 +98,7 @@ class McpHub:
 
     async def start(self) -> None:
         """DB 에 없는 기본 서버를 옮겨 적고, 모든 서버를 연결해 툴을 맞춘다."""
-        for name in [n for n, t in self.live.items() if (t.metadata or {}).get("domain") == EXTRA_DOMAIN]:
+        for name in [n for n, t in self.live.items() if is_extra(t)]:
             self.live.pop(name)  # 환경변수로 만든 범용 툴은 DB 기준으로 다시 만든다
         async with self.lock, self.sessions() as session:
             known = set((await session.scalars(select(McpServerRow.id))).all())
@@ -138,7 +145,7 @@ class McpHub:
             "id": row.id, "label": row.label, "builtin": row.builtin, "profile": row.profile,
             "enabled": row.enabled, "external": row.external, "max_doc_grade": row.max_doc_grade, "status": row.status, "error": row.error,
             "latency_ms": row.latency_ms, "checked_at": row.checked_at,
-            "tools": [{**tool, **{k: v for k, v in (settings.get(tool["id"]) or {}).items() if k in ("effect", "enabled")}}
+            "tools": [{**tool, **{k: v for k, v in (settings.get(tool["id"]) or {}).items() if k in ("effect", "enabled", *SHOWN)}}
                       for tool in row.tools or []],
         }
 
@@ -179,6 +186,8 @@ class McpHub:
                     current = next((t for t in shown["tools"] if t["id"] == change["id"]), None)
                     if current is not None and change.get("effect", current["effect"]) != current["effect"]:
                         raise McpError(f"{current['display_name']}: 기본 서버 도구의 효과는 바꿀 수 없어요.")
+                    if any(key in change for key in SHOWN):
+                        raise McpError("기본 서버 도구의 이름·설명은 바꿀 수 없어요 (배포 설정 tools.yaml).")
             else:
                 if body.get("profile"):
                     _profile(body["profile"])
@@ -281,7 +290,14 @@ class McpHub:
             row.status, row.error = "error", f"다른 도구와 이름이 겹쳐요: {', '.join(clash)}"
             return
         enabled = [t for t in made if (settings.get(t.spec.name) or {}).get("enabled", True)]
-        self.live.update(tool_registry(self.wrap(t) for t in enabled))
+        for t in enabled:
+            if name := (settings.get(t.spec.name) or {}).get("display_name"):
+                t.spec = dataclasses.replace(t.spec, display_name=name)
+        registered = tool_registry(self.wrap(t) for t in enabled)
+        for name, tool in registered.items():
+            if summary := (settings.get(name) or {}).get("summary"):
+                tool.metadata = {**(tool.metadata or {}), "summary": summary}
+        self.live.update(registered)
         self.generic[row.id] = [t.spec.name for t in enabled]
         self.destinations.update({t.spec.name: _destination(row) for t in enabled})
 
@@ -330,7 +346,7 @@ def _profile(name: str | None) -> str:
 
 
 def _settings(current: Mapping[str, Any], changes: list | None) -> dict:
-    """화면의 도구별 효과·켜기 → tool_settings."""
+    """화면의 도구별 효과·켜기·보일 이름·설명 → tool_settings. 이름·설명을 비우면 서버가 준 것으로 돌아간다."""
     out = {key: dict(value) if isinstance(value, Mapping) else value for key, value in current.items()}
     for change in changes or []:
         entry = out.setdefault(change["id"], {})
@@ -338,6 +354,11 @@ def _settings(current: Mapping[str, Any], changes: list | None) -> dict:
             entry["effect"] = change["effect"]
         if "enabled" in change:
             entry["enabled"] = bool(change["enabled"])
+        for key in SHOWN:
+            if text := (change.get(key) or "").strip():
+                entry[key] = text
+            elif key in change:
+                entry.pop(key, None)
     return out
 
 
@@ -347,6 +368,7 @@ def _tool_out(tool_id: str, name: str, tool: BaseTool | None, spec=None) -> dict
         "id": tool_id, "name": name,
         "description": (spec.description if spec else tool.description) or None,
         "display_name": spec.label if spec else meta.get("display_name", tool_id),
+        "summary": meta.get("summary"),
         "effect": spec.effect if spec else meta.get("effect", "write"),
         "enabled": True,
     }

@@ -6,7 +6,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, union_all
 from sqlalchemy.exc import IntegrityError
 
 from agents.deep.subagents import load_subagents
@@ -17,7 +17,7 @@ from app.services.screen_access import screen_permissions
 from app.settings import settings
 from db.models import (
     MAX_GRADE, Agent, AgentShareRequest, AgentVersion, ApprovalRequest, AuditLog, Dept, PasswordReset, PolicyRule, ScreenRole,
-    ScreenRoleAssignment, User, UserAdditionalDept, UserRole, WorkflowRun,
+    ScreenRoleAssignment, User, UserAdditionalDept, UserRole, WorkflowRun, WorkflowShareRequest,
 )
 from permission.checker import validate_rules
 from permission.contracts import ADMIN, BUILTIN_ROLES, ConditionOp
@@ -91,10 +91,10 @@ async def dashboard(session: Database, days: Annotated[int, Query(ge=1, le=31)] 
                         headers={"Content-Disposition": 'attachment; filename="usage-report.csv"'})
     pending_execution = await session.scalar(
         select(func.count()).select_from(ApprovalRequest).where(ApprovalRequest.status == "pending"))
+    waiting = union_all(*(select(request.requested_at).where(request.status == "pending", request.requested_scope == "company")
+                          for request in (AgentShareRequest, WorkflowShareRequest))).subquery()
     pending_share, oldest_share = (await session.execute(
-        select(func.count(), func.min(AgentShareRequest.requested_at)).where(
-            AgentShareRequest.status == "pending", AgentShareRequest.requested_scope == "company")
-    )).one()
+        select(func.count(), func.min(waiting.c.requested_at)).select_from(waiting))).one()
     active_users = await session.scalar(select(func.count()).select_from(User).where(User.is_active))
     recently_signed_in = await session.scalar(select(func.count()).select_from(User).where(
         User.is_active, User.last_login_at >= lower, User.last_login_at < upper,
@@ -447,6 +447,8 @@ class McpToolIn(BaseModel):
     id: str
     effect: Literal["read", "write", "send"] | None = None
     enabled: bool | None = None
+    display_name: str | None = Field(default=None, max_length=100)  # 직원에게 보일 이름. 빈 글이면 서버가 준 이름으로
+    summary: str | None = Field(default=None, max_length=200)  # 직원에게 보일 한 줄 설명. 빈 글이면 서버가 준 설명으로
 
 
 class McpServerIn(BaseModel):

@@ -1,0 +1,57 @@
+"""문서로 저장(save_document): 자유 형식의 글이 문서함에 들어가고 DOCX 로 받을 수 있는지."""
+
+from io import BytesIO
+
+from docx import Document
+
+from app.services.document_render import render_docx
+from app.services.documents import DocumentStore
+from core.tools.save_document import SaveDocumentTool, text_blocks
+from permission.contracts import Principal, ToolCall
+
+BODY = """# 11월 민원 요약
+
+모두 **32건**이에요.
+지난달보다 늘었어요.
+
+## 유형별
+| 유형 | 건수 |
+|---|---:|
+| 창구 | 12 |
+| 앱 |
+- 대기 시간
+- 이체 오류
+"""
+
+
+def test_text_becomes_document_blocks():
+    assert text_blocks(BODY, "11월 민원 요약") == [  # 본문 첫 줄에 또 적은 제목은 뺀다
+        {"type": "paragraph", "text": "모두 32건이에요.\n지난달보다 늘었어요."},
+        {"type": "heading", "level": 2, "text": "유형별"},
+        {"type": "table", "columns": ["유형", "건수"], "rows": [["창구", "12"], ["앱", ""]]},
+        {"type": "list", "items": ["대기 시간", "이체 오류"]},
+    ]
+    assert text_blocks("- 하나\n\n- 둘\n값 | 뜻") == [
+        {"type": "list", "items": ["하나"]}, {"type": "list", "items": ["둘"]}, {"type": "paragraph", "text": "값 | 뜻"}]
+
+
+async def test_saved_text_goes_to_the_owners_documents(tmp_path):
+    store = DocumentStore(tmp_path / "documents.sqlite3")
+    tool = SaveDocumentTool(store, 1000)
+
+    async def save(**args):
+        return await tool.run(ToolCall("c", "save_document", args, Principal("E1001"), "s"))
+
+    made = await save(title="11월 민원 요약", body=BODY)
+    assert made.ok and made.data["document_title"] == "11월 민원 요약"
+    record = await store.get("E1001", made.data["document_id"])
+    assert (record["kind"], record["has_customer_info"]) == ("document", False)
+    assert await store.get("E1002", made.data["document_id"]) is None
+    document = Document(BytesIO(render_docx(record["document"])))
+    assert document.paragraphs[0].text == "11월 민원 요약" and document.tables[0].cell(1, 1).text == "12"
+
+    private = await save(title="연락 기록", body="고객 연락처는 010-1234-5678 이에요.")
+    assert (await store.get("E1001", private.data["document_id"]))["has_customer_info"] is True
+    for wrong in ({"title": "제목만"}, {"title": "빈 글", "body": "  "}, {"title": "긴 글", "body": "가" * 1001}):
+        assert not (await save(**wrong)).ok
+    assert len(await store.list("E1001")) == 2

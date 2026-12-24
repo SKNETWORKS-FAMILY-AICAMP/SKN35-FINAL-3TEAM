@@ -326,6 +326,32 @@ class WorkflowRun(Base):
     graph_snapshot: Mapped[dict | None] = mapped_column(JSONB)
 
 
+class WorkflowShareRequest(Base):
+    """워크플로 공유 요청. approved 인 줄이 지금 열려 있는 공유다: 받은 사람은 그때 승인된 버전(release_no)을 실행한다.
+    만든 사람이 새 버전을 게시해도 다시 승인받기 전에는 바뀌지 않는다. 그만 공유하거나 새 승인으로 바뀌면 revoked."""
+    __tablename__ = "workflow_share_request"
+    __table_args__ = (
+        CheckConstraint("requested_scope IN ('dept', 'company')", name="ck_workflow_share_scope"),
+        CheckConstraint("status IN ('pending', 'approved', 'rejected', 'revoked')", name="ck_workflow_share_status"),
+        Index("uq_workflow_share_pending", "workflow_id", unique=True, postgresql_where=text("status = 'pending'")),
+        Index("uq_workflow_share_live", "workflow_id", unique=True, postgresql_where=text("status = 'approved'")),
+    )
+    id: Mapped[int] = _id()
+    workflow_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("workflow.id", ondelete="CASCADE"),
+                                                   nullable=False)
+    release_no: Mapped[int] = mapped_column(Integer, nullable=False)  # 제출한 게시 버전
+    requester_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), nullable=False)
+    approver_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), nullable=False)
+    dept_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("dept.id"), nullable=False)  # 요청할 때 만든 사람의 부서
+    requested_scope: Mapped[str] = mapped_column(String(20), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'pending'"))
+    comment: Mapped[str | None] = mapped_column(Text)
+    requested_at: Mapped[datetime] = _now()
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decided_by: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    decision_comment: Mapped[str | None] = mapped_column(Text)
+
+
 class WorkflowTrigger(Base):
     __tablename__ = "workflow_trigger"
     workflow_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workflow.id", ondelete="CASCADE"), primary_key=True)
@@ -889,7 +915,7 @@ class McpServerRow(Base):
     # 반출 검사 (core/middleware/egress.py): 회사 밖 서버인지, 보낼 수 있는 최고 문서 등급 (비우면 문서를 읽은 실행에서는 못 씀)
     external: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
     max_doc_grade: Mapped[int | None] = mapped_column(Integer)
-    tool_settings: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))  # 도구 id → {effect, enabled}
+    tool_settings: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))  # 도구 id → {effect, enabled, display_name, summary}
     tools: Mapped[list] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))  # 마지막으로 받은 도구 목록
     status: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'disabled'"))
     error: Mapped[str | None] = mapped_column(Text)

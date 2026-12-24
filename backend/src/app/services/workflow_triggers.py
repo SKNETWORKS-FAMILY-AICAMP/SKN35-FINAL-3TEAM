@@ -9,7 +9,8 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
-from agents.workflow.compiler import load_workflow_config
+from agents.workflow.compiler import GraphError, load_workflow_config
+from agents.workflow.nodes import error_text
 from app.routers.screen_roles import check_screen
 from app.services.agent_sharing import ShareError
 from app.services.workflow_execution import finish_workflow_run, reopen_workflow_run
@@ -80,9 +81,10 @@ async def launch_queued(live):
         try:
             prepared = await reopen_workflow_run(run_id, live.execution, sessions=live.sessions)
             live.start_workflow(prepared, inputs)
-        except Exception:
+        except Exception as error:
             log.exception("Queued workflow failed to start: %s", run_id)
-            await finish_workflow_run(run_id, None, sessions=live.sessions)
+            reason = str(error) if isinstance(error, (ShareError, GraphError)) else error_text(error)
+            await finish_workflow_run(run_id, None, sessions=live.sessions, error=reason)
 
 
 async def scheduler(live):

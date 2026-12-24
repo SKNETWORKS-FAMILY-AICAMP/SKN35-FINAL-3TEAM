@@ -22,6 +22,7 @@ from core.tools.market import build_market_tools, report_service
 from core.tools.parse_doc import ParseDocTool
 from core.tools.scheduled_actions import build_scheduled_action_tools
 from core.tools.registry import tool_registry
+from core.tools.save_document import SaveDocumentTool
 from core.config import config_dir
 from core.tools.today import TodayTool
 from core.tools.user_files import SaveFileTool, user_folders, wrap_user_folder
@@ -60,7 +61,8 @@ async def build_tools(
 
     tools: list[Tool] = [
         CalculateTool(), TodayTool(holiday_path=config_dir() / "holidays.json"),
-        *(doc_tools or ()), attachments, fill, *([FillFormTool(form_fills)] if form_fills and form_fills.forms else []),
+        *(doc_tools or ()), attachments, fill, SaveDocumentTool(documents, int(registry_config["saved_document_max_chars"])),
+        *([FillFormTool(form_fills)] if form_fills and form_fills.forms else []),
         *(build_gmail_tools(account_resolver=gmail_accounts) if mcp_settings["gmail"]["enabled"] else []),
         *build_scheduled_action_tools(account_resolver=gmail_accounts),
         *(build_drive_tools(parse=ParserProcess().parse) if mcp_settings["drive"]["enabled"] else []),
@@ -79,4 +81,8 @@ async def build_tools(
 
     if expose_wrap is not None:
         expose_wrap(wrap)
-    return tool_registry(wrap(tool) for tool in tools)
+    registry = tool_registry(wrap(tool) for tool in tools)
+    for name, tool in registry.items():  # 화면에 보일 한 줄. 도구 설명(description)은 모델에게 하는 지시라 직원이 읽기 어렵다
+        if summary := (tool_settings.get(name) or {}).get("summary"):
+            tool.metadata = {**(tool.metadata or {}), "summary": summary}
+    return registry

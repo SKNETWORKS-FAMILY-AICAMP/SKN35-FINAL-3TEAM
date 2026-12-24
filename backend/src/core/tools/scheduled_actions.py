@@ -238,7 +238,7 @@ class ScheduleMailTool:
 class ListScheduledActionsTool:
     def __init__(self, *, sessions: SessionFactory = session_scope):
         self.spec = ToolSpec(
-            name="list_scheduled_actions", display_name="예약 작업 확인", effect="read", domain="예약",
+            name="list_scheduled_actions", display_name="예약한 알림·메일 확인", effect="read", domain="예약",
             description="본인의 최근 예약 알림·메일 작업 30건을 조회합니다. ID와 상태를 확인할 때 사용합니다.",
             parameters={"type": "object", "properties": {}, "additionalProperties": False},
         )
@@ -261,7 +261,7 @@ class ListScheduledActionsTool:
 class CancelScheduledActionTool:
     def __init__(self, *, sessions: SessionFactory = session_scope):
         self.spec = ToolSpec(
-            name="cancel_scheduled_action", display_name="예약 작업 취소", effect="write", domain="예약", destructive=True,
+            name="cancel_scheduled_action", display_name="예약한 알림·메일 취소", effect="write", domain="예약", destructive=True,
             description="목록에서 확인한 예약 알림 또는 메일을 취소합니다. 아직 발송 대기 중인 본인 예약만 취소할 수 있습니다.",
             parameters=ActionIdArgs.model_json_schema(),
         )

@@ -15,6 +15,7 @@ from app.main import app
 from app.services.agent_drafts import DraftError
 from app.services.auth import hash_password
 from app.services.mcp_servers import McpError, McpHub
+from core.config import load_yaml
 from core.middleware.egress import Destination
 from app.services.workflow_drafts import draft_workflow
 from db.engine import get_session
@@ -137,6 +138,21 @@ async def test_mcp_hub_registers_edits_and_removes_tools(db_sessions, monkeypatc
         "calc__get_rate": ("read", False), "calc__add_row": ("send", True)}
     assert "calc__get_rate" not in live and live["calc__add_row"].metadata["effect"] == "send"
 
+    # 직원에게 보일 이름·한 줄 설명: 모델이 읽는 설명은 그대로이고, 비우면 서버가 준 이름으로 돌아간다. 기본 서버는 못 바꾼다
+    named = await hub.update("calc", {"id": "calc", "label": "계산기", "tools": [
+        {"id": "calc__add_row", "display_name": "줄 더하기", "summary": "표에 한 줄을 넣어요."}]}, admin)
+    row = next(t for t in named["tools"] if t["id"] == "calc__add_row")
+    assert (row["display_name"], row["summary"], row["effect"]) == ("줄 더하기", "표에 한 줄을 넣어요.", "send")
+    shown = live["calc__add_row"]
+    assert (shown.metadata["display_name"], shown.metadata["summary"]) == ("줄 더하기", "표에 한 줄을 넣어요.")
+    assert shown.description == "add_row 설명"
+    reset = await hub.update("calc", {"id": "calc", "label": "계산기", "tools": [
+        {"id": "calc__add_row", "display_name": "", "summary": " "}]}, admin)
+    row = next(t for t in reset["tools"] if t["id"] == "calc__add_row")
+    assert (row["display_name"], row["summary"]) == ("calc: add_row", None) and "summary" not in live["calc__add_row"].metadata
+    with pytest.raises(McpError):
+        await hub.update("gmail", {"id": "gmail", "label": "Gmail", "tools": [{"id": "send_mail", "display_name": "x"}]}, admin)
+
     reachable.pop("https://calc.test/mcp")
     broken = await hub.refresh("calc")
     assert broken["status"] == "unreachable" and "calc__add_row" not in live
@@ -146,7 +162,7 @@ async def test_mcp_hub_registers_edits_and_removes_tools(db_sessions, monkeypatc
         logs = [log for log in await session.scalars(select(AuditLog).where(
             AuditLog.target_type == "mcp_server", AuditLog.user_id == admin.id).order_by(AuditLog.id))
             if log.context["server_id"] == "calc"]
-    assert [log.event_type for log in logs] == ["mcp_server_created", *["mcp_server_changed"] * 3, "mcp_server_deleted"]
+    assert [log.event_type for log in logs] == ["mcp_server_created", *["mcp_server_changed"] * 5, "mcp_server_deleted"]
     assert logs[1].context["changes"] == {"max_doc_grade": [None, 2]} and logs[2].context["changes"] == {}
     assert logs[3].context["changes"]["tool:calc__add_row"] == [None, {"effect": "send"}]
     assert {s["id"] for s in await hub.list()} == before
@@ -171,6 +187,41 @@ async def test_workflow_draft_retries_until_graph_is_valid():
     assert summary == "심사 요약 한 단계"
     assert [n["id"] for n in graph["nodes"]] == ["start", "n1", "n2"] and graph["edges"][0]["id"] == "e1"
 
-    again = scripted(AIMessage(content=json.dumps(bad)), AIMessage(content=json.dumps(bad)))
+    again = scripted(*[AIMessage(content=json.dumps(bad))] * load_yaml("workflow_draft.yaml")["max_attempts"])
     with pytest.raises(DraftError, match="초안 그래프"):
         await draft_workflow(again, "고객 심사 요약", agents, make_tools([]))
+
+
+async def test_workflow_draft_tidies_shape_mistakes_but_not_meaning():
+    """버전을 'v2' 로, 넘길 값을 {이름: 값} 으로, 숫자를 그대로 적은 정도는 다시 시키지 않고 고쳐 받는다."""
+    agents = [{"id": 7, "name": "심사 요약", "description": "", "latest_version_no": 2}]
+    tools = make_tools([])
+    graph = {"nodes": [
+        {"id": "start", "type": "start", "data": None},
+        {"id": "n1", "type": "agent", "data": {"agent_id": "7", "version_no": "v1", "task": "요약", "outputs": None}},
+        {"id": "n2", "type": "tool", "data": {"tool_id": "search_doc", "args": {"query": 3, "made_up": "x"}}},
+        {"id": "n3", "type": "notify", "data": {"title": "끝", "channel": None}},
+        {"id": "n4", "type": "end", "data": {"outputs": [{"key": "ok", "value": True}]}}],
+        "edges": [{"source": a, "target": b} for a, b in (("start", "n1"), ("n1", "n2"), ("n2", "n3"), ("n3", "n4"))]}
+    made, _ = await draft_workflow(scripted(AIMessage(content=json.dumps({"graph": graph}))), "요약", agents, tools)
+    data = {n["id"]: n["data"] for n in made["nodes"]}
+    assert (data["n1"]["agent_id"], data["n1"]["version_no"]) == (7, 2)
+    assert data["n2"]["args"] == [{"key": "query", "value": "3"}] and data["n3"]["channel"] == "inbox"
+    assert data["n4"]["outputs"] == [{"key": "ok", "value": "true"}]
+
+
+async def test_workflow_draft_prompt_example_passes_the_same_check():
+    """안내문의 예시가 게시 검사를 통과해야 한다. 툴은 넘길 값 이름까지 적는다."""
+    seen = []
+
+    class Model:
+        def bind(self, **_):
+            return self
+
+        async def ainvoke(self, messages):
+            seen.append(messages[0].content)
+            return AIMessage(content=seen[0].split("바꿔 쓴다):", 1)[1])
+
+    graph, _ = await draft_workflow(Model(), "점검", [{"id": 1, "name": "점검", "latest_version_no": 1}], make_tools([]))
+    assert [n["type"] for n in graph["nodes"]] == ["start", "agent", "switch", "notify", "end"]
+    assert "agent_id 1, version_no 1" in seen[0] and "query(필수)" in seen[0]

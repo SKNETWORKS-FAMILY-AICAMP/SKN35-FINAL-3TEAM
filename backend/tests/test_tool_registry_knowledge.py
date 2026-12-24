@@ -4,7 +4,7 @@ from langchain.tools import ToolRuntime
 
 from core.run_context import RunContext
 from core.tools.contracts import ToolResult, ToolSpec
-from core.tools.db_docs import DbReadDocTool, DbSearchDocsTool
+from core.tools.db_docs import DbFindDocsTool, DbReadDocTool, DbSearchDocsTool
 from core.tools.registry import as_langchain_tool, tool_registry
 from permission.contracts import Principal
 
@@ -17,9 +17,9 @@ class _PlainTool:
 
 
 def test_only_pinned_scope_tools_use_knowledge():
-    registry = tool_registry([DbSearchDocsTool(embedder=None), DbReadDocTool(), _PlainTool()])
+    registry = tool_registry([DbSearchDocsTool(embedder=None), DbReadDocTool(), DbFindDocsTool(5), _PlainTool()])
     flags = {name: bool((tool.metadata or {}).get("uses_knowledge")) for name, tool in registry.items()}
-    assert flags == {"search_doc": True, "get_doc_chunk": True, "plain_tool": False}
+    assert flags == {"search_doc": True, "get_doc_chunk": True, "find_documents": True, "plain_tool": False}
 
 
 async def test_failure_is_written_in_the_text_the_model_reads():

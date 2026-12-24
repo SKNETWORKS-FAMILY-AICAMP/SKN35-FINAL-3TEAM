@@ -5,8 +5,8 @@
 지키는 것:
 - 메인과 모든 서브에이전트에 미들웨어 묶음(서버 가드 + 사용자가 고른 것)을 꽂는다
   (deepagents 는 메인 미들웨어를 isolated 서브에이전트에 물려주지 않는다).
-- deepagents 가 자동으로 만드는 general-purpose 서브에이전트도 같은 이름으로 덮어써서 가드를 꽂는다.
-- 서브에이전트 툴은 항상 명시한다 (비우면 메인 툴을 전부 물려받기 때문).
+- deepagents 가 자동으로 만드는 general-purpose 서브에이전트도 같은 이름으로 덮어써서 가드를 꽂고, 지시문을 우리 것(한국어)으로 바꾼다.
+- 서브에이전트 툴은 항상 넘긴다. 툴 없이 글만 쓰는 서브에이전트는 빈 목록을 넘긴다 (넘기지 않으면 메인 툴을 전부 물려받는다).
 - 사용자 기억을 고르면 메인 에이전트에만 붙이고, /memories/ 경로를 그 저장소로 잇는다 (나머지 파일은 대화 안에만).
 - 게시된 에이전트를 서브에이전트로 쓸 때(AgentRefSpec)는 그 버전 spec 으로 에이전트를 통째로 조립해
   CompiledSubAgent 로 붙인다 (자기 서브에이전트·가드까지). 참조는 한 단계만: 참조한 에이전트가 또 참조를 가지면 거절.
@@ -28,6 +28,7 @@ from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph.state import CompiledStateGraph
 
+from core.config import load_yaml
 from core.middleware.memory import UserMemoryMiddleware
 from core.middleware.output_fields import OutputFieldsMiddleware
 from core.middleware.stack import MiddlewareChoice, MiddlewareFactory
@@ -108,11 +109,12 @@ def build_agent(
     main_middleware = middleware(spec.model_id, spec.middleware, actor=actor, memory=user_memory)
     memory = next((m for m in main_middleware if isinstance(m, UserMemoryMiddleware)), None)
 
+    general = load_yaml("subagents.yaml")["general"]
     subagents: list[SubAgent] = [
         SubAgent(
             name=GENERAL_PURPOSE_SUBAGENT["name"],
-            description=GENERAL_PURPOSE_SUBAGENT["description"],
-            system_prompt=GENERAL_PURPOSE_SUBAGENT["system_prompt"],
+            description=general["description"],
+            system_prompt=general["system_prompt"],
             model=main_model,
             tools=main_tools,
             middleware=middleware(spec.model_id, spec.middleware, actor=_sub_actor(GENERAL_PURPOSE_SUBAGENT["name"], actor)),

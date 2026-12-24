@@ -1,4 +1,4 @@
-"""사내 문서 검색·원문 열람을 팀 DB(PostgreSQL + pgvector)에서 하는 도구 (search_doc, get_doc_chunk).
+"""사내 문서 검색·원문 열람·목록을 팀 DB(PostgreSQL + pgvector)에서 하는 도구 (search_doc, get_doc_chunk, find_documents).
 
 - 검색: 질문 → KURE-v3 질문 벡터 → 볼 수 있는 청크만 뜻이 가까운 순 (knowledge.retrieval)
   mode="hybrid" 이면 낱말(BM25) 순위도 합친다 — 서식 이름·조 번호처럼 글자가 맞아야 하는 질문용 (DOC_SEARCH_MODE)
@@ -8,6 +8,7 @@
   고정 목록은 서버에서 연결한 pinned_docs(agent_id)로 받는다.
 - 개인 문서(내가 '내 문서'에 올린 것·나에게 공유된 것)는 실행자가 볼 수 있을 때만 찾는다 (attachments.knowledge_docs).
   고정했으면 고정한 것 안에서, 고정하지 않았으면 사내 문서와 함께 찾는다. 결과의 source 로 둘을 구분한다.
+- 목록(find_documents)은 내용이 아니라 제목·부서·등록일로 찾는다. 볼 수 있는 범위는 검색과 같다.
 - 서버가 뜰 때 doc_tools_from_env() 로 만들어 build_tools(doc_tools=...) 에 넘긴다.
 """
 from __future__ import annotations
@@ -15,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+from datetime import date, datetime, time, timedelta
 
 from core.tools.contracts import ToolResult, ToolSpec
 from permission.contracts import ToolCall
@@ -33,7 +35,7 @@ SEARCH_DOC_SPEC = ToolSpec(
     effect="read",
     domain="문서",
     description=(
-        "검색어와 관련된 내규·지침 조문과 사용자의 내 문서함 문서(직접 올린 것·공유받은 것)를 찾아 "
+        "검색어와 관련된 내규·지침 조문과 사용자의 문서함 문서(직접 올린 것·공유받은 것)를 찾아 "
         "문단 앞부분(preview, 최대 500자)을 반환합니다. source 가 '개인 문서'이면 사내 규정이 아니라 사용자 문서입니다. "
         "환율·금리 같은 시장 수치나 고객·대출 데이터는 없고, 문서와 내규 문장만 찾습니다. "
         "is_truncated가 false이면 preview는 해당 문단 전체입니다. "
@@ -62,6 +64,31 @@ READ_DOC_SPEC = ToolSpec(
         "type": "object",
         "properties": {"chunk_id": {"type": "string", "description": "검색 결과에 포함된 문단 ID"}},
         "required": ["chunk_id"],
+    },
+)
+
+# 칸을 모두 필수로 둔다: 선택 칸이면 라온이 채우지 않는다. 기본값이 있어 워크플로 화면에서는 비워도 된다
+_BLANK = "조건이 없으면 빈 글(\"\")"
+FIND_DOCS_SPEC = ToolSpec(
+    name="find_documents",
+    display_name="문서 찾기",
+    effect="read",
+    domain="문서",
+    description=(
+        "사용자가 볼 수 있는 문서의 목록을 제목·부서·등록일로 찾습니다. 어떤 문서가 있는지, 언제 등록됐는지, 어느 부서 문서인지 물을 때 씁니다. "
+        "사내 문서와 사용자의 문서함에 올라온 문서(직접 올린 것·공유받은 것)가 나오고, 에이전트가 만든 문서는 나오지 않습니다. "
+        "문서에 적힌 내용은 주지 않습니다. 내용을 물으면 문서 검색 도구를 씁니다. "
+        "total 은 조건에 맞는 전체 개수이고 documents 는 최근 등록한 순서로 앞부분만 줍니다."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "title": {"type": "string", "default": "", "description": f"제목이나 분류에 들어 있는 낱말 (예: 여비). {_BLANK}"},
+            "department": {"type": "string", "default": "", "description": f"문서를 맡은 부서 이름 (예: 여신심사부). {_BLANK}"},
+            "from_date": {"type": "string", "default": "", "description": f"등록일이 이 날부터 (YYYY-MM-DD). {_BLANK}"},
+            "to_date": {"type": "string", "default": "", "description": f"등록일이 이 날까지 (YYYY-MM-DD). {_BLANK}"},
+        },
+        "required": ["title", "department", "from_date", "to_date"],
     },
 )
 
@@ -269,8 +296,77 @@ class DbReadDocTool(_PinnedScope):
         return ToolResult(call.call_id, True, json.dumps(payload, ensure_ascii=False), data=payload)
 
 
+class DbFindDocsTool(_PinnedScope):
+    """볼 수 있는 문서의 목록. 검색과 같은 권한 조건에 제목·부서·등록일 조건을 더한다."""
+    spec = FIND_DOCS_SPEC
+    KINDS = {"company": "전사 문서", "dept": "부서 문서", "personal": "개인 문서"}
+
+    def __init__(self, limit: int, *, session_factory=_session_factory, pinned_docs=None) -> None:
+        self.limit, self.session_factory = limit, session_factory
+        if pinned_docs is not None:
+            self.pinned_docs = pinned_docs
+
+    @staticmethod
+    def _day(value: str) -> datetime | None:
+        """YYYY-MM-DD → 그날 0시(서버 시간대). 비면 None, 날짜가 아니면 ValueError."""
+        from app.settings import settings
+        return datetime.combine(date.fromisoformat(value), time.min, settings().timezone) if value else None
+
+    async def run(self, call: ToolCall) -> ToolResult:
+        from sqlalchemy import func, or_, select
+
+        from db.models import Dept, Doc, DocVersion
+        from knowledge.retrieval import doc_conditions, plain_name, principal_access
+
+        title, department, since, until = (
+            value.strip() if isinstance(value := (call.arguments or {}).get(key), str) else ""
+            for key in ("title", "department", "from_date", "to_date"))
+        try:
+            start, end = self._day(since), self._day(until)
+        except ValueError:
+            return ToolResult(call.call_id, False, "날짜는 YYYY-MM-DD 로 적어 주세요 (예: 2026-12-01).")
+        if start and end and start > end:
+            return ToolResult(call.call_id, False, "from_date 가 to_date 보다 늦습니다. 날짜를 바꿔 주세요.")
+
+        access = principal_access(call.principal)
+        found, total, pinned = [], 0, False
+        if access is not None:
+            def has(column, words: str):
+                """띄어쓰기·기호를 빼고 견준다. 낱말이 여럿이면 모두 들어 있어야 한다."""
+                text = func.regexp_replace(func.lower(column), "[^0-9a-z가-힣]", "", "g")
+                return [text.contains(word, autoescape=True) for word in map(plain_name, words.split()) if word]
+
+            try:
+                doc_ids = await self._scope(call)
+                pinned = doc_ids is not None
+                where = [*doc_conditions(**access._asdict(), doc_ids=doc_ids, personal=self._personal(call, access)),
+                         *(or_(*pair) for pair in zip(has(Doc.title, title), has(Doc.category, title))),
+                         *has(Dept.name, department),
+                         *([DocVersion.registered_at >= start] if start else []),
+                         *([DocVersion.registered_at < end + timedelta(days=1)] if end else [])]
+                query = (select(Doc.id, Doc.title, Doc.category, Doc.scope, Dept.name.label("department"),
+                                DocVersion.registered_at, func.count().over().label("total"))
+                         .join(DocVersion, DocVersion.doc_id == Doc.id).join(Dept, Dept.id == Doc.owner_dept_id)
+                         .where(*where).order_by(DocVersion.registered_at.desc(), Doc.id.desc()).limit(self.limit))
+                async with self.session_factory() as session:
+                    rows = (await session.execute(query)).all()
+            except Exception:
+                return ToolResult(call.call_id, False, "문서 목록을 볼 수 없습니다. 잠시 뒤 다시 시도해 주세요.")
+            from app.settings import settings
+            total = rows[0].total if rows else 0
+            found = [{"doc_id": str(r.id), "title": r.title, "kind": self.KINDS[r.scope],
+                      **({} if r.scope == "personal" else {"category": r.category, "department": r.department}),
+                      "registered_on": r.registered_at.astimezone(settings().timezone).date().isoformat()} for r in rows]
+        notes = [text for text, on in (
+            ("이 에이전트에 연결한 문서 안에서만 찾았습니다.", pinned),
+            ("조건에 맞는 문서가 없습니다 (없거나 볼 수 없는 문서).", not found),
+            (f"{total}개 가운데 최근 {len(found)}개만 있습니다. 더 좁히려면 조건을 더하세요.", total > len(found))) if on]
+        payload = {"total": total, "documents": found, **({"note": " ".join(notes)} if notes else {})}
+        return ToolResult(call.call_id, True, json.dumps(payload, ensure_ascii=False), data=payload)
+
+
 def doc_tools_from_env() -> tuple[list, object] | tuple[None, None]:
-    """서버가 뜰 때: EMBEDDING_MODEL_PATH 가 있으면 팀 DB 툴을 만든다 → (문서 검색·열람·표 조회 툴, 첨부 판독 툴).
+    """서버가 뜰 때: EMBEDDING_MODEL_PATH 가 있으면 팀 DB 툴을 만든다 → (문서 검색·열람·목록·표 조회 툴, 첨부 판독 툴).
     없으면 (None, None) → 문서 검색 툴 없이 파일 첨부 판독만.
 
     임베더 하나를 문서 검색과 첨부 판독이 같이 쓴다 (다른 스레드에서 미리 올린다).
@@ -279,6 +375,7 @@ def doc_tools_from_env() -> tuple[list, object] | tuple[None, None]:
     """
     import os
 
+    from core.config import load_yaml
     from core.tools.attachment import DbAttachmentTool
     from core.tools.table_query import TableQueryTool
     from knowledge.rag import settings
@@ -298,5 +395,5 @@ def doc_tools_from_env() -> tuple[list, object] | tuple[None, None]:
     rerank = BackgroundModel(reranker) if os.environ.get("RERANKER_MODEL_PATH", "").strip() else None
     mode = os.environ.get("DOC_SEARCH_MODE", "vector").strip() or "vector"
     search = [DbSearchDocsTool(embed, top_k=settings.KEEP_K, candidates=settings.SEARCH_K, reranker=rerank, mode=mode),
-              DbReadDocTool(), TableQueryTool()]
+              DbReadDocTool(), DbFindDocsTool(int(load_yaml("tools.yaml")["document_list_max"])), TableQueryTool()]
     return search, DbAttachmentTool(embed)

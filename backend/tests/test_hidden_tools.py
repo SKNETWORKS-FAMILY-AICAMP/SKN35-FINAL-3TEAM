@@ -41,7 +41,7 @@ async def run(*messages: AIMessage, config=CONFIG) -> tuple[dict, list[set[str]]
     return state, model.seen
 
 
-HIDDEN = {"ls", "glob", "grep", "write_file", "edit_file"}  # 파일 찾기 + 쓰기 (기억은 애플리케이션만 저장한다)
+HIDDEN = {"ls", "glob", "grep", "write_file", "edit_file", "delete"}  # 파일 찾기 + 쓰기·지우기 (기억은 애플리케이션만 저장한다)
 
 
 def test_config_hides_file_search_and_write_tools():

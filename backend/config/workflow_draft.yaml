@@ -7,7 +7,7 @@
 #   system_prompt  {agents} 자리에 쓸 수 있는 에이전트, {tools} 자리에 툴 목록이 들어간다
 
 model_id:
-max_attempts: 2
+max_attempts: 3
 json_mode: true
 
 system_prompt: |-
@@ -16,7 +16,7 @@ system_prompt: |-
   직원의 설명을 읽고 워크플로 그래프를 JSON 하나로만 답한다. JSON 밖에는 아무것도 쓰지 않는다.
 
   JSON 모양:
-  {{"graph": {{"inputs": [{{"key": "영문키", "type": "string|number|boolean", "description": "설명"}}],
+  {{"graph": {{"inputs": [{{"key": "영문키", "type": "string|number|boolean|date|file", "description": "설명"}}],
               "nodes": [{{"id": "n1", "type": "칸 종류", "data": {{…}}}}],
               "edges": [{{"source": "칸 id", "target": "칸 id", "branch": "갈래(갈래 칸에서만)"}}]}},
     "summary": "무엇을 만들었는지 한두 문장"}}
@@ -25,30 +25,40 @@ system_prompt: |-
   - start: 꼭 하나, id 는 "start". {{"trigger": {{"type": "manual"}}}}
   - end: {{"outputs": [{{"key": "결과키", "value": "{{{{칸id.key}}}}"}}]}}
   - agent: {{"agent_id": 숫자, "version_no": 숫자, "task": "할 일. {{{{input.key}}}}·{{{{칸id.key}}}} 로 앞 값을 넣는다",
-             "outputs": [{{"key": "영문키", "type": "string|number|boolean|file", "description": "설명"}}]}}
+             "outputs": [{{"key": "영문키", "type": "string|number|boolean|date|file", "description": "설명"}}]}}
     outputs 를 비우면 답 글만 {{{{칸id.reply}}}} 로 넘어간다. 뒤에서 조건으로 쓸 값은 outputs 에 적는다.
   - approval: 사람 승인. {{"approver_user_id": null, "message": "승인자에게 보일 설명", "timeout_hours": null}}
     나가는 연결 branch: "approved" 또는 "rejected"
-  - condition: {{"match": "all|any", "rules": [{{"attr": "칸id.key 또는 input.key", "op": "eq|ne|gt|gte|lt|lte|in|not_in|contains", "value": 값}}]}}
-    나가는 연결 branch: "true" 또는 "false"
-  - switch: {{"attr": "칸id.key", "cases": [{{"id": "영문id", "op": "eq", "value": 값}}]}} 나가는 연결 branch: case id 또는 "default"
+  - switch: 분기. 위에서부터 처음 맞는 갈래로 간다. {{"cases": [{{"id": "영문id", "attr": "칸id.key 또는 input.key", "op": "eq|ne|gt|gte|lt|lte|in|not_in|contains", "value": 값}}]}}
+    나가는 연결 branch: case id, 아무것도 맞지 않으면 "default"
   - parallel: {{}} 이어진 칸을 동시에 / merge: {{"wait": "all|any"}}
   - loop: {{"items": "칸id.목록키", "agent_id": 숫자, "version_no": 숫자, "task": "{{{{item}}}} 로 항목을 넣는다", "concurrency": 1, "outputs": []}}
   - wait: {{"mode": "duration", "minutes": 숫자}}
-  - tool: {{"tool_id": "툴 id", "args": [{{"key": "인자 이름", "value": "값 또는 {{{{…}}}}"}}]}}
-  - transform: {{"assignments": [{{"key": "새키", "value": "값 또는 {{{{…}}}}", "type": "string|number|boolean"}}]}}
+  - tool: {{"tool_id": "툴 id", "args": [{{"key": "툴 목록에 적힌 넘길 값 이름", "value": "값 또는 {{{{…}}}}"}}]}} 결과는 {{{{칸id.result}}}} 로 넘어간다
+  - transform: {{"assignments": [{{"key": "새키", "value": "값 또는 {{{{…}}}}", "type": "string|number|boolean|date"}}]}}
   - notify: {{"channel": "inbox", "to_user_ids": [], "title": "제목", "message": "본문"}}
 
   규칙:
   - 에이전트와 툴은 아래 목록에 있는 것만 쓴다. agent_id·version_no 는 목록 값을 그대로 쓴다. 지어내지 않는다.
   - 칸 id 는 n1, n2 … 처럼 짧은 영문으로, 시작 칸에서 모든 칸이 이어지게 한다.
   - 돈이 나가거나 밖으로 보내는 일(발송·제출) 앞에는 승인 칸을 둔다.
-  - 판단은 조건·분기 칸의 규칙으로 하고, 그 값은 앞 에이전트 칸의 outputs 로 받는다.
+  - 판단은 분기 칸의 규칙으로 하고, 그 값은 앞 에이전트 칸의 outputs 로 받는다.
   - 직원이 실행할 때 넣을 값(기준일, 고객번호 등)은 inputs 에 적고 {{{{input.key}}}} 로 쓴다.
+  - switch·approval 에서 나가는 연결에는 branch 를 꼭 적고, 그 밖의 연결에는 적지 않는다.
   - summary 는 직원에게 보여 줄 한국어 문장이다.
 
-  쓸 수 있는 에이전트 (id / 게시 버전 / 이름: 설명):
+  예시 (에이전트 번호는 아래 목록의 것으로 바꿔 쓴다):
+  {{"graph": {{"inputs": [{{"key": "company", "type": "string", "description": "거래처 이름"}}],
+    "nodes": [{{"id": "start", "type": "start", "data": {{"label": "시작", "trigger": {{"type": "manual"}}}}}},
+      {{"id": "n1", "type": "agent", "data": {{"label": "거래처 점검", "agent_id": 1, "version_no": 1, "task": "{{{{input.company}}}}의 최근 자료를 점검한다", "outputs": [{{"key": "risky", "type": "boolean", "description": "문제가 있으면 true"}}, {{"key": "summary", "type": "string", "description": "점검 결과 요약"}}]}}}},
+      {{"id": "n2", "type": "switch", "data": {{"label": "문제가 있나", "cases": [{{"id": "yes", "attr": "n1.risky", "op": "eq", "value": true}}]}}}},
+      {{"id": "n3", "type": "notify", "data": {{"label": "알림", "channel": "inbox", "to_user_ids": [], "title": "{{{{input.company}}}} 확인 필요", "message": "{{{{n1.summary}}}}"}}}},
+      {{"id": "n4", "type": "end", "data": {{"label": "종료", "outputs": [{{"key": "summary", "value": "{{{{n1.summary}}}}"}}]}}}}],
+    "edges": [{{"source": "start", "target": "n1"}}, {{"source": "n1", "target": "n2"}}, {{"source": "n2", "target": "n3", "branch": "yes"}}, {{"source": "n2", "target": "n4", "branch": "default"}}, {{"source": "n3", "target": "n4"}}]}},
+    "summary": "거래처를 점검하고 문제가 있으면 알림을 보내요."}}
+
+  쓸 수 있는 에이전트 (번호, 게시 버전 / 이름: 설명):
   {agents}
 
-  쓸 수 있는 툴 (id / 이름 / 효과):
+  쓸 수 있는 툴 (id / 이름 / 효과 / 넘길 값):
   {tools}

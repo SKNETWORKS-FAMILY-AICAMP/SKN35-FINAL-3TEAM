@@ -18,10 +18,14 @@ from agents.workflow import nodes as n
 from agents.workflow.compiler import EditorGraph, GraphError, Parts, WorkflowConfig, compile_workflow, load_workflow_config
 from agents.deep.builder import model_ids
 from app.services.agent_drafts import resolve_agent_refs
-from app.services.agent_execution import AGENT_SPEC, AgentExecution
+from app.services.agent_execution import AGENT_SPEC, AgentExecution, with_attachment_reader
 from app.services.agent_sharing import ShareDenied, ShareNotFound, can_use_agent
+from app.services.attachments import for_message
 from app.services.auth import principal_for
+from app.services.run_steps import WorkflowLog
 from app.services.runs import RunOutcome, SessionFactory
+from app.services.uploads import attachment_context
+from app.services.workflow_sharing import shared_release
 from core.config import load_yaml
 from core.models import ModelCatalog, load_catalog
 from core.run_context import RunContext, knowledge_of
@@ -30,6 +34,7 @@ from db.models import AgentVersion, AuditLog, MailAccount, Notification, User, W
 from permission.store import recipient_grade_denial
 
 UnsupportedGraph = GraphError  # 라우터가 422 로 돌려준다
+AUTOMATIC = {"schedule": "예약 실행", "mail": "메일 자동 실행", "document": "문서 자동 실행"}  # 사람이 누르지 않고 저절로 도는 실행
 
 
 def _max_input_grade(spec: dict, models: ModelCatalog) -> int | None:
@@ -45,13 +50,15 @@ class _Resolver:
     models: ModelCatalog
     config: WorkflowConfig
     sessions: SessionFactory
+    owner_id: int | None = None  # 워크플로를 만든 사람. 공유받은 사람이 돌려도 하위 워크플로는 만든 사람의 것을 부른다
 
     async def compile(self, workflow_id: UUID, spec: Mapping[str, Any], *, depth: int = 0, seen: tuple[UUID, ...] = (),
                       nested: bool = False) -> CompiledStateGraph:
         graph = EditorGraph.parse(spec)
         mail_tool = load_yaml("tools.yaml")["platform_mail"]["send"]  # 메일 알림 칸이 부르는 발송 도구
+        files = {f.key: f.description or f.key for f in graph.inputs if f.type == "file"}
         parts = Parts(
-            agents={node.id: await self._agent(node) for node in graph.of_type("agent", "loop")},
+            agents={node.id: await self._agent(node, files) for node in graph.of_type("agent", "loop")},
             approvers={node.id: await self._login(node, node.data.approver_user_id) for node in graph.of_type("approval")},
             tools={node.id: self._tool(node, node.data.tool_id) for node in graph.of_type("tool")},
             tool_guards=self.execution.tool_middleware,
@@ -67,7 +74,8 @@ class _Resolver:
         return compile_workflow(graph, parts, config=self.config,
                                 checkpointer=None if nested else self.execution.checkpointer)
 
-    async def _agent(self, node) -> n.PublishedAgent:
+    async def _agent(self, node, files: Mapping[str, str]) -> n.PublishedAgent:
+        """files: 이 워크플로가 받는 파일 입력 (key → 화면 이름). 시킬 일에 쓰면 채팅 첨부처럼 읽는 도구와 file_id 를 같이 준다."""
         d = node.data
         if not await can_use_agent(self.session, d.agent_id, self.user.login_id):
             raise ShareDenied(f"{node.name}: 이 에이전트를 실행할 권한이 없습니다.")
@@ -76,8 +84,13 @@ class _Resolver:
         if spec is None:
             raise ShareNotFound(f"{node.name}: 지정한 에이전트 게시 버전이 없습니다.")
         spec = await resolve_agent_refs(self.session, spec, self.user.login_id)
+        used = set(n.TEMPLATE.findall(d.task))
+        attached = [{"file_id": f"{{{{input.{key}}}}}", "filename": name} for key, name in files.items() if f"input.{key}" in used]
+        if attached:
+            spec = with_attachment_reader(spec, self.execution.tools)
         graph = self.execution.build(spec, nested=True, response_format=n.output_schema(node.id, d.outputs))
-        return n.PublishedAgent(d.agent_id, graph, _max_input_grade(spec, self.models), knowledge_of(spec))
+        return n.PublishedAgent(d.agent_id, graph, _max_input_grade(spec, self.models), knowledge_of(spec),
+                                attachment_context(d.task, attached) if attached else None)
 
     async def _login(self, node, user_id: int | None) -> str | None:
         if user_id is None:
@@ -104,7 +117,7 @@ class _Resolver:
             raise GraphError(f"{node.name}: 자기 자신을 하위 워크플로로 부를 수 없습니다.")
         release = await self.session.scalar(select(WorkflowRelease).join(Workflow).where(
             WorkflowRelease.workflow_id == workflow_id, WorkflowRelease.release_no == node.data.release_no,
-            Workflow.owner_user_id == self.user.id))
+            Workflow.owner_user_id == self.owner_id))
         if release is None:
             raise ShareNotFound(f"{node.name}: 실행할 수 있는 하위 워크플로 게시본이 없습니다.")
         return await self.compile(workflow_id, release.graph, depth=depth + 1, seen=seen, nested=True)
@@ -169,7 +182,8 @@ class PreparedRun:
 
 async def _prepare(session: AsyncSession, user: User, workflow_id: UUID, graph: Mapping[str, Any], run_id: UUID,
                    execution: AgentExecution, sessions: SessionFactory, models: ModelCatalog | None) -> PreparedRun:
-    resolver = _Resolver(session, user, execution, models or load_catalog(), load_workflow_config(), sessions)
+    owner_id = await session.scalar(select(Workflow.owner_user_id).where(Workflow.id == workflow_id))
+    resolver = _Resolver(session, user, execution, models or load_catalog(), load_workflow_config(), sessions, owner_id)
     compiled = await resolver.compile(workflow_id, graph)
     principal = await principal_for(session, user)
     thread_id = str(run_id)
@@ -180,7 +194,7 @@ async def prepare_run(session: AsyncSession, workflow_id: UUID, user: User, grap
                       inputs: Mapping[str, Any], execution: AgentExecution, *, trigger: str,
                       sessions: SessionFactory = session_scope, models: ModelCatalog | None = None) -> PreparedRun:
     """workflow_run 한 줄을 열고 그래프를 만든다 (커밋은 부른 쪽). 시험 실행은 초안 그래프를 같이 적어 둔다."""
-    _check_inputs(graph, inputs)
+    await _check_inputs(session, user, graph, inputs)
     run = WorkflowRun(workflow_id=workflow_id, release_no=release_no, user_id=user.id, trigger=trigger,
                       graph_snapshot=dict(graph) if trigger == "test" else None, status="running", inputs=dict(inputs))
     session.add(run)
@@ -197,11 +211,10 @@ async def open_workflow_run(
         user = await session.scalar(select(User).where(User.login_id == login_id, User.is_active))
         if user is None:
             raise ShareDenied("활성 사용자를 찾을 수 없습니다.")
-        release = await session.scalar(select(WorkflowRelease).join(Workflow).where(
-            WorkflowRelease.workflow_id == workflow_id, WorkflowRelease.release_no == release_no,
-            Workflow.owner_user_id == user.id,
-        ))
-        if release is None:
+        release = await session.scalar(select(WorkflowRelease).where(
+            WorkflowRelease.workflow_id == workflow_id, WorkflowRelease.release_no == release_no))
+        owner_id = await session.scalar(select(Workflow.owner_user_id).where(Workflow.id == workflow_id))
+        if release is None or owner_id != user.id and await shared_release(session, workflow_id, user) != release_no:
             raise ShareNotFound("실행할 수 있는 워크플로 게시본이 없습니다.")
         prepared = await prepare_run(session, workflow_id, user, release.graph, release_no, inputs, execution,
                                      trigger="manual", sessions=sessions, models=models)
@@ -209,9 +222,29 @@ async def open_workflow_run(
     return prepared
 
 
-def _check_inputs(graph: Mapping[str, Any], inputs: Mapping[str, Any]) -> None:
-    if missing := [f["key"] for f in graph.get("inputs") or [] if f.get("key") not in inputs]:
+async def _check_inputs(session: AsyncSession, user: User, graph: Mapping[str, Any], inputs: Mapping[str, Any]) -> None:
+    fields = graph.get("inputs") or []
+    if missing := [f["key"] for f in fields if f.get("key") not in inputs]:
         raise GraphError(f"실행 입력이 빠졌습니다: {', '.join(missing)}")
+    files = []
+    for f in fields:
+        name, value = f.get("description") or f["key"], inputs[f["key"]]
+        if f.get("type") == "number":
+            try:
+                n.cast(value, "number")
+            except ValueError as error:
+                raise GraphError(f"{name}: 숫자만 적을 수 있습니다.") from error
+        if f.get("type") == "file":
+            if not str(value).isdecimal():
+                raise GraphError(f"{name}: 파일을 붙여 주세요.")
+            files.append(int(value))
+    await for_message(session, files, user)  # 볼 수 있고 다 읽은 파일인지
+
+
+async def run_graph(session: AsyncSession, run: WorkflowRun) -> dict | None:
+    """그 실행이 돈 그래프. 시험 실행은 그때의 초안을 적어 두고, 나머지는 게시본을 본다."""
+    return run.graph_snapshot or await session.scalar(select(WorkflowRelease.graph).where(
+        WorkflowRelease.workflow_id == run.workflow_id, WorkflowRelease.release_no == run.release_no))
 
 
 async def reopen_workflow_run(
@@ -225,22 +258,21 @@ async def reopen_workflow_run(
         user = await session.get(User, run.user_id)
         if user is None or not user.is_active:
             raise ShareDenied("활성 사용자를 찾을 수 없습니다.")
-        graph = run.graph_snapshot  # 시험 실행은 그때의 초안 그래프를 적어 둔다
-        if graph is None:
-            graph = await session.scalar(select(WorkflowRelease.graph).where(
-                WorkflowRelease.workflow_id == run.workflow_id, WorkflowRelease.release_no == run.release_no))
+        graph = await run_graph(session, run)
         if graph is None:
             raise ShareNotFound("워크플로 게시본을 찾을 수 없습니다.")
         return await _prepare(session, user, run.workflow_id, graph, run_id, execution, sessions, models)
 
 
 async def finish_workflow_run(run_id: UUID, outcome: RunOutcome | None, *, sessions: SessionFactory = session_scope,
-                              error: str | None = None) -> None:
-    """실행 결과를 workflow_run 에 적는다. outcome 이 없으면 실패(error: 직원에게 보일 이유), 반려로 멈췄으면 cancelled."""
+                              error: str | None = None, log: WorkflowLog | None = None) -> None:
+    """실행 결과를 workflow_run 에 적는다. outcome 이 없으면 실패(error: 직원에게 보일 이유), 반려로 멈췄으면 cancelled.
+    log: 이번에 돈 칸들의 기록. 저절로 돈 실행이 실패하면 아무도 보고 있지 않으므로 알림함에 넣는다."""
     async with sessions() as session:
         run = await session.get(WorkflowRun, run_id, with_for_update=True)
         if run is None or run.status == "cancelled":
             return
+        stopped = None
         if outcome is None:
             run.status = "failed"
             run.error = error or "워크플로 단계 실행에 실패했습니다."
@@ -248,11 +280,45 @@ async def finish_workflow_run(run_id: UUID, outcome: RunOutcome | None, *, sessi
             stopped = outcome.state.get("stopped")
             run.status = "cancelled" if stopped and outcome.status == "completed" else outcome.status
             run.error = stopped.get("reason") if stopped else None
-            run.output = {"result": outcome.state.get("result") or {}, "reply": outcome.reply,
-                          "nodes": outcome.state.get("values") or {}}
         if run.status != "waiting":
             run.finished_at = datetime.now(timezone.utc)
+        await record_steps(session, run, log, stopped.get("node_id") if stopped else None)
+        if outcome is not None:
+            run.output = {**(run.output or {}), "result": outcome.state.get("result") or {}, "reply": outcome.reply,
+                          "nodes": outcome.state.get("values") or {}}
+        if run.status == "failed" and run.trigger in AUTOMATIC:
+            session.add(await _failure_notice(session, run))
         await session.commit()
+
+
+async def record_steps(session: AsyncSession, run: WorkflowRun, log: WorkflowLog | None, stopped_id: str | None = None) -> None:
+    """칸별 상태·시각과 어느 단계에서 멈췄는지를 run.output 에 남긴다 (커밋은 부른 쪽)."""
+    if log is not None:
+        if run.status != "waiting":
+            log.close(run.status)
+        run.output = log.merge(run.output)
+    steps = (run.output or {}).get("steps") or {}
+    if run.status in ("failed", "cancelled"):
+        broken = {"failed"} if run.status == "failed" else {"skipped", "waiting"}
+        stopped_id = stopped_id or next((key for key, step in steps.items() if step["status"] in broken), None)
+        labels = {node["id"]: (node.get("data") or {}).get("label") or node["id"]
+                  for node in (await run_graph(session, run) or {}).get("nodes") or []}
+        run.output = {**(run.output or {}), "stopped_at": labels.get(stopped_id)}
+
+
+async def _failure_notice(session: AsyncSession, run: WorkflowRun) -> Notification:
+    name = await session.scalar(select(Workflow.name).where(Workflow.id == run.workflow_id))
+    step = (run.output or {}).get("stopped_at")
+    where = f"워크플로가 ‘{step}’ 단계에서 멈췄습니다." if step else "워크플로를 시작하지 못했습니다."
+    return Notification(user_id=run.user_id, kind="workflow", title=f"{AUTOMATIC[run.trigger]}이 실패했어요",
+                        body=f"‘{name}’ {where}\n이유: {run.error}", run_id=run.id,
+                        payload={"workflow_id": str(run.workflow_id), "workflow_run_id": str(run.id), "trigger": run.trigger})
+
+
+def rejected(run: WorkflowRun) -> bool:
+    """승인 칸이 반려(기한 지남 포함)로 끝난 실행인지. 반려 갈래로 끝까지 가도 '완료'가 아니라 '반려됨'으로 보인다."""
+    values = ((run.output or {}).get("nodes") or {}).values() if run.status in ("completed", "cancelled") else ()
+    return any(isinstance(value, Mapping) and "outcome" in value and value.get("branch") == "rejected" for value in values)
 
 
 async def run_workflow(

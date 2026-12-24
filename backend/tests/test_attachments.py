@@ -6,7 +6,7 @@ import asyncio
 import json
 import threading
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -19,7 +19,7 @@ from app.routers.auth import current_user
 from app.services.attachments import expire, now
 from app.services.share_check import check_pending
 from core.tools.attachment import DbAttachmentTool
-from core.tools.db_docs import DbReadDocTool, DbSearchDocsTool
+from core.tools.db_docs import DbFindDocsTool, DbReadDocTool, DbSearchDocsTool
 from langchain_core.messages import AIMessage
 from db.engine import get_session
 from db.models import LOCKED_GRADE, MAX_GRADE, Chunk, Dept, Doc, DocFile, DocShare, DocVersion, IngestJob, User, UserRole
@@ -185,6 +185,45 @@ async def test_personal_docs_as_agent_knowledge(world):
     assert lib in await found("peer", None)
     assert (await call("peer", DbReadDocTool(session_factory=world.sessions), {"chunk_id": hits[lib]}, [lib])).ok
     assert await found("junior", [lib]) == {} and lib not in await found("junior", None)
+
+
+async def test_find_documents_lists_only_what_the_person_can_see(world):
+    """문서 찾기: 검색과 같은 권한 안에서 제목·부서·등록일로 목록을 준다. 고정한 문서가 있으면 그 안에서만."""
+    async with world.sessions() as s:
+        owner, team, other = world.users["owner"].id, world.team.id, world.other.id
+        docs = {}
+        for key, title, scope, grade, dept, day in (
+                ("rule", "QA 여비 지급 규정", "company", 1, team, 1), ("dept", "QA 여비 정산 안내", "dept", 1, team, 5),
+                ("secret", "QA 여비 특별 지침", "company", 3, other, 9)):
+            docs[key] = doc = Doc(owner_user_id=owner, owner_dept_id=dept, title=title, category="내규", scope=scope, security_grade=grade)
+            s.add(doc)
+            await s.flush()
+            s.add(DocVersion(doc_id=doc.id, version=1, file_name="a.pdf", mime_type="application/pdf", storage_path="x", status="ready",
+                             sha256=key.ljust(64, "0"), registered_at=datetime(2026, 11, day, 15, 30, tzinfo=timezone.utc)))
+        await s.commit()
+        ids = {key: str(doc.id) for key, doc in docs.items()}
+
+    async def find(name, pinned=None, **args):
+        user = world.users[name]
+        principal = Principal(user.login_id, (), {"dept_id": user.dept_id, "security_grade": user.security_grade})
+        context = {"knowledge": pinned} if pinned is not None else {}
+        result = await DbFindDocsTool(2, session_factory=world.sessions).run(
+            ToolCall("c", "find_documents", {"title": "QA 여비", **args}, principal, "s", context=context))
+        return result.ok, result.data, [d["doc_id"] for d in (result.data or {}).get("documents", [])]
+
+    ok, data, found = await find("owner")  # 2등급: 3등급 문서는 있는지도 모른다. 최근 등록한 순서
+    assert ok and found == [ids["dept"], ids["rule"]] and data["total"] == 2
+    assert data["documents"][0] == {"doc_id": ids["dept"], "title": "QA 여비 정산 안내", "kind": "부서 문서", "category": "내규",
+                                    "department": "시험팀", "registered_on": "2026-11-06"}  # 한국 날짜
+    assert (await find("peer"))[2] == [ids["secret"], ids["rule"]]  # 다른 부서의 부서 문서는 안 보인다
+    assert (await find("head"))[1]["total"] == 3 and "3개 가운데 최근 2개" in (await find("head"))[1]["note"]
+    assert (await find("owner", title="여비지급"))[2] == [ids["rule"]]  # 띄어쓰기가 달라도 찾는다
+    assert (await find("owner", department="시험팀", from_date="2026-11-06", to_date="2026-11-06"))[2] == [ids["dept"]]
+    assert (await find("owner", department="다른팀"))[2] == []
+    ok, data, found = await find("owner", [docs["rule"].id, docs["secret"].id])
+    assert found == [ids["rule"]] and "연결한 문서 안에서만" in data["note"]
+    assert not (await find("owner", from_date="11월 6일"))[0]
+    assert not (await find("owner", from_date="2026-11-06", to_date="2026-11-01"))[0]
 
 
 async def test_missing_pages_wait_for_owner(world):

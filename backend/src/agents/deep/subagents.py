@@ -3,7 +3,7 @@
 불러올 때 확인하는 것:
 - 적은 툴 ID 가 config/tools.yaml 에 있고 켜져 있는지
 - 발송 툴(effect: send)이 없는지 (보내는 일은 메인 에이전트가 한다)
-- 툴을 하나 이상 적었는지 (비우면 deepagents 가 메인 툴을 전부 물려준다)
+- 툴을 적었는지. 글만 쓰는 서브에이전트는 [] 로 적는다 (빠뜨린 것과 구분한다)
 """
 
 from __future__ import annotations
@@ -41,9 +41,9 @@ def load_subagents(
 
     entries: dict[str, SubAgentEntry] = {}
     for name, item in raw.items():
-        tools = tuple(item.get("tools") or ())
-        if not tools:
-            raise ValueError(f"서브에이전트 {name}: 툴을 하나 이상 적어야 합니다")
+        if item.get("tools") is None:
+            raise ValueError(f"서브에이전트 {name}: 툴을 적어야 합니다 (툴 없이 글만 쓰면 [])")
+        tools = tuple(item["tools"])
         unknown = [t for t in tools if t not in effects]
         if unknown:
             raise ValueError(f"서브에이전트 {name}: 없거나 꺼진 툴입니다: {', '.join(unknown)}")

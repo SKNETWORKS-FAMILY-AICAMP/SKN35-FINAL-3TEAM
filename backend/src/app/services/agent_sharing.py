@@ -17,7 +17,7 @@ Scope = Literal["dept", "company"]
 SHARE_TARGETS = {"personal": ("dept", "company"), "dept": ("company",)}
 
 
-def _person_label(user: User) -> str:
+def person_label(user: User) -> str:
     return f"{user.name} ({user.position})" if user.position else user.name
 
 
@@ -43,14 +43,14 @@ class ShareNotFound(ShareError):
     pass
 
 
-async def _active_user(session: AsyncSession, login_id: str) -> User:
+async def active_user(session: AsyncSession, login_id: str) -> User:
     user = await session.scalar(select(User).where(User.login_id == login_id, User.is_active))
     if user is None:
         raise ShareDenied("활성 사용자를 찾을 수 없습니다.")
     return user
 
 
-async def _has_role(session: AsyncSession, user_id: int, role: str) -> bool:
+async def has_role(session: AsyncSession, user_id: int, role: str) -> bool:
     return await session.get(UserRole, (role, user_id)) is not None
 
 
@@ -61,11 +61,11 @@ async def _agent(session: AsyncSession, agent_id: int) -> Agent:
     return agent
 
 
-async def _department_head(session: AsyncSession, requester: User) -> User:
+async def department_head(session: AsyncSession, requester: User) -> User:
     dept = await session.get(Dept, requester.dept_id)
     head = await session.get(User, dept.head_user_id) if dept and dept.head_user_id else None
     if (head is None or not head.is_active or head.dept_id != requester.dept_id or head.id == requester.id
-            or not await _has_role(session, head.id, DEPT_HEAD)):
+            or not await has_role(session, head.id, DEPT_HEAD)):
         raise ShareError("요청자와 다른 활성 소속 부서장이 필요합니다.")
     return head
 
@@ -91,28 +91,31 @@ async def _pending(session: AsyncSession, agent_id: int) -> bool:
     ).limit(1)) is not None
 
 
+def covered_by(scope: str, dept_id: int | None):
+    """이 범위의 사람들이 모두 쓸 수 있는 에이전트인지. 전사면 전사 에이전트, 부서면 전사이거나 그 부서에 배정된 부서 에이전트."""
+    assigned = select(AgentAssignment.agent_id).where(AgentAssignment.agent_id == Agent.id,
+                                                      AgentAssignment.dept_id == dept_id).exists()
+    company = and_(Agent.status == "active", Agent.scope == "company")
+    return company if scope == "company" else or_(
+        company, and_(Agent.status == "active", Agent.scope == "dept", assigned))
+
+
 async def _require_refs_shared(session: AsyncSession, agent_id: int, version_no: int, scope: str, dept_id: int | None) -> None:
-    """서브에이전트로 쓴 게시 에이전트도 공유하려는 범위의 사람들이 쓸 수 있어야 한다.
-    전사 공유면 참조 에이전트도 전사, 부서 공유면 전사이거나 그 부서에 배정된 부서 에이전트."""
+    """서브에이전트로 쓴 게시 에이전트도 공유하려는 범위의 사람들이 쓸 수 있어야 한다."""
     spec = await session.scalar(select(AgentVersion.spec).where(AgentVersion.agent_id == agent_id,
                                                                 AgentVersion.version_no == version_no))
     ref_ids = {int(item["agent_id"]) for item in (spec or {}).get("subagents") or []
                if isinstance(item, dict) and "agent_id" in item}
     if not ref_ids:
         return
-    assigned = select(AgentAssignment.agent_id).where(AgentAssignment.agent_id == Agent.id,
-                                                      AgentAssignment.dept_id == dept_id).exists()
-    covered = Agent.scope == "company" if scope == "company" else or_(
-        Agent.scope == "company", and_(Agent.scope == "dept", assigned))
-    ok = set((await session.scalars(select(Agent.id).where(Agent.id.in_(ref_ids), Agent.status == "active",
-                                                           covered))).all())
+    ok = set((await session.scalars(select(Agent.id).where(Agent.id.in_(ref_ids), covered_by(scope, dept_id)))).all())
     if missing := ref_ids - ok:
         names = (await session.scalars(select(Agent.name).where(Agent.id.in_(missing)))).all()
         raise ShareError(f"서브에이전트로 쓴 에이전트({', '.join(names) or '삭제됨'})가 아직 이 범위에 공유되지 않았습니다. "
                          "그 에이전트를 먼저 공유해 주세요.")
 
 
-async def _platform_admin(session: AsyncSession, requester: User) -> int:
+async def platform_admin(session: AsyncSession, requester: User) -> int:
     """전사 공유 요청을 받을 관리자 (요청자 말고 활성 관리자 중 첫 사람). 결정은 관리자 누구나 할 수 있다."""
     admin = await session.scalar(select(User.id).join(UserRole, UserRole.user_id == User.id).where(
         User.is_active, UserRole.role == ADMIN, User.id != requester.id).order_by(User.id).limit(1))
@@ -126,7 +129,7 @@ async def can_decide_share(session: AsyncSession, request: AgentShareRequest, ac
     if request.status != "pending" or actor.id == request.requester_id:
         return False
     if request.requested_scope == "company":
-        return await _has_role(session, actor.id, ADMIN)
+        return await has_role(session, actor.id, ADMIN)
     return actor.id == request.approver_id
 
 
@@ -161,19 +164,19 @@ async def visible_agents(session: AsyncSession, actor: User):
 
 async def default_agent(session: AsyncSession, login_id: str) -> Agent | None:
     """이 직원이 쓸 수 있는 기본 에이전트 (홈·새 대화 맨 위). 없거나 꺼졌으면 None."""
-    actor = await _active_user(session, login_id)
+    actor = await active_user(session, login_id)
     return await session.scalar(select(Agent).where(Agent.is_default, _visible_to(actor)))
 
 
 async def can_use_agent(session: AsyncSession, agent_id: int, login_id: str) -> bool:
-    actor = await _active_user(session, login_id)
+    actor = await active_user(session, login_id)
     return await session.scalar(select(Agent.id).where(Agent.id == agent_id, _visible_to(actor))) is not None
 
 
 async def visible_share_requests(session: AsyncSession, login_id: str) -> list[AgentShareRequest]:
-    actor = await _active_user(session, login_id)
+    actor = await active_user(session, login_id)
     query = select(AgentShareRequest).order_by(AgentShareRequest.id.desc())
-    if not await _has_role(session, actor.id, ADMIN):
+    if not await has_role(session, actor.id, ADMIN):
         query = query.where(or_(
             AgentShareRequest.requester_id == actor.id,
             AgentShareRequest.approver_id == actor.id,
@@ -187,8 +190,8 @@ async def can_manage_agent(session: AsyncSession, agent: Agent, actor: User) -> 
     if agent.scope == "personal":
         return agent.owner_user_id == actor.id
     if agent.scope == "company":
-        return await _has_role(session, actor.id, ADMIN)
-    if agent.scope == "dept" and await _has_role(session, actor.id, DEPT_HEAD):
+        return await has_role(session, actor.id, ADMIN)
+    if agent.scope == "dept" and await has_role(session, actor.id, DEPT_HEAD):
         dept = await session.get(Dept, actor.dept_id)
         assignment = await session.get(AgentAssignment, (agent.id, actor.dept_id))
         return dept is not None and dept.head_user_id == actor.id and assignment is not None
@@ -197,7 +200,7 @@ async def can_manage_agent(session: AsyncSession, agent: Agent, actor: User) -> 
 
 async def require_agent_edit(session: AsyncSession, agent_id: int, login_id: str) -> Agent:
     """Call while mutating the agent, its published versions, or its sharing settings."""
-    actor = await _active_user(session, login_id)
+    actor = await active_user(session, login_id)
     agent = await _agent(session, agent_id)
     if not await can_manage_agent(session, agent, actor):
         raise ShareDenied("이 에이전트를 관리할 권한이 없습니다.")
@@ -209,7 +212,7 @@ async def require_agent_edit(session: AsyncSession, agent_id: int, login_id: str
 async def request_share(
     session: AsyncSession, agent_id: int, login_id: str, scope: Scope, comment: str | None = None,
 ) -> AgentShareRequest:
-    requester = await _active_user(session, login_id)
+    requester = await active_user(session, login_id)
     agent = await _agent(session, agent_id)
     if scope not in SHARE_TARGETS.get(agent.scope, ()):
         raise ShareError("현재 공개 범위보다 넓은 공유만 요청할 수 있습니다.")
@@ -217,7 +220,7 @@ async def request_share(
     if await _pending(session, agent_id):
         raise ShareError("이미 승인 대기 중인 공유 요청이 있습니다.")
     # 부서 공유는 소속 부서장, 전사 공유는 관리자가 바로 결정한다
-    approver = (await _department_head(session, requester)).id if scope == "dept" else await _platform_admin(session, requester)
+    approver = (await department_head(session, requester)).id if scope == "dept" else await platform_admin(session, requester)
     version_no = await _latest_version(session, agent_id)
     if version_no is None:
         raise ShareError("게시된 버전이 필요합니다.")
@@ -235,7 +238,7 @@ async def request_share(
     dept_name = await session.scalar(select(Dept.name).where(Dept.id == requester.dept_id)) or "소속 부서"
     scope_label = "부서" if scope == "dept" else "전사"
     _share_notice(session, user_id=approver, kind="share_request", title="에이전트 공유 요청",
-                  body=f"{_person_label(requester)} 님이 '{agent.name}' 에이전트의 {scope_label} 공유를 요청했습니다. 부서 {dept_name}.",
+                  body=f"{person_label(requester)} 님이 '{agent.name}' 에이전트의 {scope_label} 공유를 요청했습니다. 부서 {dept_name}.",
                   request=request, agent=agent, status="pending")
     return request
 
@@ -243,7 +246,7 @@ async def request_share(
 async def decide_share(
     session: AsyncSession, request_id: int, login_id: str, approved: bool, comment: str | None = None,
 ) -> AgentShareRequest:
-    actor = await _active_user(session, login_id)
+    actor = await active_user(session, login_id)
     agent_id = await session.scalar(select(AgentShareRequest.agent_id).where(AgentShareRequest.id == request_id))
     if agent_id is None:
         raise ShareNotFound("공유 요청을 찾을 수 없습니다.")
@@ -260,7 +263,7 @@ async def decide_share(
     if requester is None or not requester.is_active:
         raise ShareError("요청자가 활성 상태여야 합니다.")
     await _require_share_requester(session, agent, requester)
-    if request.requested_scope == "dept" and actor.id != (await _department_head(session, requester)).id:
+    if request.requested_scope == "dept" and actor.id != (await department_head(session, requester)).id:
         raise ShareDenied("소속 부서장만 부서 공유를 결정할 수 있습니다.")
 
     now = datetime.now(timezone.utc)
@@ -280,7 +283,7 @@ async def decide_share(
     scope_label = "부서" if request.requested_scope == "dept" else "전사"
     note = f"\n의견: {comment.strip()}" if comment and comment.strip() else ""
     _share_notice(session, user_id=request.requester_id, kind="share_result", title=f"에이전트 공유 요청 {outcome}",
-                  body=f"{_person_label(actor)} 님이 '{agent.name}' 에이전트의 {scope_label} 공유 요청을 {outcome}했습니다.{note}",
+                  body=f"{person_label(actor)} 님이 '{agent.name}' 에이전트의 {scope_label} 공유 요청을 {outcome}했습니다.{note}",
                   request=request, agent=agent, status=request.status)
     return request
 

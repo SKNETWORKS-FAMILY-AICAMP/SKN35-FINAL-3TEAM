@@ -200,7 +200,7 @@ _MESSAGES = {
 
 
 # 설정 칸 이름 → 화면에 보이는 이름 (inspector.tsx 의 Field label 과 같게). 없는 이름은 그대로
-_FIELDS = {"task": "프롬프트", "agent_id": "에이전트", "version_no": "버전", "items": "목록"}
+_FIELDS = {"task": "시킬 일", "agent_id": "에이전트", "version_no": "버전", "items": "목록"}
 
 
 def _first(error: ValidationError) -> str:

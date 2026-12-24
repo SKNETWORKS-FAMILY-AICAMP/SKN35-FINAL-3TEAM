@@ -51,7 +51,7 @@ def content_risk_rule():
 
 def extra_mcp_rules(department_ids):
     """외부 MCP: 조회와 엑셀 쓰기는 허용 (엑셀은 직원 폴더만 씀, core/tools/user_files.py),
-    만든 파일을 내 문서에 저장하는 것도 허용. 나머지 외부 MCP 쓰기는 규칙이 없어 기본값(거절)."""
+    만든 파일을 문서함에 저장하는 것도 허용. 나머지 외부 MCP 쓰기는 규칙이 없어 기본값(거절)."""
     return [
         {**rule("own-files", 205, ["문서"], "write", department_ids), "tool": "save_file_to_documents"},
         rule("extra-read", 270, ["외부 MCP"], "read", department_ids),
@@ -87,6 +87,8 @@ async def seed_department_policy(session):
         rule("internal-mail", 100, ["메일"], "send", all_departments, "ask", "내부 발송은 상급자 승인이 필요합니다."),
         rule("credit-submit", 110, ["심사"], "send", selected(LENDING), "ask", "심사 제출은 상급자 승인이 필요합니다."),
         rule("common-read", 200, ["문서", "계산", "날짜", "메일", "드라이브"], "read", all_departments),
+        # 양식 번호가 없는 글 문서. own-forms 를 관리자가 양식별로 좁혀도(args.form_id 조건) 본인 문서함 저장은 막히지 않게 따로 둔다
+        {**rule("own-documents", 206, ["문서"], "write", all_departments), "tool": "save_document"},
         rule("own-forms", 210, ["문서"], "write", all_departments),
         rule("loan-read", 220, ["여신"], "read", selected(LENDING)),
         rule("loan-own-inbox", 230, ["여신"], "write", selected(LENDING)),

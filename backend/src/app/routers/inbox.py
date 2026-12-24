@@ -9,6 +9,9 @@ from app.routers.auth import CurrentUser
 
 router = APIRouter(prefix="/api/inbox", tags=["inbox"])
 
+# 알림에서 바로 갈 곳: 승인·공유 요청·저절로 돌다 실패한 워크플로 실행
+LINKS = ("thread_id", "approval_id", "share_request_id", "workflow_id", "workflow_run_id", "trigger")
+
 
 @router.get("")
 async def list_inbox(user: CurrentUser, request: Request):
@@ -22,7 +25,7 @@ async def list_inbox(user: CurrentUser, request: Request):
         payload = alert.get("payload") or {}
         result.append({key: alert[key] for key in ("alert_id", "kind", "title", "created_at", "read_at")}
                       | {"counts": payload.get("counts", {}),
-                         "payload": {key: payload[key] for key in ("thread_id", "approval_id", "share_request_id") if payload.get(key)}})
+                         "payload": {key: payload[key] for key in LINKS if payload.get(key)}})
     return result
 
 

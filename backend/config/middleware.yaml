@@ -21,9 +21,9 @@ always:
   # deepagents 가 늘 붙이는 툴 중 모델에게 보이지 않게 할 것 (core/middleware/hidden_tools.py). 비우면 숨기지 않는다.
   # 가상 파일 공간에는 사용자 기억(/memories/)과 옮겨 둔 큰 툴 결과뿐이고, 첨부·내 문서·사내 문서는 없다.
   # 그런데 '파일 찾기' 툴이 보이면 모델이 문서를 찾으려고 빈 공간을 뒤지다 호출 횟수를 다 쓴다.
-  # 쓰기 툴도 숨긴다: 기억은 애플리케이션만 저장하고(memory), 직원에게 줄 파일은 우리 툴로 만든다.
+  # 쓰기·지우기 툴도 숨긴다: 기억은 애플리케이션만 저장하고(memory), 직원에게 줄 파일은 우리 툴로 만든다.
   # 남기는 것: read_file (큰 툴 결과를 /large_tool_results/ 에 옮겨 두면 read_file 로 이어 읽는다)
-  hidden_tools: [ls, glob, grep, write_file, edit_file]
+  hidden_tools: [ls, glob, grep, write_file, edit_file, delete]
 
   # 오늘 날짜: 모든 에이전트·서브에이전트가 모델을 부를 때마다 서버 시계(한국 시간)로 넣는다 (core/middleware/current_date.py).
   # 모델은 오늘을 몰라서, 알려 주지 않으면 날짜 도구를 부르지 않고 지난 연도로 짐작한다. {date}·{weekday} 자리에 들어간다. 비우면 넣지 않는다.

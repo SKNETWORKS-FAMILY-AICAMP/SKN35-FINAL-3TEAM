@@ -311,7 +311,9 @@ async def draft_edit(model: BaseChatModel, spec: Mapping[str, Any], instruction:
     if isinstance(answer.get("tools"), list):
         edited["tools"] = list(dict.fromkeys(t for t in answer["tools"] if t in tools))
     if isinstance(answer.get("subagents"), list):
-        edited["subagents"] = list(dict.fromkeys(s for s in answer["subagents"] if s in usable))
+        # 모델은 기본 서브에이전트 id 만 고른다. 직접 고른 게시 에이전트는 그대로 둔다
+        edited["subagents"] = [*dict.fromkeys(s for s in answer["subagents"] if isinstance(s, str) and s in usable),
+                               *(item for item in spec.get("subagents") or [] if is_agent_ref(item))]
     if isinstance(answer.get("middleware"), list):
         edited["middleware"] = _middleware(answer["middleware"])
     if isinstance(answer.get("knowledge"), list):

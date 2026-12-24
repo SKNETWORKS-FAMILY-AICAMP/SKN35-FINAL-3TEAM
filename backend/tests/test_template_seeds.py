@@ -28,11 +28,14 @@ def test_internal_docs_and_outgoing_mail_not_mixed(stem):
     assert not ({"search_doc", "get_doc_chunk"} & reach and {"send_mail", "schedule_mail"} & reach)
 
 
-def test_check_reports_unknown_parts():
-    bad = {**TEMPLATES["expense-review"], "spec": {"system_prompt": "x", "tools": ["nope", "create_calendar_event"],
+def test_check_reports_unknown_parts(monkeypatch):
+    config = load_yaml("tools.yaml")
+    config["tools"]["search_mail"]["enabled"] = False
+    monkeypatch.setattr("db.seed_templates.load_yaml", lambda name: config)
+    bad = {**TEMPLATES["expense-review"], "spec": {"system_prompt": "x", "tools": ["nope", "search_mail"],
                                                    "subagents": ["ghost"], "middleware": [{"key": "pii"}]}}
     problems = check_template(bad)
-    assert "없는 도구: nope" in problems and "꺼진 도구: create_calendar_event" in problems
+    assert "없는 도구: nope" in problems and "꺼진 도구: search_mail" in problems
     assert "없는 서브에이전트: ghost" in problems and "고를 수 없는 미들웨어: pii" in problems
 
 

@@ -1,6 +1,6 @@
-"""채팅 그래프에 첨부 읽기 도구를 붙이는 규칙 (live_runs.with_attachment_reader)."""
+"""채팅 그래프에 첨부 읽기 도구를 붙이는 규칙 (agent_execution.with_attachment_reader)."""
 
-from app.services.live_runs import with_attachment_reader
+from app.services.agent_execution import with_attachment_reader
 from core.tools.attachment import ATTACHMENT_SPEC
 from core.tools.table_query import TABLE_QUERY_SPEC
 

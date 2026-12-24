@@ -3,7 +3,7 @@
 - 그 서버 도구의 파일 경로 인자를 로그인한 직원 폴더(<공유 폴더>/<사번>/) 안으로 고정한다.
   절대 경로·상위 폴더(..)는 막고, 목록 도구는 내 폴더만 보게 한다. 결과에서도 사번 폴더 이름은 뺀다.
 - 있던 값을 바꾸는 도구는 승인을 요청하기 전에 그 자리의 지금 값을 읽어 승인 카드에 보인다 (preview).
-- 만든 파일은 save_file_to_documents 로 '내 문서'에 저장해 내려받는다.
+- 만든 파일은 save_file_to_documents 로 문서함에 저장해 내려받는다.
   백엔드와 MCP 서버가 같은 폴더를 본다 (dir_env 환경변수, 상대 경로면 저장소 루트 기준).
 """
 
@@ -35,7 +35,7 @@ class UserFolder:
     root: Path  # MCP 서버의 작업 폴더. 직원 폴더는 그 아래 <사번>/
     path_args: tuple[str, ...]  # 파일 경로 인자: 있으면 직원 폴더 안으로 옮긴다
     folder_args: tuple[str, ...]  # 폴더 인자: 비어 있어도 직원 폴더로 채운다 (목록이 남의 폴더를 보지 않게)
-    file_types: dict[str, str]  # 내 문서에 저장할 수 있는 확장자 → MIME
+    file_types: dict[str, str]  # 문서함에 저장할 수 있는 확장자 → MIME
     preview: dict[str, Any] | None = None  # 승인 전에 지금 값을 읽는 방법 (tools.yaml 의 preview)
 
     def owns(self, tool_name: str) -> bool:
@@ -154,21 +154,21 @@ def wrap_user_folder(tool: Tool, folders: dict[str, UserFolder]) -> Tool:
 
 
 class SaveFileTool:
-    """직원 폴더에서 만든 파일을 '내 문서'에 저장한다. 내 문서에서 받은 그대로 내려받는다."""
+    """직원 폴더에서 만든 파일을 문서함에 저장한다. 문서함에서 받은 그대로 내려받는다."""
 
     def __init__(self, folders: dict[str, UserFolder], documents, max_bytes: int) -> None:
         self.folders, self.documents, self.max_bytes = folders, documents, max_bytes
         types = sorted({t for f in folders.values() for t in f.file_types})
         self.spec = ToolSpec(
             "save_file_to_documents",
-            f"작업 폴더에서 만든 파일({', '.join(types)})을 직원의 '내 문서'에 저장한다. 직원은 내 문서에서 내려받는다. "
+            f"작업 폴더에서 만든 파일({', '.join(types)})을 직원의 문서함에 저장한다. 직원은 문서함에서 내려받는다. "
             "쓰기·서식·차트가 모두 끝난 다음 차례에 이 도구만 한 번 부른다 (다른 도구와 같은 차례에 부르지 않는다).",
             {"type": "object", "properties": {
                 "source": {"type": "string", "enum": sorted(folders), "description": "파일을 만든 도구 묶음"},
                 "path": {"type": "string", "description": "작업 폴더 안의 파일 경로 (예: 보고서.xlsx)"},
-                "title": {"type": "string", "description": "내 문서에 보일 이름 (비우면 파일 이름)"},
+                "title": {"type": "string", "description": "문서함에 보일 이름 (비우면 파일 이름)"},
             }, "required": ["source", "path"]},
-            "만든 파일 내 문서에 저장", "write", "문서")  # "외부 MCP" 영역은 서버 시작 때 DB 기준으로 다시 만들어져 빠진다
+            "만든 파일 문서함에 저장", "write", "문서")  # "외부 MCP" 영역은 서버 시작 때 DB 기준으로 다시 만들어져 빠진다
 
     async def run(self, call: ToolCall) -> ToolResult:
         args, user = call.arguments or {}, call.principal.user_id
@@ -204,5 +204,5 @@ class SaveFileTool:
             "document": {"title": title, "blocks": [{"type": "text", "text": f"{file.name} ({len(content):,} 바이트)"}]},
         }, session_id=call.session_id)
         data = {"document_id": record["document_id"], "document_title": title, "file_name": file.name}
-        return ToolResult(call.call_id, True, f"'{title}'을(를) 내 문서에 저장했어요. 직원은 채팅 답 아래 카드나 내 문서함에서 "
+        return ToolResult(call.call_id, True, f"'{title}'을(를) 문서함에 저장했어요. 직원은 채팅 답 아래 카드나 문서함에서 "
                                               "내려받아요.", data=data)

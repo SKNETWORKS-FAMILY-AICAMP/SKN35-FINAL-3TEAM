@@ -5,16 +5,19 @@ tools:
   # 보고서 서식 (시장동향)
   search_report_templates:
     display_name: 보고서 서식 검색
+    summary: 시장동향 보고서에 쓸 서식을 찾아요.
     effect: read
     enabled: true
     implementation: core.tools.market:LocalReportTool
   get_report_template:
     display_name: 보고서 서식 열람
+    summary: 고른 보고서 서식의 칸과 내용을 봐요.
     effect: read
     enabled: true
     implementation: core.tools.market:LocalReportTool
   save_morning_report:
     display_name: 일일 시장동향 보고 등록
+    summary: 조회한 시장 자료로 일일 보고서를 만들어 문서함에 저장해요.
     effect: write
     enabled: true
     implementation: core.tools.market:LocalReportTool
@@ -22,12 +25,14 @@ tools:
   # 시장 데이터
   market_snapshot:
     display_name: 고시환율·기준금리 조회
+    summary: 그날의 고시환율과 기준금리를 조회해요.
     effect: read
     enabled: true
     implementation: core.tools.market:MarketTool
     mcp_server: market
   market_history:
     display_name: 환율·기준금리 기간 추이 조회
+    summary: 기간을 정해 환율과 기준금리의 흐름을 조회해요.
     effect: read
     enabled: true
     implementation: core.tools.market:MarketTool

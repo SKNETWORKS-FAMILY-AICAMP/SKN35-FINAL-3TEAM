@@ -30,17 +30,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.agent_drafts import resolve_agent_refs
-from app.services.agent_execution import AgentExecution
+from app.services.agent_execution import AgentExecution, with_attachment_reader
 from app.services.agent_sharing import ShareNotFound
 from app.services.auth import principal_for
 from agents.workflow.compiler import loop_ids
 from agents.workflow.nodes import error_text
-from app.services.run_steps import StepLabels, StepTracker, steps_from_messages, workflow_progress
+from app.services.run_steps import StepLabels, StepTracker, WorkflowLog, steps_from_messages, workflow_progress
 from app.services.runs import TEST_PREFIX, OnUpdate, Runner, RunOutcome, SessionFactory, run_usage
 from app.services.uploads import split_attachment_context
 from app.services.workflow_execution import PreparedRun, finish_workflow_run, reopen_workflow_run
-from core.tools.attachment import ATTACHMENT_SPEC
-from core.tools.table_query import TABLE_QUERY_SPEC
 from core.tools.scheduled_actions import complete_scheduled_notifications
 from core.run_context import RunContext, knowledge_of
 from db.engine import session_scope
@@ -296,6 +294,7 @@ class LiveRuns:
     events: ThreadEvents = field(default_factory=ThreadEvents)
     sessions: SessionFactory = session_scope
     tests: dict[str, TestThread] = field(default_factory=dict)
+    logs: dict[str, WorkflowLog] = field(default_factory=dict)  # 지금 도는 워크플로의 칸별 기록 (멈추면 라우터가 꺼내 저장한다)
     _tasks: set[asyncio.Task] = field(default_factory=set)
     _by_thread: dict[str, asyncio.Task] = field(default_factory=dict)
 
@@ -425,8 +424,14 @@ class LiveRuns:
         message_id = uuid.uuid4().hex  # 진행 단계와 답이 같은 말풍선에 붙도록 먼저 정한다
         steps = StepTracker(lambda step: publish({"type": "step", "message_id": message_id, "step": step}),
                             self.step_labels()) if kind == "chat" else None
+        log = self.logs.setdefault(thread_id, WorkflowLog()) if kind == "workflow" else None
+
+        def progress(event: dict) -> None:
+            log.add(event)
+            publish(event)
+
         # 워크플로는 칸이 시작·끝날 때마다 node 이벤트를 내서 지금 어느 단계인지 보인다
-        on_update = workflow_progress(publish, loops, self.step_labels()) if kind == "workflow" else steps.feed if steps else None
+        on_update = workflow_progress(progress, loops, self.step_labels()) if log else steps.feed if steps else None
         try:
             outcome = await go(on_update)
         except Exception as error:
@@ -435,7 +440,8 @@ class LiveRuns:
             if steps:
                 steps.finish("failed")
             if kind == "workflow":
-                await finish_workflow_run(uuid.UUID(thread_id), None, sessions=self.sessions, error=reason)
+                await finish_workflow_run(uuid.UUID(thread_id), None, sessions=self.sessions, error=reason,
+                                          log=self.logs.pop(thread_id, None))
             elif ctx is not None:
                 await self._audit_chat(thread_id, ctx, False)
             await self._complete_scheduled_notifications(thread_id, "실행에 실패했습니다. 대화에서 상태를 확인해 주세요.",
@@ -469,7 +475,7 @@ class LiveRuns:
                 await session.commit()
         status = outcome.status
         if kind == "workflow":
-            await finish_workflow_run(uuid.UUID(thread_id), outcome, sessions=self.sessions)
+            await finish_workflow_run(uuid.UUID(thread_id), outcome, sessions=self.sessions, log=self.logs.pop(thread_id, None))
             if (stopped := outcome.state.get("stopped")) and status == "completed":
                 await self._complete_scheduled_notifications(thread_id, stopped.get("reason") or "실행이 중지되었습니다.",
                                                              "cancelled")
@@ -489,15 +495,6 @@ class LiveRuns:
             await record_agent_run(self.sessions, user_id, agent_id, ok, test=thread_id in self.tests, usage=usage)
         except Exception:
             logger.exception("Failed to record execution metrics for %s", thread_id)
-
-
-def with_attachment_reader(spec: dict, tools: Mapping[str, Any]) -> dict:
-    """채팅에서는 어느 에이전트에나 파일(첨부·내 문서)을 붙일 수 있다 → 그 파일을 읽고 표를 조회하는 도구를 메인 에이전트에 붙인다.
-    서브에이전트에만 있으면 메인이 기본 파일 도구로 없는 경로를 뒤지다 모델 호출 한도를 다 쓴다.
-    읽기 전용이고, 부를 때마다 올린 사람·열린 공유만 읽게 다시 확인한다 (core/tools/attachment.py · table_query.py)."""
-    current = list(spec.get("tools") or [])
-    missing = [s.name for s in (ATTACHMENT_SPEC, TABLE_QUERY_SPEC) if s.name in tools and s.name not in current]
-    return {**spec, "tools": [*current, *missing]} if missing else spec
 
 
 async def reopen_chat(session_id: str, execution: AgentExecution, *, sessions: SessionFactory = session_scope):

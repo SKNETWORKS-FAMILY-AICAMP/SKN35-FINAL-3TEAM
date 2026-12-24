@@ -34,6 +34,14 @@ async def test_draft_edit_keeps_only_known_ids():
     assert summary == "문서 검색을 넣었어요." and spec["middleware"] == []
 
 
+async def test_draft_edit_keeps_published_agents_the_person_picked():
+    ref = {"agent_id": 3, "version_no": 2, "name": "표 도우미"}
+    answer = json.dumps({"subagents": ["calculator", {"agent_id": 9, "version_no": 1}, "없는것"], "summary": "s"})
+    edited, _ = await draft_edit(scripted(AIMessage(content=answer)), {**SPEC, "subagents": [ref]}, "계산도",
+                                 dict.fromkeys(("calculate", "today"), make_tools([])["search_doc"]), test_catalog())
+    assert edited["subagents"] == ["calculator", ref]
+
+
 async def test_draft_edit_rejects_non_json_answer():
     model = scripted(AIMessage(content="잘 모르겠어요"), AIMessage(content="여전히 모르겠어요"))
     with pytest.raises(DraftAnswerError):

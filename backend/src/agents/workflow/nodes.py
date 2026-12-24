@@ -36,7 +36,7 @@ from permission.checker import OPS
 # ── 편집기 칸 (data) ─────────────────────────────────────
 
 Scalar = str | int | float | bool
-FieldType = Literal["string", "number", "boolean", "file"]
+FieldType = Literal["string", "number", "boolean", "date", "file"]  # date 는 YYYY-MM-DD 글자, 실행 입력의 file 은 첨부 file_id
 Op = Literal["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "contains"]
 
 
@@ -183,9 +183,10 @@ def output_schema(name: str, fields: Sequence[FieldDef]) -> type[BaseModel] | No
     """칸의 출력 필드 → 에이전트 response_format 모델. 필드가 없으면 None (답 글만 {{칸id.reply}} 로 넘긴다)."""
     if not fields:
         return None
-    py = {"string": str, "number": float, "boolean": bool, "file": str}
+    py = {"string": str, "number": float, "boolean": bool, "date": str, "file": str}
+    hints = {"date": " (YYYY-MM-DD)", "file": " (공유 파일 경로)"}
     return create_model(re.sub(r"[^A-Za-z0-9_]", "_", f"output_{name}"), **{
-        f.key: (py[f.type], Field(description=f.description + (" (공유 파일 경로)" if f.type == "file" else "")))
+        f.key: (py[f.type], Field(description=f.description + hints.get(f.type, "")))
         for f in fields})
 
 
@@ -349,6 +350,7 @@ class PublishedAgent:
     graph: CompiledStateGraph  # 체크포인터 없이 만든 그래프 (부모 워크플로의 체크포인터를 물려받는다)
     max_input_grade: int | None = None  # 외부 모델이면 넘겨받을 수 있는 최고 문서 등급
     knowledge: tuple[int, ...] | None = None  # 이 버전에 고정한 지식 문서 (문서 검색 범위)
+    task: str | None = None  # 파일 입력을 읽는 법까지 붙인 시킬 일. 없으면 칸에 적은 그대로
 
 
 def policy(node_id: str, data: RunPolicy, run: Node,
@@ -424,7 +426,7 @@ async def _invoke_agent(agent: PublishedAgent, task: str, state: Mapping[str, An
 
 def agent_node(node_id: str, data: AgentData, agent: PublishedAgent, timeout: float) -> Node:
     async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
-        out = await _invoke_agent(agent, _text(render(data.task, state)), state, runtime, timeout)
+        out = await _invoke_agent(agent, _text(render(agent.task or data.task, state)), state, runtime, timeout)
         return {"values": {node_id: out["value"]}, "messages": [out["reply"]] if out["reply"] else [],
                 "files": out["files"], "doc_label": out["doc_label"], "doc_sources": out["doc_sources"]}
 
@@ -509,7 +511,7 @@ def loop_item(node_id: str, data: LoopData, agent: PublishedAgent, limit: asynci
     async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
         index = state["loop"]["index"]
         async with limit:
-            out = await _invoke_agent(agent, _text(render(data.task, state)), state, runtime, timeout,
+            out = await _invoke_agent(agent, _text(render(agent.task or data.task, state)), state, runtime, timeout,
                                       where=f"{int(index) + 1}번째 항목: ")
         return {"items": {node_id: {index: out["value"]}}, "files": out["files"],
                 "doc_label": out["doc_label"], "doc_sources": out["doc_sources"]}

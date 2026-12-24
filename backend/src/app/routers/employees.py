@@ -17,7 +17,7 @@ from app.routers.admin import issue_reset_code, require_admin
 from app.routers.auth import CurrentUser, Database
 from db.models import (
     MAX_GRADE, Agent, AgentShareRequest, ApprovalRequest, AuditLog, Dept, LoginSession, PasswordReset, ScreenRoleAssignment, User,
-    UserAdditionalDept, UserRole, Workflow, WorkflowTrigger,
+    UserAdditionalDept, UserRole, Workflow, WorkflowShareRequest, WorkflowTrigger,
 )
 from permission.contracts import ADMIN, BUILTIN_ROLES, DEPT_HEAD, MEMBER
 
@@ -238,8 +238,8 @@ async def _appoint_head(session: Database, user: User) -> None:
             select(Dept.id).where(Dept.head_user_id == previous).limit(1)):
         await _set_role(session, previous, DEPT_HEAD, False)
     await _set_role(session, user.id, DEPT_HEAD, True)
-    await session.execute(update(AgentShareRequest).where(
-        AgentShareRequest.status == "pending", AgentShareRequest.requested_scope == "dept",
-        AgentShareRequest.requester_id != user.id,
-        AgentShareRequest.requester_id.in_(select(User.id).where(User.dept_id == dept.id)),
-    ).values(approver_id=user.id).execution_options(synchronize_session=False))
+    for request in (AgentShareRequest, WorkflowShareRequest):
+        await session.execute(update(request).where(
+            request.status == "pending", request.requested_scope == "dept", request.requester_id != user.id,
+            request.requester_id.in_(select(User.id).where(User.dept_id == dept.id)),
+        ).values(approver_id=user.id).execution_options(synchronize_session=False))

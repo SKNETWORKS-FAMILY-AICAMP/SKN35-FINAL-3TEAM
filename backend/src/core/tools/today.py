@@ -16,7 +16,7 @@ MAX_SKIPPED_DAYS = 31  # 영업일을 세며 건너뛴 날을 하나씩 적는 �
 
 TODAY_SPEC = ToolSpec(
     name="today",
-    display_name="영업일 계산",
+    display_name="오늘 날짜·영업일 계산",
     effect="read",
     domain="날짜",
     description=(

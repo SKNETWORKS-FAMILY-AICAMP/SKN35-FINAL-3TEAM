@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from datetime import datetime, timezone
 from typing import Any
 
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
@@ -210,6 +211,44 @@ def steps_from_messages(messages: Sequence[BaseMessage], labels: StepLabels, *, 
         tracker.feed((), "updates", {"history": {"messages": [message]}})
     tracker.finish("completed" if completed else "stopped")
     return list(tracker.steps.values())
+
+
+class WorkflowLog:
+    """워크플로 칸마다 언제 시작해 어떻게 끝났는지. 지나가는 node 이벤트를 모아 두었다가 workflow_run.output 에 남긴다
+    (실패·멈춤이면 그래프 상태가 돌아오지 않아, 여기 모은 값이 어디까지 됐는지 보여 주는 유일한 기록이다)."""
+
+    def __init__(self) -> None:
+        self.steps: dict[str, dict[str, Any]] = {}
+        self.values: dict[str, Any] = {}
+
+    def add(self, event: Mapping[str, Any]) -> None:
+        if event.get("type") != "node" or "activity" in event:
+            return
+        now, node_id, status = datetime.now(timezone.utc).isoformat(), event["node_id"], event["status"]
+        step = self.steps.get(node_id)
+        if status == "running" and (step is None or step["status"] != "running"):
+            step = {"started_at": now}  # 되돌아와 다시 돌면 새로 센다
+        self.steps[node_id] = {**(step or {"started_at": now}), "status": status,
+                               **({} if status == "running" else {"finished_at": now})}
+        if "output" in event:
+            self.values[node_id] = event["output"]
+
+    def close(self, status: str) -> None:
+        """실행이 끝났는데 도는 중으로 남은 칸: 실패·멈춤이면 거기서 끊긴 것이다."""
+        for step in self.steps.values():
+            if step["status"] == "running":
+                step.update(status="done" if status == "completed" else "failed" if status == "failed" else "skipped",
+                            finished_at=datetime.now(timezone.utc).isoformat())
+
+    def merge(self, output: Mapping[str, Any] | None) -> dict[str, Any]:
+        """앞서 저장한 결과(승인 전까지)에 이번에 돈 칸을 더한 output. 승인·대기 칸은 처음 물은 때부터 센다."""
+        output = dict(output or {})
+        steps = dict(output.get("steps") or {})
+        for node_id, step in self.steps.items():
+            before = steps.get(node_id)
+            started = before["started_at"] if before and before["status"] == "waiting" else step["started_at"]
+            steps[node_id] = {**step, "started_at": started}
+        return {**output, "steps": steps, "nodes": {**(output.get("nodes") or {}), **self.values}}
 
 
 def workflow_progress(publish: Callable[[dict], None], loops: frozenset[str] = frozenset(),
