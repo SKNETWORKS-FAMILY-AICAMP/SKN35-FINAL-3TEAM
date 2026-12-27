@@ -1,0 +1,110 @@
+/* 소개 페이지 첫 화면(hero.tsx) 전용 스타일. 앱 전체에 새지 않게 클래스는 모두 fh- 로 시작 */
+.fh-track{position:relative;background:#120b34}
+.fh-track.move{height:880vh}
+.fh-track.calm{height:220vh}
+.fh-hero{position:relative;height:100vh;min-height:560px;overflow:hidden;isolation:isolate;color:#1c1638;background:
+  radial-gradient(46% 60% at 58% 52%,#fff 0%,rgba(255,255,255,0) 70%),
+  linear-gradient(115deg,#faf9fe 0%,#efecf9 60%,#e4dff5 100%)}
+.fh-track.move .fh-hero,.fh-track.calm .fh-hero{position:sticky;top:0}
+.fh-hero svg{display:block}
+
+/* 배경: 오른쪽 보라 판, 스크롤하면 나오는 어두운 바탕, 세로 글자 */
+.fh-panel{position:absolute;top:0;right:0;width:32%;height:94%;border-radius:0 0 0 26px;background:radial-gradient(90% 60% at 20% 62%,#4a2fa8 0%,rgba(74,47,168,0) 70%),linear-gradient(200deg,#17103f 0%,#221757 48%,#120b34 100%)}
+.fh-glow{position:absolute;inset:0;opacity:0;background:radial-gradient(60% 34% at 50% 88%,rgba(122,70,255,.34),rgba(122,70,255,0) 70%),radial-gradient(80% 70% at 50% 40%,#1a0d4a 0%,#0b0530 48%,#05021c 82%)}
+.fh-vertical{position:absolute;left:68%;top:47%;width:92vh;color:#fff;transform:translate(-50%,-50%) translateX(7.6vh) rotate(-90deg)}
+.fh-vertical svg{width:100%;height:auto}
+
+/* 공과 화면 카드 */
+.fh-orb{position:absolute;left:68%;top:49%;width:min(98vh,60vw);height:min(98vh,60vw);transform:translate(-50%,-50%);pointer-events:none}
+.fh-orb img,.fh-orb canvas{position:absolute;left:0;top:0;width:100%;height:100%;max-width:none}
+.fh-orb canvas,.fh-orb.drawn img{visibility:hidden}
+.fh-orb.drawn canvas{visibility:inherit}
+.fh-screens{position:absolute;inset:0;z-index:2;visibility:hidden;pointer-events:none}
+.fh-screens canvas{display:block;width:100%;height:100%}
+
+/* 위쪽 줄 */
+.fh-header{position:absolute;left:0;right:0;top:0;z-index:4;display:flex;align-items:center;gap:12px;padding:26px 4% 0 5.5%}
+.lp .fh-logo{width:112px;margin-right:auto;color:#1c1638;transition:color .2s}
+.fh-logo svg{width:100%;height:auto}
+.lp .night .fh-logo{color:#fff}
+.fh-lang{flex:none;background:rgba(34,23,87,.82)}
+.fh-login{flex:none;min-height:42px;padding:0 22px;border:1px solid rgba(255,255,255,.34);border-radius:999px;background:rgba(255,255,255,.08);color:#fff;font-size:14px;font-weight:600;cursor:pointer}
+.fh-login:hover{background:rgba(255,255,255,.18)}
+
+/* 제목과 단추. 제목 크기는 이 상자의 글자 크기를 따라간다 */
+.fh-copy{position:absolute;left:5.5%;top:50%;z-index:3;width:44%;transform:translateY(-47%);font-size:min(4.85vw,10.4vh)}
+.fh-copy h1{margin:0;font-size:1em}
+.fh-copy h1 svg{width:auto;height:1.24em;overflow:visible}
+.fh-copy p{margin:32px 0 0;font-size:min(20px,1.05vw);line-height:1.75;color:#57506f;word-break:keep-all}
+.fh-copy .fh-tag{display:flex;justify-content:space-between;width:8.59em;margin:.43em 0 0;font-size:1em;line-height:1;color:#6a3df0}
+.fh-tag svg{width:auto;height:.4em;overflow:visible}
+.fh-buttons{display:flex;flex-wrap:wrap;gap:12px;margin-top:34px}
+.lp .fh-button{display:inline-flex;align-items:center;gap:10px;min-height:50px;padding:0 26px;border:0;border-radius:999px;background:#6a3df0;color:#fff;font-size:15px;font-weight:700;cursor:pointer;box-shadow:0 14px 34px rgba(98,60,240,.34)}
+.lp .fh-button:hover{box-shadow:0 18px 42px rgba(98,60,240,.5)}
+.fh-play:focus-visible,.fh-button:focus-visible,.fh-login:focus-visible,.fh-logo:focus-visible{outline:2px solid #a98bff;outline-offset:3px}
+
+/* 유리 카드 두 장 */
+.fh-card{position:absolute;z-index:3;width:216px;padding:18px;border:1px solid rgba(214,202,255,.3);border-radius:18px;background:linear-gradient(150deg,rgba(196,172,255,.22),rgba(170,140,255,.08));-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);box-shadow:0 18px 44px rgba(8,2,40,.22)}
+.fh-card i{display:block;height:6px;border-radius:3px;background:#fff;opacity:.34}
+.fh-card i.thin{height:5px;margin-top:9px;opacity:.17}
+.fh-card.chart{right:2.4%;top:21%;animation:fh-bob 7s ease-in-out infinite}
+.fh-card.chart svg{width:100%;height:auto;margin-top:16px;overflow:visible}
+.fh-card.ring{right:1.8%;top:55%;display:flex;align-items:center;gap:20px;animation:fh-bob 8s -3s ease-in-out infinite}
+.fh-card.ring svg{flex:none;width:72px;height:72px}
+.fh-card.ring div{flex:1}
+.fh-card.ring i+i{margin-top:13px}
+.fh-card .line{stroke-dasharray:1;animation:fh-line 1.6s .5s ease-out backwards}
+.fh-card .dot{animation:fh-fade .8s 1.6s backwards}
+
+/* 스크롤 장면의 설명 */
+.fh-caption{position:absolute;left:5.5%;bottom:7.5vh;z-index:3;color:#fff;opacity:0;visibility:hidden;word-break:keep-all;pointer-events:none}
+.fh-caption h2{margin:0;font-size:min(32px,2.3vw);line-height:1.35;font-weight:700;letter-spacing:-.01em}
+.fh-caption p{margin:10px 0 0;font-size:min(19px,1.25vw);line-height:1.6;color:rgba(236,235,255,.8)}
+.fh-play{position:absolute;right:26px;bottom:24px;z-index:4;padding:12px 20px;border:1px solid rgba(190,170,255,.4);border-radius:999px;background:rgba(24,15,66,.86);color:#fff;font-size:13.5px;line-height:1.2;font-weight:600;cursor:pointer}
+.fh-play:hover{background:rgba(52,36,122,.9)}
+.fh-fallback{padding:9vh 6% 6vh;text-align:center;color:#fff;background:#0b0530}
+.fh-fallback img{display:block;width:100%;max-width:1040px;height:auto;margin:0 auto 32px;border-radius:14px}
+.fh-fallback h2{margin:0;font-size:26px;font-weight:700}
+.fh-fallback p{margin:10px 0 0;color:rgba(236,235,255,.8)}
+
+.fh-copy h1,.fh-copy p,.fh-buttons{animation:fh-rise .9s cubic-bezier(.2,.7,.2,1) backwards}
+.fh-copy .fh-tag{animation-delay:.1s}
+.fh-copy p{animation-delay:.32s}
+.fh-buttons{animation-delay:.42s}
+@keyframes fh-bob{50%{transform:translateY(-10px)}}
+@keyframes fh-rise{from{opacity:0;transform:translateY(26px)}}
+@keyframes fh-line{from{stroke-dashoffset:1}}
+@keyframes fh-fade{from{opacity:0}}
+
+@media (min-width:1700px){
+  .fh-card{width:286px;padding:26px}
+  .fh-card.ring svg{width:90px;height:90px}
+}
+@media (max-width:1180px){
+  .fh-panel{min-width:340px}
+  .fh-card{width:176px;padding:16px}
+  .fh-card.chart{right:2%}
+  .fh-card.ring{right:1%;gap:14px}
+  .fh-card.ring svg{width:54px;height:54px}
+  .fh-copy p{font-size:14px}
+  .fh-caption h2{font-size:24px}
+  .fh-caption p{font-size:15px}
+}
+@media (max-width:820px){
+  .fh-panel{top:510px;width:46%;min-width:0;height:calc(100vh - 510px);border-radius:26px 0 0 0}
+  .fh-orb{left:54%;top:430px;width:560px;height:560px;transform:translateX(-50%)}
+  .fh-vertical{left:54%;top:700px;width:380px;transform:translate(-50%,0) translateX(26px) rotate(-90deg)}
+  .fh-card.chart,.fh-card.ring{display:none}
+  .fh-header{gap:8px;padding:20px 16px 0 24px}
+  .lp .fh-logo{width:86px}
+  .fh-login{padding:0 16px;background:#221757}
+  .fh-lang>svg{display:none}
+  .fh-copy{left:24px;right:24px;top:112px;width:auto;transform:none;font-size:10.2vw}
+  .fh-copy p{font-size:15.5px}
+  .fh-caption{left:24px;right:24px;bottom:92px}
+  .fh-play{right:16px;bottom:16px}
+  .fh-caption h2{font-size:22px}
+}
+@media (prefers-reduced-motion:reduce){
+  .fh-hero *{animation:none !important}
+}
