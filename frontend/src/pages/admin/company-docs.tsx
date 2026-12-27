@@ -16,7 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { UploadKnowledgeDialog } from '@/features/documents/upload-knowledge-dialog'
 import { useT } from '@/lib/i18n'
-import { cn, errorMessage } from '@/lib/utils'
+import { cn, FILL_ROWS, FILL_TABLE, errorMessage } from '@/lib/utils'
 
 const ALL = 'all'
 // 서버 doc_version.status 값의 표시 이름 (모르는 값은 그대로 보인다)
@@ -96,50 +96,48 @@ export default function CompanyDocsPage() {
 
         <QueryStatus query={q} />
         {q.data && (
-          <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
-            <div>
-              <div className="overflow-hidden rounded-xl border bg-card">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>{t('문서')}</TableHead><TableHead>{t('분류')}</TableHead><TableHead>{t('판')}</TableHead><TableHead>{t('등급')}</TableHead>
-                      <TableHead>{t('검색 사용')}</TableHead><TableHead>{t('처리 상태')}</TableHead><TableHead>{t('등록일')}</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {rows.map((d) => (
-                      <TableRow key={d.id} onClick={() => setSelected(d.id)} data-state={current?.id === d.id ? 'selected' : undefined} className="cursor-pointer">
-                        <TableCell className="w-full max-w-0">
-                          <div className="flex items-center gap-3">
-                            <FileTile name={d.file_name} />
-                            <div className="min-w-0">
-                              <div className="truncate font-semibold">{d.title}</div>
-                              <div className="truncate text-xs text-muted-foreground">{d.owner_dept} · {d.file_name}</div>
-                            </div>
+          <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
+            <div className={cn('min-w-0 overflow-hidden rounded-xl border bg-card', rows.length >= FILL_ROWS && FILL_TABLE)}>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t('문서')}</TableHead><TableHead>{t('분류')}</TableHead><TableHead>{t('판')}</TableHead><TableHead>{t('등급')}</TableHead>
+                    <TableHead>{t('검색 사용')}</TableHead><TableHead>{t('처리 상태')}</TableHead><TableHead>{t('등록일')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {rows.map((d) => (
+                    <TableRow key={d.id} onClick={() => setSelected(d.id)} data-state={current?.id === d.id ? 'selected' : undefined} className="cursor-pointer">
+                      <TableCell className="w-full max-w-0">
+                        <div className="flex items-center gap-3">
+                          <FileTile name={d.file_name} />
+                          <div className="min-w-0">
+                            <div className="truncate font-semibold">{d.title}</div>
+                            <div className="truncate text-xs text-muted-foreground">{d.owner_dept} · {d.file_name}</div>
                           </div>
-                        </TableCell>
-                        <TableCell>{d.category}</TableCell>
-                        <TableCell className="tabular-nums">v{d.version}</TableCell>
-                        <TableCell className="tabular-nums">{t('{n}등급', { n: d.security_grade })}</TableCell>
-                        <TableCell><Badge variant={d.enabled ? 'outline' : 'secondary'}>{d.enabled ? t('켜짐') : t('꺼짐')}</Badge></TableCell>
-                        <TableCell><ParseState status={d.status} /></TableCell>
-                        <TableCell className="text-muted-foreground tabular-nums">{formatDate(d.registered_at)}</TableCell>
-                      </TableRow>
-                    ))}
-                    {!rows.length && (
-                      <TableRow><TableCell colSpan={7} className="py-10 text-center text-muted-foreground">
-                        {all.length ? t('조건에 맞는 전사 문서가 없어요.') : t('아직 올린 전사 문서가 없어요.')}
-                      </TableCell></TableRow>
-                    )}
-                  </TableBody>
-                </Table>
-              </div>
-              {q.hasNextPage && (
-                <div className="pt-4 text-center"><Button variant="outline" onClick={() => q.fetchNextPage()} disabled={q.isFetchingNextPage}>{t('더 보기')}</Button></div>
-              )}
+                        </div>
+                      </TableCell>
+                      <TableCell>{d.category}</TableCell>
+                      <TableCell className="tabular-nums">v{d.version}</TableCell>
+                      <TableCell className="tabular-nums">{t('{n}등급', { n: d.security_grade })}</TableCell>
+                      <TableCell><Badge variant={d.enabled ? 'outline' : 'secondary'}>{d.enabled ? t('켜짐') : t('꺼짐')}</Badge></TableCell>
+                      <TableCell><ParseState status={d.status} /></TableCell>
+                      <TableCell className="text-muted-foreground tabular-nums">{formatDate(d.registered_at)}</TableCell>
+                    </TableRow>
+                  ))}
+                  {!rows.length && (
+                    <TableRow><TableCell colSpan={7} className="py-10 text-center text-muted-foreground">
+                      {all.length ? t('조건에 맞는 전사 문서가 없어요.') : t('아직 올린 전사 문서가 없어요.')}
+                    </TableCell></TableRow>
+                  )}
+                </TableBody>
+              </Table>
             </div>
             {current && <Detail doc={current} />}
           </div>
+        )}
+        {q.hasNextPage && (
+          <div className="text-center"><Button variant="outline" onClick={() => q.fetchNextPage()} disabled={q.isFetchingNextPage}>{t('더 보기')}</Button></div>
         )}
       </div>
       <UploadKnowledgeDialog scope="company" open={uploading} onOpenChange={setUploading} />
@@ -243,55 +241,58 @@ function Detail({ doc: row }: { doc: ManagedDoc }) {
   const accept = useDocAction(() => documentsApi.companyDocs.acceptPartial(doc.id), '읽힌 부분만 검색에 쓰도록 승인했어요.')
 
   return (
-    <Panel className="grid gap-4 p-4 xl:sticky xl:top-4">
-      <div className="flex items-start gap-3">
-        <FileTile name={doc.file_name} />
-        <div className="min-w-0 flex-1">
-          <h2 className="font-bold leading-snug">{doc.title}</h2>
-          <div className="text-xs text-muted-foreground">v{doc.version} · {t('{date} 등록', { date: formatDate(doc.registered_at) })}</div>
-        </div>
-        <Badge variant={doc.enabled ? 'outline' : 'secondary'}>{doc.enabled ? t('검색 켜짐') : t('검색 꺼짐')}</Badge>
-      </div>
-
-      <dl className="grid grid-cols-[72px_1fr] gap-x-3 gap-y-1.5 text-[13px]">
-        <dt className="text-muted-foreground">{t('분류')}</dt><dd>{doc.category}</dd>
-        <dt className="text-muted-foreground">{t('담당 부서')}</dt><dd>{doc.owner_dept}</dd>
-        <dt className="text-muted-foreground">{t('공개 범위')}</dt><dd>{t('전 직원')}</dd>
-        <dt className="text-muted-foreground">{t('보안 등급')}</dt><dd>{t('{n}등급 이상 직원만 검색돼요', { n: doc.security_grade })}</dd>
-        <dt className="text-muted-foreground">{t('파일')}</dt><dd className="truncate">{doc.file_name}</dd>
-      </dl>
-
-      <div className="grid gap-1.5 rounded-lg bg-muted p-3 text-xs">
-        <div className="flex items-center gap-2">
-          <ParseState status={doc.status} />
-          {p?.pages != null && <span className="ml-auto text-muted-foreground">{t('{n}쪽', { n: p.pages })}{p.attempts > 1 ? ` · ${t('{n}번째 시도', { n: p.attempts })}` : ''}</span>}
-        </div>
-        {doc.status === 'partial' && p?.missing_pages.length ? <p className="text-warning">{t('못 읽은 쪽: {pages}', { pages: p.missing_pages.join(', ') })}</p> : null}
-        {p?.error && <p className="break-words text-destructive">{p.error}</p>}
-        <p className="text-muted-foreground">
-          {doc.status === 'failed' ? t('문서를 읽지 못해 답변 근거로 쓰이지 않아요. 파일을 확인하고 다시 처리해 주세요.')
-            : doc.status === 'partial' ? t('일부 쪽을 읽지 못했어요. 읽힌 부분만 쓸지 승인하거나 다시 처리해 주세요.')
-            : doc.status === 'processing' ? t('읽고 나누는 중이에요. 끝나면 검색에 반영돼요.')
-            : t('에이전트는 지금 판만 답변 근거로 써요.')}
-        </p>
-        {(doc.status === 'failed' || doc.status === 'partial') && (
-          <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="outline" disabled={retry.isPending} onClick={() => retry.mutate(undefined)}><RefreshCw />{t('다시 처리')}</Button>
-            {doc.status === 'partial' && <Button size="sm" variant="outline" disabled={accept.isPending} onClick={() => accept.mutate(undefined)}>{t('읽힌 부분만 쓰기')}</Button>}
+    // 카드 길이는 왼쪽 표와 같게 늘어나고 남는 높이는 내용 사이 간격으로 나눈다. 표가 아주 길면 내용이 스크롤을 따라온다
+    <Panel className="p-4">
+      <div className="grid gap-4 xl:sticky xl:top-4 xl:h-full xl:max-h-[32rem] xl:content-between">
+        <div className="flex items-start gap-3">
+          <FileTile name={doc.file_name} />
+          <div className="min-w-0 flex-1">
+            <h2 className="font-bold leading-snug">{doc.title}</h2>
+            <div className="text-xs text-muted-foreground">v{doc.version} · {t('{date} 등록', { date: formatDate(doc.registered_at) })}</div>
           </div>
-        )}
-      </div>
+          <Badge variant={doc.enabled ? 'outline' : 'secondary'}>{doc.enabled ? t('검색 켜짐') : t('검색 꺼짐')}</Badge>
+        </div>
 
-      <div className="grid grid-cols-2 gap-2">
-        <Button variant="outline" asChild><a href={documentsApi.companyDocs.fileUrl(doc.id, 'original')} download><Download />{t('원본')}</a></Button>
-        <Button variant="outline" disabled={!['ready', 'partial'].includes(doc.status)} asChild={['ready', 'partial'].includes(doc.status)}>
-          {['ready', 'partial'].includes(doc.status) ? <a href={documentsApi.companyDocs.fileUrl(doc.id, 'parsed')} download><Download />{t('문서 읽기 결과')}</a> : <span><Download />{t('문서 읽기 결과')}</span>}
+        <dl className="grid grid-cols-[72px_1fr] gap-x-3 gap-y-1.5 text-[13px]">
+          <dt className="text-muted-foreground">{t('분류')}</dt><dd>{doc.category}</dd>
+          <dt className="text-muted-foreground">{t('담당 부서')}</dt><dd>{doc.owner_dept}</dd>
+          <dt className="text-muted-foreground">{t('공개 범위')}</dt><dd>{t('전 직원')}</dd>
+          <dt className="text-muted-foreground">{t('보안 등급')}</dt><dd>{t('{n}등급 이상 직원만 검색돼요', { n: doc.security_grade })}</dd>
+          <dt className="text-muted-foreground">{t('파일')}</dt><dd className="truncate">{doc.file_name}</dd>
+        </dl>
+
+        <div className="grid gap-1.5 rounded-lg bg-muted p-3 text-xs">
+          <div className="flex items-center gap-2">
+            <ParseState status={doc.status} />
+            {p?.pages != null && <span className="ml-auto text-muted-foreground">{t('{n}쪽', { n: p.pages })}{p.attempts > 1 ? ` · ${t('{n}번째 시도', { n: p.attempts })}` : ''}</span>}
+          </div>
+          {doc.status === 'partial' && p?.missing_pages.length ? <p className="text-warning">{t('못 읽은 쪽: {pages}', { pages: p.missing_pages.join(', ') })}</p> : null}
+          {p?.error && <p className="break-words text-destructive">{p.error}</p>}
+          <p className="text-muted-foreground">
+            {doc.status === 'failed' ? t('문서를 읽지 못해 답변 근거로 쓰이지 않아요. 파일을 확인하고 다시 처리해 주세요.')
+              : doc.status === 'partial' ? t('일부 쪽을 읽지 못했어요. 읽힌 부분만 쓸지 승인하거나 다시 처리해 주세요.')
+              : doc.status === 'processing' ? t('읽고 나누는 중이에요. 끝나면 검색에 반영돼요.')
+              : t('에이전트는 지금 판만 답변 근거로 써요.')}
+          </p>
+          {(doc.status === 'failed' || doc.status === 'partial') && (
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="outline" disabled={retry.isPending} onClick={() => retry.mutate(undefined)}><RefreshCw />{t('다시 처리')}</Button>
+              {doc.status === 'partial' && <Button size="sm" variant="outline" disabled={accept.isPending} onClick={() => accept.mutate(undefined)}>{t('읽힌 부분만 쓰기')}</Button>}
+            </div>
+          )}
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <Button variant="outline" asChild><a href={documentsApi.companyDocs.fileUrl(doc.id, 'original')} download><Download />{t('원본')}</a></Button>
+          <Button variant="outline" disabled={!['ready', 'partial'].includes(doc.status)} asChild={['ready', 'partial'].includes(doc.status)}>
+            {['ready', 'partial'].includes(doc.status) ? <a href={documentsApi.companyDocs.fileUrl(doc.id, 'parsed')} download><Download />{t('문서 읽기 결과')}</a> : <span><Download />{t('문서 읽기 결과')}</span>}
+          </Button>
+        </div>
+        <Button variant={doc.enabled ? 'outline' : 'default'} disabled={toggle.isPending} onClick={() => toggle.mutate(!doc.enabled)}>
+          {doc.enabled ? t('검색에서 빼기') : t('검색에 다시 쓰기')}
         </Button>
+        <Button variant="ghost" className="text-destructive hover:text-destructive" disabled={usage.isPending || remove.isPending} onClick={() => void askRemove().catch(() => undefined)}><Trash2 />{t('문서 삭제')}</Button>
       </div>
-      <Button variant={doc.enabled ? 'outline' : 'default'} disabled={toggle.isPending} onClick={() => toggle.mutate(!doc.enabled)}>
-        {doc.enabled ? t('검색에서 빼기') : t('검색에 다시 쓰기')}
-      </Button>
-      <Button variant="ghost" className="text-destructive hover:text-destructive" disabled={usage.isPending || remove.isPending} onClick={() => void askRemove().catch(() => undefined)}><Trash2 />{t('문서 삭제')}</Button>
       {askDialog}
     </Panel>
   )

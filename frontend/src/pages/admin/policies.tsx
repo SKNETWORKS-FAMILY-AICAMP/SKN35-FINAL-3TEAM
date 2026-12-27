@@ -1,12 +1,12 @@
 // 관리자: 정책 규칙 (policy_rule). priority 가 작은 것부터 보고 처음 맞는 규칙이 이긴다.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Plus, X } from 'lucide-react'
-import { Fragment, useState } from 'react'
+import { LayoutGrid, Pencil, Plus, Trash2, X } from 'lucide-react'
+import { useState } from 'react'
 import { toast } from 'sonner'
 import { adminApi, type PolicyMode, type PolicyRuleWithMode } from '@/api/admin'
 import { api } from '@/api/client'
 import { useCatalog, useMe } from '@/api/hooks'
-import type { ConditionOp, PolicyCondition } from '@/api/types'
+import type { Catalog, ConditionOp, PolicyCondition } from '@/api/types'
 import { PageHeader, QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -16,8 +16,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
+import { conditionText, usesDepartments, type DepartmentNames } from '@/features/admin/policy-text'
+import { ToolTile } from '@/features/templates/template-icon'
 import { useT } from '@/lib/i18n'
-import { cn, DECISION, errorMessage } from '@/lib/utils'
+import { cn, DECISION, errorMessage, FILL_ROWS, FILL_TABLE, ROLE_LABEL } from '@/lib/utils'
 import { useConfirm } from '@/components/confirm-dialog'
 
 const OPS: ConditionOp[] = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in', 'not_in', 'contains']
@@ -86,7 +88,7 @@ function RuleDialog({ rule, isNew, onClose }: { rule: PolicyRuleWithMode; isNew:
             <Label>{t('적용 방식')}</Label>
             <Select value={r.mode ?? 'enforce'} onValueChange={(v) => set('mode', v as PolicyMode)}>
               <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-              <SelectContent>{MODES.map((m) => <SelectItem key={m.value} value={m.value}>{t(m.label)} · {t(m.meaning)}</SelectItem>)}</SelectContent>
+              <SelectContent>{MODES.map((m) => <SelectItem key={m.value} value={m.value}>{t(m.label, undefined, '정책')} · {t(m.meaning)}</SelectItem>)}</SelectContent>
             </Select>
           </div>
           <div className="col-span-2 space-y-1">
@@ -122,6 +124,28 @@ function RuleDialog({ rule, isNew, onClose }: { rule: PolicyRuleWithMode; isNew:
   )
 }
 
+// 대상 칸: 도구 이름과 조건을 읽을 수 있는 말로. 줄인 값과 원래 값(도구 id, 조건 경로)은 마우스를 올리면 보인다
+function Target({ rule, catalog, deptNames }: { rule: PolicyRuleWithMode; catalog?: Catalog; deptNames?: DepartmentNames }) {
+  const t = useT()
+  const tool = catalog?.tools.find((x) => x.id === rule.tool)
+  const conditions = rule.conditions ?? []
+  return (
+    <div className="flex items-center gap-2.5">
+      {rule.tool === ANY_TOOL || !catalog
+        ? <span aria-hidden className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary"><LayoutGrid className="size-4" /></span>
+        : <ToolTile tool={tool ?? { id: rule.tool }} catalog={catalog} />}
+      <div className="min-w-0">
+        <div className="line-clamp-1 text-sm font-medium break-all" title={rule.tool}>{rule.tool === ANY_TOOL ? t('모든 도구') : tool?.display_name ?? rule.tool}</div>
+        {conditions.length > 0 && (
+          <div title={conditions.map((c) => `${conditionText(t, c, deptNames, true)}\n(${c.attr} ${c.op} ${c.value_from ?? showValue(c.value)})`).join('\n')} className="line-clamp-2 text-xs break-keep text-muted-foreground [overflow-wrap:anywhere]">
+            {conditions.map((c) => conditionText(t, c, deptNames)).join(' · ')}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
 export default function PoliciesPage() {
   const [ask, askDialog] = useConfirm()
   const t = useT()
@@ -131,6 +155,12 @@ export default function PoliciesPage() {
   const [editing, setEditing] = useState<{ rule: PolicyRuleWithMode; isNew: boolean } | null>(null)
   const [tab, setTab] = useState<'all' | 'on' | 'off'>('all')
   const canEdit = !!useMe().data?.is_admin // 보기 권한만 받은 사람은 읽기만 한다
+  const catalog = useCatalog().data
+  // 조건에 부서 번호가 들어 있을 때만 이름을 찾는다. 직원 관리 권한이 없으면 못 받아 오고, 그때는 '부서: 3곳' 처럼 보인다
+  const depts = useQuery({ queryKey: ['admin-departments'], queryFn: adminApi.departments, enabled: data.some((r) => usesDepartments(r.conditions)), retry: false })
+  const deptNames = depts.data && new Map(depts.data.map((d) => [d.id, d.name]))
+  const roleLabel = (name: string) => (ROLE_LABEL[name] ? t(ROLE_LABEL[name]) : name)
+  const ruleTitle = (r: PolicyRuleWithMode) => (r.tool === 'schedule_notification' ? t('알림 예약 승인') : r.policy_rule_id.startsWith('system-') ? t('기본 도구 권한') : r.policy_rule_id.startsWith('org-') ? t('부서 권한 규칙') : r.policy_rule_id)
 
   const update = useMutation({
     mutationFn: ({ id, on }: { id: string; on: boolean }) => adminApi.setRuleEnabled(id, on), // PATCH: 켜짐만 바꾼다
@@ -158,43 +188,41 @@ export default function PoliciesPage() {
           </button>
         ))}
       </nav>
-      <div className="grid gap-4 px-8 pt-5 xl:grid-cols-[minmax(0,1fr)_320px]">
-        <div className="min-w-0">
+      <div className="grid gap-4 px-8 pt-5 xl:grid-cols-[minmax(0,1fr)_300px]">
+        <div className="flex min-w-0 flex-col">
           <QueryStatus query={q} className="mb-3" />
-          <div className={cn('overflow-hidden rounded-xl border bg-card', !q.data && 'hidden')}>
+          <div className={cn('flex-1 overflow-hidden rounded-xl border bg-card', rows.length >= FILL_ROWS && FILL_TABLE, !q.data && 'hidden')}>
             <Table>
-              <TableHeader className="bg-surface-2 [&_th]:h-10 [&_th]:text-xs [&_th]:font-normal [&_th]:text-muted-foreground">
+              <TableHeader className="bg-surface-2 [&_th]:h-10 [&_th]:px-2.5 [&_th]:text-xs [&_th]:font-normal [&_th]:text-muted-foreground">
                 <TableRow>
-                  <TableHead className="w-14 pl-4">{t('순위')}</TableHead><TableHead>{t('규칙')}</TableHead><TableHead>{t('대상')}</TableHead><TableHead>{t('동작')}</TableHead>
+                  <TableHead className="w-14 pl-4!">{t('순위')}</TableHead><TableHead>{t('규칙')}</TableHead><TableHead>{t('대상')}</TableHead><TableHead>{t('동작')}</TableHead>
                   <TableHead>{t('적용 범위')}</TableHead><TableHead>{t('켜짐')}</TableHead><TableHead />
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {rows.map((r) => (
-                  <TableRow key={r.policy_rule_id} className={cn('[&_td]:py-3', !r.enabled && 'opacity-55')}>
-                    <TableCell className="pl-4 text-muted-foreground tabular-nums">{r.priority}</TableCell>
-                    <TableCell>
-                      <div className="max-w-60 text-sm font-semibold whitespace-normal [overflow-wrap:anywhere]">{r.tool === 'schedule_notification' ? t('알림 예약 승인') : r.policy_rule_id.startsWith('system-') ? t('기본 도구 권한') : r.policy_rule_id.startsWith('org-') ? t('부서 권한 규칙') : r.policy_rule_id}</div>
-                      <div className="max-w-60 text-xs text-muted-foreground whitespace-normal [overflow-wrap:anywhere]">{r.policy_rule_id}</div>
-                      {r.reason && <div className="max-w-60 text-xs whitespace-normal text-muted-foreground">{r.reason}</div>}
+                  // 줄 높이는 내용과 상관없이 모두 같다: 칸마다 줄 수를 제한하고(line-clamp) 넘치는 글은 마우스를 올리면 보인다
+                  <TableRow key={r.policy_rule_id} className={cn('h-[73px] [&_td]:px-2.5 [&_td]:py-2.5', !r.enabled && 'opacity-55')}>
+                    <TableCell className="pl-4! text-muted-foreground tabular-nums">{r.priority}</TableCell>
+                    <TableCell className="min-w-44">
+                      <div title={r.policy_rule_id} className="line-clamp-1 max-w-72 text-sm font-semibold break-all whitespace-normal">{ruleTitle(r)}</div>
+                      {ruleTitle(r) !== r.policy_rule_id && <div title={r.policy_rule_id} className="line-clamp-1 max-w-72 text-xs break-all whitespace-normal text-muted-foreground">{r.policy_rule_id}</div>}
+                      {r.reason && <div title={r.reason} className={cn('max-w-72 text-xs whitespace-normal text-muted-foreground [overflow-wrap:anywhere]', ruleTitle(r) === r.policy_rule_id ? 'line-clamp-2 break-keep' : 'line-clamp-1 break-all')}>{r.reason}</div>}
                     </TableCell>
-                    <TableCell className="max-w-56 whitespace-normal">
-                      <span className="inline-block rounded-full border bg-surface-2 px-2.5 py-0.5 font-mono text-xs [overflow-wrap:anywhere]">{r.tool === ANY_TOOL ? t('모든 도구') : r.tool}</span>
-                      {(r.conditions ?? []).map((c, i) => <div key={i} className="mt-1 font-mono text-[11px] text-muted-foreground [overflow-wrap:anywhere]">{c.attr} {c.op} {c.value_from ?? showValue(c.value)}</div>)}
-                    </TableCell>
+                    <TableCell className="min-w-52 whitespace-normal"><Target rule={r} catalog={catalog} deptNames={deptNames} /></TableCell>
                     <TableCell>
                       <span className={cn('inline-flex h-6 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium whitespace-nowrap', TONE[r.decision])}>
                         <i aria-hidden className="size-1.5 rounded-full bg-current" />{t(DECISION[r.decision].label)}
                       </span>
                       {modeOf(r).value !== 'enforce' && (
-                        <span title={t(modeOf(r).meaning)} className={cn('mt-1 ml-1 inline-flex h-5 items-center rounded-full px-2 text-[11px] font-medium whitespace-nowrap', modeOf(r).tone)}>{t(modeOf(r).label)}</span>
+                        <span title={t(modeOf(r).meaning)} className={cn('mt-1 flex h-5 w-fit items-center rounded-full px-2 text-[11px] font-medium whitespace-nowrap', modeOf(r).tone)}>{t(modeOf(r).label, undefined, '정책')}</span>
                       )}
                     </TableCell>
-                    <TableCell className="text-sm whitespace-normal">{r.roles.length ? r.roles.join(', ') : t('모든 사용자')}</TableCell>
+                    <TableCell className="min-w-24 text-sm break-keep whitespace-normal [overflow-wrap:anywhere]">{r.roles.length ? <span title={r.roles.map(roleLabel).join(', ')} className="line-clamp-2">{r.roles.map(roleLabel).join(', ')}</span> : <span className="whitespace-nowrap">{t('모든 사용자')}</span>}</TableCell>
                     <TableCell><Switch aria-label={t('{id} 켜기', { id: r.policy_rule_id })} checked={r.enabled} disabled={!canEdit} onCheckedChange={(on) => update.mutate({ id: r.policy_rule_id, on })} /></TableCell>
-                    <TableCell className="pr-4 text-right whitespace-nowrap">
-                      {canEdit && <><Button size="sm" variant="outline" onClick={() => setEditing({ rule: r, isNew: false })}>{t('편집')}</Button>{' '}
-                      <Button size="sm" variant="ghost" onClick={async () => { if (await ask({ title: t('{id} 규칙을 지울까요?', { id: r.policy_rule_id }) })) remove.mutate(r.policy_rule_id) }}>{t('지우기')}</Button></>}
+                    <TableCell className="pr-3! text-right whitespace-nowrap">
+                      {canEdit && <><Button size="icon" variant="ghost" className="size-8 text-muted-foreground" aria-label={t('편집')} title={t('편집')} onClick={() => setEditing({ rule: r, isNew: false })}><Pencil /></Button>
+                      <Button size="icon" variant="ghost" className="size-8 text-muted-foreground hover:text-destructive" aria-label={t('지우기')} title={t('지우기')} onClick={async () => { if (await ask({ title: t('{id} 규칙을 지울까요?', { id: r.policy_rule_id }) })) remove.mutate(r.policy_rule_id) }}><Trash2 /></Button></>}
                     </TableCell>
                   </TableRow>
                 ))}
@@ -208,26 +236,29 @@ export default function PoliciesPage() {
           </div>
         </div>
 
-        <aside className="self-start rounded-xl border bg-card p-5">
-          <h2 className="text-base font-bold">{t('동작 종류')}</h2>
-          <dl className="mt-3 grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-3 text-[13px]">
-            {(['ask', 'deny', 'allow'] as const).map((d) => (
-              <Fragment key={d}>
-                <dt><span className={cn('inline-flex h-6 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium whitespace-nowrap', TONE[d])}><i aria-hidden className="size-1.5 rounded-full bg-current" />{t(DECISION[d].label)}</span></dt>
-                <dd className="text-muted-foreground">{t(MEANING[d])}</dd>
-              </Fragment>
-            ))}
-          </dl>
-          <h2 className="mt-5 border-t pt-4 text-base font-bold">{t('적용 방식')}</h2>
-          <dl className="mt-3 grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-3 text-[13px]">
-            {MODES.map((m) => (
-              <Fragment key={m.value}>
-                <dt><span className={cn('inline-flex h-6 items-center rounded-full px-2.5 text-xs font-medium whitespace-nowrap', m.tone)}>{t(m.label)}</span></dt>
-                <dd className="text-muted-foreground">{t(m.meaning)}</dd>
-              </Fragment>
-            ))}
-          </dl>
-          <p className="mt-4 border-t pt-3 text-xs leading-relaxed text-muted-foreground">{t('조건이 여러 개면 모두 맞아야 그 규칙이 맞아요. 거부·승인 필요 규칙의 사유는 사용자와 승인자에게 보여요.')}</p>
+        {/* 카드 길이는 왼쪽 표와 같게 늘어나고, 표가 길면 설명이 스크롤을 따라온다 */}
+        <aside className="rounded-xl border bg-card p-5">
+          <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-3 text-[13px] break-keep xl:sticky xl:top-4 xl:h-full xl:max-h-[36rem] xl:content-between">
+            <h2 className="col-span-2 text-base font-bold">{t('동작 종류')}</h2>
+            <dl className="contents">
+              {(['ask', 'deny', 'allow'] as const).map((d) => (
+                <div key={d} className="contents">
+                  <dt className={cn('flex h-6 items-center justify-center gap-1.5 rounded-full px-2.5 text-xs font-medium whitespace-nowrap', TONE[d])}><i aria-hidden className="size-1.5 rounded-full bg-current" />{t(DECISION[d].label)}</dt>
+                  <dd className="text-muted-foreground">{t(MEANING[d])}</dd>
+                </div>
+              ))}
+            </dl>
+            <h2 className="col-span-2 mt-2 border-t pt-4 text-base font-bold">{t('적용 방식')}</h2>
+            <dl className="contents">
+              {MODES.map((m) => (
+                <div key={m.value} className="contents">
+                  <dt className={cn('flex h-6 items-center justify-center rounded-full px-2.5 text-xs font-medium whitespace-nowrap', m.tone)}>{t(m.label, undefined, '정책')}</dt>
+                  <dd className="text-muted-foreground">{t(m.meaning)}</dd>
+                </div>
+              ))}
+            </dl>
+            <p className="col-span-2 mt-1 border-t pt-3 text-xs leading-relaxed text-muted-foreground">{t('조건이 여러 개면 모두 맞아야 그 규칙이 맞아요. 거부·승인 필요 규칙의 사유는 사용자와 승인자에게 보여요.')}</p>
+          </div>
         </aside>
       </div>
       {askDialog}
