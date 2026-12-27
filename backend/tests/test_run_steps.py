@@ -55,7 +55,7 @@ async def test_streaming_run_publishes_steps_and_keeps_outcome():
                            "status": "done"}
     assert by_id["k1"]["kind"] == "subagent" and by_id["k1"]["label"] == "문서 조사"
     assert by_id["k1"]["detail"] == "휴가 규정 찾아 줘"
-    assert by_id["s1"]["detail"] == "서브에이전트 안 · 휴가 일수" and by_id["s1"]["nested"]
+    assert by_id["s1"]["detail"] == "휴가 일수" and by_id["s1"]["nested"]
     assert (by_id[m1]["label"], by_id[m3]["label"], by_id["done"]["label"]) == ("계획 세우기", "답 작성", "완료")
 
 
@@ -144,6 +144,9 @@ def test_describe_labels_and_details():
     assert describe({"id": "z", "name": "unknown_tool", "args": {}}, LABELS) == \
         {"id": "z", "kind": "tool", "stage": "tool", "label": "unknown_tool", "status": "running"}
     assert len(describe({"id": "w", "name": "search_doc", "args": {"query": long}}, LABELS)["detail"]) == 60
+    # 사람이 뜻을 모르는 내부 번호는 보이지 않는다
+    assert "detail" not in describe({"id": "v", "name": "get_doc_chunk", "args": {"chunk_id": "5985"}}, LABELS)
+    assert describe({"id": "u", "name": "fill_document", "args": {"document_id": "d1", "title": "만기 정리표"}}, LABELS)["detail"] == "만기 정리표"
 
 
 def test_failing_publish_does_not_break_tracking():

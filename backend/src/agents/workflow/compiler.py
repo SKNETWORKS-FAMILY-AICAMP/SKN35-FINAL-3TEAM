@@ -48,6 +48,8 @@ class WorkflowConfig:
     max_loop_items: int
     sweep_seconds: float
     schedule_seconds: float
+    mail_seconds: float
+    mail_overlap_seconds: float
     agent_timeout_seconds: float
 
 
@@ -313,7 +315,7 @@ def _fan_out(node: EditorNode):
         items = n.lookup(node.data.items, state)
         if not items:
             return f"{node.id}{LOOP_DONE}"
-        shared = {key: state.get(key) for key in ("inputs", "values", "files", "doc_label", "doc_sources")}
+        shared = {key: state.get(key) for key in ("inputs", *n.CARRIED)}
         return [Send(f"{node.id}{LOOP_ITEM}", {**shared, "loop": {"index": index, "item": item}})
                 for index, item in enumerate(items)]
 

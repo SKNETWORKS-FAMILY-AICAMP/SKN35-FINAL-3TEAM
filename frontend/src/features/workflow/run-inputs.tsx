@@ -12,8 +12,14 @@ import { STATUS_TEXT, useAttachmentTray } from '@/features/chat/attachment-tray'
 import { useT } from '@/lib/i18n'
 import { isNumber } from './run-input-values'
 
-export function RunInputFields({ fields, values, onChange, disabled }: {
-  fields: FieldDef[]; values: Record<string, string>; onChange: Dispatch<SetStateAction<Record<string, string>>>; disabled?: boolean
+// 실행 단추를 누를 수 없는 이유
+export function InputsHint({ ready }: { ready: boolean }) {
+  const t = useT()
+  return ready ? null : <p className="text-xs text-muted-foreground">{t('빈칸을 모두 채우면 실행할 수 있어요.')}</p>
+}
+
+export function RunInputFields({ fields, values, onChange, disabled, hideLabel }: {
+  fields: FieldDef[]; values: Record<string, string>; onChange: Dispatch<SetStateAction<Record<string, string>>>; disabled?: boolean; hideLabel?: boolean
 }) {
   const t = useT()
   const uid = useId()
@@ -23,7 +29,7 @@ export function RunInputFields({ fields, values, onChange, disabled }: {
     const set = (v: string) => onChange((all) => ({ ...all, [f.key]: v }))
     return (
       <div key={f.key} className="space-y-1.5">
-        <Label htmlFor={id}>{f.description || f.key}</Label>
+        <Label htmlFor={id} className={hideLabel ? 'sr-only' : undefined}>{f.description || f.key}</Label>
         {f.type === 'boolean' ? (
           <div className="flex h-9 items-center justify-between rounded-lg border bg-background px-3 text-sm">
             <span className="text-muted-foreground">{t(value === 'true' ? '예' : '아니요')}</span>

@@ -22,7 +22,7 @@ from core.run_context import RunContext
 from permission.contracts import Decision, Principal
 from tests.fakes import ListAudit, TableChecker, call_tool, make_tools, scripted, test_catalog
 
-CONFIG = WorkflowConfig(recursion_limit=50, max_subworkflow_depth=2, max_loop_items=5, sweep_seconds=1, schedule_seconds=1,
+CONFIG = WorkflowConfig(recursion_limit=50, max_subworkflow_depth=2, max_loop_items=5, sweep_seconds=1, schedule_seconds=1, mail_seconds=1, mail_overlap_seconds=1,
                         agent_timeout_seconds=30)
 CTX = RunContext(principal=Principal(user_id="u1", attributes={"security_grade": 3}), session_id="wf",
                  run_id=str(uuid.uuid4()))
@@ -170,6 +170,8 @@ def test_templates_and_rules():
     assert n.holds("a.score", "in", "6, 7", state) and n.holds("a.score", "in", 7, state)
     assert not n.holds("input.missing", "not_in", "A", state)
     assert n.cast("3", "number") == 3 and n.cast("2.5", "number") == 2.5 and n.cast("예", "boolean") is True
+    with pytest.raises(n.StepError, match="'250\\*1.1'은\\(는\\) 숫자가 아니라서"):  # 무엇이 잘못됐는지 직원에게 그대로 보인다
+        n.cast("250*1.1", "number")
 
 
 # ── 흐름 ──────────────────────────────────────────────────

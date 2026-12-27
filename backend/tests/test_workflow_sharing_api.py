@@ -18,7 +18,7 @@ from app.services.live_runs import LiveRuns
 from app.services.runs import DbApprovalStore, Runner
 from app.services.workflow_execution import _check_inputs
 from app.services.workflow_triggers import launch_queued
-from core.middleware.stack import GuardDeps, load_middleware_config, middleware_factory
+from core.middleware.stack import GuardDeps, load_middleware_config, middleware_factory, tool_middleware
 from core.models import load_catalog
 from core.tools.registry import tool_registry
 from db.engine import get_session
@@ -34,8 +34,8 @@ OWNER, HEAD, MATE, OUTSIDER = "G1002", "G1001", "G1003", "H1002"  # 만든 사�
 
 
 @asynccontextmanager
-async def running_app(db_sessions, reply="단계 완료"):
-    """로그인한 브라우저들과 뒤에서 도는 실행. reply 가 예외이면 모델이 그 오류를 낸다."""
+async def running_app(db_sessions, reply="단계 완료", tools=()):
+    """로그인한 브라우저들과 뒤에서 도는 실행. reply 가 예외이면 모델이 그 오류를 낸다. tools: 우리 도구 구현."""
     password = token_urlsafe(24)
     async with db_sessions() as session:
         await seed_org(session)
@@ -44,7 +44,7 @@ async def running_app(db_sessions, reply="단계 완료"):
             password_hash=hash_password(password), failed_login_count=0, locked_until=None))
         await session.commit()
     test_session, graph_sessions = request_scoped(db_sessions)
-    tools = tool_registry([])
+    tools = tool_registry(tools)
     stores = build_permission_stores(load_permission_config(), graph_sessions)
     guards = GuardDeps(checker=stores.checker, audit=stores.audit, tools=tools, doc_grades=stores.doc_grades)
 
@@ -54,7 +54,8 @@ async def running_app(db_sessions, reply="단계 완료"):
         return scripted(AIMessage(content=reply))
 
     execution = AgentExecution(tools, model, middleware_factory(load_middleware_config(), guards, load_catalog()),
-                               InMemorySaver(), Runner(DbApprovalStore(graph_sessions)))
+                               InMemorySaver(), Runner(DbApprovalStore(graph_sessions)),
+                               tool_middleware=lambda: tool_middleware(load_middleware_config(), guards, None))
     live = LiveRuns(execution, sessions=graph_sessions)
     app.dependency_overrides[get_session] = test_session
     app.state.live_runs = live
@@ -240,15 +241,17 @@ async def test_automatic_run_failure_reaches_the_owners_inbox(db_sessions):
         async with db_sessions() as session:
             told = {str(n.run_id): n for n in await session.scalars(select(Notification).where(
                 Notification.user_id == user_id, Notification.run_id.in_([run.id for run in runs])))}
-        assert {n.title for n in told.values()} == {"예약 실행이 실패했어요"} and len(told) == 2
+        assert {n.title for n in told.values()} == {"‘아침 정리’ 예약 실행이 실패했어요"} and len(told) == 2
         assert told[str(runs[1].id)].body.startswith("‘아침 정리’ 워크플로를 시작하지 못했습니다.\n이유: 워크플로 게시본을")
-        assert told[str(runs[0].id)].payload == {"workflow_id": wid, "workflow_run_id": str(runs[0].id), "trigger": "schedule"}
+        assert told[str(runs[0].id)].payload == {"workflow_id": wid, "workflow_run_id": str(runs[0].id),
+                                                  "workflow_run_status": "failed", "trigger": "schedule"}
         assert "모델 서버가 꺼져 있음" not in told[str(runs[0].id)].body  # 안쪽 오류 글은 보이지 않는다
 
 
 @pytest.mark.parametrize("field, value, message", [
     ({"key": "n", "type": "number", "description": "금액"}, "삼백", "금액: 숫자만"),
     ({"key": "f", "type": "file"}, "report.pdf", "f: 파일을 붙여"),
+    ({"key": "q", "type": "string", "description": "질문"}, " ", "질문: 값을 넣어"),
 ])
 async def test_run_inputs_are_checked_by_type(field, value, message):
     with pytest.raises(GraphError, match=message):

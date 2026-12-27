@@ -3,7 +3,7 @@
 import type { FieldDef, WorkflowGraph, WorkflowNode } from '@/api/types'
 import { useT } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
-import { branchesOf, kindOf, STATUS_LABEL, TILE, type RunStatus } from './nodes'
+import { branchesOf, inputNames, kindOf, STATUS_LABEL, TILE, type RunStatus } from './nodes'
 
 const STATUS_RING: Record<RunStatus, string> = {
   running: 'ring-2 ring-primary animate-pulse',
@@ -51,6 +51,7 @@ export function StepList({ graph, captions, selectedId, status, onSelect }: {
 }) {
   const t = useT()
   const order = orderSteps(graph)
+  const names = inputNames(graph.inputs)
   const label = (id: string | undefined) => graph.nodes.find((n) => n.id === id)?.data.label ?? t('여기서 끝')
   const target = (n: WorkflowNode, b?: string) => label(graph.edges.find((e) => e.source === n.id && (e.branch ?? undefined) === b)?.target)
   const agentNo = new Map(order.filter((n) => n.type === 'agent').map((n, i) => [n.id, i + 1]))
@@ -60,7 +61,8 @@ export function StepList({ graph, captions, selectedId, status, onSelect }: {
       {order.map((n, i) => {
         const k = kindOf(n.type)
         const Icon = k.icon
-        const branches = branchesOf(n, t)
+        const data = { ...n.data, caption: captions[n.id], names }
+        const branches = branchesOf({ type: n.type, data }, t)
         const s = status[n.id]
         const orphan = n.type !== 'start' && !graph.edges.some((e) => e.target === n.id)
         const passes: Chip[] = n.type === 'start' ? graph.inputs : (k.outputs?.(n.data) ?? [])
@@ -78,7 +80,7 @@ export function StepList({ graph, captions, selectedId, status, onSelect }: {
                   <span className="text-xs font-medium text-muted-foreground">{s ? t(STATUS_LABEL[s]) : t(k.label, undefined, '노드')}</span>
                 </span>
                 <span className="mt-0.5 line-clamp-1 block text-xs text-muted-foreground">
-                  {k.summary({ ...n.data, caption: captions[n.id] }, t)}
+                  {k.summary(data, t)}
                   {n.type === 'start' && ` · ${t('입력 {list}', { list: graph.inputs.length ? graph.inputs.map((f) => f.description || f.key).join(', ') : t('없음') })}`}
                 </span>
                 {branches.length > 1 && (

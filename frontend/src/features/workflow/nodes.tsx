@@ -10,10 +10,22 @@ import { translate, useT, type T as TFn } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
 
 export type RunStatus = Extract<StreamEvent, { type: 'node' }>['status']
-type Live = { status?: RunStatus; caption?: string; problem?: string } // 실행 중 표시·이름·고칠 곳 (화면용. 저장하지 않는다)
+type Names = Record<string, string> // 받을 값의 경로(input.value) → 화면 이름
+type Live = { status?: RunStatus; caption?: string; problem?: string; names?: Names } // 실행 중 표시·이름·고칠 곳 (화면용. 저장하지 않는다)
 type DataOf<T extends WorkflowNodeType> = Extract<WorkflowNode, { type: T }>['data']
 export type FlowNode = { [T in WorkflowNodeType]: Node<Extract<DataOf<T> & Live, Record<string, unknown>>, T> }[WorkflowNodeType]
 export type Branch = { id?: string; label: string } // 나가는 갈래 (id 가 없으면 하나뿐인 출구)
+
+export const FIELD_TYPES: Record<FieldDef['type'], string> = { string: '글', number: '숫자', boolean: '참/거짓', date: '날짜', file: '공유 파일' }
+export const INPUT_TYPES: Record<FieldDef['type'], string> = { ...FIELD_TYPES, file: '파일' } // 실행할 때는 사람이 파일을 올린다
+
+// 이미 쓴 이름과 겹치지 않는 기본 이름: result, result2, result3 …
+export function nextKey(base: string, keys: string[]) {
+  if (!keys.includes(base)) return base
+  let i = 2
+  while (keys.includes(`${base}${i}`)) i++
+  return `${base}${i}`
+}
 
 export const OPS = { eq: '=', ne: '≠', gt: '>', gte: '≥', lt: '<', lte: '≤', in: '목록에 있음', not_in: '목록에 없음', contains: '포함' } as const
 
@@ -25,19 +37,28 @@ type Kind<T extends WorkflowNodeType> = {
   group: '시작·끝' | '에이전트' | '흐름 제어' | '도구·데이터' | '메모'
   hint: string
   target: boolean // 들어오는 선을 받는지
-  branches: (d: DataOf<T>, t: TFn) => Branch[]
+  branches: (d: DataOf<T> & Live, t: TFn) => Branch[]
   summary: (d: DataOf<T> & Live, t: TFn) => string
   create?: () => DataOf<T> // 팔레트에서 바로 만들 수 있는 것 (에이전트는 고른 에이전트로 만든다)
-  outputs?: (d: DataOf<T>) => Pick<FieldDef, 'key' | 'type'>[] // 뒤 노드가 {{노드id.key}} 로 쓸 수 있는 값
+  outputs?: (d: DataOf<T>) => Output[] // 뒤 노드가 {{노드id.key}} 로 쓸 수 있는 값
 }
+
+// 서버가 정한 결과 이름 → 화면 말. 직접 정한 이름은 설명(없으면 이름 그대로)을 보인다
+export const OUTPUT_LABEL: Record<string, string> = {
+  reply: '답', result: '결과', results: '항목별 결과', count: '개수', outcome: '승인 결과', error: '오류', waited_until: '기다린 시각',
+}
+type Output = Pick<FieldDef, 'key' | 'type'> & { description?: string }
 
 export const KO: TFn = (ko, vars) => translate('ko', ko, vars) // t 를 안 넘긴 호출은 한국어
 const ONE: Branch[] = [{ label: '' }]
 const valueText = (value: unknown, t: TFn) => (typeof value === 'boolean' ? t(value ? '참' : '거짓') : String(value))
-const rule = (attr: string, op: keyof typeof OPS, value: unknown, t: TFn) => `${attr} ${t(OPS[op])} ${valueText(value, t)}`
-// 분기 갈래 이름: 값 경로의 마지막 이름만 (예: input.amount ≥ 100)
-const caseText = (attr: string, op: keyof typeof OPS, value: unknown, t: TFn) =>
-  `${attr ? attr.split('.').pop() : '…'} ${t(OPS[op])} ${value === '' ? '…' : valueText(value, t)}`
+export const inputNames = (inputs: FieldDef[]): Names => Object.fromEntries(inputs.map((f) => [`input.${f.key}`, f.description || f.key]))
+// 목록에 없는 경로의 이름. 받을 값의 코드 이름(value2)은 화면 어디에도 보이지 않으니 '없는 값'이라고 한다
+export const pathText = (path: string, t: TFn, names?: Names) => names?.[path] ?? (path.startsWith('input.') ? t('없는 값') : path)
+const rule = (attr: string, op: keyof typeof OPS, value: unknown, t: TFn, names?: Names) => `${pathText(attr, t, names)} ${t(OPS[op])} ${valueText(value, t)}`
+// 분기 갈래 이름: 받을 값은 화면 이름, 나머지는 값 경로의 마지막 이름만 (예: 금액 ≥ 100)
+const caseText = (attr: string, op: keyof typeof OPS, value: unknown, t: TFn, names?: Names) =>
+  `${attr ? pathText(attr.startsWith('input.') ? attr : attr.split('.').pop()!, t, names) : '…'} ${t(OPS[op])} ${value === '' ? '…' : valueText(value, t)}`
 
 export const KINDS: { [T in WorkflowNodeType]: Kind<T> } = {
   start: {
@@ -74,7 +95,7 @@ export const KINDS: { [T in WorkflowNodeType]: Kind<T> } = {
     label: '조건 분기', icon: GitFork, tone: 'bg-flow/12 text-flow', accent: 'border-t-flow', group: '흐름 제어', target: true,
     hint: '규칙에 맞으면 IF, 아니면 ELSE 로 가요.',
     branches: () => [{ id: 'true', label: 'IF' }, { id: 'false', label: 'ELSE' }],
-    summary: (d, t) => (d.rules.length ? d.rules.map((r) => rule(r.attr, r.op, r.value, t)).join(d.match === 'all' ? ' AND ' : ' OR ') : t('규칙 없음')),
+    summary: (d, t) => (d.rules.length ? d.rules.map((r) => rule(r.attr, r.op, r.value, t, d.names)).join(d.match === 'all' ? ' AND ' : ' OR ') : t('규칙 없음')),
     create: () => ({ label: '조건', match: 'all', rules: [] }),
   },
   switch: {
@@ -82,8 +103,8 @@ export const KINDS: { [T in WorkflowNodeType]: Kind<T> } = {
     hint: '조건에 맞으면/아니면, 또는 여러 갈래로 나눠요. 위에서부터 처음 맞는 갈래로 가요.',
     branches: (d, t) => (d.cases.length === 1
       ? [{ id: d.cases[0].id, label: t('맞으면') }, { id: 'default', label: t('아니면') }]
-      : [...d.cases.map((c) => ({ id: c.id, label: caseText(c.attr || d.attr, c.op, c.value, t) })), { id: 'default', label: t('그 외') }]),
-    summary: (d, t) => (d.cases.length === 1 ? caseText(d.cases[0].attr || d.attr, d.cases[0].op, d.cases[0].value, t) : t('{n}갈래로 나누기', { n: d.cases.length + 1 })),
+      : [...d.cases.map((c) => ({ id: c.id, label: caseText(c.attr || d.attr, c.op, c.value, t, d.names) })), { id: 'default', label: t('그 외') }]),
+    summary: (d, t) => (d.cases.length === 1 ? caseText(d.cases[0].attr || d.attr, d.cases[0].op, d.cases[0].value, t, d.names) : t('{n}갈래로 나누기', { n: d.cases.length + 1 })),
     create: () => ({ label: '분기', attr: '', cases: [{ id: 'c1', attr: '', op: 'eq', value: '' }] }),
   },
   parallel: {
@@ -104,7 +125,7 @@ export const KINDS: { [T in WorkflowNodeType]: Kind<T> } = {
     label: '에이전트 · 반복', icon: Repeat, tone: 'bg-primary/12 text-primary', accent: 'border-t-primary', group: '에이전트', target: true,
     hint: '목록의 항목마다 에이전트를 실행하고 결과를 목록으로 모아요.',
     branches: () => ONE,
-    summary: (d, t) => t('{items} 항목마다 · {name} · {n}개씩', { items: d.items || t('목록 없음'), name: d.caption ?? t('에이전트 #{id}', { id: d.agent_id }), n: d.concurrency }),
+    summary: (d, t) => t('{items} 항목마다 · {name} · {n}개씩', { items: pathText(d.items, t, d.names) || t('목록 없음'), name: d.caption ?? t('에이전트 #{id}', { id: d.agent_id }), n: d.concurrency }),
     outputs: () => [{ key: 'results', type: 'string' }, { key: 'count', type: 'number' }],
   },
   wait: {
@@ -155,7 +176,7 @@ export const KINDS: { [T in WorkflowNodeType]: Kind<T> } = {
 }
 
 // 종류마다 다른 함수 모양을 한 줄로 부르기 위한 도우미
-type AnyKind = Kind<WorkflowNodeType> & { branches: (d: unknown, t: TFn) => Branch[]; summary: (d: unknown, t: TFn) => string; outputs?: (d: unknown) => Pick<FieldDef, 'key' | 'type'>[] }
+type AnyKind = Kind<WorkflowNodeType> & { branches: (d: unknown, t: TFn) => Branch[]; summary: (d: unknown, t: TFn) => string; outputs?: (d: unknown) => Output[] }
 export const kindOf = (type: WorkflowNodeType) => KINDS[type] as unknown as AnyKind
 export const branchesOf = (n: { type: WorkflowNodeType; data: unknown }, t: TFn = KO) => kindOf(n.type).branches(n.data, t)
 
@@ -265,7 +286,7 @@ export function fromFlow(nodes: FlowNode[], edges: Edge[], inputs: WorkflowGraph
   return {
     inputs,
     nodes: nodes.map(({ id, type, position, data }) => {
-      const { status: _s, caption: _c, problem: _p, ...rest } = data
+      const { status: _s, caption: _c, problem: _p, names: _n, ...rest } = data
       return { id, type, position: { x: Math.round(position.x), y: Math.round(position.y) }, data: rest } as WorkflowNode
     }),
     edges: edges.map((e) => ({ id: e.id, source: e.source, target: e.target, ...(e.sourceHandle ? { branch: e.sourceHandle } : {}) })),
@@ -283,14 +304,16 @@ export function upstreamOf(id: string, edges: Pick<Edge, 'source' | 'target'>[])
 // 노드에서 {{…}} 로 쓸 수 있는 값: 실행 입력과 앞 노드 출력
 // seen: 지난 실행에서 본 단계별 결과 값. 그 안쪽 칸(예: 도구 result.date)도 고를 수 있게 펼친다
 export function fieldPaths(nodes: FlowNode[], inputs: WorkflowGraph['inputs'], t: TFn = KO, seen: Record<string, unknown> = {}): { path: string; label: string; type: FieldDef['type'] }[] {
+  // 도구 결과 안쪽(result.date)은 앞 이름만 화면 말로 바꾼다
+  const nameOf = (key: string) => key.split('.').map((k, i) => (i === 0 && OUTPUT_LABEL[k] ? t(OUTPUT_LABEL[k]) : k)).join(' · ')
   return [
-    ...inputs.filter((f) => f.key).map((f) => ({ path: `input.${f.key}`, label: t('입력 · {key}', { key: f.key }), type: f.type })),
+    ...inputs.filter((f) => f.key).map((f) => ({ path: `input.${f.key}`, label: t('입력 · {key}', { key: f.description || f.key }), type: f.type })),
     ...nodes.flatMap((n) => {
       const declared = (kindOf(n.type).outputs?.(n.data) ?? []).filter((f) => f.key)
-        .map((f) => ({ path: `${n.id}.${f.key}`, label: `${n.data.label} · ${f.key}`, type: f.type }))
+        .map((f) => ({ path: `${n.id}.${f.key}`, label: `${n.data.label} · ${f.description || nameOf(f.key)}`, type: f.type }))
       const known = new Set(declared.map((f) => f.path))
       const inner = innerKeys(seen[n.id]).filter((k) => !known.has(`${n.id}.${k.key}`))
-        .map((k) => ({ path: `${n.id}.${k.key}`, label: `${n.data.label} · ${k.key}`, type: k.type }))
+        .map((k) => ({ path: `${n.id}.${k.key}`, label: `${n.data.label} · ${nameOf(k.key)}`, type: k.type }))
       return [...declared, ...inner]
     }),
   ]

@@ -1,119 +1,35 @@
 // 대화 패널: 채팅 화면과 빌더의 테스트 채팅이 같이 쓴다.
 // 메시지를 보내면 실행이 시작되고, 진행은 스레드 이벤트(SSE)로 받아 그린다.
 import { useQueryClient } from '@tanstack/react-query'
-import { ArrowUp, Brain, CheckCircle2, ChevronDown, CircleDashed, Download, FileText, Hourglass, Loader2, Square, XCircle } from 'lucide-react'
+import { ArrowUp, Brain, Square, XCircle } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
-import { useElapsed } from '@/api/hooks'
-import type { Approval, ChatMessage, MadeDocument, RunStarted, RunStep, StreamEvent } from '@/api/types'
+import type { Approval, ChatMessage, RunStarted, StreamEvent } from '@/api/types'
 import type { MessageAttachment } from '@/api/me'
-import { documentsApi } from '@/api/documents'
 import { Button } from '@/components/ui/button'
 import { ApprovalCard, ApprovalCardById } from '@/features/approvals/approval-card'
-import { AgentFlow, FlowLegend, summarizeFlow } from '@/features/chat/agent-flow'
 import { AgentIcon } from '@/features/chat/agent-icon'
 import { useAttachmentTray } from '@/features/chat/attachment-tray'
 import { AttachButtons, AttachmentChips, SentAttachments } from '@/features/chat/attachments'
 import { FormFillCard } from '@/features/chat/form-fill-card'
 import { Markdown } from '@/features/chat/markdown'
+import { addStep, formatSeconds, hasWork, RunProgress, StepsSummary, type TimedStep } from '@/features/chat/run-steps'
 import { ConnectionNotice } from '@/features/connections/connection-notice'
+import { DocumentCard } from '@/features/documents/document-card'
 import { cn, errorMessage } from '@/lib/utils'
 import { useThreadEvents } from '@/providers/stream'
-
-const STEP_ICON: Record<RunStep['status'], React.ReactNode> = {
-  running: <Loader2 className="size-3.5 animate-spin" />,
-  done: <CheckCircle2 className="size-3.5 text-success" />,
-  failed: <XCircle className="size-3.5 text-destructive" />,
-  waiting: <Hourglass className="size-3.5 text-warning" />,
-}
-const STEP_KIND = { tool: '도구', subagent: '서브에이전트', todo: '할 일', model: '' }
-
-// 만든 문서 카드: 서버 내려받기(권한 검사·내려받기 기록)를 그대로 쓴다. 같은 문서는 문서함에도 있다
-function DocumentCard({ doc }: { doc: MadeDocument }) {
-  const file = !!doc.file_name || doc.kind === 'file'
-  const name = doc.file_name ?? doc.title
-  const ext = name.includes('.') ? name.split('.').pop()?.toUpperCase() : undefined
-  const link = 'inline-flex h-7 shrink-0 items-center gap-1 rounded-md border bg-background px-2 text-xs font-medium whitespace-nowrap hover:bg-surface-2'
-  return (
-    <div className="flex w-full max-w-md flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border bg-card px-3 py-2.5 shadow-xs">
-      <FileText className="size-5 shrink-0 text-muted-foreground" />
-      <div className="grid min-w-24 flex-1">
-        <span className="truncate text-sm font-semibold" title={doc.title}>{doc.title}</span>
-        <Link to="/documents" className="w-fit text-[11px] whitespace-nowrap text-muted-foreground hover:text-foreground">문서함에 저장됨</Link>
-      </div>
-      <span className="ml-auto flex gap-2">
-      {file ? (
-        <a className={link} href={documentsApi.library.downloadUrl(doc.document_id, 'pdf')} download><Download className="size-3.5" /> {ext ?? '받기'}</a>
-      ) : (['pdf', 'docx'] as const).map((format) => (
-        <a key={format} className={link} href={documentsApi.library.downloadUrl(doc.document_id, format)} download>
-          <Download className="size-3.5" /> {format.toUpperCase()}
-        </a>
-      ))}
-      </span>
-    </div>
-  )
-}
-
-// 실행 과정: 접힌 한 줄(지나온 흐름 요약)을 누르면 흐름 그래프와 단계별 목록을 편다 (시안 U03, 예전 사이트의 진행 그래프)
-function Steps({ steps }: { steps: RunStep[] }) {
-  const [open, setOpen] = useState(false)
-  const overall: RunStep['status'] = steps.some((s) => s.status === 'failed') ? 'failed'
-    : steps.some((s) => s.status === 'running') ? 'running'
-    : steps.some((s) => s.status === 'waiting') ? 'waiting' : 'done'
-  return (
-    <div className="grid max-w-full min-w-0 grid-cols-[minmax(0,1fr)] justify-items-start gap-1.5">
-      <button type="button" onClick={() => setOpen(!open)} aria-expanded={open}
-        className="flex max-w-full items-center gap-2 rounded-[10px] border bg-card px-3 py-1.5 text-left text-xs hover:bg-surface-2">
-        {STEP_ICON[overall]}
-        <strong className="shrink-0 font-semibold">실행 과정</strong>
-        <span className="min-w-0 truncate text-muted-foreground">{summarizeFlow(steps)}</span>
-        <ChevronDown className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform', open && 'rotate-180')} />
-      </button>
-      {open && (
-        <div className="grid w-full grid-cols-[minmax(0,1fr)] justify-items-start gap-2">
-          <AgentFlow steps={steps} finished />
-          <FlowLegend />
-          <StepList steps={steps} />
-        </div>
-      )}
-    </div>
-  )
-}
-
-function StepList({ steps }: { steps: RunStep[] }) {
-  return (
-    <ul className="ml-1 space-y-1 border-l-2 pl-3 text-xs text-muted-foreground">
-      {steps.map((s) => (
-        <li key={s.id} className={cn('flex min-w-0 items-center gap-1.5', s.nested && 'pl-4')}>
-          {STEP_ICON[s.status]}
-          {STEP_KIND[s.kind] && <span className="shrink-0 text-strong">{STEP_KIND[s.kind]}</span>}
-          <span className={cn('shrink-0', !STEP_KIND[s.kind] && 'text-strong')}>{s.label}</span>
-          {s.detail && <span className="min-w-0 truncate">· {s.detail}</span>}
-        </li>
-      ))}
-    </ul>
-  )
-}
 
 const NO_MESSAGES: ChatMessage[] = []
 const NO_TOOLS: string[] = []
 
 // 대화 기록의 사용자 메시지에는 붙인 파일 목록이 같이 온다 (서버 live_runs.py 의 attachments)
 // seconds: 이 화면에서 보낸 질문에 답이 오기까지 걸린 시간 (보낸 순간 → 답 도착). 지난 대화 기록에는 없다.
-type Shown = ChatMessage & { attachments?: MessageAttachment[]; seconds?: number }
+type Shown = Omit<ChatMessage, 'steps'> & { steps?: TimedStep[]; attachments?: MessageAttachment[]; seconds?: number }
 
 const clock = (iso: string) => {
   const d = new Date(iso)
   return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })
-}
-const formatSeconds = (s: number) =>
-  s < 60 ? `${s < 10 ? s.toFixed(1) : Math.round(s)}초` : `${Math.floor(s / 60)}분 ${Math.round(s % 60)}초`
-
-// 답을 기다리는 동안 흐른 시간 (1초마다 갱신)
-function Elapsed({ since }: { since: number }) {
-  const s = useElapsed(since)
-  return <span className="tabular-nums">{s < 60 ? `${s}초` : formatSeconds(s)} 지남</span>
 }
 
 export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESSAGES, send, stop, placeholder, disabled, agentId, agentName, attachments = false, tools = NO_TOOLS, initialText, onInitialSent }: {
@@ -140,6 +56,7 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
   const [sending, setSending] = useState(false)
   const [failure, setFailure] = useState<string | null>(null) // 마지막 실행이 실패했으면 그 이유
   const [text, setText] = useState('')
+  const [answered, setAnswered] = useState(false) // 이번 실행의 답이 왔다 (실행이 끝났다는 소식은 조금 뒤에 온다)
   const [sentAt, setSentAt] = useState<number | null>(null) // 이 화면에서 질문을 보낸 시각 (답 시간 재기)
   const sentAtRef = useRef<number | null>(null)
   const bottom = useRef<HTMLDivElement>(null)
@@ -159,6 +76,7 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
     switch (e.type) {
       case 'run_started':
         setFailure(null)
+        setAnswered(false)
         return setRunning(true)
       case 'run_finished':
         setRunning(false)
@@ -167,14 +85,14 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
         if (e.status === 'failed') setFailure(e.error ?? '실행이 실패했어요.')
         return
       case 'message_delta':
+        setAnswered(true)
         return updateAssistant(e.message_id, (m) => ({ ...m, content: m.content + e.text,
           seconds: m.seconds ?? (sentAtRef.current ? (Date.now() - sentAtRef.current) / 1000 : undefined) }))
-      case 'step':
-        return updateAssistant(e.message_id, (m) => {
-          const steps = m.steps ?? []
-          const i = steps.findIndex((s) => s.id === e.step.id)
-          return { ...m, steps: i >= 0 ? steps.map((s, j) => (j === i ? e.step : s)) : [...steps, e.step] }
-        })
+      case 'step': {
+        const now = Date.now()
+        const askedAt = sentAtRef.current
+        return updateAssistant(e.message_id, (m) => ({ ...m, steps: addStep(m.steps ?? [], e.step, askedAt, now) }))
+      }
       case 'memory_updated':
         qc.invalidateQueries({ queryKey: ['memories'] })
         return updateAssistant(e.message_id, (m) => ({ ...m, memory: { saved: e.saved, reason: e.reason } }))
@@ -199,6 +117,7 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
     setMessages((ms) => [...ms, { id: `local-${Date.now()}`, role: 'user', content: t, created_at: new Date().toISOString(),
       attachments: files.map((f) => ({ file_id: String(f.id), filename: f.filename })) }])
     setRunning(true)
+    setAnswered(false)
     setSending(true)
     setFailure(null)
     const now = Date.now()
@@ -248,17 +167,9 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
   const lastFormMessage: Record<string, string> = {}
   for (const m of messages) for (const doc of m.documents ?? []) if (doc.fillable_form) lastFormMessage[doc.document_id] = m.id
 
-  // 도는 중에 진행 단계가 먼저 온 답: 그 말풍선 안에 '답을 만드는 중'을 붙인다 (따로 띄우지 않는다)
+  // 도는 중에 진행 단계가 먼저 온 답: 그 말풍선 자리에 하고 있는 일을 쌓는다
   const last = messages[messages.length - 1]
   const pendingId = running && last?.role === 'assistant' && !last.content ? last.id : null
-  const liveSteps = pendingId ? last.steps ?? [] : []
-  const progress = (
-    <div role="status" className="flex max-w-full items-center gap-2 rounded-2xl rounded-tl-md border bg-card px-4 py-2.5 text-xs text-muted-foreground">
-      <CircleDashed className="size-3.5 shrink-0 animate-spin" />
-      <span className="min-w-0 truncate">{liveSteps.length ? `${summarizeFlow(liveSteps)} …` : '답을 만드는 중…'}</span>
-      {sentAt && <span className="shrink-0">· <Elapsed since={sentAt} /></span>}
-    </div>
-  )
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -278,9 +189,8 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
             <AgentIcon agentId={agentId} />
             <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] justify-items-start gap-1.5">
               <span className="text-xs font-semibold text-strong">{agentName ?? '에이전트'}</span>
-              {m.id === pendingId
-                ? !!m.steps?.length && <div className="grid w-full grid-cols-[minmax(0,1fr)] justify-items-start gap-2"><AgentFlow steps={m.steps} /><FlowLegend /></div>
-                : !!m.steps?.length && <Steps steps={m.steps} />}
+              {m.id === pendingId ? <RunProgress steps={m.steps ?? []} askedAt={sentAt} />
+                : !!m.steps?.length && (hasWork(m.steps) || !m.content) && <StepsSummary steps={m.steps} seconds={m.seconds} />}
               {m.approval_ids?.map((id) =>
                 <div key={id} className="w-full">
                   {approvals[id] ? <ApprovalCard approval={approvals[id]} compact /> : <ApprovalCardById id={id} compact />}
@@ -297,9 +207,9 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
                   <Brain className="size-3.5" /> {m.memory.saved ? '기억했어요 · 보기' : `기억하지 못했어요 · ${m.memory.reason}`}
                 </Link>
               )}
-              {m.id === pendingId ? progress : (
+              {m.id !== pendingId && (
                 <span className="px-1 text-[11px] text-muted-foreground" title={m.seconds != null ? '질문을 보낸 뒤 답이 올 때까지 걸린 시간' : undefined}>
-                  {clock(m.created_at)}{m.seconds != null && ` · ${formatSeconds(m.seconds)} 걸림`}
+                  {clock(m.created_at)}{m.seconds != null && !hasWork(m.steps) && ` · ${formatSeconds(m.seconds)} 걸림`}
                 </span>
               )}
             </div>
@@ -310,12 +220,12 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
             <XCircle className="size-4 shrink-0" /> {failure} 다시 보내 보세요.
           </div>
         )}
-        {running && !pendingId && (
+        {running && !pendingId && !answered && (
           <div className="grid grid-cols-[32px_minmax(0,1fr)] items-start gap-3">
             <AgentIcon agentId={agentId} />
-            <div className="grid justify-items-start gap-1.5">
+            <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] justify-items-start gap-1.5">
               <span className="text-xs font-semibold text-strong">{agentName ?? '에이전트'}</span>
-              {progress}
+              <RunProgress steps={[]} askedAt={sentAt} />
             </div>
           </div>
         )}

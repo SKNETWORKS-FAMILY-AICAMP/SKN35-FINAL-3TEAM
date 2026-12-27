@@ -11,6 +11,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agents.workflow.compiler import EditorGraph, Parts, compile_workflow, load_workflow_config
 from app.main import app
 from app.services.agent_execution import AgentExecution
 from app.services.auth import hash_password
@@ -342,6 +343,89 @@ async def test_draft_test_run_before_publish_with_approval(db_sessions):
             fresh = await client.post(f"/api/agents/{agent.id}/test-runs", json={"message": "x", "thread_id": "test-1-x"})
             assert fresh.json()["thread_id"] != "test-1-x"
             await events_until_finished(live, fresh.json()["thread_id"])
+    finally:
+        app.dependency_overrides.pop(get_session)
+        app.state.live_runs = app.state.agent_execution = None
+
+
+@needs_db
+async def test_one_step_reuses_values_and_document_grade_of_a_past_run(db_sessions):
+    """한 칸만 돌리면 앞 칸의 값과 읽은 문서 등급을 지난 실행에서 이어받는다. 이어받은 칸은 이번에 돈 것으로 세지 않는다."""
+    login_id, password = "G1002", token_urlsafe(24)
+    async with db_sessions() as session:
+        await seed_org(session)
+        await session.execute(update(User).where(User.login_id == login_id).values(
+            password_hash=hash_password(password), failed_login_count=0, locked_until=None))
+        await session.commit()
+    test_session, graph_sessions = request_scoped(db_sessions)
+    tools, saver = tool_registry([]), InMemorySaver()
+    stores = build_permission_stores(load_permission_config(), graph_sessions)
+    guards = GuardDeps(checker=stores.checker, audit=stores.audit, tools=tools, doc_grades=stores.doc_grades)
+    execution = AgentExecution(tools, lambda _: scripted(), middleware_factory(load_middleware_config(), guards, load_catalog()),
+                               saver, Runner(DbApprovalStore(graph_sessions)))
+    live = LiveRuns(execution, sessions=graph_sessions)
+
+    def step(node_id: str, kind: str, **data) -> dict:
+        return {"id": node_id, "type": kind, "position": {"x": 0, "y": 0}, "data": {"label": f"{node_id} 단계", **data}}
+
+    graph = {"inputs": [{"key": "month", "type": "string", "description": "기준 월"}],
+             "nodes": [step("start", "start"), step("a", "transform", assignments=[{"key": "x", "value": "{{input.month}}"}]),
+                       step("ap", "approval", approver_user_id=None, message="", timeout_hours=None),
+                       step("b", "transform", assignments=[{"key": "y", "value": "{{a.x}} 보고"}]),
+                       step("end", "end", outputs=[{"key": "r", "value": "{{b.y}}!"}])],
+             "edges": [{"source": "start", "target": "a"}, {"source": "a", "target": "ap"},
+                       {"source": "ap", "target": "b", "branch": "approved"}, {"source": "ap", "target": "b", "branch": "rejected"},
+                       {"source": "b", "target": "end"}]}
+    state_of = compile_workflow(EditorGraph.parse(graph), Parts(), config=load_workflow_config(), checkpointer=saver)
+    app.dependency_overrides[get_session] = test_session
+    app.state.live_runs, app.state.agent_execution = live, execution
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+            assert (await client.post("/api/auth/login", json={"login_id": login_id, "password": password})).status_code == 200
+            wid = (await client.post("/api/workflows", json={"name": "한 칸 시험"})).json()["id"]
+            await client.put(f"/api/workflows/{wid}", json={"name": "한 칸 시험", "draft_graph": graph})
+
+            async def test_run(runs: int = 1, **body) -> tuple[str, list[dict]]:
+                started = await client.post(f"/api/workflows/{wid}/test-runs", json=body)
+                assert started.status_code == 202, started.text
+                thread = started.json()["thread_id"]
+                return thread, await events_until_finished(live, thread, runs)
+
+            full, events = await test_run(inputs={"month": "1월"})
+            (asked,) = [e["approval"] for e in events if e["type"] == "approval_required"]
+            await client.post(f"/api/approvals/{asked['id']}/decision", json={"outcome": "rejected"})
+            await events_until_finished(live, full, runs=2)
+            before = (await client.get(f"/api/workflows/{wid}/runs/{full}")).json()
+            assert before["status"] == "rejected" and before["outputs"]["end"] == {"r": "1월 보고!"}
+            await state_of.aupdate_state(Runner.config(full), {"doc_label": 3, "doc_sources": ["7"]}, as_node="end")
+
+            _, events = await test_run(inputs={}, node_id="b")  # 이어받지 않으면 앞 칸 값이 없다
+            assert events[-1]["status"] == "failed" and "값을 찾을 수 없습니다" in events[-1]["error"]
+
+            only_b, events = await test_run(inputs={}, node_id="b", from_run_id=full)
+            assert events[-1] == {"type": "run_finished", "status": "completed"}
+            assert {e["node_id"] for e in events if e["type"] == "node"} == {"start", "b"}
+            after = (await client.get(f"/api/workflows/{wid}/runs/{only_b}")).json()
+            assert after["status"] == "completed"  # 이어받은 승인 칸이 반려였어도 이번 실행은 완료
+            assert after["outputs"]["b"] == {"y": "1월 보고"} and after["steps"]["a"] == before["steps"]["a"]
+            assert [node["id"] for node in after["graph"]["nodes"]] == ["start", "b"]
+            carried = (await state_of.aget_state(Runner.config(only_b))).values
+            assert (carried["doc_label"], carried["doc_sources"]) == (3, ["7"])
+
+            only_end, _ = await test_run(inputs={}, node_id="end", from_run_id=only_b)  # 이어받은 실행에서 또 이어받는다
+            assert (await client.get(f"/api/workflows/{wid}/runs/{only_end}")).json()["outputs"]["end"] == {"r": "1월 보고!"}
+
+            typo = {**graph, "nodes": [step("b", "transform", assignments=[{"key": "y", "value": "{{a.none}}"}])
+                                       if node["id"] == "b" else node for node in graph["nodes"]]}
+            await client.put(f"/api/workflows/{wid}", json={"name": "한 칸 시험", "draft_graph": typo})
+            broken, _ = await test_run(inputs={}, node_id="b", from_run_id=only_end)
+            assert (await client.get(f"/api/workflows/{wid}/runs/{broken}")).json()["stopped_at"] == "b 단계"
+            await client.put(f"/api/workflows/{wid}", json={"name": "한 칸 시험", "draft_graph": graph})
+            fixed, _ = await test_run(inputs={}, node_id="b", from_run_id=broken)  # 실패한 실행도 이어받은 값은 갖고 있다
+            assert (await client.get(f"/api/workflows/{wid}/runs/{fixed}")).json()["outputs"]["b"] == {"y": "1월 보고"}
+            for body, status in (({"inputs": {}, "node_id": "a"}, 422),  # 이 칸이 쓰는 입력은 있어야 한다
+                                 ({"inputs": {}, "node_id": "b", "from_run_id": str(uuid4())}, 404)):
+                assert (await client.post(f"/api/workflows/{wid}/test-runs", json=body)).status_code == status
     finally:
         app.dependency_overrides.pop(get_session)
         app.state.live_runs = app.state.agent_execution = None

@@ -20,6 +20,7 @@ from .models import MailMessage, MailRecord
 MAX_MESSAGE_BODY_BYTES = 10 * 1024 * 1024  # 이보다 큰 본문 파트는 생략하고 표시한다
 OMITTED_NOTE = "[본문 일부가 너무 커서 생략됨]"
 NO_SUBJECT = "(제목 없음)"
+AGENT_HEADER = "X-Agent-Requester"  # 에이전트를 통해 보낸 메일에 붙는 머리말 (service.send_mail)
 
 
 def thread_link(thread_id: str) -> str:
@@ -106,6 +107,7 @@ def message_from_api(message: dict[str, Any], *, with_body: bool = True) -> Mail
         labels=sorted(message.get("labelIds", [])),
         body=body,
         body_omitted=omitted,
+        by_agent=bool(header(headers, AGENT_HEADER)),
     )
 
 

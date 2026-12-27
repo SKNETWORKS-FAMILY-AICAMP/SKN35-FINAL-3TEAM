@@ -269,8 +269,8 @@ export interface InboxItem {
 export interface InboxDetail extends InboxItem {
   summary: string
   summary_dropped: boolean
-  // 알림 종류에 따라 대화·승인·공유 요청으로 이동한다. workflow_* 는 저절로 돈 워크플로가 실패한 알림 (trigger: 어떤 자동 실행인지)
-  payload?: { thread_id?: string; approval_id?: number; share_request_id?: ShareRequest['id']; workflow_id?: string; workflow_run_id?: string; trigger?: string }
+  // 알림 종류에 따라 대화·승인·공유 요청으로 이동한다. workflow_* 는 저절로 돈 워크플로가 끝난 알림 (trigger: 어떤 자동 실행인지)
+  payload?: { thread_id?: string; approval_id?: number; share_request_id?: ShareRequest['id']; workflow_id?: string; workflow_run_id?: string; workflow_run_status?: string; trigger?: string }
 }
 export type ScreenAccess = 'read' | 'write' | 'none'
 export type ScreenPermissions = Partial<Record<Screen, ScreenAccess>>
@@ -345,7 +345,7 @@ export interface DeleteChatSessionsResponse {
   running: string[] // 답을 만드는 중이라 남긴 대화 id
 }
 
-// 답이 나오기까지의 흐름 한 칸 (서버 services/run_steps.py). stage 가 흐름 그래프의 칸이다.
+// 답이 나오기까지의 흐름 한 칸 (서버 services/run_steps.py). 채팅에 한 줄씩 쌓인다.
 export type RunStage = 'plan' | 'search' | 'subagent' | 'tool' | 'approval' | 'answer' | 'done'
 export interface RunStep {
   id: string
@@ -374,7 +374,7 @@ export interface MadeDocument {
   document_id: string
   title: string
   file_name?: string
-  kind?: string // 지난 대화를 읽을 때 문서함의 종류를 붙인다 (form · market_report · file)
+  kind?: string // 지난 대화·실행을 읽을 때 문서함의 종류를 붙인다 (form · market_report · file)
   fillable_form?: boolean // 대화로 채우는 중인 회사 양식: 질문·확인 단추가 있는 카드로 보인다 (form-fill-card.tsx)
 }
 

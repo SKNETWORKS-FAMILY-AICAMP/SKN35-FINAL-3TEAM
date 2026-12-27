@@ -3,9 +3,11 @@
 from io import BytesIO
 
 from docx import Document
+from langchain.messages import HumanMessage, ToolMessage
 
 from app.services.document_render import render_docx
 from app.services.documents import DocumentStore
+from core.tools.registry import earlier_tools
 from core.tools.save_document import SaveDocumentTool, text_blocks
 from permission.contracts import Principal, ToolCall
 
@@ -55,3 +57,24 @@ async def test_saved_text_goes_to_the_owners_documents(tmp_path):
     for wrong in ({"title": "제목만"}, {"title": "빈 글", "body": "  "}, {"title": "긴 글", "body": "가" * 1001}):
         assert not (await save(**wrong)).ok
     assert len(await store.list("E1001")) == 2
+
+
+async def test_text_is_not_saved_in_place_of_a_file_just_made(tmp_path):
+    store = DocumentStore(tmp_path / "documents.sqlite3")
+    tool = SaveDocumentTool(store, 1000, lambda name: name == "excel__create_workbook")
+
+    async def save(*before: str):
+        return await tool.run(ToolCall("c", "save_document", {"title": "품목", "body": "의자 1500"}, Principal("G1002", {}), "s",
+                                       context={"earlier_tools": list(before)}))
+
+    asked = await save("excel__create_workbook", "excel__read_range")
+    assert not asked.ok and "save_file_to_documents" in asked.content and await store.list("G1002") == []
+    assert (await save("excel__create_workbook", "save_document")).ok  # 되물은 뒤 다시 부르면 저장한다
+    assert (await save("excel__create_workbook", "save_file_to_documents")).ok  # 파일을 저장했으면 묻지 않는다
+    assert (await save("excel__read_range")).ok  # 있던 파일을 읽고 요약한 글
+
+
+def test_tools_called_before_the_last_question_are_left_out():
+    done = [ToolMessage("ok", tool_call_id=str(i), name=name) for i, name in enumerate(("excel__create_workbook", "excel__read_range"))]
+    assert earlier_tools({"messages": [HumanMessage("엑셀 만들어"), done[0], HumanMessage("읽어 줘"), done[1]]}) == ["excel__read_range"]
+    assert earlier_tools({"messages": []}) == []

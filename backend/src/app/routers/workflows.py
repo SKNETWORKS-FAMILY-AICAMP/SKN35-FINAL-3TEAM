@@ -1,16 +1,17 @@
 """워크플로: 편집기 그래프 저장·배포·실행. 실행은 뒤에서 돌고 진행은 /api/threads/:id/events 로 받는다."""
 
-import os
-import secrets
+import json
+import re
 from datetime import datetime, timezone
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import String, and_, cast, delete, func, select, update
+from sqlalchemy import and_, delete, func, select, update
 
 from app.routers.auth import CurrentUser, Database
+from app.routers.chat import with_document_kinds
 from app.routers.runs import Live
 from app.services.agent_drafts import DraftAnswerError, DraftError, admit_draft_model, draft_model
 from app.services.auth import principal_for
@@ -19,18 +20,17 @@ from app.services.mcp_servers import is_extra
 from app.services.workflow_drafts import draft_workflow
 from app.services.workflow_drafts import load_config as draft_config
 from app.services.workflow_execution import (
-    UnsupportedGraph, check_graph, open_workflow_run, prepare_run, record_steps, rejected, run_graph,
+    AUTOMATIC, UnsupportedGraph, carry_over, check_graph, open_workflow_run, prepare_run, record_steps, run_graph, shown_status,
 )
 from app.services.workflow_sharing import request_workflow_share, share_states, shared_release, shared_with, stop_sharing, used_agents
-from app.services.workflow_triggers import enqueue, next_schedule
-from app.settings import settings
+from app.services.workflow_triggers import EVENT_VALUES, next_schedule
 from core.models import load_catalog
 from db.models import (
-    ApprovalRequest, Dept, User, Workflow, WorkflowRelease, WorkflowRun, WorkflowShareRequest as Share, WorkflowTrigger,
+    ApprovalRequest, Dept, MailAccount, Notification, User, Workflow, WorkflowRelease, WorkflowRun,
+    WorkflowShareRequest as Share, WorkflowTrigger,
 )
 
 router = APIRouter(prefix="/api/workflows", tags=["workflows"])
-integration_router = APIRouter(prefix="/api/integrations/workflows", tags=["workflow events"])
 
 EMPTY_GRAPH = {"inputs": [], "nodes": [], "edges": []}
 Scalar = str | int | float | bool
@@ -63,7 +63,8 @@ class ShareIn(BaseModel):
 
 
 class TestRunIn(RunIn):
-    node_id: str | None = Field(default=None, max_length=100)
+    node_id: str | None = Field(default=None, max_length=100)  # 이 칸 하나만 돌린다
+    from_run_id: UUID | None = None  # node_id 를 줄 때: 앞 칸의 값을 이어받을 지난 실행
 
 
 class TriggerIn(RunIn):
@@ -71,18 +72,16 @@ class TriggerIn(RunIn):
     time: str | None = Field(default=None, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
     weekdays: list[Annotated[int, Field(ge=0, le=6)]] = Field(default_factory=list, max_length=7)
     last_day_of_month: bool = False
-    source: str | None = Field(default=None, min_length=1, max_length=150)
+    sender: str = Field(default="", max_length=100)  # 메일: 보낸 사람 주소에 들어갈 말
+    subject: str = Field(default="", max_length=100)  # 메일: 제목에 들어갈 말
+    file_name: str = Field(default="", max_length=100)  # 문서: 파일 이름에 들어갈 말 (비우면 모두)
+    event_inputs: dict[str, str] = Field(default_factory=dict)  # 실행 입력 key → 받은 것에서 넣을 값 (EVENT_VALUES)
 
     @model_validator(mode="after")
     def validate_schedule(self):
         if self.weekdays and self.last_day_of_month:
             raise ValueError("요일과 매월 말일을 동시에 선택할 수 없습니다.")
         return self
-
-
-class EventIn(BaseModel):
-    event_id: str = Field(min_length=1, max_length=150)
-    source: str = Field(min_length=1, max_length=150)
 
 
 async def owned(session: Database, user: CurrentUser, workflow_id: UUID) -> Workflow:
@@ -206,39 +205,34 @@ async def list_shared_workflows(user: CurrentUser, session: Database):
 
 def run_out(run: WorkflowRun) -> dict:
     return {"id": str(run.id), "release_no": run.release_no, "trigger": run.trigger,
-            "status": "rejected" if rejected(run) else run.status, "stopped_at": (run.output or {}).get("stopped_at"),
+            "status": shown_status(run), "stopped_at": (run.output or {}).get("stopped_at"),
             "started_at": run.started_at, "finished_at": run.finished_at, "error": run.error}
 
 
-@router.get("/stats")
-async def workflow_stats(user: CurrentUser, session: Database):
-    period = settings().stats
-    since = datetime.now(timezone.utc) - period
-    rows = (await session.execute(select(WorkflowRun.status, func.count()).where(
-        WorkflowRun.user_id == user.id, WorkflowRun.trigger != "test", WorkflowRun.started_at >= since,
-    ).group_by(WorkflowRun.status))).all()
-    duration = func.extract("epoch", WorkflowRun.finished_at - WorkflowRun.started_at)
-    avg, maximum = (await session.execute(select(func.avg(duration), func.max(duration)).where(
-        WorkflowRun.user_id == user.id, WorkflowRun.trigger != "test", WorkflowRun.started_at >= since,
-        WorkflowRun.finished_at.is_not(None),
-    ))).one()
-    previous = await session.scalar(select(func.count()).select_from(WorkflowRun).where(
-        WorkflowRun.user_id == user.id, WorkflowRun.trigger != "test",
-        WorkflowRun.started_at >= since - period, WorkflowRun.started_at < since,
-    ))
-    pending, oldest = (await session.execute(
-        select(func.count(), func.min(ApprovalRequest.created_at)).select_from(WorkflowRun)
-        .join(ApprovalRequest, ApprovalRequest.thread_id == cast(WorkflowRun.id, String))
-        .where(WorkflowRun.user_id == user.id, WorkflowRun.trigger != "test", ApprovalRequest.status == "pending")
-    )).one()
-    statuses = dict(rows)
-    completed = statuses.get("completed", 0)
-    failed = statuses.get("failed", 0)
-    return {"since": since, "total": sum(statuses.values()), "by_status": statuses,
-            "previous_total": previous, "pending_approvals": pending, "oldest_approval_at": oldest,
-            "success_rate": completed / (completed + failed) if completed + failed else None,
-            "average_seconds": float(avg) if avg is not None else None,
-            "maximum_seconds": float(maximum) if maximum is not None else None}
+@router.get("/auto-runs")
+async def auto_runs(user: CurrentUser, session: Database, limit: Annotated[int, Query(ge=1, le=100)] = 20,
+                    offset: Annotated[int, Query(ge=0, le=1000000)] = 0):
+    """예약·메일·문서로 저절로 돈 내 실행을 워크플로를 가리지 않고 최신순으로. 결과 값은 실행 한 건(workflow_run)에서 읽는다.
+    alert_id 는 아직 안 본 결과의 알림 번호다 (GET /api/inbox/{alert_id} 로 열면 본 것이 된다)."""
+    mine = (WorkflowRun.user_id == user.id, WorkflowRun.trigger.in_(AUTOMATIC))
+    unseen = (select(func.max(Notification.id)).where(
+        Notification.run_id == WorkflowRun.id, Notification.user_id == user.id, Notification.payload.has_key("workflow_run_id"),
+        Notification.read_at.is_(None), Notification.deleted_at.is_(None)).correlate(WorkflowRun).scalar_subquery())
+    rows = (await session.execute(
+        select(WorkflowRun, Workflow.name, unseen).join(Workflow, Workflow.id == WorkflowRun.workflow_id).where(*mine)
+        .order_by(WorkflowRun.started_at.desc(), WorkflowRun.id.desc()).limit(limit).offset(offset))).all()
+    total, unread = (await session.execute(select(func.count(), func.count(unseen)).select_from(WorkflowRun).where(*mine))).one()
+    on = (await session.execute(
+        select(Workflow.id, Workflow.name, WorkflowTrigger.kind, WorkflowTrigger.next_run_at)
+        .join(WorkflowTrigger, WorkflowTrigger.workflow_id == Workflow.id)
+        .where(Workflow.owner_user_id == user.id, WorkflowTrigger.enabled, _latest(Workflow.id).correlate(Workflow).scalar_subquery().is_not(None))
+        .order_by(WorkflowTrigger.next_run_at))).all()
+    upcoming = next((row for row in on if row.kind == "schedule" and row.next_run_at), None)
+    return {"items": [{**run_out(run), "workflow_id": str(run.workflow_id), "workflow_name": name,
+                       "alert_id": str(alert) if alert else None} for run, name, alert in rows],
+            "total": total, "unread": unread, "next_offset": offset + len(rows) if offset + len(rows) < total else None,
+            "enabled": bool(on),  # 켜 둔 자동 실행이 있는지
+            "next": {"workflow_id": str(upcoming.id), "workflow_name": upcoming.name, "at": upcoming.next_run_at} if upcoming else None}
 
 
 @router.get("/{workflow_id}/runs")
@@ -250,17 +244,20 @@ async def workflow_runs(workflow: Usable, user: CurrentUser, session: Database,
 
 
 @router.get("/{workflow_id}/runs/{run_id}")
-async def workflow_run(run: MyRun, session: Database):
-    """지난 실행 다시 보기: 그때의 그래프 위에 칸별 상태·값, 승인 칸은 누가 어떻게 결정했는지."""
+async def workflow_run(run: MyRun, user: CurrentUser, session: Database, request: Request):
+    """지난 실행 다시 보기: 그때의 그래프 위에 칸별 상태·값, 승인 칸은 누가 어떻게 결정했는지, 도구가 문서함에 저장한 문서."""
     output = run.output or {}
     decided = await session.execute(select(ApprovalRequest, User.name).outerjoin(User, User.id == ApprovalRequest.decided_by).where(
         ApprovalRequest.thread_id == str(run.id), ApprovalRequest.kind == "workflow_step").order_by(ApprovalRequest.id))
-    approvals = {request.payload.get("node_id"): {
-        "id": request.id, "status": request.status, "decided_by": name, "decided_at": request.decided_at}
-        for request, name in decided}
-    return {**run_out(run), "inputs": run.inputs or {}, "graph": await run_graph(session, run) or EMPTY_GRAPH,
-            "steps": output.get("steps") or {}, "outputs": output.get("nodes") or {}, "result": output.get("result") or {},
-            "approvals": approvals}
+    approvals = {asked.payload.get("node_id"): {
+        "id": asked.id, "status": asked.status, "decided_by": name, "decided_at": asked.decided_at}
+        for asked, name in decided}
+    name = await session.scalar(select(Workflow.name).where(Workflow.id == run.workflow_id))
+    shown = {**run_out(run), "workflow_name": name, "inputs": run.inputs or {}, "graph": await run_graph(session, run) or EMPTY_GRAPH,
+             "steps": output.get("steps") or {}, "outputs": output.get("nodes") or {}, "result": output.get("result") or {},
+             "reply": output.get("reply") or "", "approvals": approvals, "documents": output.get("documents") or []}
+    await with_document_kinds([shown], getattr(request.app.state, "documents", None), user.login_id)
+    return shown
 
 
 @router.post("/{workflow_id}/runs/{run_id}/stop", status_code=204)
@@ -302,16 +299,23 @@ async def delete_workflow(workflow: Owned, session: Database, live: Live):
 
 @router.post("/{workflow_id}/test-runs", status_code=202)
 async def test_run(body: TestRunIn, workflow: Owned, user: CurrentUser, session: Database, live: Live):
-    """저장한 초안 그래프로 시험 실행 (게시하지 않아도 된다). node_id 를 주면 시작 칸 → 그 칸 하나만 돌린다."""
-    graph = workflow.draft_graph
+    """저장한 초안 그래프로 시험 실행 (게시하지 않아도 된다). node_id 를 주면 시작 칸 → 그 칸 하나만 돌리고,
+    앞 칸의 값은 from_run_id 실행에서 가져온다."""
+    graph, source = workflow.draft_graph, None
     if body.node_id is not None:
         graph = _single_step(graph, body.node_id)
+        if body.from_run_id is not None:
+            source = await my_run(session, user, workflow.id, body.from_run_id)
     try:
         prepared = await prepare_run(session, workflow.id, user, graph, 0, body.inputs, live.execution, trigger="test")
     except UnsupportedGraph as error:
         raise HTTPException(422, str(error)) from error
+    carried = None
+    if source is not None:
+        before = {node.get("id") for node in workflow.draft_graph["nodes"]} - {node["id"] for node in graph["nodes"]}
+        carried = await carry_over(session, prepared, source, before)
     await session.commit()
-    live.start_workflow(prepared, body.inputs)
+    live.start_workflow(prepared, body.inputs, carried)
     return {"thread_id": str(prepared.run_id)}
 
 
@@ -322,8 +326,10 @@ def _single_step(graph: dict, node_id: str) -> dict:
     start = next((node for node in nodes.values() if node.get("type") == "start"), None)
     if start is None or start.get("id") == node_id:
         return graph
-    return {**graph, "nodes": [start, nodes[node_id]],
-            "edges": [{"source": start["id"], "target": node_id}]}
+    data = json.dumps(nodes[node_id].get("data") or {}, ensure_ascii=False)
+    used = [field for field in graph.get("inputs") or [] if re.search(rf"\binput\.{re.escape(field.get('key') or '')}\b", data)]
+    return {**graph, "inputs": used,  # 이 칸이 쓰지 않는 입력은 비어 있어도 된다
+            "nodes": [start, nodes[node_id]], "edges": [{"source": start["id"], "target": node_id}]}
 
 
 @router.get("/{workflow_id}/triggers")
@@ -335,8 +341,16 @@ async def triggers(workflow: Owned, session: Database):
 @router.put("/{workflow_id}/triggers/{kind}")
 async def put_trigger(kind: Literal["schedule", "mail", "document"], body: TriggerIn,
                       workflow: Owned, session: Database):
-    if (kind == "schedule" and body.time is None) or (kind != "schedule" and body.source is None):
-        raise HTTPException(422, "예약 시각 또는 이벤트 출처를 입력해 주세요.")
+    if kind == "schedule" and body.time is None:
+        raise HTTPException(422, "예약 시각을 입력해 주세요.")
+    if kind == "mail" and not (body.sender.strip() or body.subject.strip()):
+        raise HTTPException(422, "보낸 사람이나 제목 중 하나는 적어 주세요.")
+    if not set(body.event_inputs.values()) <= EVENT_VALUES.get(kind, frozenset()):
+        raise HTTPException(422, "이 트리거로 받을 수 없는 값입니다.")
+    if kind == "mail" and body.enabled and await session.scalar(
+            select(MailAccount.owner_user_id).where(MailAccount.owner_user_id == workflow.owner_user_id)) is None:
+        raise HTTPException(422, "Gmail 계정을 먼저 연결해 주세요.")
+    now = datetime.now(timezone.utc)
     await session.get(Workflow, workflow.id, with_for_update=True)
     trigger = await session.get(WorkflowTrigger, (workflow.id, kind), with_for_update=True)
     if trigger is None:
@@ -344,25 +358,11 @@ async def put_trigger(kind: Literal["schedule", "mail", "document"], body: Trigg
         session.add(trigger)
     trigger.enabled = body.enabled
     trigger.configuration = body.model_dump(exclude={"enabled"})
-    trigger.next_run_at = (next_schedule(trigger.configuration, datetime.now(timezone.utc))
-                           if kind == "schedule" and body.enabled else None)
+    if kind != "schedule":
+        trigger.configuration["since"] = now.isoformat()  # 저장한 뒤에 들어온 것부터 실행한다
+    trigger.next_run_at = None if not body.enabled else next_schedule(trigger.configuration, now) if kind == "schedule" else now
     await session.commit()
     return trigger
-
-
-@integration_router.post("/{workflow_id}/{kind}/events", status_code=202)
-async def receive_event(workflow_id: UUID, kind: Literal["mail", "document"], body: EventIn,
-                        session: Database, authorization: Annotated[str | None, Header()] = None):
-    expected = os.getenv(f"ARGUS_{kind.upper()}_EVENT_TOKEN")
-    if not expected or not authorization or not secrets.compare_digest(authorization.encode(), f"Bearer {expected}".encode()):
-        raise HTTPException(401, "이벤트 인증에 실패했습니다.")
-    trigger = await session.get(WorkflowTrigger, (workflow_id, kind), with_for_update=True)
-    if trigger is None or not trigger.enabled or trigger.configuration.get("source") != body.source:
-        raise HTTPException(404, "이 이벤트에 연결된 트리거가 없습니다.")
-    inputs = {**trigger.configuration.get("inputs", {}), "event_id": body.event_id}
-    run_id = await enqueue(session, trigger, body.event_id, inputs)
-    await session.commit()
-    return {"thread_id": str(run_id) if run_id else None}
 
 
 @router.post("", status_code=201)

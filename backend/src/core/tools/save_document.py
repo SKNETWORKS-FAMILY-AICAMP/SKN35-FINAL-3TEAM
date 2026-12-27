@@ -7,11 +7,13 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.services.documents import new_document_id
 from core.tools.contracts import ToolResult, ToolSpec
+from core.tools.user_files import SAVE_FILE
 from permission.contracts import ToolCall
 from permission.store import load_permission_config
 
@@ -75,8 +77,9 @@ def text_blocks(body: str, title: str = "") -> list[dict]:
 
 
 class SaveDocumentTool:
-    def __init__(self, documents, max_chars: int) -> None:
-        self.documents, self.max_chars = documents, max_chars
+    def __init__(self, documents, max_chars: int, makes_file: Callable[[str], bool] = lambda name: False) -> None:
+        """makes_file: 직원 폴더에 파일을 만드는 도구인지 (core/tools/user_files.py)."""
+        self.documents, self.max_chars, self.makes_file = documents, max_chars, makes_file
         self.spec = ToolSpec(
             "save_document",
             "직접 쓴 글(보고서·요약·안내문·회의록 등)을 문서로 만들어 직원의 문서함에 저장합니다. 직원은 PDF·DOCX 로 내려받습니다. "
@@ -97,6 +100,11 @@ class SaveDocumentTool:
         if len(body) > self.max_chars:
             return ToolResult(call.call_id, False, f"글이 너무 길어요 ({len(body):,}자). {self.max_chars:,}자까지 저장할 수 있으니 "
                                                    "나누어 저장해 주세요.")
+        # 만든 엑셀을 저장해 달라고 했는데 같은 내용을 글로 옮겨 저장하던 것. 한 번만 되묻고, 글 문서도 필요해 다시 부르면 저장한다
+        before = (call.context or {}).get("earlier_tools") or ()
+        if any(map(self.makes_file, before)) and not {SAVE_FILE, self.spec.name} & set(before):
+            return ToolResult(call.call_id, False, "방금 만든 파일이 아직 문서함에 없습니다. 직원이 그 파일을 달라고 했으면 "
+                                                   f"{SAVE_FILE} 로 저장하세요. 파일과 별도로 글 문서도 필요할 때만 이 도구를 다시 부르세요.")
         title = _plain(title)[:TITLE_CHARS]
         blocks = text_blocks(body, title)
         if not blocks:

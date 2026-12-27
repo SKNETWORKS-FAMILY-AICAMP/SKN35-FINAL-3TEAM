@@ -36,6 +36,7 @@ export function InboxPanel({ open: shown, onOpenChange }: { open: boolean; onOpe
       qc.setQueryData<InboxItem[]>(['inbox', 'list'], (previous) => previous?.map((item) =>
         item.alert_id === alert.alert_id ? { ...item, read_at: alert.read_at } : item))
       refresh()
+      if (alert.payload?.workflow_run_id) void qc.invalidateQueries({ queryKey: ['workflows', 'auto-runs'] }) // 결과 상자의 안 본 점도 지운다
       const threadId = alert.payload?.thread_id
       if (threadId) {
         setDetail(null)
@@ -49,6 +50,10 @@ export function InboxPanel({ open: shown, onOpenChange }: { open: boolean; onOpe
         setDetail(null)
         onOpenChange(false)
         navigate(`/shares?request_id=${encodeURIComponent(alert.payload.share_request_id)}`)
+      } else if (alert.payload?.workflow_run_status && alert.payload.workflow_run_status !== 'failed') { // 저절로 돈 결과: 목록 위 결과 상자에서 연다
+        setDetail(null)
+        onOpenChange(false)
+        navigate(`/workflows?workflow=${alert.payload.workflow_id}&run=${alert.payload.workflow_run_id}`)
       } else {
         setDetail(alert)
       }

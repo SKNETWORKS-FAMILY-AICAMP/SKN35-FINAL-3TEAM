@@ -106,7 +106,6 @@ app.include_router(auth.router)
 app.include_router(auth.users_router)
 app.include_router(connections.router)
 app.include_router(screen_roles.router)
-app.include_router(workflows.integration_router)
 for router in (agents.router, admin.router, attachments.router, attachments.library_router, chat.router, collections.router, documents.router,
                employees.router, inbox.router, knowledge.router, knowledge.admin_router, knowledge.dept_router, knowledge.library_router,
                memories.router, runs.router, templates.router, workflows.router):

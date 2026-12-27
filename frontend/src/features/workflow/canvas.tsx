@@ -6,7 +6,7 @@ import { useState, type ReactNode } from 'react'
 import type { WorkflowGraph } from '@/api/types'
 import { useT, type T } from '@/lib/i18n'
 import { useWorkflowNames } from './names'
-import { branchesOf, nodeTypes, toFlow, type FlowNode, type RunStatus } from './nodes'
+import { branchesOf, inputNames, nodeTypes, toFlow, type FlowNode, type RunStatus } from './nodes'
 
 export const FIT_VIEW = { padding: '8%' as const, maxZoom: 1 } // 숫자로 적으면 비율이 아니라 픽셀이다. 화면 맞춤은 100% 보다 크게 키우지 않는다 (노드가 한두 개일 때 거대하게 보이지 않게)
 export const MIN_ZOOM = 0.2 // 노드가 많은 워크플로도 한 화면에 다 보이게 (React Flow 기본은 0.5)
@@ -48,9 +48,9 @@ function RunFlow({ graph, status }: { graph: WorkflowGraph; status: Record<strin
   const { captionOf } = useWorkflowNames()
   const [start] = useState(() => toFlow(graph))
   const [nodes, , onNodesChange] = useNodesState(start.nodes)
-  const shown = nodes.map((n) => ({ ...n, data: { ...n.data, caption: captionOf(n), status: status[n.id] } }) as FlowNode)
+  const shown = nodes.map((n) => ({ ...n, data: { ...n.data, caption: captionOf(n), names: inputNames(graph.inputs), status: status[n.id] } }) as FlowNode)
   return (
-    <ReactFlow nodes={shown} edges={dressEdges(start.edges, nodes, status, t)} onNodesChange={onNodesChange} nodeTypes={nodeTypes} nodesDraggable={false} nodesConnectable={false} elementsSelectable={false}
+    <ReactFlow nodes={shown} edges={dressEdges(start.edges, shown, status, t)} onNodesChange={onNodesChange} nodeTypes={nodeTypes} nodesDraggable={false} nodesConnectable={false} elementsSelectable={false}
       fitView fitViewOptions={FIT_VIEW} minZoom={MIN_ZOOM} proOptions={{ hideAttribution: true }} style={{ background: 'transparent' }}>
       <CanvasDecor />
     </ReactFlow>

@@ -9,8 +9,8 @@ from app.routers.auth import CurrentUser
 
 router = APIRouter(prefix="/api/inbox", tags=["inbox"])
 
-# 알림에서 바로 갈 곳: 승인·공유 요청·저절로 돌다 실패한 워크플로 실행
-LINKS = ("thread_id", "approval_id", "share_request_id", "workflow_id", "workflow_run_id", "trigger")
+# 알림에서 바로 갈 곳: 승인·공유 요청·저절로 돈 워크플로 실행의 결과
+LINKS = ("thread_id", "approval_id", "share_request_id", "workflow_id", "workflow_run_id", "workflow_run_status", "trigger")
 
 
 @router.get("")

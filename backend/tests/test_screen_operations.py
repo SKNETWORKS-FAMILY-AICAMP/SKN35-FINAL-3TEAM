@@ -38,21 +38,6 @@ async def test_screen_permission_denies_requests_before_the_endpoint_queries_dat
     session.execute.assert_not_awaited()
 
 
-async def test_workflow_events_reject_unauthenticated_requests_before_lookup(monkeypatch):
-    session = AsyncMock()
-
-    async def database():
-        yield session
-
-    monkeypatch.setenv("ARGUS_MAIL_EVENT_TOKEN", "token-for-test")
-    monkeypatch.setitem(app.dependency_overrides, get_session, database)
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.post("/api/integrations/workflows/8e9c2ca5-348f-4bdf-ac67-3866fce261d0/mail/events",
-                                     json={"event_id": "1", "source": "inbox"})
-    assert response.status_code == 401
-    session.get.assert_not_awaited()
-
-
 async def test_waiting_for_an_answer_does_not_hold_a_database_connection(monkeypatch):
     """답을 기다리는 화면은 몇 분씩 열려 있다. 그동안 DB 연결을 쥐고 있으면 대화 15개에 연결이 모두 막힌다 (12-24 재현)."""
     class Session:

@@ -1,4 +1,4 @@
-import { getChosenLang, type Lang } from "@/lib/i18n"
+import { getChosenLang, type Lang, type T } from "@/lib/i18n"
 
 export { cn } from "cn"
 
@@ -10,6 +10,16 @@ const timeFmt = {
 // 고른 언어 모양으로 (채팅 안 카드는 useLang() 값을 넘겨 한국어로)
 export function formatTime(iso: string | null | undefined, lang: Lang = getChosenLang()) {
   return iso ? timeFmt[lang].format(new Date(iso)) : "-"
+}
+
+// 가까운 날은 '오늘 09:00'처럼, 나머지는 '12. 24. 09:00'
+const DAYS: Record<string, string> = { "-1": "어제", "0": "오늘", "1": "내일" }
+export function formatDay(iso: string, t: T, lang: Lang = getChosenLang()) {
+  const at = new Date(iso)
+  const locale = lang === "ko" ? "ko-KR" : "en-US"
+  const clock = { hour: "2-digit", minute: "2-digit", hourCycle: "h23" } as const
+  const day = DAYS[Math.round((new Date(at).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86_400_000)]
+  return day ? `${t(day)} ${at.toLocaleTimeString(locale, clock)}` : at.toLocaleString(locale, { month: "numeric", day: "numeric", ...clock })
 }
 
 export function errorMessage(e: unknown) {

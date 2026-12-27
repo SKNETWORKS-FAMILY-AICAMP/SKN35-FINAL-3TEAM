@@ -29,6 +29,7 @@ class MailMessage(BaseModel):
     labels: list[str] = []
     body: str = ""
     body_omitted: bool = Field(default=False, description="본문 일부가 너무 커서 생략됨")
+    by_agent: bool = Field(default=False, description="사내 AI 에이전트가 보낸 메일")
 
 
 class MailRecord(MailMessage):

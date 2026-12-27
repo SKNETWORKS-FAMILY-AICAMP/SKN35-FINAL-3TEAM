@@ -15,7 +15,6 @@ const BASE: Record<string, string> = {
   '영어로 보기': 'Switch to English',
   '한국어로 보기': 'Switch to Korean',
   '상태 새로고침': 'Refresh status',
-  '시험 실행 제외': 'Test runs excluded',
 
   // 메뉴·앱 틀 (app.tsx, components/shell.tsx)
   '업무': 'Work',

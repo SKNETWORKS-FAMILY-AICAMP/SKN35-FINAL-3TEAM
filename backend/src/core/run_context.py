@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from permission.contracts import Principal
@@ -26,6 +26,8 @@ class RunContext:
     knowledge: tuple[int, ...] | None = None
     # 이번 차례 사용자 말(첨부 목록 뺀 글). 첨부 읽기(core/tools/attachment.py)가 query 없이 불리면 이 말과 가까운 문단부터 준다
     question: str | None = None
+    # 이번 실행에서 도구가 문서함에 저장한 문서 (core/tools/registry.made_document). 서브에이전트가 만든 것도 여기 쌓인다
+    made: list[dict] = field(default_factory=list, compare=False)
 
 
 def knowledge_of(spec: Mapping[str, Any]) -> tuple[int, ...] | None:

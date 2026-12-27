@@ -16,6 +16,6 @@ export function fromScalars(values: Record<string, Scalar> | undefined): Record<
 
 export const isNumber = (v: string) => v.trim() !== '' && Number.isFinite(Number(v))
 
-// 실행할 수 있게 다 채웠는지: 숫자·날짜·파일은 모양이 맞아야 하고, 글은 비워 둘 수 있다 (서버 _check_inputs 와 같은 규칙)
+// 실행할 수 있게 다 채웠는지: 숫자는 모양이 맞아야 하고, 참/거짓 말고는 비워 둘 수 없다 (서버 _check_inputs 와 같은 규칙)
 export const inputsReady = (fields: FieldDef[], values: Record<string, string>) =>
-  fields.every((f) => (f.type === 'number' ? isNumber(values[f.key] ?? '') : f.type === 'date' || f.type === 'file' ? !!values[f.key] : true))
+  fields.every((f) => f.type === 'boolean' || (f.type === 'number' ? isNumber : (v: string) => !!v.trim())(values[f.key] ?? ''))

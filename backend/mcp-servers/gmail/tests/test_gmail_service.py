@@ -8,7 +8,8 @@ import pytest
 from starlette.testclient import TestClient
 
 from gmail_mcp.config import Settings
-from fakes import CHOI, CHOI_ID, KIM_ID, LEE, LEE_ID, PARK, make_message
+from fakes import CHOI, CHOI_ID, KIM, KIM_ID, LEE, LEE_ID, PARK, make_message, ts
+from gmail_mcp.convert import message_from_api
 from gmail_mcp.server import MODE, build_server
 from gmail_mcp.service import NOT_CONNECTED, NOT_FOUND, RECONNECT, UNAVAILABLE, InvalidRequest, MailService
 from gmail_mcp.store import MailStore
@@ -125,6 +126,11 @@ async def test_send_mail_uses_requesters_own_account(svc, kim_box, choi_box):
     assert len(kim_box.sent) == 1 and choi_box.sent == []  # 김하늘 계정으로만 발송
     msg = sent_message(kim_box)
     assert msg["X-Agent-Requester"] == KIM_ID
+    # 받은편지함에서 다시 읽으면 에이전트가 보낸 메일인지 알 수 있다 (메일 트리거가 자기 메일에 다시 돌지 않게)
+    raw = make_message("m", thread_id="t", sender=KIM, to=[LEE], subject="회의 일정", body="내일 10시", sent_at=ts(1))
+    assert message_from_api(raw).by_agent is False
+    raw["payload"]["headers"] += [{"name": k, "value": v} for k, v in msg.items() if k.startswith("X-")]
+    assert message_from_api(raw).by_agent is True
     assert "사내 AI 에이전트를 통해 발송" in msg.get_payload(decode=True).decode("utf-8")
 
 

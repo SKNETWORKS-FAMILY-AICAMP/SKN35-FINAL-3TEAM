@@ -1,9 +1,10 @@
 // 고른 노드의 설정 패널. 노드 종류마다 칸이 다르다. 아무 노드도 안 골랐으면 사용법을 보인다.
 // 자주 쓰는 칸만 펼쳐 두고, 버전 고정·실패 처리·기한 같은 칸은 '고급 설정'에 접어 둔다.
-// 이름 칸(입력·출력 변수, 결과 값)은 추가할 때 기본 이름(value·result …)을 채워 둔다.
+// 이름 칸(출력 변수, 결과 값)은 추가할 때 기본 이름(value·result …)을 채워 둔다.
+// 실행할 때 받을 값은 필요한 단계에서 바로 만들고(AskContext), 시작 단계에서는 모아서 이름을 고치거나 뺀다.
 import { useQuery } from '@tanstack/react-query'
 import { ChevronRight, Plus, Trash2, X } from 'lucide-react'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { api } from '@/api/client'
 import type { AgentNodeData, AgentSummary, ConditionOp, FieldDef, KeyValue, LoopNodeData, RunPolicy, ToolOption, ToolParam, UserRef, WorkflowSummary } from '@/api/types'
 import { Button } from '@/components/ui/button'
@@ -11,17 +12,16 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
-import { ValueText } from './value-text'
+import { AskContext, AskForm, ValueText } from './value-text'
 import { Textarea } from '@/components/ui/textarea'
 import { useT } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
 import { AgentPreview } from './agent-preview'
-import { kindOf, OPS, type FlowNode } from './nodes'
+import { FIELD_TYPES, INPUT_TYPES, kindOf, nextKey, OPS, pathText, type FlowNode } from './nodes'
 import { useAgentOrigin } from './palette'
 import { ToolPicker } from './tool-picker'
 
-const FIELD_TYPES: Record<FieldDef['type'], string> = { string: '글', number: '숫자', boolean: '참/거짓', date: '날짜', file: '공유 파일' }
-const INPUT_TYPES = { ...FIELD_TYPES, file: '파일' } // 실행할 때는 사람이 파일을 올린다
+const { file: _file, ...COMPARABLE } = INPUT_TYPES // 분기에서 비교할 수 있는 값
 const SELF = 'self' // 승인자·받는 사람 = 실행한 사람
 const ON_ERROR = { stop: '실행 멈춤', continue: '다음 단계로 계속' } as const
 const MAX_RETRY = 5 // 서버(RunPolicy.retry)가 받는 가장 큰 값
@@ -34,14 +34,6 @@ export type Var = { path: string; label: string; type: FieldDef['type'] }
 
 const ITEM = '{{item}}' // 반복할 때 지금 항목이 들어갈 자리
 const NO_TASK = '시킬 일을 적어 주세요. 비어 있으면 워크플로를 실행할 수 없어요.'
-
-// 이미 쓴 이름과 겹치지 않는 기본 이름: result, result2, result3 …
-function nextKey(base: string, keys: string[]) {
-  if (!keys.includes(base)) return base
-  let i = 2
-  while (keys.includes(`${base}${i}`)) i++
-  return `${base}${i}`
-}
 
 // error 가 있으면 이름을 빨갛게 하고 안내 아래에 오류를 덧붙인다 (안내는 늘 보여 무엇을 적을지 알 수 있게)
 function Field({ label, hint, error, children }: { label: React.ReactNode; hint?: string; error?: string; children: React.ReactNode }) {
@@ -87,7 +79,7 @@ function Template({ value, onChange, vars, rows, placeholder, invalid }: { value
 
 const keyOf = (s: string) => s.replace(/\W/g, '_')
 
-function FieldsEditor({ fields, onChange, base, addLabel = '추가', types = FIELD_TYPES }: { fields: FieldDef[]; onChange: (f: FieldDef[]) => void; base: string; addLabel?: string; types?: typeof FIELD_TYPES }) {
+function FieldsEditor({ fields, onChange, base, addLabel = '추가' }: { fields: FieldDef[]; onChange: (f: FieldDef[]) => void; base: string; addLabel?: string }) {
   const t = useT()
   const set = (i: number, f: Partial<FieldDef>) => onChange(fields.map((x, j) => (j === i ? { ...x, ...f } : x)))
   return (
@@ -98,7 +90,7 @@ function FieldsEditor({ fields, onChange, base, addLabel = '추가', types = FIE
             <Input className="h-7 font-mono text-xs" aria-label={t('이름 (영문)')} placeholder={t('이름 (영문)')} value={f.key} onChange={(e) => set(i, { key: keyOf(e.target.value) })} />
             <Select value={f.type} onValueChange={(v) => set(i, { type: v as FieldDef['type'] })}>
               <SelectTrigger size="sm" className="w-28"><SelectValue /></SelectTrigger>
-              <SelectContent>{Object.entries(types).map(([k, v]) => <SelectItem key={k} value={k}>{t(v)}</SelectItem>)}</SelectContent>
+              <SelectContent>{Object.entries(FIELD_TYPES).map(([k, v]) => <SelectItem key={k} value={k}>{t(v)}</SelectItem>)}</SelectContent>
             </Select>
             <Button size="icon-sm" variant="ghost" aria-label={t('빼기')} onClick={() => onChange(fields.filter((_, j) => j !== i))}><X /></Button>
           </div>
@@ -108,6 +100,36 @@ function FieldsEditor({ fields, onChange, base, addLabel = '추가', types = FIE
       <Button size="sm" variant="outline" onClick={() => onChange([...fields, { key: nextKey(base, fields.map((f) => f.key)), type: 'string', description: '' }])}>
         <Plus /> {t(addLabel)}
       </Button>
+    </div>
+  )
+}
+
+// 시작 단계: 실행할 때 받을 값을 모아 본다. 코드에서 쓰는 이름(key)은 자동으로 정하고 보이지 않는다 → 이름을 바꿔도 쓰는 단계가 끊어지지 않는다
+function InputsEditor({ fields, usedBy, onChange, onAdd }: { fields: FieldDef[]; usedBy: (key: string) => string[]; onChange: (f: FieldDef[]) => void; onAdd: () => void }) {
+  const t = useT()
+  const set = (i: number, f: Partial<FieldDef>) => onChange(fields.map((x, j) => (j === i ? { ...x, ...f } : x)))
+  return (
+    <div className="space-y-2">
+      {fields.map((f, i) => {
+        const steps = usedBy(f.key)
+        return (
+          <div key={f.key} className="space-y-1 rounded-lg border bg-background p-2">
+            <div className="flex gap-1">
+              <Input className="h-7" aria-label={t('값 이름')} placeholder={t('이름 (예: 거래처 이름)')} value={f.description} onChange={(e) => set(i, { description: e.target.value })} />
+              <Select value={f.type} onValueChange={(v) => set(i, { type: v as FieldDef['type'] })}>
+                <SelectTrigger size="sm" className="w-28 shrink-0" aria-label={t('값 종류')}><SelectValue /></SelectTrigger>
+                <SelectContent>{Object.entries(INPUT_TYPES).map(([k, v]) => <SelectItem key={k} value={k}>{t(v)}</SelectItem>)}</SelectContent>
+              </Select>
+              <Button size="icon-sm" variant="ghost" aria-label={t('빼기')} onClick={() => onChange(fields.filter((_, j) => j !== i))}><X /></Button>
+            </div>
+            <p className="px-0.5 text-xs text-muted-foreground">
+              {!f.description.trim() && `${t("이름이 비어 있어 '{key}'로 보여요.", { key: f.key })} `}
+              {steps.length ? t('쓰는 단계: {list}', { list: steps.join(', ') }) : t('아직 쓰는 단계가 없어요.')}
+            </p>
+          </div>
+        )
+      })}
+      <Button size="sm" variant="outline" onClick={onAdd}><Plus /> {t('받을 값 추가')}</Button>
     </div>
   )
 }
@@ -180,14 +202,23 @@ function ToolArgs({ tool, args, vars, onChange }: { tool: ToolOption; args: KeyV
   )
 }
 
-function ValuePicker({ value, vars, onChange, placeholder = '값 고르기' }: { value: string; vars: Var[]; onChange: (v: string) => void; placeholder?: string }) {
+const ASK = 'ask' // 목록 끝의 '실행할 때 물어보기'
+
+// ask: 실행할 때 물어볼 값도 여기서 만들 수 있다 (목록이 필요한 반복에는 쓰지 않는다)
+function ValuePicker({ value, vars, onChange, placeholder = '값 고르기', ask }: { value: string; vars: Var[]; onChange: (v: string) => void; placeholder?: string; ask?: boolean }) {
   const t = useT()
+  const [asking, setAsking] = useState(false)
+  const toForm = useRef(false) // 목록이 닫히며 커서를 도로 가져가지 않게
   // 목록에 없는 값(예: 툴 결과 안쪽 경로)도 고른 값이 비어 보이지 않게 그대로 보여 준다
-  const shown = value && !vars.some((f) => f.path === value) ? [...vars, { path: value, label: value, type: 'string' as const }] : vars
+  const shown = value && !vars.some((f) => f.path === value) ? [...vars, { path: value, label: pathText(value, t), type: 'string' as const }] : vars
+  if (asking) return <AskForm types={COMPARABLE} onDone={(path) => { setAsking(false); onChange(path) }} onCancel={() => setAsking(false)} />
   return (
-    <Select value={value} onValueChange={onChange}>
+    <Select value={value} onValueChange={(v) => { toForm.current = v === ASK; if (v === ASK) setAsking(true); else onChange(v) }}>
       <SelectTrigger size="sm" className="w-full"><SelectValue placeholder={t(placeholder)} /></SelectTrigger>
-      <SelectContent>{shown.map((f) => <SelectItem key={f.path} value={f.path}>{f.label}</SelectItem>)}</SelectContent>
+      <SelectContent onCloseAutoFocus={(e) => { if (toForm.current) e.preventDefault() }}>
+        {shown.map((f) => <SelectItem key={f.path} value={f.path}>{f.label}</SelectItem>)}
+        {ask && <SelectItem value={ASK} className="text-primary">{t('+ 실행할 때 물어보기')}</SelectItem>}
+      </SelectContent>
     </Select>
   )
 }
@@ -253,9 +284,11 @@ function UntilField({ value, vars, onChange }: { value: string; vars: Var[]; onC
   )
 }
 
-export function Inspector({ node, inputs, agents, users, tools, workflows, vars, triggers, onNode, onConvert, onInputs, onDelete }: {
+export function Inspector({ node, inputs, usedBy, newInput, agents, users, tools, workflows, vars, triggers, onNode, onConvert, onInputs, onDelete }: {
   node: FlowNode
   inputs: FieldDef[]
+  usedBy: (key: string) => string[] // 그 실행 입력을 쓰는 단계 이름
+  newInput: (name: string, type: FieldDef['type']) => FieldDef // 겹치지 않는 key 를 정해 준다
   agents: AgentSummary[]
   users: UserRef[]
   tools: ToolOption[]
@@ -308,8 +341,14 @@ export function Inspector({ node, inputs, agents, users, tools, workflows, vars,
     </Field>
   )
   const tool = node.type === 'tool' ? tools.find((o) => o.id === node.data.tool_id) : undefined
+  const addInput = (name: string, type: FieldDef['type']) => {
+    const field = newInput(name, type)
+    onInputs([...inputs, field])
+    return `input.${field.key}`
+  }
 
   return (
+    <AskContext value={{ inputs, add: addInput }}>
     <div className="pb-4">
       <Section title="기본">
         <p className="text-xs text-muted-foreground">{t(k.hint)}</p>
@@ -321,8 +360,8 @@ export function Inspector({ node, inputs, agents, users, tools, workflows, vars,
       {node.type === 'start' && (
         <>
           <Section title="실행할 때 받을 값">
-            <p className="text-xs text-muted-foreground">{t('실행할 때마다 바뀌는 값을 정해요 (예: 문의 내용, 기준일). 뒤 단계에서 앞 단계 값 넣기로 골라 써요.')}</p>
-            <FieldsEditor fields={inputs} onChange={onInputs} base="value" addLabel="받을 값 추가" types={INPUT_TYPES} />
+            <p className="text-xs text-muted-foreground">{t("실행할 때마다 달라지는 값만 있으면 돼요. 값을 쓸 단계에서 '실행할 때 물어보기'로 만들면 여기에 모여요.")}</p>
+            <InputsEditor fields={inputs} usedBy={usedBy} onChange={onInputs} onAdd={() => addInput('', 'string')} />
           </Section>
           <Section title="언제 실행할까요">
             <p className="text-xs text-muted-foreground">{t('켜 둔 트리거가 없으면 실행 버튼으로만 돌아요.')}</p>
@@ -434,7 +473,7 @@ export function Inspector({ node, inputs, agents, users, tools, workflows, vars,
                 const setRule = (p: Partial<typeof r>) => set({ rules: rules.map((x, j) => (j === i ? { ...x, ...p } : x)) })
                 return (
                   <div key={i} className="space-y-1 rounded-lg border bg-background p-2">
-                    <ValuePicker value={r.attr} vars={comparable} onChange={(attr) => setRule({ attr })} />
+                    <ValuePicker ask value={r.attr} vars={comparable} onChange={(attr) => setRule({ attr })} />
                     <div className="flex gap-1">
                       <OpValue op={r.op} value={r.value} type={typeOf(r.attr)} onOp={(op) => setRule({ op })} onValue={(value) => setRule({ value })} />
                       <Button size="icon-sm" variant="ghost" aria-label={t('빼기')} onClick={() => set({ rules: rules.filter((_, j) => j !== i) })}><X /></Button>
@@ -466,7 +505,7 @@ export function Inspector({ node, inputs, agents, users, tools, workflows, vars,
                   {one ? t('맞으면') : t('갈래 {n}', { n: i + 1 })}
                   {!one && <Button size="icon-sm" variant="ghost" aria-label={t('빼기')} onClick={() => set({ cases: cases.filter((_, j) => j !== i) })}><X /></Button>}
                 </div>
-                <ValuePicker value={c.attr || node.data.attr} vars={comparable} onChange={(attr) => setCase(i, { attr })} placeholder="비교할 값 고르기" />
+                <ValuePicker ask value={c.attr || node.data.attr} vars={comparable} onChange={(attr) => setCase(i, { attr })} placeholder="비교할 값 고르기" />
                 {!(c.attr || node.data.attr) && <p role="alert" className="text-xs text-destructive">{t('비교할 값을 골라 주세요.')}</p>}
                 <div className="flex gap-1"><OpValue op={c.op} value={c.value} type={typeOf(c.attr || node.data.attr)} onOp={(op) => setCase(i, { op })} onValue={(value) => setCase(i, { value })} /></div>
               </div>
@@ -568,7 +607,7 @@ export function Inspector({ node, inputs, agents, users, tools, workflows, vars,
                     const others = node.data.inputs.filter((p) => p.key !== f.key)
                     return (
                       <div key={f.key} className="space-y-1">
-                        <div className="text-xs"><span className="font-mono">{f.key}</span> <span className="text-muted-foreground">{f.description}</span></div>
+                        <div className="text-xs">{f.description || f.key}</div>
                         <Template value={cur} vars={vars} onChange={(value) => set({ inputs: [...others, { key: f.key, value }] })} />
                       </div>
                     )
@@ -642,5 +681,6 @@ export function Inspector({ node, inputs, agents, users, tools, workflows, vars,
         </div>
       )}
     </div>
+    </AskContext>
   )
 }

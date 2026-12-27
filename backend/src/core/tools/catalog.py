@@ -58,10 +58,14 @@ async def build_tools(
         documents = DocumentStore(data_dir / "documents.sqlite3", load_forms(config_path("document_forms")))
     bundles = RecordBundleStore(documents)
     fill = FillDocumentTool(documents, {}, bundles)
+    # 직원별 폴더를 쓰는 외부 MCP(엑셀 등): 파일 경로를 직원 폴더로 고정하고, 만든 파일을 내 문서에 저장하는 도구를 붙인다
+    folders = user_folders(registry_config.get("user_folders") or {}, base=data_dir.parent) if mcp_settings["extra"]["enabled"] else {}
 
     tools: list[Tool] = [
         CalculateTool(), TodayTool(holiday_path=config_dir() / "holidays.json"),
-        *(doc_tools or ()), attachments, fill, SaveDocumentTool(documents, int(registry_config["saved_document_max_chars"])),
+        *(doc_tools or ()), attachments, fill,
+        SaveDocumentTool(documents, int(registry_config["saved_document_max_chars"]),
+                         lambda name: any(f.makes_file(name) for f in folders.values())),
         *([FillFormTool(form_fills)] if form_fills and form_fills.forms else []),
         *(build_gmail_tools(account_resolver=gmail_accounts) if mcp_settings["gmail"]["enabled"] else []),
         *build_scheduled_action_tools(account_resolver=gmail_accounts),
@@ -69,9 +73,7 @@ async def build_tools(
         *build_market_tools(report_service(documents, config_path("report_templates"))),
         *(await build_extra_mcp_tools() if mcp_settings["extra"]["enabled"] else []),
     ]
-    # 직원별 폴더를 쓰는 외부 MCP(엑셀 등): 파일 경로를 직원 폴더로 고정하고, 만든 파일을 내 문서에 저장하는 도구를 붙인다
-    folders = user_folders(registry_config.get("user_folders") or {}, base=data_dir.parent)
-    if folders and mcp_settings["extra"]["enabled"]:
+    if folders:
         tools.append(SaveFileTool(folders, documents, int(registry_config["saved_file_max_mb"]) * 1024 * 1024))
     tools = [tool for tool in tools if enabled(tool)]
     fill.show_forms({tool.spec.name for tool in tools})

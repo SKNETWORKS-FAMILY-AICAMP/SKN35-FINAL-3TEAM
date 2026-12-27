@@ -1,18 +1,18 @@
 // 워크플로 화면이 더 쓰는 서버 API (backend/src/app/routers/workflows.py 기준). 요청 방식은 client.ts 의 http 를 같이 쓴다.
 //   GET  /api/workflows                       → 목록 (상태·단계 수·켠 트리거·마지막 실행·소유자 포함)
-//   GET  /api/workflows/stats                 → 내 실행 통계 (설정 stats_days 기간, 시험 실행 제외)
+//   GET  /api/workflows/auto-runs?offset=     → 예약·메일·문서로 저절로 돈 내 실행 (워크플로를 가리지 않고 최신순)
 //   GET  /api/workflows/:id/runs?limit=       → 실행 기록 (최근 순)
-//   GET  /api/workflows/:id/runs/:runId       → 지난 실행 한 건 (그때 그래프·칸별 상태와 값·승인 결정)
+//   GET  /api/workflows/:id/runs/:runId       → 지난 실행 한 건 (그때 그래프·칸별 상태와 값·승인 결정·만든 문서)
 //   GET  /api/workflows/shared                → 다른 직원이 나에게 공유한 워크플로 (승인된 버전을 내 권한으로 실행)
 //   POST /api/workflows/:id/copy              → 내 새 초안으로 복제
 //   GET  /api/workflows/:id/releases/:no      → 지난 버전의 그래프
 //   GET  /api/workflows/:id/share             → 공유 상태와 쓰는 에이전트. POST …/share-requests 요청, DELETE …/share 그만하기
-//   POST /api/workflows/:id/test-runs         → 저장한 초안으로 시험 실행 (node_id 를 주면 시작 칸 → 그 칸 하나만). 202 { thread_id }
+//   POST /api/workflows/:id/test-runs         → 저장한 초안으로 시험 실행 (node_id 를 주면 그 칸 하나만, 앞 칸의 값은 from_run_id 실행에서). 202 { thread_id }
 //   GET  /api/workflows/:id/triggers          → 트리거 (kind 순)
 //   PUT  /api/workflows/:id/triggers/:kind    → 트리거 켜기·끄기·설정 (kind: schedule | mail | document)
 import { http } from '@/api/client'
 import type {
-  ApprovalStatus, FieldDef, ISODate, RunStarted, UserRef, WorkflowDetail, WorkflowGraph, WorkflowShareState, WorkflowSummary, WorkflowUsedAgent,
+  ApprovalStatus, FieldDef, ISODate, MadeDocument, RunStarted, UserRef, WorkflowDetail, WorkflowGraph, WorkflowShareState, WorkflowSummary, WorkflowUsedAgent,
 } from '@/api/types'
 import { translate, type T } from '@/lib/i18n'
 
@@ -35,11 +35,14 @@ export interface WorkflowRunRow {
 
 // workflow_run(): 지난 실행 한 건. steps 가 없는 예전 실행은 outputs 만 있다
 export interface WorkflowRunDetail extends WorkflowRunRow {
+  workflow_name: string
   inputs: Record<string, Scalar>
   graph: WorkflowGraph
   steps: Record<string, { status: 'running' | 'done' | 'waiting' | 'failed' | 'skipped'; started_at: ISODate; finished_at?: ISODate }>
   outputs: Record<string, Record<string, unknown>>
   result: Record<string, unknown>
+  reply: string // 에이전트 단계의 마지막 답
+  documents?: MadeDocument[] // 도는 동안 도구가 문서함에 저장한 문서 (지운 문서는 빠진다)
   approvals: Record<string, { id: number; status: ApprovalStatus; decided_by: string | null; decided_at: ISODate | null }>
 }
 
@@ -70,17 +73,19 @@ export interface WorkflowShareCheck extends WorkflowShareState {
   agents: WorkflowUsedAgent[]
 }
 
-// workflow_stats()
-export interface WorkflowStats {
-  since: ISODate
+// auto_runs()
+export interface AutoRun extends WorkflowRunRow {
+  workflow_id: string
+  workflow_name: string
+  alert_id: string | null // 아직 안 본 결과의 알림. 열면(api.inbox.open) 본 것이 된다
+}
+export interface AutoRuns {
+  items: AutoRun[]
   total: number
-  by_status: Partial<Record<WorkflowRunStatus, number>>
-  previous_total: number
-  pending_approvals: number
-  oldest_approval_at: ISODate | null
-  success_rate: number | null
-  average_seconds: number | null
-  maximum_seconds: number | null
+  unread: number
+  next_offset: number | null
+  enabled: boolean // 켜 둔 자동 실행이 있는지
+  next: { workflow_id: string; workflow_name: string; at: ISODate } | null // 가장 가까운 예약
 }
 
 // TriggerIn (enabled 빼고 configuration 에 그대로 저장된다)
@@ -89,15 +94,21 @@ export interface TriggerConfig {
   time: string | null // 'HH:MM' (예약일 때 필수)
   weekdays: number[] // 0=월 … 6=일. 비면 매일
   last_day_of_month: boolean // 요일과 같이 못 고른다
-  source: string | null // 메일·문서 이벤트 출처 (메일·문서일 때 필수)
+  sender: string // 메일: 보낸 사람 주소에 들어갈 말 (제목과 둘 중 하나는 필수)
+  subject: string // 메일: 제목에 들어갈 말
+  file_name: string // 문서: 파일 이름에 들어갈 말. 비면 모두
+  event_inputs: Record<string, EventValue> // 실행 입력 key → 받은 메일·문서에서 넣을 값
 }
+// 메일: 보낸 사람·제목·본문, 문서: 파일·파일 이름 (서버 EVENT_VALUES)
+export type EventValue = 'sender' | 'subject' | 'body' | 'file' | 'title'
 
 // WorkflowTrigger 표 한 줄
 export interface WorkflowTriggerRow {
   workflow_id: string
   kind: TriggerKind
   enabled: boolean
-  configuration: Partial<TriggerConfig>
+  // since·checked_at·notice 는 서버가 적는다: 이때부터 들어온 것만 본다 · 메일함을 마지막으로 확인한 때 · 확인하지 못한 이유
+  configuration: Partial<TriggerConfig> & { since?: ISODate; checked_at?: ISODate; notice?: string | null }
   next_run_at: ISODate | null
 }
 
@@ -107,7 +118,7 @@ const base = (id: string) => `/workflows/${id}`
 
 export const workflowApi = {
   list: () => http.get<WorkflowListItem[]>('/workflows'),
-  stats: () => http.get<WorkflowStats>('/workflows/stats'),
+  autoRuns: (offset: number) => http.get<AutoRuns>(`/workflows/auto-runs${http.qs({ offset })}`),
   runs: (id: string, limit = 20) => http.get<WorkflowRunRow[]>(`${base(id)}/runs${http.qs({ limit })}`),
   run: (id: string, runId: string) => http.get<WorkflowRunDetail>(`${base(id)}/runs/${runId}`),
   shared: () => http.get<SharedWorkflow[]>('/workflows/shared'),
@@ -116,7 +127,7 @@ export const workflowApi = {
   share: (id: string) => http.get<WorkflowShareCheck>(`${base(id)}/share`),
   requestShare: (id: string, b: { scope: 'dept' | 'company'; comment?: string }) => http.post<{ id: string }>(`${base(id)}/share-requests`, b),
   stopShare: (id: string) => http.del(`${base(id)}/share`),
-  testRun: (id: string, b: { inputs: Record<string, Scalar>; node_id?: string }) => http.post<RunStarted>(`${base(id)}/test-runs`, b),
+  testRun: (id: string, b: { inputs: Record<string, Scalar>; node_id?: string; from_run_id?: string }) => http.post<RunStarted>(`${base(id)}/test-runs`, b),
   triggers: (id: string) => http.get<WorkflowTriggerRow[]>(`${base(id)}/triggers`),
   saveTrigger: (id: string, kind: TriggerKind, b: TriggerSave) => http.put<WorkflowTriggerRow>(`${base(id)}/triggers/${kind}`, b),
 }

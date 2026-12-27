@@ -14,6 +14,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from functools import cache, partial
+from textwrap import shorten
 from typing import Annotated, Any, Literal, NotRequired, TypedDict
 
 from langchain.agents.middleware import AgentMiddleware, ToolCallRequest
@@ -232,6 +233,10 @@ class WorkflowState(TypedDict):
     loop: NotRequired[dict[str, Any]]  # 반복 칸 항목 하나를 돌 때만 (Send 로 받는다)
 
 
+# 앞 칸들이 남겨 뒤 칸이 보는 상태. 값을 넘길 때는 읽은 문서의 등급도 꼭 같이 넘긴다 (등급이 빠지면 발송·외부 모델 검사가 풀린다)
+CARRIED = ("values", "files", "doc_label", "doc_sources")
+
+
 # ── 값 꺼내기 ────────────────────────────────────────────
 
 TEMPLATE = re.compile(r"\{\{\s*([^{}]+?)\s*\}\}")
@@ -322,7 +327,10 @@ def _read_docs(state: Mapping[str, Any]) -> dict[str, Any]:
 
 def cast(value: Any, kind: str) -> Any:
     if kind == "number":
-        number = float(value)
+        try:
+            number = float(value)
+        except (TypeError, ValueError) as error:
+            raise StepError(f"'{shorten(_text(value), 60, placeholder='…')}'은(는) 숫자가 아니라서 숫자 값에 넣을 수 없습니다.") from error
         return int(number) if number.is_integer() else number
     if kind == "boolean":
         return value if isinstance(value, bool) else str(value).strip().lower() in ("true", "1", "yes", "y", "예")

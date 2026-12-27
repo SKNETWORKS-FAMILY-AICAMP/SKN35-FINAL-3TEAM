@@ -20,7 +20,7 @@ from typing import Any
 
 from .accounts import ClientFactory
 from .config import Settings
-from .convert import NO_SUBJECT, message_from_api, thread_link
+from .convert import AGENT_HEADER, NO_SUBJECT, message_from_api, thread_link
 from .google_auth import USER_ID_RE, AccountNotConnected
 from .models import MailSearchResult, MailSummary, MailThread, SendResult
 from .store import MailStore
@@ -144,7 +144,7 @@ class MailService:
         if cc:
             msg["Cc"] = ", ".join(cc)
         msg["Subject"] = subject
-        msg["X-Agent-Requester"] = owner  # 에이전트를 통해 보낸 메일임을 메일 자체에도 남김
+        msg[AGENT_HEADER] = owner  # 에이전트를 통해 보낸 메일임을 메일 자체에도 남김
         msg.set_content(f"{body.rstrip()}\n\n--\n사내 AI 에이전트를 통해 발송된 메일입니다.")
         raw = base64.urlsafe_b64encode(msg.as_bytes()).decode()
 

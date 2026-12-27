@@ -39,6 +39,7 @@ from app.services.run_steps import StepLabels, StepTracker, WorkflowLog, steps_f
 from app.services.runs import TEST_PREFIX, OnUpdate, Runner, RunOutcome, SessionFactory, run_usage
 from app.services.uploads import split_attachment_context
 from app.services.workflow_execution import PreparedRun, finish_workflow_run, reopen_workflow_run
+from core.tools.registry import made_document
 from core.tools.scheduled_actions import complete_scheduled_notifications
 from core.run_context import RunContext, knowledge_of
 from db.engine import session_scope
@@ -218,19 +219,10 @@ def close_unanswered(messages: Sequence[Any]) -> list[AIMessage]:
 
 
 def documents_made(messages: Sequence[Any]) -> list[dict]:
-    """도구가 만들어 내 문서에 저장한 문서 → 채팅 답 아래 내려받기 카드.
-    약속: 성공한 도구 결과의 data(ToolMessage.artifact)에 document_id·document_title 이 있으면 만든 문서다
-    (fill_document·fill_form·시장 리포트·save_file_to_documents). 원본 파일이면 file_name 도 준다 (확장자로 받기 버튼).
-    대화로 채우는 중인 양식이면 fillable_form: 화면이 질문·확인 단추가 있는 카드로 보인다 (routers/documents.py /form)."""
+    """도구가 만들어 내 문서에 저장한 문서 → 채팅 답 아래 내려받기 카드 (core/tools/registry.made_document)."""
     found: dict[str, dict] = {}
     for message in messages:
-        data = message.artifact if isinstance(message, ToolMessage) and message.status != "error" else None
-        if isinstance(data, Mapping) and data.get("document_id"):
-            doc = {"document_id": str(data["document_id"]), "title": str(data.get("document_title") or "문서")}
-            if data.get("file_name"):
-                doc["file_name"] = str(data["file_name"])
-            if data.get("fillable_form"):
-                doc["fillable_form"] = True
+        if isinstance(message, ToolMessage) and message.status != "error" and (doc := made_document(message.artifact)):
             found[doc["document_id"]] = doc
     return list(found.values())
 
@@ -349,12 +341,13 @@ class LiveRuns:
         test = self.tests.get(thread_id)
         return test.user_id if test else None
 
-    def start_workflow(self, prepared: PreparedRun, inputs: Mapping[str, Any]) -> None:
+    def start_workflow(self, prepared: PreparedRun, inputs: Mapping[str, Any], carried: Mapping[str, Any] | None = None) -> None:
+        """carried: 한 칸만 돌릴 때 지난 실행에서 이어받은 상태 (workflow_execution.carry_over)."""
         thread_id = str(prepared.run_id)
         go = lambda on_update: self.execution.runner.start(prepared.graph, thread_id=thread_id,  # noqa: E731
-                                                           ctx=prepared.ctx, inputs={"inputs": dict(inputs)},
+                                                           ctx=prepared.ctx, inputs={**(carried or {}), "inputs": dict(inputs)},
                                                            on_update=on_update)
-        self._spawn(thread_id, self._drive(thread_id, "workflow", go, reset=True, loops=loop_ids(prepared.graph)))
+        self._spawn(thread_id, self._drive(thread_id, "workflow", go, reset=True, ctx=prepared.ctx, graph=prepared.graph))
 
     def resume(self, thread_id: str, decisions: dict) -> None:
         # An approval may be decided while the initial task publishes its final waiting event.
@@ -386,7 +379,7 @@ class LiveRuns:
             return
         go = lambda on_update: self.execution.runner.resume(graph, thread_id=thread_id, ctx=ctx,  # noqa: E731
                                                             decisions=decisions, on_update=on_update)
-        await self._drive(thread_id, kind, go, ctx=ctx, loops=loop_ids(graph) if kind == "workflow" else frozenset())
+        await self._drive(thread_id, kind, go, ctx=ctx, graph=graph if kind == "workflow" else None)
 
     async def _reopen(self, thread_id: str) -> tuple[Kind, Any, RunContext]:
         if (test := self.tests.get(thread_id)) is not None:
@@ -413,7 +406,8 @@ class LiveRuns:
     async def _drive(self, thread_id: str, kind: Kind, go: Callable[[OnUpdate | None], Awaitable[RunOutcome]], *,
                      reset: bool = False,
                      ctx: RunContext | None = None,
-                     loops: frozenset[str] = frozenset()) -> None:
+                     graph: CompiledStateGraph | None = None) -> None:
+        """graph: 워크플로일 때 도는 그래프 (어느 칸이 도는지 알릴 때 쓴다)."""
         if kind == "workflow":
             async with self.sessions() as session:
                 run = await session.get(WorkflowRun, uuid.UUID(thread_id))
@@ -424,14 +418,14 @@ class LiveRuns:
         message_id = uuid.uuid4().hex  # 진행 단계와 답이 같은 말풍선에 붙도록 먼저 정한다
         steps = StepTracker(lambda step: publish({"type": "step", "message_id": message_id, "step": step}),
                             self.step_labels()) if kind == "chat" else None
-        log = self.logs.setdefault(thread_id, WorkflowLog()) if kind == "workflow" else None
+        log = self.logs.setdefault(thread_id, WorkflowLog(ctx.made if ctx else [])) if kind == "workflow" else None
 
         def progress(event: dict) -> None:
             log.add(event)
             publish(event)
 
         # 워크플로는 칸이 시작·끝날 때마다 node 이벤트를 내서 지금 어느 단계인지 보인다
-        on_update = workflow_progress(progress, loops, self.step_labels()) if log else steps.feed if steps else None
+        on_update = workflow_progress(progress, loop_ids(graph), self.step_labels()) if log else steps.feed if steps else None
         try:
             outcome = await go(on_update)
         except Exception as error:
@@ -455,6 +449,8 @@ class LiveRuns:
             publish({"type": "message_delta", "message_id": message_id, "text": outcome.reply})
         if kind == "workflow":
             for node_id, value in (outcome.state.get("values") or {}).items():
+                if node_id not in graph.nodes:  # 지난 실행에서 이어받은 값
+                    continue
                 failed = isinstance(value, Mapping) and "error" in value
                 publish({"type": "node", "node_id": node_id, "status": "failed" if failed else "done", "output": value})
         async with self.sessions() as session:

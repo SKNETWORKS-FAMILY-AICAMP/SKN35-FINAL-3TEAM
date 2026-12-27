@@ -1,6 +1,6 @@
-"""실행 진행 단계: 답이 나오기까지의 흐름 → 화면 RunStep (프론트 src/api/types.ts, 채팅의 흐름 그래프).
+"""실행 진행 단계: 답이 나오기까지의 흐름 → 화면 RunStep (프론트 src/api/types.ts, 채팅에 한 줄씩 쌓인다).
 
-단계마다 stage 가 그래프의 칸이다.
+단계마다 stage 가 무슨 일인지 알린다.
   plan(계획: 모델이 다음에 할 일을 정함 · 할 일 정리) · search(조회·검색: 읽기 도구) · subagent(서브에이전트에 맡김)
   · tool(작업 실행: 쓰기·발송 도구) · approval(사람 승인 대기) · answer(답 작성) · done(완료)
 
@@ -10,7 +10,7 @@
 - 다 끝난 대화: 체크포인터에 남은 메시지로 같은 단계를 다시 만든다 (steps_from_messages). 서브에이전트 안의 도구 호출은
   서브에이전트 상태에만 있어 다시 만들 수 없고, 서브에이전트 단계 하나로 남는다.
 - 답 글은 지금처럼 실행이 끝난 뒤 한 번에 보낸다 (message_delta). 여기서는 단계만 다룬다.
-- 보내는 것: 도구·서브에이전트의 화면 이름, 짧게 자른 첫 인자(검색어 등). 도구 결과·답 본문·프롬프트는 보내지 않는다.
+- 보내는 것: 도구·서브에이전트의 화면 이름, 짧게 자른 첫 인자(검색어 등. 문단 번호 같은 내부 번호는 뺀다). 도구 결과·답 본문·프롬프트는 보내지 않는다.
 """
 
 from __future__ import annotations
@@ -89,7 +89,7 @@ def _clean(step: Step) -> Step:
 
 
 def describe(call: Mapping[str, Any], labels: StepLabels, *, nested: bool = False) -> Step:
-    """도구 호출 하나 → 실행 중 단계. 서브에이전트 안의 호출은 그래프에서 서브에이전트 칸에 머문다."""
+    """도구 호출 하나 → 실행 중 단계. 서브에이전트 안의 호출은 nested 로 알린다."""
     name, args = str(call.get("name") or ""), call.get("args") or {}
     if name == "task":
         sub = str(args.get("subagent_type") or "")
@@ -101,12 +101,12 @@ def describe(call: Mapping[str, Any], labels: StepLabels, *, nested: bool = Fals
         step = {"kind": "todo", "stage": "plan", "label": labels.tool(name),
                 "detail": _short(doing) if doing else (f"{len(todos)}개" if todos else None)}
     else:
-        first = args.get("query") or next((v for v in args.values() if isinstance(v, str) and v.strip()), None) \
+        first = args.get("query") or next((v for k, v in args.items() if isinstance(v, str) and v.strip()
+                                           and k != "id" and not k.endswith("_id")), None) \
             if isinstance(args, Mapping) else None
         detail = _short(first) if first else None
         stage = "search" if labels.is_read(name) else "tool"
         if nested:
-            detail = f"서브에이전트 안 · {detail}" if detail else "서브에이전트 안"
             stage = "subagent"
         step = {"kind": "tool", "stage": stage, "label": labels.tool(name), "detail": detail}
     if nested:
@@ -217,9 +217,10 @@ class WorkflowLog:
     """워크플로 칸마다 언제 시작해 어떻게 끝났는지. 지나가는 node 이벤트를 모아 두었다가 workflow_run.output 에 남긴다
     (실패·멈춤이면 그래프 상태가 돌아오지 않아, 여기 모은 값이 어디까지 됐는지 보여 주는 유일한 기록이다)."""
 
-    def __init__(self) -> None:
+    def __init__(self, made: Sequence[dict] = ()) -> None:
         self.steps: dict[str, dict[str, Any]] = {}
         self.values: dict[str, Any] = {}
+        self.made = made  # 이번에 도구가 문서함에 저장한 문서 (RunContext.made, 도는 동안 쌓인다)
 
     def add(self, event: Mapping[str, Any]) -> None:
         if event.get("type") != "node" or "activity" in event:
@@ -248,7 +249,8 @@ class WorkflowLog:
             before = steps.get(node_id)
             started = before["started_at"] if before and before["status"] == "waiting" else step["started_at"]
             steps[node_id] = {**step, "started_at": started}
-        return {**output, "steps": steps, "nodes": {**(output.get("nodes") or {}), **self.values}}
+        documents = {doc["document_id"]: doc for doc in [*(output.get("documents") or []), *self.made]}
+        return {**output, "steps": steps, "nodes": {**(output.get("nodes") or {}), **self.values}, "documents": list(documents.values())}
 
 
 def workflow_progress(publish: Callable[[dict], None], loops: frozenset[str] = frozenset(),

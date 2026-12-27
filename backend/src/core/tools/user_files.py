@@ -26,6 +26,7 @@ from permission.contracts import ToolCall
 
 log = logging.getLogger(__name__)
 _USER_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+SAVE_FILE = "save_file_to_documents"
 BAD_PATH = "파일 경로는 내 작업 폴더 안의 상대 경로(예: 보고서.xlsx)로만 쓸 수 있어요."
 
 
@@ -37,9 +38,13 @@ class UserFolder:
     folder_args: tuple[str, ...]  # 폴더 인자: 비어 있어도 직원 폴더로 채운다 (목록이 남의 폴더를 보지 않게)
     file_types: dict[str, str]  # 문서함에 저장할 수 있는 확장자 → MIME
     preview: dict[str, Any] | None = None  # 승인 전에 지금 값을 읽는 방법 (tools.yaml 의 preview)
+    makers: tuple[str, ...] = ()  # 파일을 만들거나 고치는 도구 (서버 이름을 뺀 이름)
 
     def owns(self, tool_name: str) -> bool:
         return tool_name.startswith(f"{self.server}__")
+
+    def makes_file(self, tool_name: str) -> bool:
+        return self.owns(tool_name) and tool_name.removeprefix(f"{self.server}__") in self.makers
 
     def inside(self, user_id: str, value: Any) -> str:
         """모델이 준 경로 → '<사번>/<경로>'. 이미 사번으로 시작하면 한 번만 붙인다."""
@@ -84,7 +89,7 @@ def user_folders(config: dict, base: Path) -> dict[str, UserFolder]:
         root = Path(raw) if Path(raw).is_absolute() else base / raw
         folders[server] = UserFolder(server, root, tuple(entry.get("path_args") or ()),
                                      tuple(entry.get("folder_args") or ()), dict(entry.get("file_types") or {}),
-                                     entry.get("preview"))
+                                     entry.get("preview"), tuple(entry.get("makers") or ()))
     return folders
 
 
@@ -160,7 +165,7 @@ class SaveFileTool:
         self.folders, self.documents, self.max_bytes = folders, documents, max_bytes
         types = sorted({t for f in folders.values() for t in f.file_types})
         self.spec = ToolSpec(
-            "save_file_to_documents",
+            SAVE_FILE,
             f"작업 폴더에서 만든 파일({', '.join(types)})을 직원의 문서함에 저장한다. 직원은 문서함에서 내려받는다. "
             "쓰기·서식·차트가 모두 끝난 다음 차례에 이 도구만 한 번 부른다 (다른 도구와 같은 차례에 부르지 않는다).",
             {"type": "object", "properties": {

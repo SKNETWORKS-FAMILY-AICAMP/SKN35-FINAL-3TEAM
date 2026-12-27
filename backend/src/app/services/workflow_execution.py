@@ -4,7 +4,7 @@
 여기서는 칸이 가리키는 것을 DB·설정에서 찾는다: 에이전트 게시 버전, 승인자, 툴, 하위 워크플로, 알림 받는 사람.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -23,7 +23,7 @@ from app.services.agent_sharing import ShareDenied, ShareNotFound, can_use_agent
 from app.services.attachments import for_message
 from app.services.auth import principal_for
 from app.services.run_steps import WorkflowLog
-from app.services.runs import RunOutcome, SessionFactory
+from app.services.runs import RunOutcome, Runner, SessionFactory
 from app.services.uploads import attachment_context
 from app.services.workflow_sharing import shared_release
 from core.config import load_yaml
@@ -202,6 +202,18 @@ async def prepare_run(session: AsyncSession, workflow_id: UUID, user: User, grap
     return await _prepare(session, user, workflow_id, graph, run.id, execution, sessions, models)
 
 
+async def carry_over(session: AsyncSession, prepared: PreparedRun, source: WorkflowRun, node_ids: Collection[str]) -> dict[str, Any]:
+    """한 칸만 돌리는 시험 실행이 지난 실행(source)에서 이어받을 상태: node_ids 칸의 값과, 그때 읽은 문서의 등급.
+    등급은 그 실행 전체에서 가장 높은 것이라, 처음부터 돌릴 때보다 엄하게 볼 수는 있어도 느슨해지지는 않는다.
+    값과 돈 시각은 새 실행 기록에도 남긴다 → 다음에는 이 실행 하나만 보고 또 이어 갈 수 있다 (커밋은 부른 쪽)."""
+    state = (await prepared.graph.aget_state(Runner.config(str(source.id)))).values
+    values = {key: value for key, value in (state.get("values") or {}).items() if key in node_ids}
+    steps = (source.output or {}).get("steps") or {}
+    run = await session.get(WorkflowRun, prepared.run_id)
+    run.output = {"nodes": values, "steps": {key: steps[key] for key in values if key in steps}}
+    return {**{key: state[key] for key in n.CARRIED if key in state}, "values": values}
+
+
 async def open_workflow_run(
     workflow_id: UUID, release_no: int, login_id: str, inputs: Mapping[str, Any], execution: AgentExecution, *,
     sessions: SessionFactory = session_scope, models: ModelCatalog | None = None,
@@ -223,12 +235,15 @@ async def open_workflow_run(
 
 
 async def _check_inputs(session: AsyncSession, user: User, graph: Mapping[str, Any], inputs: Mapping[str, Any]) -> None:
+    """사람이 값을 적어 시작하는 실행(직접·시험)의 입력 검사. 트리거 실행은 거치지 않는다 (제목이 빈 메일도 들어온다)."""
     fields = graph.get("inputs") or []
     if missing := [f["key"] for f in fields if f.get("key") not in inputs]:
         raise GraphError(f"실행 입력이 빠졌습니다: {', '.join(missing)}")
     files = []
     for f in fields:
         name, value = f.get("description") or f["key"], inputs[f["key"]]
+        if value is None or not str(value).strip():
+            raise GraphError(f"{name}: 값을 넣어 주세요.")
         if f.get("type") == "number":
             try:
                 n.cast(value, "number")
@@ -267,7 +282,7 @@ async def reopen_workflow_run(
 async def finish_workflow_run(run_id: UUID, outcome: RunOutcome | None, *, sessions: SessionFactory = session_scope,
                               error: str | None = None, log: WorkflowLog | None = None) -> None:
     """실행 결과를 workflow_run 에 적는다. outcome 이 없으면 실패(error: 직원에게 보일 이유), 반려로 멈췄으면 cancelled.
-    log: 이번에 돈 칸들의 기록. 저절로 돈 실행이 실패하면 아무도 보고 있지 않으므로 알림함에 넣는다."""
+    log: 이번에 돈 칸들의 기록. 저절로 돈 실행은 아무도 보고 있지 않으므로 끝나면 알림함에 넣는다."""
     async with sessions() as session:
         run = await session.get(WorkflowRun, run_id, with_for_update=True)
         if run is None or run.status == "cancelled":
@@ -286,8 +301,8 @@ async def finish_workflow_run(run_id: UUID, outcome: RunOutcome | None, *, sessi
         if outcome is not None:
             run.output = {**(run.output or {}), "result": outcome.state.get("result") or {}, "reply": outcome.reply,
                           "nodes": outcome.state.get("values") or {}}
-        if run.status == "failed" and run.trigger in AUTOMATIC:
-            session.add(await _failure_notice(session, run))
+        if run.status != "waiting" and run.trigger in AUTOMATIC:
+            session.add(await _result_notice(session, run))
         await session.commit()
 
 
@@ -300,25 +315,42 @@ async def record_steps(session: AsyncSession, run: WorkflowRun, log: WorkflowLog
     steps = (run.output or {}).get("steps") or {}
     if run.status in ("failed", "cancelled"):
         broken = {"failed"} if run.status == "failed" else {"skipped", "waiting"}
-        stopped_id = stopped_id or next((key for key, step in steps.items() if step["status"] in broken), None)
         labels = {node["id"]: (node.get("data") or {}).get("label") or node["id"]
                   for node in (await run_graph(session, run) or {}).get("nodes") or []}
+        # 지난 실행에서 이어받은 칸(carry_over)은 이번에 돈 것이 아니라 그래프에 없다
+        stopped_id = stopped_id or next((key for key, step in steps.items() if key in labels and step["status"] in broken), None)
         run.output = {**(run.output or {}), "stopped_at": labels.get(stopped_id)}
 
 
-async def _failure_notice(session: AsyncSession, run: WorkflowRun) -> Notification:
+async def _result_notice(session: AsyncSession, run: WorkflowRun) -> Notification:
+    """저절로 돈 실행이 끝난 알림. 읽기 전에는 '안 본 결과'다 (routers/workflows.py auto_runs).
+    결과 글은 고객 정보가 있을 수 있어 넣지 않는다. 누르면 그 실행의 결과가 열린다."""
     name = await session.scalar(select(Workflow.name).where(Workflow.id == run.workflow_id))
-    step = (run.output or {}).get("stopped_at")
-    where = f"워크플로가 ‘{step}’ 단계에서 멈췄습니다." if step else "워크플로를 시작하지 못했습니다."
-    return Notification(user_id=run.user_id, kind="workflow", title=f"{AUTOMATIC[run.trigger]}이 실패했어요",
-                        body=f"‘{name}’ {where}\n이유: {run.error}", run_id=run.id,
-                        payload={"workflow_id": str(run.workflow_id), "workflow_run_id": str(run.id), "trigger": run.trigger})
+    status = shown_status(run)
+    if status == "failed":
+        step = (run.output or {}).get("stopped_at")
+        where = f"워크플로가 ‘{step}’ 단계에서 멈췄습니다." if step else "워크플로를 시작하지 못했습니다."
+        ended, body = "실패했어요", f"‘{name}’ {where}\n이유: {run.error}"
+    elif status == "completed":
+        ended, body = "끝났어요", f"‘{name}’ 결과가 나왔습니다."
+    else:
+        ended, body = "반려로 끝났어요", f"‘{name}’ 승인이 반려됐습니다."
+    return Notification(user_id=run.user_id, kind="workflow", title=f"‘{name}’ {AUTOMATIC[run.trigger]}이 {ended}", body=body, run_id=run.id,
+                        payload={"workflow_id": str(run.workflow_id), "workflow_run_id": str(run.id),
+                                 "workflow_run_status": status, "trigger": run.trigger})
+
+
+def shown_status(run: WorkflowRun) -> str:
+    """화면에 보일 실행 상태."""
+    return "rejected" if rejected(run) else run.status
 
 
 def rejected(run: WorkflowRun) -> bool:
     """승인 칸이 반려(기한 지남 포함)로 끝난 실행인지. 반려 갈래로 끝까지 가도 '완료'가 아니라 '반려됨'으로 보인다."""
-    values = ((run.output or {}).get("nodes") or {}).values() if run.status in ("completed", "cancelled") else ()
-    return any(isinstance(value, Mapping) and "outcome" in value and value.get("branch") == "rejected" for value in values)
+    values = (run.output or {}).get("nodes") or {} if run.status in ("completed", "cancelled") else {}
+    if run.graph_snapshot:  # 시험 실행: 지난 실행에서 이어받은 칸(carry_over)은 빼고 본다
+        values = {node["id"]: values.get(node["id"]) for node in run.graph_snapshot.get("nodes") or []}
+    return any(isinstance(value, Mapping) and "outcome" in value and value.get("branch") == "rejected" for value in values.values())
 
 
 async def run_workflow(

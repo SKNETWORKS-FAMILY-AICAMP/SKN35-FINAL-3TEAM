@@ -2,19 +2,19 @@
 // 서버(agents/workflow/compiler.py)도 게시할 때 다시 검사한다. 여기서 못 찾은 것은 서버가 이유를 알려 준다.
 import type { Edge } from '@xyflow/react'
 import type { AgentSummary, FieldDef, ToolOption } from '@/api/types'
-import type { WorkflowListItem } from '@/api/workflows'
+import { TRIGGER_LABEL, type WorkflowListItem, type WorkflowTriggerRow } from '@/api/workflows'
 import type { T } from '@/lib/i18n'
 import { branchesOf, kindOf, upstreamOf, type FlowNode } from './nodes'
 
 export type Problem = { nodeId: string; text: string }
-type Known = { agents?: AgentSummary[]; tools?: ToolOption[]; workflows?: WorkflowListItem[] } // 아직 못 불러온 목록은 undefined
+type Known = { agents?: AgentSummary[]; tools?: ToolOption[]; workflows?: WorkflowListItem[]; triggers?: WorkflowTriggerRow[] } // 아직 못 불러온 목록은 undefined
 
 const TOKEN = /\{\{\s*([^{}]+?)\s*\}\}/g
 const blank = (v: unknown) => v === null || v === undefined || (typeof v === 'string' && !v.trim())
 const isTemplate = (v: string) => v.includes('{{')
 
 // 노드 설정 안에서 가리키는 값 경로 전부 ({{…}} 와, 분기·반복이 바로 적는 경로)
-function references(n: FlowNode): string[] {
+export function references(n: FlowNode): string[] {
   const found: string[] = []
   const walk = (v: unknown) => {
     if (typeof v === 'string') for (const m of v.matchAll(TOKEN)) found.push(m[1])
@@ -77,9 +77,13 @@ export function findProblems(nodes: FlowNode[], edges: Edge[], inputs: FieldDef[
     const named = (rows: { key: string }[]) => need(rows.some((r) => blank(r.key)), t('비어 있는 값 이름을 적어 주세요'))
     switch (n.type) {
       case 'start': {
-        const keys = inputs.map((f) => f.key)
         named(inputs)
-        need(new Set(keys).size !== keys.length, t('받을 값의 이름이 겹쳐요'))
+        need([inputs.map((f) => f.key), inputs.map((f) => f.description || f.key)].some((names) => new Set(names).size !== names.length), t('받을 값의 이름이 겹쳐요'))
+        // 자동으로 돌 때는 물어볼 사람이 없다 → 트리거를 켠 뒤에 만든 값은 트리거에도 정해 둬야 한다
+        for (const { kind, configuration: c } of known.triggers?.filter((x) => x.enabled) ?? []) {
+          const unset = inputs.filter((f) => !(f.key in (c.inputs ?? {})) && !(f.key in (c.event_inputs ?? {}))).map((f) => f.description || f.key)
+          need(unset.length > 0, t('켜 둔 {name} 트리거에 넣을 값을 정하고 저장해 주세요: {list}', { name: t(TRIGGER_LABEL[kind]), list: unset.join(', ') }))
+        }
         break
       }
       case 'agent': case 'loop':
@@ -141,7 +145,9 @@ export function findProblems(nodes: FlowNode[], edges: Edge[], inputs: FieldDef[
       const upstream = upstreamOf(n.id, edges)
       const before = nodes.filter((x) => upstream.has(x.id))
       const lost = [...new Set(references(n).filter((path) => missingValue(path, n, before, inputs)))]
-      need(lost.length > 0, t('앞 단계에 없는 값을 쓰고 있어요: {list}', { list: lost.join(', ') }))
+      const steps = lost.filter((p) => !p.startsWith('input.'))
+      need(lost.length > steps.length, t('시작 단계에서 뺀 값을 쓰고 있어요. 다른 값으로 바꿔 주세요.'))
+      need(steps.length > 0, t('앞 단계에 없는 값을 쓰고 있어요: {list}', { list: steps.join(', ') }))
     }
     return out.map((text) => ({ nodeId: n.id, text }))
   })

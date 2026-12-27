@@ -1,21 +1,20 @@
-// 워크플로 목록 (피그마 시안 U08: 실행 통계 + 검색·상태·트리거 거르기 + 표). 새로 만들기는 빈 워크플로를 바로 만들어 캔버스 편집기로 간다.
-// 내 워크플로(GET /api/workflows)와 공유받은 워크플로(GET /api/workflows/shared)를 탭으로 나눈다. 통계는 GET /api/workflows/stats (시험 실행 제외).
+// 워크플로 목록: 자동 실행 결과(auto-results.tsx) + 검색·상태·트리거 거르기 + 표. 새로 만들기는 빈 워크플로를 바로 만들어 캔버스 편집기로 간다.
+// 내 워크플로(GET /api/workflows)와 공유받은 워크플로(GET /api/workflows/shared)를 탭으로 나눈다.
 // 줄 끝에서 바로 실행·복제·삭제한다. 실행하면 그 실행을 보는 화면으로 간다.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2, Clock, Copy, Hourglass, Play, Plus, Search, Trash2, Workflow, type LucideIcon } from 'lucide-react'
+import { Copy, Play, Plus, Search, Trash2, Workflow } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { api } from '@/api/client'
 import { useCan } from '@/api/hooks'
 import type { FieldDef, WorkflowShareState } from '@/api/types'
-import {
-  formatSeconds, RUN_STATUS_DOT, RUN_STATUS_LABEL, TRIGGER_LABEL, workflowApi, type TriggerKind, type WorkflowListItem, type WorkflowRunRow, type WorkflowStats,
-} from '@/api/workflows'
-import { Panel, PageHeader, QueryStatus } from '@/components/layout'
+import { RUN_STATUS_DOT, RUN_STATUS_LABEL, TRIGGER_LABEL, workflowApi, type TriggerKind, type WorkflowListItem, type WorkflowRunRow } from '@/api/workflows'
+import { PageHeader, QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { CountTabs, StatusPill } from '@/features/agents/agent-tile'
+import { AutoResults } from '@/features/workflow/auto-results'
 import { RunDialog } from '@/features/workflow/run-dialog'
 import { useCopyWorkflow } from '@/features/workflow/shared-workflow'
 import { useNewWorkflow } from '@/features/workflow/use-new-workflow'
@@ -41,7 +40,6 @@ export default function WorkflowsPage() {
   const navigate = useNavigate()
   const [running, setRunning] = useState<Runnable | null>(null)
   const copy = useCopyWorkflow()
-  const stats = useQuery({ queryKey: ['workflows', 'stats'], queryFn: workflowApi.stats })
   const { can } = useCan()
   const newWorkflow = useNewWorkflow()
   const qc = useQueryClient()
@@ -49,6 +47,7 @@ export default function WorkflowsPage() {
   const remove = useMutation({
     mutationFn: (w: WorkflowListItem) => api.workflows.remove(w.id),
     onSuccess: (_, w) => {
+      if (params.get('workflow') === w.id) setParams((p) => { p.delete('workflow'); p.delete('run'); return p }, { replace: true }) // 골라 둔 자동 실행 결과도 같이 지워졌다
       qc.removeQueries({ queryKey: ['workflow', w.id] })
       void qc.invalidateQueries({ queryKey: ['workflows'] })
       void qc.invalidateQueries({ queryKey: ['approvals'] })
@@ -89,12 +88,9 @@ export default function WorkflowsPage() {
         {can('new.workflow') && <Button disabled={newWorkflow.isPending} onClick={() => newWorkflow.mutate()}><Plus /> {t('새 워크플로')}</Button>}
       </PageHeader>
 
-      <div className="px-8 pb-5">
-        <QueryStatus query={stats} kind="cards" />
-        {stats.data && <StatsRow s={stats.data} />}
-      </div>
+      <AutoResults />
 
-      <CountTabs className="mx-8 mb-4" value={tab} onChange={(k) => setParams(k === 'shared' ? { tab: k } : {}, { replace: true })} tabs={[
+      <CountTabs className="mx-8 mb-4" value={tab} onChange={(k) => setParams((p) => { if (k === 'shared') p.set('tab', k); else p.delete('tab'); return p }, { replace: true })} tabs={[
         { key: 'mine', label: t('내 워크플로'), count: q.data?.length }, { key: 'shared', label: t('공유받은 워크플로'), count: received.data?.length },
       ]} />
 
@@ -121,7 +117,7 @@ export default function WorkflowsPage() {
       <div className="px-8">
         <QueryStatus query={tab === 'mine' ? q : received} />
         {tab === 'mine' && q.isSuccess && (
-          <Table heads={[t('이름'), t('상태'), t('공유'), t('마지막 실행'), t('수정')]} widths={['', 'w-32', 'w-40', 'w-48', 'w-36']}
+          <Table heads={[t('이름'), t('상태'), t('공유'), t('마지막 실행'), t('수정')]} widths={['', 'w-32', `w-40 ${ROOMY}`, 'w-48', `w-36 ${WIDE}`]}
             empty={!rows.length && (all.length ? t('맞는 워크플로가 없어요.') : t('아직 워크플로가 없어요.'))}>
             {rows.map((w) => (
               <tr key={w.id} className="border-b last:border-b-0 hover:bg-surface-2/60">
@@ -129,9 +125,9 @@ export default function WorkflowsPage() {
                 <td className="px-4 py-3">
                   {w.status === 'published' ? <StatusPill tone="success">{t('게시됨 v{n}', { n: w.latest_release_no ?? '' })}</StatusPill> : <StatusPill tone="muted">{t('초안')}</StatusPill>}
                 </td>
-                <td className="px-4 py-3"><ShareCell share={w.share} /></td>
+                <td className={cn('px-4 py-3', ROOMY)}><ShareCell share={w.share} /></td>
                 <RunCell run={w.last_run} />
-                <td className="px-4 py-3 text-strong">{formatTime(w.updated_at)}</td>
+                <td className={cn('px-4 py-3 text-strong', WIDE)}>{formatTime(w.updated_at)}</td>
                 {actions(w, w)}
               </tr>
             ))}
@@ -139,13 +135,13 @@ export default function WorkflowsPage() {
         )}
         {tab === 'shared' && received.isSuccess && (
           <>
-            <Table heads={[t('이름'), t('만든 사람'), t('공유 범위'), t('내 마지막 실행')]} widths={['', 'w-52', 'w-32', 'w-48']}
+            <Table heads={[t('이름'), t('만든 사람'), t('공유 범위'), t('내 마지막 실행')]} widths={['', 'w-52', `w-32 ${ROOMY}`, 'w-48']}
               empty={!sharedRows.length && (received.data.length ? t('맞는 워크플로가 없어요.') : t('아직 공유받은 워크플로가 없어요.'))}>
               {sharedRows.map((w) => (
                 <tr key={w.id} className="border-b last:border-b-0 hover:bg-surface-2/60">
                   <NameCell id={w.id} name={w.name} sub={`${t('{n}단계', { n: w.node_count })} · v${w.latest_release_no}`} />
                   <td className="px-4 py-3 text-strong">{[w.owner.name, w.owner.dept_name].filter(Boolean).join(' · ')}</td>
-                  <td className="px-4 py-3"><StatusPill tone="primary">{t(SCOPE[w.scope])}</StatusPill></td>
+                  <td className={cn('px-4 py-3', ROOMY)}><StatusPill tone="primary">{t(SCOPE[w.scope])}</StatusPill></td>
                   <RunCell run={w.last_run} />
                   {actions(w)}
                 </tr>
@@ -162,11 +158,15 @@ export default function WorkflowsPage() {
   )
 }
 
+// 표가 좁아지면 이름이 보이도록 덜 급한 칸부터 숨긴다
+const ROOMY = 'hidden @4xl:table-cell'
+const WIDE = 'hidden @5xl:table-cell'
+
 function Table({ heads, widths, empty, children }: { heads: string[]; widths: string[]; empty: string | false; children: ReactNode }) {
   const t = useT()
   return (
-    <div className="overflow-x-auto rounded-xl border bg-card">
-      <table className="w-full min-w-[860px] table-fixed text-[13px]">
+    <div className="@container overflow-x-auto rounded-xl border bg-card">
+      <table className="w-full min-w-[720px] table-fixed text-[13px]">
         <thead className="border-b bg-surface-2 text-xs text-muted-foreground">
           <tr>
             {heads.map((h, i) => <th key={h} className={cn('px-4 py-3 text-left font-normal', i === 0 && 'px-[18px]', widths[i])}>{h}</th>)}
@@ -220,37 +220,5 @@ function RunCell({ run }: { run: WorkflowRunRow | null }) {
         </div>
       ) : <span className="text-xs text-muted-foreground">{t('실행 전')}</span>}
     </td>
-  )
-}
-
-// 통계 기간은 서버 설정(stats_days)이라 since 로 날짜 수를 거꾸로 센다
-function StatsRow({ s }: { s: WorkflowStats }) {
-  const t = useT()
-  const [now] = useState(Date.now)
-  const days = Math.max(1, Math.round((now - new Date(s.since).getTime()) / 86_400_000))
-  const diff = s.total - s.previous_total
-  return (
-    <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-      <Stat icon={Play} tile="bg-tile-violet" label={t('최근 {n}일 실행', { n: days })} value={t('{n}회', { n: s.total })}
-        hint={t('시험 실행 제외') + ' · ' + (diff === 0 ? t('직전 {n}일과 같음', { n: days }) : diff > 0 ? t('직전 {n}일보다 {c}회 많음', { n: days, c: Math.abs(diff) }) : t('직전 {n}일보다 {c}회 적음', { n: days, c: Math.abs(diff) }))} />
-      <Stat icon={CheckCircle2} tile="bg-tile-green" label={t('성공률')} value={s.success_rate === null ? '-' : `${Math.round(s.success_rate * 100)}%`}
-        hint={t('완료 {ok} · 실패 {fail}', { ok: s.by_status.completed ?? 0, fail: s.by_status.failed ?? 0 })} />
-      <Stat icon={Clock} tile="bg-tile-blue" label={t('평균 걸린 시간')} value={formatSeconds(s.average_seconds, t)} hint={t('가장 오래 {time}', { time: formatSeconds(s.maximum_seconds, t) })} />
-      <Stat icon={Hourglass} tile="bg-tile-orange" label={t('승인 대기')} value={t('{n}건', { n: s.pending_approvals })} warn={s.pending_approvals > 0}
-        hint={s.oldest_approval_at ? t('가장 오래된 요청 {time}', { time: formatTime(s.oldest_approval_at) }) : t('기다리는 승인 없음')} />
-    </div>
-  )
-}
-
-function Stat({ icon: Icon, tile, label, value, hint, warn }: { icon: LucideIcon; tile: string; label: string; value: string; hint: string; warn?: boolean }) {
-  return (
-    <Panel className={cn('flex items-center gap-3.5 p-4', warn && 'border-warning/60')}>
-      <span aria-hidden className={cn('grid size-10 shrink-0 place-items-center rounded-[10px] text-white', tile)}><Icon className="size-5" /></span>
-      <div className="min-w-0">
-        <div className="text-xs text-strong">{label}</div>
-        <div className={cn('text-xl font-bold tabular-nums', warn && 'text-warning')}>{value}</div>
-        <div className="truncate text-xs text-muted-foreground">{hint}</div>
-      </div>
-    </Panel>
   )
 }
