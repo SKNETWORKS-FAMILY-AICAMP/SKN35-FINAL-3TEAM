@@ -9,6 +9,8 @@ from contextlib import asynccontextmanager
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
+from core.config import load_yaml
+
 _engine: AsyncEngine | None = None
 _sessions: async_sessionmaker[AsyncSession] | None = None
 
@@ -30,12 +32,17 @@ def database_url() -> str:
     return url
 
 
+def connection_options() -> dict[str, int]:
+    """끊긴 연결을 빨리 알아채는 설정 (config/app.yaml 의 database). 체크포인터 풀도 같은 값을 쓴다."""
+    return load_yaml("app.yaml")["database"]
+
+
 def get_engine() -> AsyncEngine:
     """처음 부를 때 한 번 만든다 (연결 풀 공유)."""
     global _engine, _sessions
     if _engine is None:
         # pool_pre_ping: DB 를 껐다 켠 뒤 끊긴 연결을 쓰지 않도록 쓰기 전에 확인
-        _engine = create_async_engine(database_url(), pool_pre_ping=True)
+        _engine = create_async_engine(database_url(), pool_pre_ping=True, connect_args=connection_options())
         # expire_on_commit=False: 커밋 뒤에도 객체 값을 읽을 수 있게 (비동기에선 지연 로딩이 안 됨)
         _sessions = async_sessionmaker(_engine, expire_on_commit=False)
     return _engine

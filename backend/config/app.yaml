@@ -11,6 +11,14 @@ auth:
   remember_days: 7          # '로그인 유지'를 고르면
   password_reset_minutes: 15  # 관리자가 발급한 재설정 코드의 유효 시간
 
+# DB 연결 (libpq 의 같은 이름 설정). 오래 쉰 연결은 중간 장비가 말없이 끊기도 한다. 모르고 쓰면 첫 요청이 몇 분씩 멈추므로
+# 쉬는 동안에도 살아 있는지 확인하고, 보낸 것에 응답이 없으면 버리고 새로 연결한다
+database:
+  keepalives_idle: 30       # 이만큼(초) 쉬면 확인을 보낸다
+  keepalives_interval: 10   # 답이 없으면 다시 보내는 간격(초)
+  keepalives_count: 3       # 이만큼 답이 없으면 끊긴 것으로 본다
+  tcp_user_timeout: 10000   # 보낸 것에 이만큼(밀리초) 응답이 없으면 포기한다 (리눅스에서만)
+
 # 에이전트 목록의 사용 횟수를 셀 최근 기간(일)
 stats_days: 7
 

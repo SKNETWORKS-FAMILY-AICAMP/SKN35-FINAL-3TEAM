@@ -13,7 +13,7 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
-from db.engine import database_url
+from db.engine import connection_options, database_url
 
 SQLALCHEMY_PREFIX = "postgresql+psycopg://"
 
@@ -35,7 +35,7 @@ async def open_checkpointer(*, min_size: int, max_size: int, setup: bool = True)
         # 내주기 전에 살아 있는지 확인: Neon 처럼 쉬는 연결을 끊는 DB 에서 끊긴 연결을 쓰지 않게 (engine 의 pool_pre_ping 과 같은 일)
         check=AsyncConnectionPool.check_connection,
         # 체크포인터가 요구하는 연결 설정. prepare_threshold=0: Neon 같은 연결 풀러 뒤에서도 안전하게
-        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row, **connection_options()},
     )
     await pool.open()
     try:

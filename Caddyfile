@@ -11,8 +11,17 @@
 	handle /api/* {
 		reverse_proxy backend:8000
 	}
+	# 이름에 내용 표시(해시)가 든 파일. 바뀌면 이름도 바뀌니 오래 둔다. 없으면 첫 화면 대신 404
+	handle /assets/* {
+		root * /srv
+		@found file
+		header @found Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+	# 첫 화면은 쓸 때마다 새것인지 묻게 한다. 안 그러면 배포 뒤에도 브라우저가 옛 화면을 쓴다
 	handle {
 		root * /srv
+		header Cache-Control no-cache
 		try_files {path} /index.html
 		file_server
 	}
