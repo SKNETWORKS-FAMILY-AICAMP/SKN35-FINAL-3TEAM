@@ -101,6 +101,8 @@ async def thread_events(thread_id: str, user: CurrentUser, session: Database, li
     """after: 다시 연결할 때 마지막으로 받은 이벤트 id (SSE id 줄)."""
     if not await _can_watch(session, user, thread_id, live):
         raise HTTPException(404, "실행을 찾을 수 없습니다.")
+    # 세션은 응답이 끝나야 닫힌다. 이 응답은 답이 끝날 때까지 몇 분씩 열려 있으므로, 확인이 끝난 DB 연결을 먼저 돌려준다
+    await session.close()
 
     async def lines():
         yield ": connected\n\n"  # 기록이 없어도 응답 머리를 바로 보내 연결됐음을 알린다

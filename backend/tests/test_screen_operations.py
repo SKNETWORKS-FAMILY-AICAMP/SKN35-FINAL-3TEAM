@@ -1,10 +1,14 @@
+import asyncio
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from httpx import ASGITransport, AsyncClient
 
 from app.main import app
 from app.routers.auth import current_user
+from app.routers.runs import live_runs
+from app.services.live_runs import ThreadEvents
 from app.services.workflow_triggers import next_schedule
 from db.engine import get_session
 from db.models import User
@@ -47,3 +51,42 @@ async def test_workflow_events_reject_unauthenticated_requests_before_lookup(mon
                                      json={"event_id": "1", "source": "inbox"})
     assert response.status_code == 401
     session.get.assert_not_awaited()
+
+
+async def test_waiting_for_an_answer_does_not_hold_a_database_connection(monkeypatch):
+    """답을 기다리는 화면은 몇 분씩 열려 있다. 그동안 DB 연결을 쥐고 있으면 대화 15개에 연결이 모두 막힌다 (12-24 재현)."""
+    class Session:
+        holding = False
+
+        async def scalar(self, *_):
+            self.holding = True  # 조회하면 연결을 잡고, 닫을 때까지 놓지 않는다
+            return 1
+
+        async def close(self):
+            self.holding = False
+
+    session, while_streaming = Session(), []
+
+    async def database():
+        yield session
+
+    async def receive():
+        await gone.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        if message["type"] == "http.response.body" and message.get("body"):
+            while_streaming.append(session.holding)
+            gone.set()
+
+    gone = asyncio.Event()
+    monkeypatch.setitem(app.dependency_overrides, get_session, database)
+    monkeypatch.setitem(app.dependency_overrides, current_user, lambda: User(id=10))
+    monkeypatch.setitem(app.dependency_overrides, live_runs,
+                        lambda: SimpleNamespace(events=ThreadEvents(), test_owner=lambda _: None))
+    path = "/api/threads/8e9c2ca5-348f-4bdf-ac67-3866fce261d0/events"
+    scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"}, "http_version": "1.1", "method": "GET",
+             "path": path, "raw_path": path.encode(), "root_path": "", "scheme": "http", "query_string": b"", "headers": [],
+             "client": ("test", 1), "server": ("test", 80)}
+    await asyncio.wait_for(app(scope, receive, send), 10)
+    assert while_streaming == [False]
