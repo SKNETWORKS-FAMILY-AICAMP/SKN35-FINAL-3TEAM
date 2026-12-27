@@ -13,6 +13,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { AGENT_TABS as TABS, useAgentLists, type AgentItem as Item, type AgentView as View } from '@/features/agents/agent-lists'
+import { agentGlyph } from '@/features/agents/agent-glyph'
 import { CountTabs, SavedStatusPill, Tile } from '@/features/agents/agent-tile'
 import { useT } from '@/lib/i18n'
 import { errorMessage, formatTime, SCOPE } from '@/lib/utils'
@@ -107,7 +108,7 @@ function AgentCard({ agent: a, view }: { agent: Item; view: View }) {
   return (
     <article className="flex flex-col rounded-[14px] border bg-card p-[18px] transition hover:border-input hover:shadow-sm">
       <div className="flex items-start justify-between gap-2">
-        <Tile id={a.id} />
+        <Tile id={a.id} icon={agentGlyph(a.name, a.description)} />
         <SavedStatusPill saved={!!a.version} disabled={a.disabled} />
       </div>
       <h2 className="mt-4 truncate text-[17px] font-bold tracking-tight">{a.name}</h2>

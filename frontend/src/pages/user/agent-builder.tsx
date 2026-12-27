@@ -21,6 +21,7 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { AGENT_TABS, useAgentLists, type AgentView } from '@/features/agents/agent-lists'
+import { agentGlyph } from '@/features/agents/agent-glyph'
 import { StatusPill, Tile } from '@/features/agents/agent-tile'
 import { ToolTile } from '@/features/templates/template-icon'
 import { NlEdit } from '@/features/agents/nl-edit'
@@ -106,7 +107,7 @@ function AgentRail({ currentId }: { currentId: number }) {
           <NavLink key={a.id} to={`/agents/${a.id}`}
             className={cn('flex items-center gap-2.5 rounded-[10px] border border-transparent px-2 py-2 hover:bg-surface-3/60',
               a.id === currentId && 'border-border bg-surface-3 hover:bg-surface-3')}>
-            <Tile id={a.id} size="sm" />
+            <Tile id={a.id} icon={agentGlyph(a.name, a.description)} size="sm" />
             <span className="grid min-w-0 leading-tight">
               <span className="truncate text-sm font-medium">{a.name}</span>
               <span className="truncate text-xs text-muted-foreground">{a.version ? t('저장됨') : t('초안')} · {formatTime(a.updated_at)}</span>
@@ -158,7 +159,7 @@ function ReadOnlyAgent({ agent }: { agent: AgentDetail }) {
     <div className="mx-auto max-w-2xl px-8 py-10">
       <section className="rounded-[14px] border bg-card p-6">
         <div className="flex items-start gap-4">
-          <Tile id={agent.id} size="lg" />
+          <Tile id={agent.id} icon={agentGlyph(agent.name, agent.description)} size="lg" />
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-[22px] font-bold tracking-tight">{agent.name}</h1>
@@ -314,7 +315,7 @@ function Builder({ agent, catalog, blockedReason }: { agent: AgentDetail; catalo
         <div className="mx-auto max-w-[760px] space-y-4 px-6 py-6">
           {blockedReason && <p className="rounded-lg bg-warning/10 px-3 py-2 text-sm text-warning">{blockedReason}</p>}
           <header className="flex items-start gap-4">
-            <Tile id={agent.id} size="lg" />
+            <Tile id={agent.id} icon={agentGlyph(draft.name, draft.description)} size="lg" />
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
                 <Input aria-label={t('에이전트 이름')} className="h-9 w-auto min-w-40 max-w-md flex-1 border-transparent bg-transparent px-1.5 text-[22px] font-bold tracking-tight shadow-none hover:border-input focus-visible:bg-card md:text-[22px]"
