@@ -105,8 +105,8 @@ function LoginForm({ onForgot }: { onForgot: () => void }) {
 
   return (
     <>
-      <h1 className="text-center text-[40px] font-extrabold tracking-[-0.03em]">{t('다시 오셨네요')} <span aria-hidden className="font-normal">👋</span></h1>
-      <p className="mt-11 text-center text-[15px] text-[#33374d]">{asAdmin ? t('관리자 콘솔에 들어갈 사번과 비밀번호를 넣어 주세요') : t('사번과 비밀번호를 입력해 주세요')}</p>
+      <h1 className="text-center text-[40px] font-extrabold tracking-[-0.03em]">Log-in</h1>
+      <p className="mt-4 text-center text-[15px] text-[#33374d]">{asAdmin ? t('관리자 콘솔에 들어갈 사번과 비밀번호를 넣어 주세요') : t('사번과 비밀번호를 입력해 주세요')}</p>
       <div role="tablist" aria-label={t('로그인 종류')}
         className="mt-[18px] flex h-[54px] gap-1 rounded-full border-[1.5px] border-transparent p-[5px] shadow-[0_10px_24px_rgba(60,40,160,0.1)]"
         style={{ background: 'linear-gradient(#f6f7fb,#f6f7fb) padding-box, linear-gradient(90deg,#d9c9ff,#c4e6ff,#ffd9ec) border-box' }}>
@@ -168,7 +168,7 @@ export function LoginScreen({ onClose }: { onClose?: () => void }) {
         </div>
         <div className="relative my-3.5 mr-3.5 hidden w-[min(760px,55%)] shrink-0 lg:block">
           <ArgusArt />
-          <LangSwitch className="absolute top-5 right-5" />
+          <LangSwitch light className="absolute top-5 right-5" />
         </div>
       </div>
     </div>

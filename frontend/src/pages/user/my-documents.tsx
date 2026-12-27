@@ -229,18 +229,20 @@ function DepartmentDocumentsDialog({ open, onOpenChange }: { open: boolean; onOp
     onSuccess: () => void qc.invalidateQueries({ queryKey: ['dept-docs-managed'] }) })
   const requestDelete = useMutation({ mutationFn: (id: number) => documentsApi.deptDocs.requestDelete(id),
     onSuccess: () => { void qc.invalidateQueries({ queryKey: ['dept-docs-managed'] }); void qc.invalidateQueries({ queryKey: ['library'] }) } })
-  return <Dialog open={open} onOpenChange={onOpenChange}><DialogContent className="max-w-3xl">
+  return <Dialog open={open} onOpenChange={onOpenChange}><DialogContent className="sm:max-w-xl">
     <DialogHeader><DialogTitle>{t('부서 문서 관리')}</DialogTitle><DialogDescription>{t('관리하는 부서에 올라온 문서의 처리 상태와 공개 여부를 확인해요.')}</DialogDescription></DialogHeader>
     <QueryStatus query={query} />
     <ul className="max-h-[60vh] divide-y overflow-auto rounded-lg border">
-      {query.data?.items.map((d: ManagedDoc) => <li key={d.id} className="flex flex-wrap items-center gap-3 p-3">
-        <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{d.title}</p><p className="text-xs text-muted-foreground">{d.owner_dept} · {UPLOAD_STATUS[d.status as keyof typeof UPLOAD_STATUS] ?? d.status} · {t('등급')} {d.security_grade}{d.delete_requested ? ` · ${t('관리자 삭제 확인 대기')}` : ''}</p></div>
-        <a className="text-sm underline" href={documentsApi.deptDocs.fileUrl(d.id)} download>{t('원본 받기')}</a>
+      {query.data?.items.map((d: ManagedDoc) => <li key={d.id} className="grid gap-2.5 p-3">
+        <div className="min-w-0"><p className="truncate text-sm font-semibold" title={d.title}>{d.title}</p><p className="text-xs text-muted-foreground">{d.owner_dept} · {UPLOAD_STATUS[d.status as keyof typeof UPLOAD_STATUS] ?? d.status} · {t('등급')} {d.security_grade}{d.delete_requested ? ` · ${t('관리자 삭제 확인 대기')}` : ''}</p></div>
+        <div className="flex flex-wrap items-center gap-2">
+        <a className="mr-1 text-sm underline" href={documentsApi.deptDocs.fileUrl(d.id)} download>{t('원본 받기')}</a>
         {d.status === 'failed' || d.status === 'partial' ? <Button size="sm" variant="outline" disabled={retry.isPending} onClick={() => retry.mutate(d.id)}>{t('다시 읽기')}</Button> : null}
         {d.delete_requested ? <Button size="sm" variant="outline" disabled={setEnabled.isPending} onClick={() => setEnabled.mutate({ id: d.id, enabled: true })}>{t('삭제 요청 취소')}</Button> : <>
           <Button size="sm" variant="outline" disabled={setEnabled.isPending} onClick={() => setEnabled.mutate({ id: d.id, enabled: !d.enabled })}>{d.enabled ? t('검색에서 숨기기') : t('검색에 다시 공개')}</Button>
           <Button size="sm" variant="destructive" disabled={requestDelete.isPending} onClick={() => requestDelete.mutate(d.id)}>{t('관리자에게 삭제 요청')}</Button>
         </>}
+        </div>
       </li>)}
       {query.data && !query.data.items.length && <li className="p-8 text-center text-sm text-muted-foreground">{t('관리할 부서 문서가 없어요.')}</li>}
     </ul>

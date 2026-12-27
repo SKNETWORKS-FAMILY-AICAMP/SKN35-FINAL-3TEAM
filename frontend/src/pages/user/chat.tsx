@@ -213,7 +213,7 @@ export default function ChatPage() {
                 {g.items.map((s) => {
                   const body = (
                     <>
-                      <AgentIcon agentId={s.agent_id} />
+                      <AgentIcon agentId={s.agent_id} name={s.agent_name} />
                       <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] gap-0.5">
                         <span className="flex min-w-0 items-baseline gap-2">
                           <strong className="min-w-0 flex-1 truncate text-sm font-semibold" title={s.title ?? undefined}>{s.title ?? '새 대화'}</strong>
@@ -270,7 +270,7 @@ export default function ChatPage() {
             <Button asChild variant="ghost" size="icon" className="-mr-1 @2xl:hidden">
               <Link to="/chat" aria-label="대화 목록으로" title="대화 목록으로"><ArrowLeft /></Link>
             </Button>
-            <AgentIcon agentId={session.agent_id} />
+            <AgentIcon agentId={session.agent_id} name={session.agent_name} />
             <div className="min-w-0 flex-1">
               <div className="truncate text-[15px] font-semibold">{session.title ?? '새 대화'}</div>
               <div className="truncate text-xs text-muted-foreground">
@@ -326,7 +326,7 @@ export default function ChatPage() {
               <li key={a.id}>
                 <button className="flex w-full items-start gap-3 rounded-[10px] border bg-card p-3 text-left text-sm hover:border-input hover:bg-surface-2"
                   onClick={() => create.mutate(a.id)} disabled={create.isPending}>
-                  <AgentIcon agentId={a.id} />
+                  <AgentIcon agentId={a.id} name={a.name} />
                   <span className="grid min-w-0 gap-0.5">
                     <span className="flex items-center gap-1.5 font-semibold">
                       {a.name}

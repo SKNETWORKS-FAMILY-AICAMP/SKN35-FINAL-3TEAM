@@ -23,6 +23,7 @@ import { useNewWorkflow } from '@/features/workflow/use-new-workflow'
 import { useT } from '@/lib/i18n'
 import { cn, errorMessage, SCOPE } from '@/lib/utils'
 import { DraftModelSelect } from '@/features/agents/nl-edit'
+import { agentGlyph } from '@/features/agents/agent-glyph'
 import { Tile } from '@/features/agents/agent-tile'
 
 type Way = 'text' | 'workflow' | 'template'
@@ -194,7 +195,7 @@ function AgentPicker() {
         {q.data?.map((a) => (
           <button key={a.id} type="button" onClick={() => { setFrom(a); setName(t('{name} 사본', { name: a.name })) }}
             className={cn('rounded-[14px] border bg-card p-4 text-left transition hover:border-input', from?.id === a.id && 'border-primary bg-accent/30 ring-1 ring-primary hover:border-primary')}>
-            <Tile id={a.id} size="sm" className="mb-3" />
+            <Tile id={a.id} icon={agentGlyph(a.name, a.description)} size="sm" className="mb-3" />
             <div className="font-bold">{a.name}</div>
             <div className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{a.description}</div>
             <div className="mt-2 text-xs text-muted-foreground">{t(SCOPE[a.scope])} · {a.owner.name}</div>

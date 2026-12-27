@@ -1,8 +1,8 @@
 // 워크플로 공유 요청: 부서는 부서장이, 전사는 관리자가 승인한다. 승인되면 다른 사람이 승인된 버전을 자기 권한으로 실행한다.
 // 이 워크플로가 쓰는 에이전트가 같은 범위에 공유돼 있어야 요청할 수 있다 (안 그러면 받은 사람이 실행할 수 없다).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bot, Check, ExternalLink } from 'lucide-react'
-import { useState } from 'react'
+import { Check, ExternalLink } from 'lucide-react'
+import { createElement, useState } from 'react'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
 import type { WorkflowShare } from '@/api/types'
@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
+import { useAgentGlyph } from '@/features/agents/agent-glyph'
 import { useT } from '@/lib/i18n'
 import { cn, errorMessage, SCOPE } from '@/lib/utils'
 
@@ -23,6 +24,7 @@ const SCOPES: { scope: Scope; title: string; hint: string }[] = [
 ]
 
 export function ShareDialog({ workflowId, dirty, onClose }: { workflowId: string; dirty: boolean; onClose: () => void }) {
+  const glyph = useAgentGlyph()
   const t = useT()
   const qc = useQueryClient()
   const [ask, askDialog] = useConfirm()
@@ -90,7 +92,7 @@ export function ShareDialog({ workflowId, dirty, onClose }: { workflowId: string
                       : scope === 'dept' ? t('나만 쓰는 에이전트예요. 먼저 부서에 공유해 주세요') : t('나만 쓰는 에이전트예요. 먼저 전사에 공유해 주세요')
                     return (
                       <li key={a.id} className={cn('flex items-center gap-2.5 rounded-[10px] border bg-background px-3 py-2 text-sm', !ok && 'border-destructive/50 bg-destructive/10')}>
-                        <span aria-hidden className="grid size-6 shrink-0 place-items-center rounded-md bg-tile-violet text-white"><Bot className="size-3.5" /></span>
+                        <span aria-hidden className="grid size-6 shrink-0 place-items-center rounded-md bg-tile-violet text-white">{createElement(glyph(a.id, a.name), { className: 'size-3.5' })}</span>
                         <span className="min-w-0 flex-1">
                           <span className="block truncate">{a.name ?? t('에이전트 #{id}', { id: a.id })}</span>
                           <span className={cn('block text-xs text-muted-foreground', !ok && 'text-destructive')}>{state}</span>

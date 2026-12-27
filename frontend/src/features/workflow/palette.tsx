@@ -1,9 +1,10 @@
 // 캔버스 왼쪽 목록: 에이전트와 칸을 찾아 누르면 고른 칸 뒤에 들어가고, 끌어다 놓으면 그 자리에 들어간다.
 import { Plus, Search } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { createElement, useState, type ReactNode } from 'react'
 import { useMe } from '@/api/hooks'
 import type { AgentSummary, WorkflowNodeType } from '@/api/types'
 import { Input } from '@/components/ui/input'
+import { useAgentGlyph } from '@/features/agents/agent-glyph'
 import { useT, type T } from '@/lib/i18n'
 import { cn, SCOPE } from '@/lib/utils'
 import type { AgentRef } from './new-agent-dialog'
@@ -33,11 +34,12 @@ export function useAgentOrigin() {
 function Item({ item, sub, disabled, onAdd, children }: { item: PaletteItem; sub?: string; disabled: boolean; onAdd: (item: PaletteItem) => void; children: ReactNode }) {
   const t = useT()
   const k = kindOf(item.type)
+  const glyph = useAgentGlyph()
   return (
     <button type="button" draggable={!disabled} disabled={disabled} title={t(k.hint)} onClick={() => onAdd(item)}
       onDragStart={(e) => { e.dataTransfer.setData(DND_TYPE, JSON.stringify(item)); e.dataTransfer.effectAllowed = 'move' }}
       className="flex min-h-9 w-full cursor-pointer items-center gap-2.5 rounded-lg border bg-card px-2.5 py-1 text-left text-[13px] hover:border-input hover:bg-surface-2 disabled:cursor-default disabled:opacity-60">
-      <span className={cn('grid size-6 shrink-0 place-items-center rounded-md text-white [&_svg]:size-3.5', TILE[item.type])}><k.icon /></span>
+      <span className={cn('grid size-6 shrink-0 place-items-center rounded-md text-white [&_svg]:size-3.5', TILE[item.type])}>{createElement(item.agent ? glyph(item.agent.agent_id, item.agent.label) : k.icon)}</span>
       <span className="grid min-w-0 leading-tight">
         <span className="truncate">{children}</span>
         {sub && <span className="truncate text-[11px] text-muted-foreground">{sub}</span>}

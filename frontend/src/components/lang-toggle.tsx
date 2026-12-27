@@ -16,16 +16,17 @@ export function LangButton() {
   )
 }
 
-// 로그인 화면용: 어두운 배경 위 '한국어 | English' 고르기
-export function LangSwitch({ className }: { className?: string }) {
+// 소개·로그인 화면용 '한국어 | English' 고르기. 기본은 어두운 배경 위, light 는 밝은 배경(로그인 그림) 위
+export function LangSwitch({ className, light = false }: { className?: string; light?: boolean }) {
   const lang = useLang()
   const t = useT()
   return (
-    <div role="group" aria-label={t('언어')} className={cn('flex items-center gap-1 rounded-full border border-white/15 bg-white/5 p-1 text-xs backdrop-blur', className)}>
-      <Languages aria-hidden className="ml-1.5 size-3.5 text-white/55" />
+    <div role="group" aria-label={t('언어')} className={cn('flex items-center gap-1 rounded-full border p-1 text-xs backdrop-blur',
+      light ? 'border-[#4a36e0]/16 bg-white/70 text-[#5b5fa8]' : 'border-white/15 bg-white/5 text-white/60', className)}>
+      <Languages aria-hidden className={cn('ml-1.5 size-3.5', !light && 'text-white/55')} />
       {(['ko', 'en'] as const).map((code) => (
         <button key={code} type="button" aria-pressed={lang === code} onClick={() => setLang(code)}
-          className={cn('min-h-8 rounded-full px-3', lang === code ? 'bg-white/15 font-semibold text-white' : 'text-white/60 hover:text-white')}>
+          className={cn('min-h-8 rounded-full px-3', lang === code ? cn('font-semibold text-white', light ? 'bg-[#4a36e0]' : 'bg-white/15') : light ? 'hover:text-[#2a1a9a]' : 'hover:text-white')}>
           {code === 'ko' ? '한국어' : 'English'}
         </button>
       ))}

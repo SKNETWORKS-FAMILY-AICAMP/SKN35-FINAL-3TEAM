@@ -2,8 +2,8 @@
 // 부서 공유는 그 부서장이 업무 화면 '에이전트·워크플로 공유'(/shares)에서, 전사 공유는 관리자가 관리자 콘솔에서 결정한다 (서버 can_decide).
 // 화면 모양은 피그마 시안 A02 기준: 왼쪽 요청 카드, 오른쪽 검토 안내·최근 처리.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bot, Check, ChevronRight, Workflow } from 'lucide-react'
-import { useEffect, useState, type ReactNode } from 'react'
+import { Check, ChevronRight, Workflow } from 'lucide-react'
+import { createElement, useEffect, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { api } from '@/api/client'
@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Textarea } from '@/components/ui/textarea'
 import { ShareDetailDialog } from '@/features/admin/share-detail-dialog'
+import { agentGlyph } from '@/features/agents/agent-glyph'
 import { useT } from '@/lib/i18n'
 import { cn, errorMessage, formatTime, SCOPE } from '@/lib/utils'
 
@@ -99,7 +100,7 @@ export default function SharesPage() {
           {rows.map((r) => (
             <article id={`share-request-${r.id}`} key={r.id} className="rounded-xl border bg-card p-5">
               <div className="flex flex-wrap items-start gap-3">
-                <span aria-hidden className={cn('grid size-10 shrink-0 place-items-center rounded-[10px] text-white', tile(r))}>{r.kind === 'workflow' ? <Workflow className="size-5" /> : <Bot className="size-5" />}</span>
+                <span aria-hidden className={cn('grid size-10 shrink-0 place-items-center rounded-[10px] text-white', tile(r))}>{createElement(r.kind === 'workflow' ? Workflow : agentGlyph(r.name), { className: 'size-5' })}</span>
                 <div className="min-w-0 flex-1">
                   <h2 className="truncate text-base font-bold">
                     {r.name}

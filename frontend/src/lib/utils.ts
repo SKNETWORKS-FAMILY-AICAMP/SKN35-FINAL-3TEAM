@@ -2,6 +2,10 @@ import { getChosenLang, type Lang, type T } from "@/lib/i18n"
 
 export { cn } from "cn"
 
+// 옆 카드가 표보다 길 때 표의 줄을 늘려 아래 끝까지 채운다. 줄이 몇 개 없으면 한 줄이 너무 커지므로 FILL_ROWS 줄부터만
+export const FILL_ROWS = 5
+export const FILL_TABLE = "xl:[&_[data-slot=table-container]]:h-full xl:[&_table]:h-full"
+
 const timeFmt = {
   ko: new Intl.DateTimeFormat("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }),
   en: new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }),

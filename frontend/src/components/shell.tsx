@@ -4,7 +4,7 @@
 // 메뉴 묶음은 app.tsx 가 정해서 넘긴다.
 import { useQuery } from '@tanstack/react-query'
 import type { LucideIcon } from 'lucide-react'
-import { ArrowLeftRight, Bell, Bot, ChevronRight, LogOut, MessageSquare, Moon, PanelLeft, Plus, Search, ShieldCheck, Sun } from 'lucide-react'
+import { ArrowLeftRight, Bell, ChevronRight, LogOut, MessageSquare, Moon, PanelLeft, Plus, Search, ShieldCheck, Sun } from 'lucide-react'
 import { createContext, Fragment, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Link, NavLink, useNavigate } from 'react-router'
 import { api } from '@/api/client'
@@ -12,6 +12,7 @@ import type { Me } from '@/api/types'
 import { AccountMenu } from '@/components/account-menu'
 import { LangButton } from '@/components/lang-toggle'
 import { Button } from '@/components/ui/button'
+import { agentGlyph } from '@/features/agents/agent-glyph'
 import { InboxPanel } from '@/features/inbox/inbox-panel'
 import { useT } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
@@ -112,7 +113,7 @@ export function Shell({ admin, home, groups, counts, switchTo, crumbs, me, onLog
             {!collapsed && (
               <span className="grid min-w-0 leading-tight">
                 <strong className="truncate text-[15px] font-bold tracking-tight">{BRAND}</strong>
-                <small className="truncate text-xs text-muted-foreground">{admin ? t('관리자 콘솔') : 'Deep Agent Platform'}</small>
+                <small className="truncate text-xs text-muted-foreground">{admin ? t('관리자 콘솔') : 'AI Agent Platform'}</small>
               </span>
             )}
           </Link>
@@ -158,7 +159,7 @@ export function Shell({ admin, home, groups, counts, switchTo, crumbs, me, onLog
                     isActive && 'bg-sidebar-accent font-medium text-sidebar-accent-foreground',
                   )}
                 >
-                  <Icon className="size-[18px] shrink-0" aria-hidden />
+                  <Icon className="size-[18px] shrink-0 text-primary" aria-hidden />
                   {!collapsed && <span className="min-w-0 flex-1 truncate">{name}</span>}
                   <Count n={counts[path] ?? 0} rail={collapsed} />
                 </NavLink>
@@ -214,7 +215,7 @@ export function Shell({ admin, home, groups, counts, switchTo, crumbs, me, onLog
               {'/inbox' in counts && (
                 <Button type="button" variant="ghost" size="icon" className="relative" title={t('알림')} aria-label={unread ? t('알림, 읽지 않은 알림 {n}개', { n: unread }) : t('알림')}
                   aria-expanded={inboxOpen} onClick={() => setInboxOpen(true)}>
-                  <Bell className="size-[18px]" />
+                  <Bell className="size-[18px] fill-[#FACC15] text-[#A16207]" />
                   {unread > 0 && <span aria-hidden className="absolute -top-1 -right-1 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-destructive px-1 text-[10px] font-semibold leading-none text-white ring-2 ring-background">{unread > 99 ? '99+' : unread}</span>}
                 </Button>
               )}
@@ -259,7 +260,7 @@ function GlobalSearch() {
   const sessions = useQuery({ queryKey: ['chat-sessions'], queryFn: api.chat.sessions, enabled: open })
   const q = text.trim()
   const hits = q ? [
-    ...(agents.data ?? []).filter((a) => a.name.includes(q)).slice(0, 5).map((a) => ({ key: `a${a.id}`, to: `/agents/${a.id}`, name: a.name, icon: Bot })),
+    ...(agents.data ?? []).filter((a) => a.name.includes(q)).slice(0, 5).map((a) => ({ key: `a${a.id}`, to: `/agents/${a.id}`, name: a.name, icon: agentGlyph(a.name, a.description) })),
     ...(sessions.data ?? []).filter((s) => (s.title ?? '').includes(q)).slice(0, 5).map((s) => ({ key: `s${s.id}`, to: `/chat/${s.id}`, name: s.title ?? '', icon: MessageSquare })),
   ] : []
 

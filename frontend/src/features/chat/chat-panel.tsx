@@ -186,7 +186,7 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
         ) : (
           // 에이전트 답: 왼쪽 아이콘 + 이름 + 흰 말풍선
           <div key={m.id} className="grid grid-cols-[32px_minmax(0,1fr)] items-start gap-3 pr-[6%]">
-            <AgentIcon agentId={agentId} />
+            <AgentIcon agentId={agentId} name={agentName} />
             <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] justify-items-start gap-1.5">
               <span className="text-xs font-semibold text-strong">{agentName ?? '에이전트'}</span>
               {m.id === pendingId ? <RunProgress steps={m.steps ?? []} askedAt={sentAt} />
@@ -222,7 +222,7 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
         )}
         {running && !pendingId && !answered && (
           <div className="grid grid-cols-[32px_minmax(0,1fr)] items-start gap-3">
-            <AgentIcon agentId={agentId} />
+            <AgentIcon agentId={agentId} name={agentName} />
             <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] justify-items-start gap-1.5">
               <span className="text-xs font-semibold text-strong">{agentName ?? '에이전트'}</span>
               <RunProgress steps={[]} askedAt={sentAt} />

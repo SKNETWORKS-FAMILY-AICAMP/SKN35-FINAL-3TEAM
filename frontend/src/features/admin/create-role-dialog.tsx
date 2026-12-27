@@ -45,8 +45,8 @@ export function CreateRoleDialog({ roles, label, onClose }: { roles: ScreenRole[
           <div className="grid gap-1.5">
             <Label htmlFor="role-name">{t('역할 이름')}</Label>
             <div className="flex h-9 items-center rounded-md border bg-surface-2 focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/20">
-              <span className="pl-3 font-mono text-sm text-muted-foreground">{PREFIX}</span>
-              <Input id="role-name" autoFocus value={suffix} placeholder={t('예: finance_viewer')}
+              <span className="shrink-0 pl-3 font-mono text-sm">{PREFIX}</span>
+              <Input id="role-name" autoFocus value={suffix} placeholder="finance_viewer"
                 className="h-full border-0 bg-transparent pl-0.5 font-mono shadow-none focus-visible:ring-0 dark:bg-transparent"
                 onChange={(e) => setSuffix(e.target.value.trim().toLowerCase())} />
             </div>
