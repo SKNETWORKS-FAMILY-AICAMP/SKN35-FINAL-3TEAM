@@ -1,14 +1,128 @@
-# Agent Argus — 사내 업무 에이전트 플랫폼 (SKN35 FINAL 3팀)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="frontend/public/argus-eye-logo.svg">
+    <img src="frontend/public/argus-eye-logo-light.svg" width="96" alt="Agent Argus 로고">
+  </picture>
+</p>
 
-은행 직원이 자기 업무용 AI 에이전트를 만들어 쓰는 사내 플랫폼입니다.
+<h1 align="center">Agent Argus</h1>
 
-- **딥에이전트**: 직원이 이름·지시문·도구·지식 문서·서브에이전트를 골라 만든다 (deepagents · LangGraph).
-- **워크플로**: 배포한 딥에이전트를 `(agent_id, version_no)`로 이어 붙인 바깥 그래프다. 예약·메일·문서 트리거를 쓸 수 있다.
-- **권한·승인·감사**: 도구를 부를 때마다 거친다. 순서는 ABAC 권한 검사 → 필요하면 승인 → 실행 → 감사 로그.
-- **모델**
-  - 채팅: KRAFTON Raon-1-mini. RunPod 파드의 llama.cpp 서버에서 돈다.
-  - 검사: 도구 결과·문서 적재의 지시문 검사는 Raon이 공격 문장을 고르는 방식으로, 에이전트 게시 검사와 발송 전 글 검사는 Kanana Safeguard로 한다 (`backend/config/safeguard.yaml`).
-  - 외부 모델(OpenAI)은 관리자가 허용한 경우에만 쓴다.
+<p align="center">
+  <b>규제 산업을 위한 엔터프라이즈 AI 에이전트 플랫폼</b><br>
+  직원이 만들고, 플랫폼이 검증하고, 사람이 승인합니다.
+</p>
+
+<p align="center">SKN35 FINAL 3팀</p>
+
+## 소개
+
+은행 직원이 코드 없이 자기 업무용 AI 에이전트를 만들고, 반복되는 업무 프로세스를 워크플로로 자동화하는 사내 플랫폼입니다.
+에이전트가 메일을 보내거나 문서를 저장하려고 하면, 실행하기 전에 서버가 권한을 판정하고 필요하면 사람의 승인을 받습니다. 모든 과정은 수정할 수 없는 감사 로그에 남습니다.
+
+| 대화와 실행 전 승인 | 승인함 |
+|---|---|
+| ![대화 화면에서 메일 발송 승인을 요청하는 모습](frontend/src/features/landing/images/screen-chat.jpg) | ![승인자가 받는 사람과 본문을 확인하는 승인함](frontend/src/features/landing/images/screen-approvals.jpg) |
+| **홈** | **에이전트 목록** |
+| ![업무를 바로 물어보는 홈 화면](frontend/src/features/landing/images/screen-home.jpg) | ![내 에이전트와 부서·전사 공유 에이전트 목록](frontend/src/features/landing/images/screen-agents.jpg) |
+
+<sub>화면 속 이름과 내용은 예시입니다.</sub>
+
+## 주요 기능
+
+### 1. 에이전트 실행 엔진
+
+- **만들기**: 자연어, 설정 화면, 템플릿으로 지시문·도구·지식 문서·서브에이전트를 고릅니다. 결과는 `AgentSpec`이라는 선언형 명세로 저장됩니다.
+- **위임**: 메인 에이전트가 작업을 계획하고, 문서 조사·표 집계·서식 작성 같은 세부 작업을 서브에이전트(기본 14종)에 맡깁니다.
+- **공유**: 부서 공유는 부서장이, 전사 공유는 관리자가 승인합니다. 누가 만든 에이전트든 실행한 직원의 권한으로만 동작합니다.
+- **워크플로**: 저장한 에이전트를 단계로 이어 업무 프로세스를 자동화합니다. 조건 분기, 동시 실행, 승인 단계, 재시도를 지원하고 직접 실행·예약·메일 수신·문서 등록으로 시작합니다.
+
+### 2. 가드레일
+
+도구 호출은 채팅, 서브에이전트, 워크플로 어디에서 시작해도 같은 검사를 거칩니다.
+
+```mermaid
+flowchart LR
+  A["도구 호출"] --> B["반출 검사<br/>문서 등급"] --> C["권한 판정<br/>ABAC"]
+  C -->|허용| E["실행"]
+  C -->|승인 필요| D["사람 승인"] -->|승인| E
+  C -->|거부| X["차단"]
+  B -->|한도 초과| X
+  D -->|거절| X
+  E --> F["결과 검사<br/>인젝션 문장 제거"] --> G["에이전트"]
+  B & C & D & E -.-> L[("감사 로그")]
+```
+
+- **속성 기반 권한(ABAC)**: 직원의 부서·역할, 도구의 업무 영역·작업 유형을 관리자가 등록한 규칙과 대조해 허용·승인·거부를 정합니다. 맞는 규칙이 없으면 거부합니다.
+- **사람 승인**: 승인자가 받는 사람과 본문을 확인하고, 내용을 고쳐서 승인할 수도 있습니다.
+- **반출 통제**: 관리자가 허용한 외부 모델만 호출합니다. 문서 등급(일반·제한·기밀)이 한도를 넘으면 차단하고, 개인정보는 `[이메일_1]` 같은 토큰으로 바꿔 보낸 뒤 서버에서 복원합니다.
+- **프롬프트 인젝션 방어**: 도구 결과와 문서에서 공격 문장을 찾아 그 문장만 제거합니다.
+- **감사 로그**: 실행·거부·승인 이력을 남기고, DB 트리거로 수정과 삭제를 막습니다.
+
+### 3. 커넥터
+
+기존 업무 시스템을 바꾸지 않고 MCP로 연동합니다. 새 MCP 서버는 관리자가 화면에서 등록하고, 등록한 도구에도 같은 가드레일이 적용됩니다.
+
+| 연결 대상 | 할 수 있는 일 | 방식 |
+|---|---|---|
+| Gmail | 검색 · 열람 · 발송 · 예약 발송 | 자체 개발 MCP 서버, 직원별 OAuth |
+| Google Drive | 검색 · 폴더 보기 · 파일 읽기 | 자체 개발 MCP 서버, 직원별 OAuth |
+| 한국은행 ECOS | 환율 · 기준금리 조회, 기간 추이 | 자체 개발 MCP 서버 |
+| 공개 MCP | 웹 조회 · 순서도 · 화면 캡처 · 엑셀 | 버전을 고정하고 프록시로 통합 |
+
+### 4. 문서 파싱과 검색
+
+- **형식별 파서**: 확장자가 아니라 파일 내용으로 형식을 판별합니다. HWPX와 법령 파일(HWPML)은 자체 개발 파서로, PDF·엑셀·워드는 Docling에 후처리를 더해 처리합니다.
+- **조문·표 단위 청킹**: 조 하나를 청크 하나로 만들고 장·조 경로를 함께 저장합니다. 표는 행마다 `열: 값`으로 바꿔 수치의 뜻을 보존합니다.
+- **권한 안에서 검색**: 볼 수 없는 문서는 SQL 단계에서 제외하고, 벡터 검색 후보 10개를 리랭킹해 8개를 근거로 씁니다.
+
+## 시스템 구조
+
+```mermaid
+flowchart LR
+  U["직원 · 관리자"] --> W["화면<br/>React"] --> API["백엔드<br/>FastAPI"]
+  API --> ENG["에이전트 실행 엔진<br/>Deep Agents · LangGraph"]
+  ENG --> GR["가드레일<br/>권한 · 승인 · 반출 · 감사"]
+  GR --> T["내장 도구<br/>문서 검색 · 서식 · 계산"]
+  GR --> M["MCP 서버<br/>Gmail · Drive · ECOS · 공개 MCP"]
+  ENG <--> R["업무 모델<br/>Raon-1-mini"]
+  GR <--> K["검사 모델<br/>Kanana Safeguard"]
+  API --> DB[("PostgreSQL<br/>pgvector")]
+  T --> DB
+  WK["문서 적재 워커<br/>파싱 · 청킹 · 임베딩"] --> DB
+```
+
+## 기술 스택
+
+| 구분 | 사용 기술 |
+|---|---|
+| 화면 | React 19 · TypeScript · Vite · Tailwind CSS · TanStack Query · React Flow |
+| 백엔드 | Python 3.12 · FastAPI · SQLAlchemy · Alembic |
+| 에이전트 | Deep Agents · LangGraph · LangChain · MCP |
+| 모델 | 업무·인젝션 검사 KRAFTON Raon-1-mini · 지시문·발신 내용 검사 Kanana Safeguard (llama.cpp로 자체 서빙) |
+| 문서·검색 | Docling · syhwp · 자체 HWPX 파서 · KURE-v3 임베딩 · KURE-Reranker-nano |
+| 데이터베이스 | PostgreSQL 16 · pgvector |
+| 배포 | Docker Compose · Caddy · GitHub Actions · Amazon ECR · EC2 |
+
+## 평가 결과
+
+**문서 파싱**: 개발에 쓰지 않은 공공 통계 문서 21개(장문 PDF 6 · 엑셀 7 · 한글 8)로 1회 측정했습니다.
+
+| 지표 | Docling | kordoc | Argus |
+|---|---:|---:|---:|
+| PDF 표 인식 (GriTS Con) | 0.752 | 0.312 | **0.754** |
+| PDF 텍스트 재현율 | 0.975 | 0.669 | **0.996** |
+| HWPX 표 인식 | 지원 안 함 | 0.924 | **0.993** |
+| HWPX 텍스트 재현율 | 지원 안 함 | 0.999 | **1.000** |
+| 엑셀 텍스트 재현율 | 0.944 | 0.945 | **0.999** |
+
+**업무 모델 선정**: 모의 도구 과제 10개를 2회씩 실행했습니다 (A40, Q4_K_M 양자화).
+
+| 모델 | 도구 호출 성공 | 과제당 시간(중앙값) |
+|---|---:|---:|
+| **Raon-1-mini** | **20 / 20** | **3.3초** |
+| Qwen3.8-27B | 18 / 20 | 9.6초 |
+
+**검색**: 리랭킹을 적용해 정답 청크가 1위로 나온 비율이 68.8%에서 74.8%로 올랐습니다 (개발용 질의 세트).
 
 ## 폴더 구조
 
@@ -26,9 +140,13 @@ backend/
   alembic/            DB 마이그레이션
   mcp-servers/        gmail(8001) · market(8002) · drive(8003) · extra(9100, 공개 MCP 묶음)
   tests/              pytest (DB 시험은 트랜잭션 안에서 되돌림)
+  eval/               모델·검사 성능 측정 스크립트와 결과
 frontend/             Vite + React + TypeScript 화면
 data/seed_docs/       사내 문서로 넣는 공개 내규 (기업은행)
+data/dept_docs/       부서별 예시 문서
+docs/                 설계 원칙
 scripts/runpod/       Raon·Kanana 서버를 RunPod 파드에 올리는 스크립트
+scripts/deploy/       서버에서 새 버전으로 교체하는 스크립트
 ```
 
 ## 실행
@@ -143,3 +261,10 @@ cd backend && uv run pytest mcp-servers/gmail/tests  # Gmail MCP
 ```bash
 npm --prefix frontend run build                      # 화면 타입 검사 + 빌드
 ```
+
+## 더 보기
+
+- [설계 원칙](docs/설계_원칙.md)
+- [화면 API](backend/SCREEN_API.md)
+- MCP 서버: [Gmail](backend/mcp-servers/gmail/README.md) · [시장 데이터](backend/mcp-servers/market/README.md) · [Drive](backend/mcp-servers/drive/README.md)
+- [모델 서버 설치](scripts/runpod/README.md)
