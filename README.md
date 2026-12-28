@@ -14,6 +14,33 @@
 
 <p align="center">SKN35 FINAL 3팀</p>
 
+## 팀원
+
+<!-- 사진 넣기: docs/team/ 에 정사각형 사진(예: 이름.jpg)을 넣고, 그 팀원의 docs/team/photo.svg 를 사진 파일 이름으로 바꾼다 -->
+<table>
+  <tr>
+    <td align="center" width="20%"><img src="docs/team/photo.svg" width="130" alt="박종원 사진"></td>
+    <td align="center" width="20%"><img src="docs/team/photo.svg" width="130" alt="손채영 사진"></td>
+    <td align="center" width="20%"><img src="docs/team/photo.svg" width="130" alt="김도영 사진"></td>
+    <td align="center" width="20%"><img src="docs/team/photo.svg" width="130" alt="이형민 사진"></td>
+    <td align="center" width="20%"><img src="docs/team/photo.svg" width="130" alt="나치훈 사진"></td>
+  </tr>
+  <tr>
+    <td align="center" width="20%"><b>박종원</b><br><a href="https://github.com/Eurypylos0924">@Eurypylos0924</a></td>
+    <td align="center" width="20%"><b>손채영</b><br><a href="https://github.com/cchhaaee1023">@cchhaaee1023</a></td>
+    <td align="center" width="20%"><b>김도영</b><br><a href="https://github.com/Do-0-K">@Do-0-K</a></td>
+    <td align="center" width="20%"><b>이형민</b><br><a href="https://github.com/tommylee9068">@tommylee9068</a></td>
+    <td align="center" width="20%"><b>나치훈</b><br><a href="https://github.com/Nachihun">@Nachihun</a></td>
+  </tr>
+  <tr>
+    <td align="center" width="20%">문서 파서 · 청킹<br>추천 템플릿<br>서브에이전트</td>
+    <td align="center" width="20%">실행 엔진 · 워크플로<br>가드레일<br>배포</td>
+    <td align="center" width="20%">로그인 · 공유<br>권한 · 예약<br>화면 연동</td>
+    <td align="center" width="20%">화면 디자인<br>RAG 검색<br>금리 · 환율 리포트</td>
+    <td align="center" width="20%">Gmail 커넥터<br>Drive 커넥터<br>계정 연결</td>
+  </tr>
+</table>
+
 ## 소개
 
 은행 직원이 코드 없이 자기 업무용 AI 에이전트를 만들고, 반복되는 업무 프로세스를 워크플로로 자동화하는 사내 플랫폼입니다.
@@ -129,33 +156,6 @@ flowchart TB
 | Qwen3.8-27B | 18 / 20 | 9.6초 |
 
 **검색**: 리랭킹을 적용해 정답 청크가 1위로 나온 비율이 68.8%에서 74.8%로 올랐습니다 (개발용 질의 세트).
-
-## 팀원
-
-<!-- 사진 넣기: docs/team/ 에 정사각형 사진(예: 이름.jpg)을 넣고, 그 팀원의 docs/team/photo.svg 를 사진 파일 이름으로 바꾼다 -->
-<table>
-  <tr>
-    <td align="center" width="20%"><img src="docs/team/photo.svg" width="130" alt="박종원 사진"></td>
-    <td align="center" width="20%"><img src="docs/team/photo.svg" width="130" alt="손채영 사진"></td>
-    <td align="center" width="20%"><img src="docs/team/photo.svg" width="130" alt="김도영 사진"></td>
-    <td align="center" width="20%"><img src="docs/team/photo.svg" width="130" alt="이형민 사진"></td>
-    <td align="center" width="20%"><img src="docs/team/photo.svg" width="130" alt="나치훈 사진"></td>
-  </tr>
-  <tr>
-    <td align="center" width="20%"><b>박종원</b><br><a href="https://github.com/Eurypylos0924">@Eurypylos0924</a></td>
-    <td align="center" width="20%"><b>손채영</b><br><a href="https://github.com/cchhaaee1023">@cchhaaee1023</a></td>
-    <td align="center" width="20%"><b>김도영</b><br><a href="https://github.com/Do-0-K">@Do-0-K</a></td>
-    <td align="center" width="20%"><b>이형민</b><br><a href="https://github.com/tommylee9068">@tommylee9068</a></td>
-    <td align="center" width="20%"><b>나치훈</b><br><a href="https://github.com/Nachihun">@Nachihun</a></td>
-  </tr>
-  <tr>
-    <td align="center" width="20%">문서 파서 · 청킹<br>추천 템플릿<br>서브에이전트</td>
-    <td align="center" width="20%">실행 엔진 · 워크플로<br>가드레일<br>배포</td>
-    <td align="center" width="20%">로그인 · 공유<br>권한 · 예약<br>화면 연동</td>
-    <td align="center" width="20%">화면 디자인<br>RAG 검색<br>금리 · 환율 리포트</td>
-    <td align="center" width="20%">Gmail 커넥터<br>Drive 커넥터<br>계정 연결</td>
-  </tr>
-</table>
 
 ## 폴더 구조
 
