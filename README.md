@@ -41,15 +41,19 @@
 도구 호출은 채팅, 서브에이전트, 워크플로 어디에서 시작해도 같은 검사를 거칩니다.
 
 ```mermaid
-flowchart LR
-  A["도구 호출"] --> B["반출 검사<br/>문서 등급"] --> C["권한 판정<br/>ABAC"]
+flowchart TB
+  A["도구 호출"] --> B["반출 검사<br/>문서 등급"]
+  B --> C["권한 판정<br/>ABAC"]
+  B -->|한도 초과| X["차단"]
+  C -->|승인 필요| D["사람 승인"]
   C -->|허용| E["실행"]
-  C -->|승인 필요| D["사람 승인"] -->|승인| E
-  C -->|거부| X["차단"]
-  B -->|한도 초과| X
+  C -->|거부| X
+  D -->|승인| E
   D -->|거절| X
-  E --> F["결과 검사<br/>인젝션 문장 제거"] --> G["에이전트"]
-  B & C & D & E -.-> L[("감사 로그")]
+  E --> F["결과 검사<br/>인젝션 문장 제거"]
+  F --> G["에이전트"]
+  E -.-> L[("감사 로그")]
+  X -.-> L
 ```
 
 - **속성 기반 권한(ABAC)**: 직원의 부서·역할, 도구의 업무 영역·작업 유형을 관리자가 등록한 규칙과 대조해 허용·승인·거부를 정합니다. 맞는 규칙이 없으면 거부합니다.
@@ -78,17 +82,19 @@ flowchart LR
 ## 시스템 구조
 
 ```mermaid
-flowchart LR
-  U["직원 · 관리자"] --> W["화면<br/>React"] --> API["백엔드<br/>FastAPI"]
-  API --> ENG["에이전트 실행 엔진<br/>Deep Agents · LangGraph"]
-  ENG --> GR["가드레일<br/>권한 · 승인 · 반출 · 감사"]
-  GR --> T["내장 도구<br/>문서 검색 · 서식 · 계산"]
-  GR --> M["MCP 서버<br/>Gmail · Drive · ECOS · 공개 MCP"]
+%%{init: {"flowchart": {"nodeSpacing": 18}}}%%
+flowchart TB
+  U["직원 · 관리자"] --> W["화면<br/>React"]
+  W --> API["백엔드<br/>FastAPI"]
+  API --> ENG["실행 엔진<br/>Deep Agents<br/>LangGraph"]
   ENG <--> R["업무 모델<br/>Raon-1-mini"]
-  GR <--> K["검사 모델<br/>Kanana Safeguard"]
+  ENG --> GR["가드레일<br/>권한 · 승인<br/>반출 · 감사"]
+  GR <--> K["검사 모델<br/>Kanana<br/>Safeguard"]
+  GR --> T["내장 도구<br/>문서 검색<br/>서식 · 계산"]
+  GR --> M["MCP 서버<br/>Gmail · Drive<br/>ECOS · 공개 MCP"]
   API --> DB[("PostgreSQL<br/>pgvector")]
   T --> DB
-  WK["문서 적재 워커<br/>파싱 · 청킹 · 임베딩"] --> DB
+  WK["문서 적재 워커<br/>파싱 · 청킹<br/>임베딩"] --> DB
 ```
 
 ## 기술 스택
