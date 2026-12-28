@@ -11,7 +11,7 @@ from agents.deep.builder import AgentSpec, SubAgentSpec, build_agent
 from core.middleware.stack import GuardDeps, load_middleware_config, middleware_factory
 from core.run_context import RunContext
 from core.tools.registry import BusinessTool
-from permission.contracts import Decision, Principal
+from permission.contracts import Decision, PermissionResult, Principal
 from tests.fakes import ListAudit, TableChecker, call_tool, make_tools, scripted, test_catalog, tool_names
 
 PRINCIPAL = Principal(user_id="u1", roles=("teller",), attributes={"dept_id": "d1", "security_grade": 2})
@@ -89,6 +89,38 @@ async def test_ask_interrupts_then_resumes(outcome, runs):
     assert executed == (["send_mail"] if runs else [])
     assert audit.records[-1].approval == outcome
     assert audit.records[-1].executed is runs
+
+
+@pytest.mark.parametrize("why", ["denied", "new_risk", None])
+async def test_edited_text_is_judged_again_before_running(why):
+    """승인하면서 고친 글은 판정·위험 검사를 다시 받는다. 막히거나 새 위험이 나오면 실행하지 않는다."""
+    executed: list[str] = []
+    tools = make_tools(executed)
+    tools["send_mail"].metadata["editable"] = {"to": {"max_length": None}}
+
+    class Checker(TableChecker):
+        async def check(self, call):
+            if why == "denied" and call.arguments["to"] == "고침":
+                return PermissionResult(Decision.DENY, "막음")
+            return await super().check(call)
+
+    class Risk:
+        async def context(self, effect, args):
+            return {"risk": ["S1"] if why == "new_risk" and args["to"] == "고침" else []}
+
+    models = {None: scripted(call_tool("send_mail", {"to": "x"}, "c1"), AIMessage(content="끝"))}
+    audit = ListAudit()
+    deps = GuardDeps(checker=Checker({"send_mail": Decision.ASK}), audit=audit, tools=tools, content_check=Risk())
+    agent = build_agent(SPEC, tools=tools, resolve_model=lambda model_id: models[model_id],
+                        middleware=middleware_factory(load_middleware_config(), deps, test_catalog()), checkpointer=InMemorySaver())
+    first = await run(agent, {"messages": [{"role": "user", "content": "메일 보내"}]})
+    assert first["__interrupt__"][0].value["editable"] == {"to": {"max_length": None}}
+
+    state = await run(agent, Command(resume={"outcome": "approved", "edits": {"to": "고침", "몰래": "값"}}))
+
+    assert executed == ([] if why else ["send_mail"])
+    assert audit.records[-1].call.arguments == {"to": "고침"} and audit.records[-1].executed is (why is None)
+    assert tool_messages(state)[0].status == ("error" if why else "success")
 
 
 @pytest.mark.parametrize("readable", [True, False])

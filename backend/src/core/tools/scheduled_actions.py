@@ -184,7 +184,7 @@ class ScheduleMailTool:
     def __init__(self, *, user_map: dict[str, str], account_resolver: GmailAccountResolver | None = None,
                  sessions: SessionFactory = session_scope):
         self.spec = ToolSpec(
-            name="schedule_mail", display_name="메일 예약 발송", effect="send", domain="메일",
+            name="schedule_mail", display_name="메일 예약 발송", effect="send", domain="메일", editable=("subject", "body"),
             description="본인 Gmail로 메일을 정해진 시각에 예약 발송합니다. 발송 전에 기존 권한·승인 절차를 거칩니다. 시간대 없는 시각은 서울 시간이며 1분 뒤부터 1년 이내로 지정합니다.",
             parameters=MailArgs.model_json_schema(),
         )

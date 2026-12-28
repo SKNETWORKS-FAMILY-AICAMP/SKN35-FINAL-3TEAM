@@ -18,6 +18,7 @@ class ToolSpec:
     domain: str = ""
     requires_approval: bool = False
     destructive: bool = False  # 있던 내용을 덮어쓰거나 지운다. 승인 카드에 경고로 보인다
+    editable: tuple[str, ...] = ()  # 결정할 사람이 승인하면서 고칠 수 있는 글 인자 (메일 제목·본문). 받는 사람처럼 대상을 바꾸는 인자는 넣지 않는다
 
     @property
     def label(self) -> str:

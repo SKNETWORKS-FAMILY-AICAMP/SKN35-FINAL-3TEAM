@@ -47,6 +47,7 @@ class GmailTool:
         display_name, description, model = MAIL_TOOLS[name]
         self.spec = ToolSpec(name=name, display_name=display_name, description=description,
                              effect="send" if name == "send_mail" else "read", domain="메일",
+                             editable=("subject", "body") if name == "send_mail" else (),
                              parameters=model.model_json_schema())
         self._model = model
         self.server = server

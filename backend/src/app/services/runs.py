@@ -23,6 +23,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command, Interrupt
 from sqlalchemy import text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.model_usage import Kind, Measured, UsageStore, measure
@@ -69,9 +70,32 @@ class ApprovalError(Exception):
     """없거나, 이미 결정됐거나, 결정할 권한이 없는 승인."""
 
 
+class ApprovalEditError(ApprovalError):
+    """승인하면서 고친 값을 쓸 수 없음 (고칠 수 없는 칸, 빈 값, 너무 긴 글)."""
+
+
+def _checked_edits(payload: Mapping[str, Any], edits: Mapping[str, str] | None, outcome: str) -> dict[str, str]:
+    """고친 값 중 실제로 달라진 것. 결정할 사람(요청자 본인 또는 지정 승인자)이 승인할 때만 고칠 수 있다."""
+    before = payload.get("arguments") or {}
+    changed = {name: value for name, value in (edits or {}).items() if value != before.get(name)}
+    if not changed:
+        return {}
+    editable = payload.get("editable") or {}
+    if outcome != "approved" or not set(changed) <= set(editable):
+        raise ApprovalEditError("이 요청에서는 고칠 수 없는 내용입니다.")
+    for name, value in changed.items():
+        limit = editable[name].get("max_length")
+        if not value.strip():
+            raise ApprovalEditError("고친 내용이 비어 있습니다.")
+        if limit and len(value) > limit:
+            raise ApprovalEditError(f"고친 내용이 너무 깁니다. {limit}자까지 쓸 수 있습니다.")
+    return changed
+
+
 class ApprovalStore(Protocol):
     async def open(self, ticket: ApprovalTicket) -> int: ...
-    async def decide(self, approval_id: int, decider: str, outcome: ApprovalOutcome) -> Decided: ...
+    async def decide(self, approval_id: int, decider: str, outcome: ApprovalOutcome,
+                     edits: Mapping[str, str] | None = None) -> Decided: ...
     async def expire_due(self) -> list[Decided]: ...
 
 
@@ -145,25 +169,31 @@ class DbApprovalStore:
             await s.commit()
             return row_id
 
-    async def decide(self, approval_id: int, decider: str, outcome: ApprovalOutcome) -> Decided:
+    async def decide(self, approval_id: int, decider: str, outcome: ApprovalOutcome,
+                     edits: Mapping[str, str] | None = None) -> Decided:
+        """edits: 승인하면서 고친 글 인자. 처음 값은 payload.arguments 에 그대로 두고 payload.edits 에 따로 남긴다."""
         if outcome not in APPROVAL_OUTCOMES:
             raise ApprovalError(f"알 수 없는 결정입니다: {outcome}")
         async with self.sessions() as s:
             row = (await s.execute(text("""
-                SELECT a.thread_id, a.status, a.kind, coalesce(ap.login_id, rq.login_id) AS allowed
+                SELECT a.thread_id, a.status, a.kind, a.payload, coalesce(ap.login_id, rq.login_id) AS allowed
                 FROM approval_request a JOIN users rq ON rq.id = a.requester_user_id
                 LEFT JOIN users ap ON ap.id = a.approver_user_id
-                WHERE a.id = :i"""), {"i": approval_id})).one_or_none()
+                WHERE a.id = :i""").columns(payload=JSONB), {"i": approval_id})).one_or_none()
             if row is None or row.kind == "wait":
                 raise ApprovalError("승인 요청을 찾을 수 없습니다")
             if row.allowed != decider:
                 raise ApprovalError("이 승인을 결정할 권한이 없습니다")
+            changed = _checked_edits(row.payload, edits, outcome)
             # 같은 실행의 대기 건을 잠가서 동시에 결정해도 한 번만 이어 가게 한다
             await s.execute(text("SELECT id FROM approval_request WHERE thread_id = :t FOR UPDATE"), {"t": row.thread_id})
             updated = await s.execute(text("""
                 UPDATE approval_request SET status = :o, decided_at = now(),
-                       decided_by = (SELECT id FROM users WHERE login_id = :d)
-                WHERE id = :i AND status = 'pending'"""), {"o": outcome, "d": decider, "i": approval_id})
+                       decided_by = (SELECT id FROM users WHERE login_id = :d),
+                       payload = payload || CAST(:edits AS JSONB)
+                WHERE id = :i AND status = 'pending'"""), {
+                "o": outcome, "d": decider, "i": approval_id,
+                "edits": json.dumps({"edits": changed} if changed else {}, ensure_ascii=False)})
             if updated.rowcount == 0:
                 raise ApprovalError("이미 결정된 승인입니다")
             decided = await self._collect(s, row.thread_id)
@@ -197,8 +227,9 @@ class DbApprovalStore:
         rows = await s.execute(text("""
             UPDATE approval_request SET resumed_at = now()
             WHERE thread_id = :t AND resumed_at IS NULL AND status <> 'pending'
-            RETURNING interrupt_id, status"""), {"t": thread})
-        return Decided(thread_id=thread, resume={iid: {"outcome": status} for iid, status in rows} or None)
+            RETURNING interrupt_id, status, payload -> 'edits' AS edits""").columns(edits=JSONB), {"t": thread})
+        return Decided(thread_id=thread, resume={
+            iid: {"outcome": status, **({"edits": edits} if edits else {})} for iid, status, edits in rows} or None)
 
 
 # ── 실행 ────────────────────────────────────────────────

@@ -11,12 +11,15 @@ import uuid
 
 import pytest
 from langchain_core.messages import AIMessage
+from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Interrupt
 from sqlalchemy import text
+from sqlalchemy.dialects.postgresql import JSONB
 
 from agents.deep.builder import AgentSpec, SubAgentSpec, build_agent
-from app.services.runs import ApprovalError, DbApprovalStore, Runner, ticket_from_interrupt
+from app.services.runs import ApprovalEditError, ApprovalError, DbApprovalStore, Runner, ticket_from_interrupt
+from core.middleware.permission import _as_executed
 from core.middleware.stack import GuardDeps, load_middleware_config, middleware_factory
 from core.run_context import RunContext
 from permission.contracts import Principal
@@ -53,9 +56,9 @@ def ai_calls(*calls):
     return AIMessage(content="", tool_calls=[{"name": n, "args": a, "id": i, "type": "tool_call"} for n, a, i in calls])
 
 
-def setup_agent(sessions, model, executed, *, spec=None, checkpointer=None):
+def setup_agent(sessions, model, executed, *, spec=None, checkpointer=None, tools=None):
     stores = build_permission_stores(load_permission_config(), sessions)
-    tools = make_tools(executed)
+    tools = tools or make_tools(executed)
     deps = GuardDeps(checker=stores.checker, audit=stores.audit, tools=tools, doc_grades=stores.doc_grades)
     graph = build_agent(spec or AgentSpec(name="m", system_prompt="", tools=("send_mail",)), tools=tools,
                         resolve_model=lambda _: model,
@@ -99,6 +102,58 @@ async def test_approve_or_reject_then_resume(sessions, outcome, sent, reply):
         audit = (await s.execute(text("SELECT approval, executed FROM audit_log WHERE tool_name = 'send_mail' "
                                     "AND user_id = (SELECT id FROM users WHERE login_id = 't-alice')"))).all()
     assert [tuple(r) for r in audit] == [(outcome, outcome == "approved")]
+
+
+@needs_db
+async def test_text_can_be_fixed_while_approving(sessions):
+    """승인하면서 고친 제목으로 보내고, 처음 값은 승인 기록에 남는다. 받는 사람처럼 고칠 수 없는 칸·빈 값·긴 글은 막는다."""
+    sent: list[dict] = []
+    tools = make_tools([])
+
+    @tool
+    def send_mail(to: str, subject: str) -> str:
+        """메일을 보낸다."""
+        sent.append({"to": to, "subject": subject})
+        return "보냄"
+
+    send_mail.metadata = {**tools["send_mail"].metadata, "editable": {"subject": {"max_length": 10}}}
+    model = scripted(ai_calls(("send_mail", {"to": "x", "subject": "초안"}, "c1")), AIMessage(content="끝"))
+    graph, runner, store = setup_agent(sessions, model, [], tools={**tools, "send_mail": send_mail})
+
+    [approval_id] = (await runner.start(graph, thread_id="th-edit", ctx=ALICE, inputs=INPUT)).approvals
+    for outcome, bad in (("approved", {"to": "y"}), ("approved", {"subject": "  "}), ("approved", {"subject": "가" * 11}),
+                         ("rejected", {"subject": "고침"})):
+        with pytest.raises(ApprovalEditError):
+            await store.decide(approval_id, "t-alice", outcome, bad)
+    decided = await store.decide(approval_id, "t-alice", "approved", {"subject": "고친 제목"})
+    assert list(decided.resume.values()) == [{"outcome": "approved", "edits": {"subject": "고친 제목"}}]
+    done = await runner.resume(graph, thread_id="th-edit", ctx=ALICE, decisions=decided.resume)
+
+    assert sent == [{"to": "x", "subject": "고친 제목"}]
+    messages = done.state["messages"]  # 대화 기록은 처음 값 그대로, 모델에는 실제로 보낸 값으로 보인다
+    before, seen = (next(m for m in ms if m.type == "ai" and m.tool_calls).tool_calls[0]["args"] for ms in (messages, _as_executed(messages)))
+    assert (before["subject"], seen) == ("초안", {"to": "x", "subject": "고친 제목"})
+    async with sessions() as s:
+        payload = await s.scalar(text("SELECT payload FROM approval_request WHERE id = :i").columns(payload=JSONB), {"i": approval_id})
+        logged = (await s.execute(text("SELECT arguments, context FROM audit_log WHERE tool_name = 'send_mail' AND executed "
+                                       "AND user_id = (SELECT id FROM users WHERE login_id = 't-alice')")
+                                  .columns(arguments=JSONB, context=JSONB))).all()
+    assert payload["arguments"]["subject"] == "초안" and payload["edits"] == {"subject": "고친 제목"}
+    assert [r.context["approval_edits"] for r in logged] == [["subject"]]
+
+
+@needs_db
+async def test_named_approver_fixes_the_text_and_requester_cannot(sessions):
+    """승인자가 따로 있으면 그 사람만 고쳐서 승인한다. 그대로 승인하면 고친 것으로 남지 않는다."""
+    store = DbApprovalStore(sessions)
+    for n, subject, resumed in ((1, "고친 제목", {"outcome": "approved", "edits": {"subject": "고친 제목"}}),
+                                (2, "초안", {"outcome": "approved"})):
+        approval_id = await store.open(ticket_from_interrupt(Interrupt(value={
+            "type": "approval", "tool": "send_mail", "approver": "t-eve", "arguments": {"subject": "초안"},
+            "editable": {"subject": {"max_length": 10}}}, id=f"i-{n}"), f"th-eve-{n}", ALICE))
+        with pytest.raises(ApprovalError, match="권한"):
+            await store.decide(approval_id, "t-alice", "approved", {"subject": subject})
+        assert list((await store.decide(approval_id, "t-eve", "approved", {"subject": subject})).resume.values()) == [resumed]
 
 
 @needs_db

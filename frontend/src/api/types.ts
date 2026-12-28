@@ -438,6 +438,7 @@ export type ApprovalBox = 'to_decide' | 'requested'
 export interface ApprovalDecisionRequest {
   outcome: ApprovalOutcome
   comment?: string
+  edits?: Record<string, string> // 승인하면서 고친 글 인자 (payload.editable 에 있는 것만)
 }
 export interface ApprovalDecisionResponse {
   approval: Approval
