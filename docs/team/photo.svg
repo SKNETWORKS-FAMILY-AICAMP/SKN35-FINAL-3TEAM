@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 140 140" role="img" aria-label="사진 자리">
+  <defs><clipPath id="c"><rect width="140" height="140" rx="16"/></clipPath></defs>
+  <g clip-path="url(#c)">
+    <rect width="140" height="140" fill="#e8edf6"/>
+    <circle cx="70" cy="56" r="24" fill="#b4c0d6"/>
+    <path d="M22 140c0-30 21-48 48-48s48 18 48 48z" fill="#b4c0d6"/>
+  </g>
+</svg>
