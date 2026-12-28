@@ -519,8 +519,9 @@ export interface SwitchCase {
 }
 export type SwitchNodeData = { label: string; attr: string; cases: SwitchCase[] }
 
-export type ParallelNodeData = { label: string } // 이어진 갈래를 모두 동시에 실행
-export type MergeNodeData = { label: string; wait: 'all' | 'any' } // 들어오는 갈래를 모두(all) 또는 먼저 끝난 하나(any) 기다렸다 다음으로
+// 예전 워크플로에만 있는 칸. 이제 여러 단계로 바로 이으면 동시에 돌고, 선이 모이는 단계가 알아서 기다린다 (N 의 wait)
+export type ParallelNodeData = { label: string }
+export type MergeNodeData = { label: string }
 
 // 반복: 목록의 항목마다 고른 에이전트를 실행한다. 항목은 {{item}}, 결과 목록은 {{노드id.results}}
 export type LoopNodeData = RunPolicy & {
@@ -548,7 +549,9 @@ export type NotifyNodeData = { label: string; channel: 'inbox' | 'mail'; to_user
 // 메모: 캔버스 설명. 실행하지 않는다
 export type NoteNodeData = { label: string; text: string }
 
-type N<T extends string, D> = { id: string; type: T; position: XY; data: D }
+// wait: 선이 둘 이상 들어올 때 모두(all, 기본) 또는 먼저 끝난 하나(any) 기다렸다 시작
+export type JoinWait = 'all' | 'any'
+type N<T extends string, D> = { id: string; type: T; position: XY; data: D & { wait?: JoinWait } }
 export type WorkflowNode =
   | N<'start', StartNodeData> | N<'end', EndNodeData>
   | N<'agent', AgentNodeData> | N<'approval', ApprovalNodeData>

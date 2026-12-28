@@ -23,7 +23,7 @@ from typing import Any
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langchain_core.tools import BaseTool
 
-from agents.workflow.compiler import LOOP_DONE
+from agents.workflow.compiler import JOIN, LOOP_DONE
 from agents.workflow.nodes import error_text
 from core.renamed_tools import renamed_tools
 
@@ -282,7 +282,7 @@ def workflow_progress(publish: Callable[[dict], None], loops: frozenset[str] = f
             return
         name = str(data.get("name") or "")
         node_id, _, part = name.partition("__")  # 반복 칸의 칸id__item · 칸id__done 도 칸id 로 본다
-        if not node_id:  # __start__ 같은 그래프 안쪽 노드
+        if not node_id or f"__{part}" == JOIN:  # __start__ 같은 그래프 안쪽 노드, 갈래를 기다리는 앞자리
             return
         if "result" not in data:
             publish({"type": "node", "node_id": node_id, "status": "running"})

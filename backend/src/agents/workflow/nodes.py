@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from functools import cache, partial
@@ -20,6 +20,7 @@ from typing import Annotated, Any, Literal, NotRequired, TypedDict
 from langchain.agents.middleware import AgentMiddleware, ToolCallRequest
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import BaseTool
+from langgraph.channels import Topic
 from langgraph.errors import GraphBubbleUp, GraphInterrupt
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolRuntime
@@ -44,6 +45,7 @@ Op = Literal["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "contains"]
 class _Data(BaseModel):
     model_config = ConfigDict(extra="ignore")
     label: str = ""
+    wait: Literal["all", "any"] = "all"  # 선이 둘 이상 들어올 때: 올 갈래가 모두 끝나면 / 먼저 끝난 갈래로 바로
 
 
 class FieldDef(BaseModel):
@@ -118,11 +120,11 @@ class SwitchData(_Data):
 
 
 class ParallelData(_Data):
-    pass
+    """예전 워크플로의 병렬 칸. 여러 칸으로 이으면 저절로 동시에 돌아 하는 일이 없다."""
 
 
 class MergeData(_Data):
-    wait: Literal["all", "any"] = "all"
+    """예전 워크플로의 합치기 칸. 이제 어느 칸이든 선이 모이면 기다린다 (wait)."""
 
 
 class LoopData(RunPolicy):
@@ -231,6 +233,8 @@ class WorkflowState(TypedDict):
     result: NotRequired[Annotated[dict[str, Any], _merge]]  # 종료 칸이 내보낸 값
     stopped: NotRequired[dict[str, Any]]  # 반려 갈래가 없어 멈춘 자리
     loop: NotRequired[dict[str, Any]]  # 반복 칸 항목 하나를 돌 때만 (Send 로 받는다)
+    moved: NotRequired[Annotated[list[str], Topic(str)]]  # 바로 앞 차례에 끝난 그래프 노드 이름 (차례마다 비워진다)
+    passed: NotRequired[Annotated[dict[str, bool], _merge]]  # 먼저 온 갈래로 이미 지나간 칸 (wait=any)
 
 
 # 앞 칸들이 남겨 뒤 칸이 보는 상태. 값을 넘길 때는 읽은 문서의 등급도 꼭 같이 넘긴다 (등급이 빠지면 발송·외부 모델 검사가 풀린다)
@@ -391,8 +395,31 @@ def policy(node_id: str, data: RunPolicy, run: Node,
     return guarded
 
 
+def marked(name: str, run: Node, reopened: Callable[[Mapping[str, Any]], Iterable[str]]) -> Node:
+    """끝난 자리(moved)를 남겨, 선이 모이는 칸이 아직 올 갈래가 있는지 알 수 있게 한다.
+    reopened: 되돌아가는 연결로 나갈 때 다시 처음부터 기다릴 칸들."""
+    async def done(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
+        update = await run(state, runtime)
+        return {**update, "moved": [name], "passed": dict.fromkeys(reopened(update), False)}
+
+    return done
+
+
+def join_node(name: str, node_id: str, wait: Literal["all", "any"], coming: Callable[[Mapping[str, Any]], bool]) -> Node:
+    """선이 둘 이상 들어오는 칸의 앞자리. 갈래가 올 때마다 불린다.
+    all: 더 올 갈래(coming)가 있으면 다음 차례에 다시 본다. any: 처음 온 갈래로 지나가고 늦게 온 갈래는 여기서 끝난다."""
+    async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> Command:
+        if state.get("stopped") or (wait == "any" and (state.get("passed") or {}).get(node_id)):
+            return Command(update={"moved": []})
+        if wait == "all" and coming(state):
+            return Command(update={"moved": [name]}, goto=name)
+        return Command(update={"moved": [name], "passed": {node_id: True} if wait == "any" else {}}, goto=node_id)
+
+    return run
+
+
 def passthrough(node_id: str) -> Node:
-    """시작·병렬 칸: 하는 일 없이 지나간다 (진행 화면에 완료로 보이게 값만 남긴다)."""
+    """시작·병렬·합치기 칸: 하는 일 없이 지나간다 (진행 화면에 완료로 보이게 값만 남긴다)."""
     async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
         return {"values": {node_id: {}}}
 
@@ -494,16 +521,6 @@ def switch_node(node_id: str, data: SwitchData) -> Node:
     async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
         case = next((c.id for c in data.cases if holds(c.attr or data.attr, c.op, c.value, state)), "default")
         return {"values": {node_id: {"branch": case}}}
-
-    return run
-
-
-def merge_node(node_id: str) -> Node:
-    """합류. wait=all 은 그래프 연결이 모든 갈래를 기다린 뒤 한 번 부르고,
-    wait=any 는 먼저 온 갈래에서 다음으로 가고 늦게 온 갈래는 여기서 끝난다 (arrivals 로 센다)."""
-    async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
-        before = ((state.get("values") or {}).get(node_id) or {}).get("arrivals", 0)
-        return {"values": {node_id: {"arrivals": before + 1}}}
 
     return run
 

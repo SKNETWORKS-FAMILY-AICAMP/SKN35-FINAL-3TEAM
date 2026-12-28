@@ -30,11 +30,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { CanvasDecor, dressEdges, EDGE_COLOR, FIT_VIEW, MIN_ZOOM, PastRunCanvas } from '@/features/workflow/canvas'
-import { findProblems, references, type Problem } from '@/features/workflow/checks'
+import { findProblems, reach, references, type Problem } from '@/features/workflow/checks'
 import { Inspector } from '@/features/workflow/inspector'
 import { useWorkflowNames } from '@/features/workflow/names'
 import { NewAgentDialog, type AgentRef } from '@/features/workflow/new-agent-dialog'
-import { ADDABLE, agentItem, DND_TYPE, PaletteList, useAgentOrigin, type PaletteItem } from '@/features/workflow/palette'
+import { ADDABLE, AddBeside, agentItem, DND_TYPE, PaletteList, useAgentOrigin, type PaletteItem } from '@/features/workflow/palette'
 import { RunDialog } from '@/features/workflow/run-dialog'
 import { fromScalars, inputsReady, toScalars, type Scalar } from '@/features/workflow/run-input-values'
 import { applyEvent, loadRun, newRun, resultsOf, stepNeeds, stepStatuses, useRunRecord, type RunView } from '@/features/workflow/run-model'
@@ -45,7 +45,7 @@ import { StartTest, StepTest } from '@/features/workflow/step-result'
 import { TriggerSettings } from '@/features/workflow/triggers'
 import { VersionsDialog } from '@/features/workflow/versions-dialog'
 import {
-  autoLayout, branchesOf, fieldPaths, fromFlow, inputNames, kindOf, nextKey, nodeTypes, START_ID, TILE, toFlow, toFlowEdge, upstreamOf, type FlowNode,
+  autoLayout, branchesOf, fieldPaths, forwardEdges, fromFlow, inputNames, joinsOf, kindOf, nextKey, nodeTypes, START_ID, TILE, toFlow, toFlowEdge, upstreamOf, type FlowNode,
 } from '@/features/workflow/nodes'
 import { orderSteps, StepList } from '@/features/workflow/step-list'
 import { useT } from '@/lib/i18n'
@@ -60,6 +60,7 @@ type Clip = { nodes: FlowNode[]; edges: Edge[] }
 const STEP_GAP = { x: 300, y: 130 } // 끼워 넣은 노드를 캔버스에 놓을 때 앞 노드와의 간격 (자리가 차 있으면 아래로)
 const EDGE_ROOM = 24 // 고른 칸이 캔버스 가장자리에서 떨어져 있어야 하는 거리 (화면 픽셀)
 const TOOLBAR_ROOM = 60 // 고른 칸 위에 뜨는 실행 단추까지 보이려면 위쪽에 있어야 하는 거리
+const FLOATING = 'bg-card shadow-md dark:bg-card dark:hover:bg-muted' // 고른 칸 위에 뜨는 단추. 다른 칸을 덮으므로 어두운 화면에서도 비치지 않게
 const HISTORY_MAX = 100 // 실행 취소로 되돌릴 수 있는 횟수
 const MERGE_MS = 1000 // 같은 칸을 이어서 고치면 실행 취소 한 번으로 묶는다
 const PASTE_OFFSET = 40 // 붙여넣기·복제한 노드를 원래 자리에서 비켜 놓는 거리
@@ -209,9 +210,10 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
   const captions = Object.fromEntries(nodes.map((n) => [n.id, captionOf(n)]))
   const problems = editable ? findProblems(nodes, edges, inputs, { agents: names.agents, tools: names.tools, workflows: others, triggers }, t) : []
   const stepStatus = stepStatuses(run)
-  const shown = nodes.map((n) => ({ ...n, data: { ...n.data, caption: captions[n.id], names: inputNames(inputs), status: stepStatus[n.id], problem: problems.find((x) => x.nodeId === n.id)?.text } }) as FlowNode)
-  const selected = nodes.find((n) => n.id === selectedId) ?? null
   const startId = nodes.find((n) => n.type === 'start')?.id ?? START_ID
+  const joins = joinsOf(edges, startId)
+  const shown = nodes.map((n) => ({ ...n, data: { ...n.data, caption: captions[n.id], names: inputNames(inputs), status: stepStatus[n.id], problem: problems.find((x) => x.nodeId === n.id)?.text, first: joins.has(n.id) && n.data.wait === 'any' } }) as FlowNode)
+  const selected = nodes.find((n) => n.id === selectedId) ?? null
   const upstream = selected ? upstreamOf(selected.id, edges) : new Set<string>()
   const seen = Object.fromEntries([...results].map(([id, step]) => [id, step.output])) // 지난 실행에서 본 결과 값
   const vars = fieldPaths(nodes.filter((n) => upstream.has(n.id)), inputs, t, seen)
@@ -248,7 +250,8 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
     // 사이에 끼울 때는 뒤 칸들을 오른쪽으로 밀고 그 자리에 놓는다
     const room = next && (before || next.position.x > anchor!.position.x) ? next.position : undefined
     const push = (n: FlowNode) => (room && n.position.x >= room.x ? { ...n, position: { x: n.position.x + STEP_GAP.x, y: n.position.y } } : n)
-    const pos = room ? { ...room } : anchor ? { x: anchor.position.x + STEP_GAP.x, y: anchor.position.y } : { x: 40, y: 120 }
+    // 여러 단계가 모이는 앞에 끼울 때는 고른 단계와 같은 줄에 (다른 갈래의 선이 지나는 자리를 피한다)
+    const pos = room ? { x: room.x, y: !before && joins.has(next!.id) ? anchor!.position.y : room.y } : anchor ? { x: anchor.position.x + STEP_GAP.x, y: anchor.position.y } : { x: 40, y: 120 }
     while (nodes.map(push).some((n) => Math.abs(n.position.x - pos.x) < STEP_GAP.x * 0.8 && Math.abs(n.position.y - pos.y) < STEP_GAP.y)) pos.y += STEP_GAP.y
     const node = { id, type: p.type, position: pos, data } as FlowNode
     const exit = branchesOf(node)[0]
@@ -264,18 +267,34 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
       ? toFlowEdge({ id: e.id, source: id, target: e.target, branch: exit.id }) : e)))
     addNodes([node], anchor ? [toFlowEdge({ id: newEdgeId(), source: anchor.id, target: id, branch })] : [])
   }
-  // 노드 하나를 지우면 앞 노드와 뒤 노드(첫 갈래)를 바로 잇는다 (단계 목록이 끊기지 않게)
+  // 고른 단계와 동시에 할 단계를 옆에 넣는다. 앞 단계(되돌아오는 선은 빼고)와 다음 단계(첫 갈래)에 똑같이 잇는다
+  const insertBeside = (beside: FlowNode, p: PaletteItem) => {
+    const data = makeData(p)
+    if (!data) return
+    const [id] = nextIds(takenIds(), 1)
+    const node = { id, type: p.type, position: { ...beside.position }, data } as FlowNode
+    while (nodes.some((n) => Math.abs(n.position.x - node.position.x) < STEP_GAP.x * 0.8 && Math.abs(n.position.y - node.position.y) < STEP_GAP.y)) node.position.y += STEP_GAP.y
+    const [from, exit] = [branchesOf(beside)[0], branchesOf(node)[0]]
+    remember()
+    addNodes([node], [
+      ...forwardEdges(edges, startId).filter((e) => e.target === beside.id).map((e) => ({ source: e.source, target: id, branch: e.sourceHandle ?? undefined })),
+      ...edges.filter((e) => e.source === beside.id && (e.sourceHandle ?? undefined) === from?.id).map((e) => ({ source: id, target: e.target, branch: exit?.id })),
+    ].map((e) => toFlowEdge({ id: newEdgeId(), ...e })))
+  }
+  // 노드 하나를 지우면 앞 노드와 뒤 노드들(첫 갈래)을 바로 잇는다 (단계 목록이 끊기지 않게). 동시에 하던 다른 단계를 거쳐 이미 닿으면 잇지 않는다
   const deleteNode = (id: string) => {
     const n = nodes.find((x) => x.id === id)
     if (!n || n.type === 'start') return
     const first = branchesOf(n)[0]
-    const next = first && edges.find((e) => e.source === id && (e.sourceHandle ?? undefined) === first.id)
+    const next = first ? edges.filter((e) => e.source === id && (e.sourceHandle ?? undefined) === first.id).map((e) => e.target) : []
     const incoming = edges.filter((e) => e.target === id)
+    const rest = edges.filter((e) => e.source !== id && e.target !== id)
+    const reached = (from: Edge) => reach(rest, rest.filter((e) => e.source === from.source && e.sourceHandle === from.sourceHandle).map((e) => e.target))
     remember()
     setNodes((ns) => ns.filter((x) => x.id !== id))
     setEdges((es) => [
       ...es.filter((e) => e.source !== id && e.target !== id),
-      ...(next ? incoming.map((e) => ({ ...e, id: newEdgeId(), target: next.target })) : []),
+      ...incoming.flatMap((e) => next.filter((target) => !reached(e).has(target)).map((target) => ({ ...e, id: newEdgeId(), target }))),
     ])
     if (selectedId === id) setSelectedId(null)
   }
@@ -533,6 +552,7 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
   const list = view === 'list' && !pastId
   const inspecting = selected && !pastId
   const testable = can('workflows.run') && selected?.type !== 'note'
+  const canBeside = editable && !!selected && !['start', 'end', 'note'].includes(selected.type)
   const tabbed = selected?.type !== 'note' && (testable || selected?.id !== startId)
 
   return (
@@ -666,6 +686,7 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
                       )
                     })}
                   </div>
+                  {canBeside && <AddBeside agents={agents} className="mt-3" onAdd={(p) => insertBeside(selected, p)} />}
                   {nodes.length <= 1 && (
                     <button type="button" className="mt-3 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-primary hover:underline" onClick={() => setDialog('draft')}>
                       <Sparkles className="size-3.5" /> {t('AI로 초안 생성')}
@@ -715,11 +736,14 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
                   <Button variant="outline" size="sm" className="bg-card" onClick={() => tidy()}><LayoutGrid /> {t('자동 정렬')}</Button>
                 </>}
               </Panel>
-              {selected && testable && picked().length === 1 && (
-                <NodeToolbar nodeId={selected.id} isVisible position={Position.Top}>
-                  <Button size="sm" variant="outline" className="bg-card shadow-md" disabled={activeRun || runBusy} onClick={() => void startTest(selected.id === startId ? undefined : selected)}>
-                    <Play /> {selected.id === startId ? t('처음부터 실행') : t('이 단계만 실행')}
-                  </Button>
+              {selected && (testable || canBeside) && picked().length === 1 && (
+                <NodeToolbar nodeId={selected.id} isVisible position={Position.Top} className="flex gap-1.5">
+                  {testable && (
+                    <Button size="sm" variant="outline" className={FLOATING} disabled={activeRun || runBusy} onClick={() => void startTest(selected.id === startId ? undefined : selected)}>
+                      <Play /> {selected.id === startId ? t('처음부터 실행') : t('이 단계만 실행')}
+                    </Button>
+                  )}
+                  {canBeside && <AddBeside agents={agents} className={FLOATING} onAdd={(p) => insertBeside(selected, p)} />}
                 </NodeToolbar>
               )}
             </ReactFlow>
@@ -775,6 +799,7 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
               ) : <Inspector
                 key={selected.id}
                 node={selected}
+                before={joins.get(selected.id)?.map((id) => nodes.find((n) => n.id === id)?.data.label ?? id)}
                 inputs={inputs}
                 usedBy={usedBy}
                 newInput={newInput}

@@ -3,7 +3,7 @@
 import type { FieldDef, WorkflowGraph, WorkflowNode } from '@/api/types'
 import { useT } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
-import { branchesOf, inputNames, kindOf, STATUS_LABEL, TILE, type RunStatus } from './nodes'
+import { branchesOf, forwardEdges, inputNames, joinsOf, kindOf, START_ID, STATUS_LABEL, TILE, type RunStatus } from './nodes'
 
 const STATUS_RING: Record<RunStatus, string> = {
   running: 'ring-2 ring-primary animate-pulse',
@@ -13,14 +13,15 @@ const STATUS_RING: Record<RunStatus, string> = {
   skipped: 'opacity-40',
 }
 
-// 선을 따라간 순서. 어디에도 이어지지 않은 노드도 뒤에 붙는다.
+// 선을 따라간 순서. 선이 모이는 노드는 앞 노드가 모두 나온 뒤에 나온다. 어디에도 이어지지 않은 노드도 뒤에 붙는다.
 export function orderSteps(g: WorkflowGraph): WorkflowNode[] {
   const nodes = g.nodes.filter((n) => n.type !== 'note')
   const rank = (n: WorkflowNode, branch?: string) => branchesOf(n).findIndex((b) => (b.id ?? undefined) === branch)
   const seen = new Set<string>()
   const order: WorkflowNode[] = []
-  const visit = (id: string) => {
-    if (seen.has(id)) return
+  const forward = forwardEdges(g.edges, nodes.find((n) => n.type === 'start')?.id ?? START_ID)
+  const visit = (id: string, force = false) => {
+    if (seen.has(id) || (!force && forward.some((e) => e.target === id && !seen.has(e.source)))) return
     seen.add(id)
     const n = nodes.find((x) => x.id === id)
     if (!n) return
@@ -29,7 +30,7 @@ export function orderSteps(g: WorkflowGraph): WorkflowNode[] {
   }
   nodes.filter((n) => n.type === 'start').forEach((n) => visit(n.id))
   nodes.filter((n) => !g.edges.some((e) => e.target === n.id)).forEach((n) => visit(n.id))
-  nodes.forEach((n) => visit(n.id))
+  nodes.forEach((n) => visit(n.id, true))
   return order
 }
 
@@ -53,7 +54,8 @@ export function StepList({ graph, captions, selectedId, status, onSelect }: {
   const order = orderSteps(graph)
   const names = inputNames(graph.inputs)
   const label = (id: string | undefined) => graph.nodes.find((n) => n.id === id)?.data.label ?? t('여기서 끝')
-  const target = (n: WorkflowNode, b?: string) => label(graph.edges.find((e) => e.source === n.id && (e.branch ?? undefined) === b)?.target)
+  const targets = (n: WorkflowNode, b?: string) => graph.edges.filter((e) => e.source === n.id && (e.branch ?? undefined) === b).map((e) => label(e.target))
+  const joins = joinsOf(graph.edges, graph.nodes.find((n) => n.type === 'start')?.id ?? START_ID)
   const agentNo = new Map(order.filter((n) => n.type === 'agent').map((n, i) => [n.id, i + 1]))
 
   return (
@@ -83,11 +85,19 @@ export function StepList({ graph, captions, selectedId, status, onSelect }: {
                   {k.summary(data, t)}
                   {n.type === 'start' && ` · ${t('입력 {list}', { list: graph.inputs.length ? graph.inputs.map((f) => f.description || f.key).join(', ') : t('없음') })}`}
                 </span>
+                {joins.has(n.id) && (
+                  <span className="mt-0.5 block text-xs text-muted-foreground">
+                    {t(n.data.wait === 'any' ? '{list} 중 먼저 끝난 쪽에서 바로 시작' : '실행된 앞 단계가 모두 끝나면 시작 · {list}', { list: joins.get(n.id)!.map(label).join(', ') })}
+                  </span>
+                )}
+                {branches.length === 1 && targets(n, branches[0].id).length > 1 && (
+                  <span className="mt-1.5 flex text-xs"><span className="rounded-lg bg-accent px-2 py-0.5 text-accent-foreground">{t('동시에')} → {targets(n, branches[0].id).join(' + ')}</span></span>
+                )}
                 {branches.length > 1 && (
                   <span className="mt-1.5 flex flex-wrap gap-1.5 text-xs">
                     {branches.map((b, j) => (
                       <span key={b.id} className={cn('rounded-lg px-2 py-0.5', j === 0 ? 'bg-success/10 text-success' : 'bg-muted text-muted-foreground')}>
-                        {b.label} → {target(n, b.id)}
+                        {b.label} → {targets(n, b.id).join(' + ') || label(undefined)}
                       </span>
                     ))}
                   </span>

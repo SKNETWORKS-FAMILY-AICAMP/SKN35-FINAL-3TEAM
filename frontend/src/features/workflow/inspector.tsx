@@ -6,7 +6,7 @@ import { useQuery } from '@tanstack/react-query'
 import { ChevronRight, Plus, Trash2, X } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { api } from '@/api/client'
-import type { AgentNodeData, AgentSummary, ConditionOp, FieldDef, KeyValue, LoopNodeData, RunPolicy, ToolOption, ToolParam, UserRef, WorkflowSummary } from '@/api/types'
+import type { AgentNodeData, AgentSummary, ConditionOp, FieldDef, JoinWait, KeyValue, LoopNodeData, RunPolicy, ToolOption, ToolParam, UserRef, WorkflowSummary } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -284,8 +284,9 @@ function UntilField({ value, vars, onChange }: { value: string; vars: Var[]; onC
   )
 }
 
-export function Inspector({ node, inputs, usedBy, newInput, agents, users, tools, workflows, vars, triggers, onNode, onConvert, onInputs, onDelete }: {
+export function Inspector({ node, before, inputs, usedBy, newInput, agents, users, tools, workflows, vars, triggers, onNode, onConvert, onInputs, onDelete }: {
   node: FlowNode
+  before?: string[] // 선이 둘 이상 모이는 단계일 때 앞 단계 이름들
   inputs: FieldDef[]
   usedBy: (key: string) => string[] // 그 실행 입력을 쓰는 단계 이름
   newInput: (name: string, type: FieldDef['type']) => FieldDef // 겹치지 않는 key 를 정해 준다
@@ -355,6 +356,18 @@ export function Inspector({ node, inputs, usedBy, newInput, agents, users, tools
         <Field label="단계 이름" hint="캔버스와 실행 결과에 보이는 이름이에요. 직접 적은 이름은 에이전트나 도구를 바꿔도 그대로 남아요.">
           <Input value={node.data.label} onChange={(e) => set({ label: e.target.value })} />
         </Field>
+        {before && (
+          <Field label="앞 단계 기다리기" hint={node.data.wait === 'any' ? '늦게 끝난 쪽에서는 다시 실행하지 않아요.' : '분기에서 고르지 않은 쪽은 기다리지 않아요.'}>
+            <Select value={node.data.wait ?? 'all'} onValueChange={(v) => set({ wait: v as JoinWait })}>
+              <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{t('모두 끝나면 시작')}</SelectItem>
+                <SelectItem value="any">{t('먼저 끝난 갈래로 바로')}</SelectItem>
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground">{t('앞 단계: {list}', { list: before.join(', ') })}</p>
+          </Field>
+        )}
       </Section>
 
       {node.type === 'start' && (
@@ -381,7 +394,7 @@ export function Inspector({ node, inputs, usedBy, newInput, agents, users, tools
         // 반복은 에이전트 단계의 스위치 하나다. 켜면 반복 칸(loop)으로, 끄면 에이전트 칸으로 바꾼다
         const looping = node.type === 'loop'
         const base = { label: node.data.label, agent_id: node.data.agent_id, version_no: node.data.version_no, outputs: node.data.outputs,
-          retry: node.data.retry, on_error: node.data.on_error }
+          retry: node.data.retry, on_error: node.data.on_error, wait: node.data.wait }
         const toggle = (on: boolean) => on
           ? onConvert('loop', { ...base, items: '', concurrency: 1, task: node.data.task.includes(ITEM) ? node.data.task : `${node.data.task}${node.data.task ? '\n\n' : ''}${t('항목')}: ${ITEM}` })
           : onConvert('agent', { ...base, task: node.data.task })
@@ -519,20 +532,6 @@ export function Inspector({ node, inputs, usedBy, newInput, agents, users, tools
           </Section>
         )
       })()}
-
-      {node.type === 'merge' && (
-        <Section title="어떻게 모을까요">
-          <Field label="기다리는 방식">
-            <Select value={node.data.wait} onValueChange={(v) => set({ wait: v as 'all' | 'any' })}>
-              <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">{t('모든 갈래가 끝나면')}</SelectItem>
-                <SelectItem value="any">{t('먼저 끝난 갈래로 바로')}</SelectItem>
-              </SelectContent>
-            </Select>
-          </Field>
-        </Section>
-      )}
 
       {node.type === 'wait' && (
         <Section title="얼마나 기다릴까요">

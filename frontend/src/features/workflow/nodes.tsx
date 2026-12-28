@@ -11,7 +11,7 @@ import { cn } from '@/lib/utils'
 
 export type RunStatus = Extract<StreamEvent, { type: 'node' }>['status']
 type Names = Record<string, string> // 받을 값의 경로(input.value) → 화면 이름
-type Live = { status?: RunStatus; caption?: string; problem?: string; names?: Names } // 실행 중 표시·이름·고칠 곳 (화면용. 저장하지 않는다)
+type Live = { status?: RunStatus; caption?: string; problem?: string; names?: Names; first?: boolean } // 실행 중 표시·이름·고칠 곳·먼저 끝난 갈래로 시작하는지 (화면용. 저장하지 않는다)
 type DataOf<T extends WorkflowNodeType> = Extract<WorkflowNode, { type: T }>['data']
 export type FlowNode = { [T in WorkflowNodeType]: Node<Extract<DataOf<T> & Live, Record<string, unknown>>, T> }[WorkflowNodeType]
 export type Branch = { id?: string; label: string } // 나가는 갈래 (id 가 없으면 하나뿐인 출구)
@@ -107,19 +107,17 @@ export const KINDS: { [T in WorkflowNodeType]: Kind<T> } = {
     summary: (d, t) => (d.cases.length === 1 ? caseText(d.cases[0].attr || d.attr, d.cases[0].op, d.cases[0].value, t, d.names) : t('{n}갈래로 나누기', { n: d.cases.length + 1 })),
     create: () => ({ label: '분기', attr: '', cases: [{ id: 'c1', attr: '', op: 'eq', value: '' }] }),
   },
-  parallel: {
+  parallel: { // 예전 워크플로에만 있다 (팔레트에는 없다)
     label: '병렬 실행', icon: SplitSquareHorizontal, tone: 'bg-chart-4/15 text-chart-4', accent: 'border-t-chart-4', group: '흐름 제어', target: true,
-    hint: '이어진 갈래를 모두 동시에 실행해요. 합치기 노드로 다시 모아요.',
+    hint: '이 단계는 없어도 돼요. 앞 단계에서 여러 단계로 바로 이으면 동시에 실행해요.',
     branches: () => ONE,
     summary: (_d, t) => t('이어진 갈래를 동시에'),
-    create: () => ({ label: '병렬 실행' }),
   },
-  merge: {
+  merge: { // 예전 워크플로에만 있다 (팔레트에는 없다)
     label: '합치기', icon: GitMerge, tone: 'bg-chart-4/15 text-chart-4', accent: 'border-t-chart-4', group: '흐름 제어', target: true,
-    hint: '들어오는 갈래를 기다렸다가 다음으로 가요.',
+    hint: '이 단계는 없어도 돼요. 여러 단계를 다음 단계로 바로 이으면 모두 끝난 뒤에 시작해요.',
     branches: () => ONE,
-    summary: (d, t) => (d.wait === 'all' ? t('모든 갈래를 기다림') : t('먼저 끝난 갈래로 진행')),
-    create: () => ({ label: '합치기', wait: 'all' }),
+    summary: (d, t) => (d.wait === 'any' ? t('먼저 끝난 갈래로 진행') : t('모든 갈래를 기다림')),
   },
   loop: { // 에이전트 단계에서 '목록 항목마다 반복'을 켠 모양 (팔레트에는 따로 없다)
     label: '에이전트 · 반복', icon: Repeat, tone: 'bg-primary/12 text-primary', accent: 'border-t-primary', group: '에이전트', target: true,
@@ -227,6 +225,7 @@ function FlowNodeView({ type, data, selected }: NodeProps<FlowNode>) {
           </span>
         </div>
         <div className="line-clamp-2 border-t bg-surface-2 px-3 py-2 text-muted-foreground">{k.summary(data, t)}</div>
+        {data.first && type !== 'merge' && <div className="border-t px-3 py-1.5 text-[11px] text-muted-foreground">{t('먼저 끝난 갈래로 바로')}</div>}
         {data.problem && <div className="border-t border-destructive/30 bg-destructive/10 px-3 py-1.5 text-[11px] text-destructive">{data.problem}</div>}
         {many && (
           <div className="border-t py-1">
@@ -286,15 +285,39 @@ export function fromFlow(nodes: FlowNode[], edges: Edge[], inputs: WorkflowGraph
   return {
     inputs,
     nodes: nodes.map(({ id, type, position, data }) => {
-      const { status: _s, caption: _c, problem: _p, names: _n, ...rest } = data
+      const { status: _s, caption: _c, problem: _p, names: _n, first: _f, ...rest } = data
       return { id, type, position: { x: Math.round(position.x), y: Math.round(position.y) }, data: rest } as WorkflowNode
     }),
     edges: edges.map((e) => ({ id: e.id, source: e.source, target: e.target, ...(e.sourceHandle ? { branch: e.sourceHandle } : {}) })),
   }
 }
 
+type Line = Pick<Edge, 'source' | 'target'>
+
+// 이미 지나온 노드로 되돌아가는 선(반려 → 다시 작성)을 뺀 나머지
+export function forwardEdges<E extends Line>(edges: E[], start: string): E[] {
+  const back = new Set<E>()
+  const seen = new Set<string>()
+  const visit = (id: string, path: Set<string>) => {
+    seen.add(id)
+    edges.filter((e) => e.source === id).forEach((e) => {
+      if (path.has(e.target)) back.add(e)
+      else if (!seen.has(e.target)) visit(e.target, new Set(path).add(e.target))
+    })
+  }
+  visit(start, new Set([start]))
+  return edges.filter((e) => !back.has(e))
+}
+
+// 선이 둘 이상 모이는 노드 → 그 앞 노드들. 앞이 모두 끝나면 시작한다 (서버 EditorGraph.joins 와 같은 규칙)
+export function joinsOf(edges: Line[], start: string): Map<string, string[]> {
+  const before = new Map<string, Set<string>>()
+  forwardEdges(edges, start).forEach((e) => before.set(e.target, (before.get(e.target) ?? new Set()).add(e.source)))
+  return new Map([...before].filter(([, sources]) => sources.size > 1).map(([id, sources]) => [id, [...sources]]))
+}
+
 // 이 노드보다 앞에 있는(선을 거슬러 닿는) 노드들
-export function upstreamOf(id: string, edges: Pick<Edge, 'source' | 'target'>[]): Set<string> {
+export function upstreamOf(id: string, edges: Line[]): Set<string> {
   const seen = new Set<string>()
   const walk = (t: string) => edges.filter((e) => e.target === t && !seen.has(e.source)).forEach((e) => { seen.add(e.source); walk(e.source) })
   walk(id)

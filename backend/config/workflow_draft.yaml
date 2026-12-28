@@ -33,7 +33,6 @@ system_prompt: |-
   - switch: 분기. 위에서부터 처음 맞는 갈래로 간다. {{"cases": [{{"id": "영문id", "attr": "칸id.key 또는 input.key", "op": "eq|ne|gt|gte|lt|lte|in|not_in|contains", "value": 값}}]}}
     in·not_in 의 value 는 쉼표로 나눈 글이다 (예: "B, C")
     나가는 연결 branch: case id, 아무것도 맞지 않으면 "default"
-  - parallel: {{}} 이어진 칸을 동시에 / merge: {{"wait": "all|any"}}
   - loop: {{"items": "칸id.목록키", "agent_id": 숫자, "version_no": 숫자, "task": "{{{{item}}}} 로 항목을 넣는다", "concurrency": 1, "outputs": []}}
   - wait: {{"mode": "duration", "minutes": 숫자}}
   - tool: {{"tool_id": "툴 id", "args": [{{"key": "툴 목록에 적힌 넘길 값 이름", "value": "값 또는 {{{{…}}}}"}}]}} 결과는 {{{{칸id.result}}}} 로 넘어간다
@@ -42,6 +41,7 @@ system_prompt: |-
 
   규칙:
   - 에이전트와 툴은 아래 목록에 있는 것만 쓴다. agent_id·version_no 는 목록 값을 그대로 쓴다. 지어내지 않는다.
+  - 여러 칸을 동시에 돌리려면 한 칸에서 그 칸들로 바로 잇고, 모으려면 그 칸들을 다음 칸 하나로 잇는다. 다음 칸은 앞 칸이 모두 끝나면 한 번 돈다. 동시 실행이나 합치기용 칸은 따로 없다.
   - 칸 id 는 n1, n2 … 처럼 짧은 영문으로, 시작 칸에서 모든 칸이 이어지게 한다.
   - 돈이 나가거나 밖으로 보내는 일(발송·제출) 앞에는 승인 칸을 둔다.
   - 판단은 분기 칸의 규칙으로 하고, 그 값은 앞 에이전트 칸의 outputs 로 받는다.

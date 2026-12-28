@@ -1,8 +1,10 @@
 // 캔버스 왼쪽 목록: 에이전트와 칸을 찾아 누르면 고른 칸 뒤에 들어가고, 끌어다 놓으면 그 자리에 들어간다.
-import { Plus, Search } from 'lucide-react'
+import { Plus, Search, SplitSquareHorizontal } from 'lucide-react'
+import { DropdownMenu } from 'radix-ui'
 import { createElement, useState, type ReactNode } from 'react'
 import { useMe } from '@/api/hooks'
 import type { AgentSummary, WorkflowNodeType } from '@/api/types'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useAgentGlyph } from '@/features/agents/agent-glyph'
 import { useT, type T } from '@/lib/i18n'
@@ -15,8 +17,8 @@ export type PaletteItem = { type: WorkflowNodeType; agent?: AgentRef } // 에이
 
 const GROUPS = ['에이전트', '흐름 제어', '도구·데이터', '시작·끝', '메모'] as const
 // 팔레트·단계 추가에 보일 종류. 시작은 하나뿐, 에이전트는 에이전트마다 따로 보인다.
-// 반복은 에이전트 단계의 스위치, 조건 분기는 '분기' 하나로 합쳐서 빼 둔다 (예전 그래프의 칸은 그대로 열린다)
-const HIDDEN: WorkflowNodeType[] = ['start', 'agent', 'loop', 'condition']
+// 반복은 에이전트 단계의 스위치, 조건 분기는 '분기' 하나로 합쳤고, 병렬·합치기는 선만 이으면 돼서 빼 둔다 (예전 그래프의 칸은 그대로 열린다)
+const HIDDEN: WorkflowNodeType[] = ['start', 'agent', 'loop', 'condition', 'parallel', 'merge']
 export const ADDABLE = (Object.keys(KINDS) as WorkflowNodeType[]).filter((t) => !HIDDEN.includes(t))
 
 export const agentItem = (a: AgentSummary): PaletteItem => ({ type: 'agent', agent: { agent_id: a.id, version_no: a.latest_version_no!, label: a.name } })
@@ -49,6 +51,35 @@ function Item({ item, sub, disabled, onAdd, children }: { item: PaletteItem; sub
 }
 
 const typeName = (type: WorkflowNodeType, t: T) => t(kindOf(type).label, undefined, '노드')
+
+const MENU_ITEM = 'flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-[13px] outline-none data-highlighted:bg-muted'
+
+// 고른 단계와 동시에 할 단계를 골라 넣는 단추. 앞뒤 선까지 이어진 채로 옆에 생긴다
+export function AddBeside({ agents, className, onAdd }: { agents: AgentSummary[]; className?: string; onAdd: (item: PaletteItem) => void }) {
+  const t = useT()
+  const origin = useAgentOrigin()
+  const glyph = useAgentGlyph()
+  const row = (item: PaletteItem, name: string, sub?: string) => (
+    <DropdownMenu.Item key={item.agent?.agent_id ?? item.type} className={MENU_ITEM} onSelect={() => onAdd(item)}>
+      <span className={cn('grid size-6 shrink-0 place-items-center rounded-md text-white [&_svg]:size-3.5', TILE[item.type])}>{createElement(item.agent ? glyph(item.agent.agent_id, item.agent.label) : kindOf(item.type).icon)}</span>
+      <span className="truncate">{name}</span>{sub && <span className="ml-auto pl-3 text-[11px] whitespace-nowrap text-muted-foreground">{sub}</span>}
+    </DropdownMenu.Item>
+  )
+  return (
+    <DropdownMenu.Root>
+      <DropdownMenu.Trigger asChild>
+        <Button size="sm" variant="outline" className={className}><SplitSquareHorizontal /> {t('동시에 할 단계 추가')}</Button>
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content align="start" sideOffset={6} className="z-50 max-h-80 w-72 overflow-auto rounded-xl border bg-card p-1 text-foreground shadow-lg">
+          {agents.map((a) => row(agentItem(a), a.name, origin(a)))}
+          {agents.length > 0 && <DropdownMenu.Separator className="my-1 h-px bg-border" />}
+          {ADDABLE.filter((ty) => ty !== 'note' && ty !== 'end').map((ty) => row({ type: ty }, typeName(ty, t)))}
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+  )
+}
 
 export function PaletteList({ agents, editable, where, onAdd, onNewAgent, children }: {
   agents: AgentSummary[]; editable: boolean

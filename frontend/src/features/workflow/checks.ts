@@ -4,7 +4,7 @@ import type { Edge } from '@xyflow/react'
 import type { AgentSummary, FieldDef, ToolOption } from '@/api/types'
 import { TRIGGER_LABEL, type WorkflowListItem, type WorkflowTriggerRow } from '@/api/workflows'
 import type { T } from '@/lib/i18n'
-import { branchesOf, kindOf, upstreamOf, type FlowNode } from './nodes'
+import { kindOf, upstreamOf, type FlowNode } from './nodes'
 
 export type Problem = { nodeId: string; text: string }
 type Known = { agents?: AgentSummary[]; tools?: ToolOption[]; workflows?: WorkflowListItem[]; triggers?: WorkflowTriggerRow[] } // 아직 못 불러온 목록은 undefined
@@ -39,33 +39,17 @@ function missingValue(path: string, n: FlowNode, before: FlowNode[], inputs: Fie
   return !!names && !!key && key !== 'error' && !names.includes(key)
 }
 
-// from 에서 이어서 갈 수 있는 칸들 (stop 칸 뒤로는 가지 않는다)
-function reach(edges: Edge[], from: string[], stop?: string): Set<string> {
+// from 에서 이어서 갈 수 있는 칸들
+export function reach(edges: Edge[], from: string[]): Set<string> {
   const reached = new Set<string>()
   const todo = [...from]
   while (todo.length) {
     const id = todo.pop()!
     if (reached.has(id)) continue
     reached.add(id)
-    if (id !== stop) todo.push(...edges.filter((e) => e.source === id).map((e) => e.target))
+    todo.push(...edges.filter((e) => e.source === id).map((e) => e.target))
   }
   return reached
-}
-
-// '모든 갈래를 기다림' 합치기에 고른 갈래만 오는 길이 있는지 (서버 _check_merge_all 과 같은 규칙)
-function mergeWaitsForever(merge: FlowNode, nodes: FlowNode[], edges: Edge[]): boolean {
-  const lanes = [...new Set(edges.filter((e) => e.target === merge.id).map((e) => e.source))]
-  const splits = nodes.filter((n) => branchesOf(n).length > 1)
-  if (splits.some((n) => lanes.includes(n.id))) return true
-  return splits.some((n) => {
-    const arrivals = new Set(branchesOf(n).flatMap((b) => {
-      const targets = edges.filter((e) => e.source === n.id && (e.sourceHandle ?? undefined) === b.id).map((e) => e.target)
-      if (n.type === 'approval' && b.id === 'rejected' && !targets.length) return [] // 반려를 잇지 않으면 실행 전체를 멈춘다
-      const reached = reach(edges, targets, merge.id)
-      return [lanes.map((id) => (reached.has(id) ? '1' : '0')).join('')]
-    }))
-    return arrivals.size > 1 && [...arrivals].some((a) => a.includes('1') && a.includes('0'))
-  })
 }
 
 export function findProblems(nodes: FlowNode[], edges: Edge[], inputs: FieldDef[], known: Known, t: T): Problem[] {
@@ -100,9 +84,6 @@ export function findProblems(nodes: FlowNode[], edges: Edge[], inputs: FieldDef[
       case 'switch':
         need(n.data.cases.some((c) => !(c.attr || n.data.attr)), t('비교할 값을 골라 주세요'))
         need(n.data.cases.some((c) => blank(c.value)), t('비교할 값이 비어 있어요'))
-        break
-      case 'merge':
-        need(n.data.wait === 'all' && mergeWaitsForever(n, nodes, edges), t("고른 갈래만 오기 때문에 '먼저 끝난 갈래로 바로'로 바꿔 주세요"))
         break
       case 'wait':
         if (n.data.mode === 'until') {

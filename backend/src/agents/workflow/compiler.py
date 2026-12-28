@@ -7,9 +7,9 @@
 - 시작 칸은 하나. 메모 칸과 메모에 닿은 연결은 실행에서 빠진다.
 - 승인(approved/rejected)·조건(true/false)·다중 분기(case id/default) 칸에서 나가는 연결은 갈래 이름이 있어야 한다.
   고른 갈래에 이어진 칸이 없으면 그 길은 끝난다.
-- 나머지 칸에서 여러 칸으로 이으면 모두 동시에 돈다 (병렬 칸은 이것을 보이게 하는 칸).
-- 합류 칸 wait=all 은 들어오는 갈래가 모두 끝나야 지나간다. 그래서 바로 앞에 갈래를 고르는 칸을 둘 수 없고,
-  고른 갈래에 따라 일부만 오게 되는 연결도 막는다.
+- 나머지 칸에서 여러 칸으로 이으면 모두 동시에 돈다.
+- 선이 둘 이상 들어오는 칸은 올 갈래가 모두 끝나면 한 번 돈다 (wait=any 면 먼저 끝난 갈래로 바로). 갈래 칸이 고르지 않은
+  길처럼 오지 않을 갈래는 기다리지 않는다. 병렬·합치기 칸은 예전 워크플로에만 있고 하는 일 없이 지나간다.
 - 되돌아가는 연결(반려 → 다시 작성)은 된다. 끝없이 돌지 않게 recursion_limit 으로 막는다.
 - 한 갈래가 승인·대기로 멈추면 그 단계가 끝날 때 실행 전체가 멈췄다가, 결정이 오면 함께 이어 간다 (LangGraph interrupt).
 """
@@ -17,9 +17,9 @@
 from __future__ import annotations
 
 import asyncio
-from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
@@ -146,43 +146,46 @@ class EditorGraph:
                     raise GraphError(f"{node.name}: 나가는 연결마다 갈래({', '.join(allowed)})를 정해 주세요.")
             if node.type == "end" and self.outgoing(node.id):
                 raise GraphError(f"{node.name}: 종료 칸 뒤로는 이을 수 없습니다.")
-            if node.type == "merge" and node.data.wait == "all":
-                for edge in self.incoming(node.id):
-                    if branches(self.nodes[edge.source]) is not None:
-                        raise GraphError(f"{node.name}: '모두 기다림' 합류 바로 앞에는 갈래를 고르는 칸을 둘 수 없습니다.")
             if node.type == "switch" and len({c.id for c in node.data.cases} | {"default"}) != len(node.data.cases) + 1:
                 raise GraphError(f"{node.name}: 분기 id 가 겹치거나 default 를 썼습니다.")
-        reached = self._reach([self.start])
+        reached = self.reach([self.start])
         if missing := [self.nodes[i].name for i in self.nodes if i not in reached]:
             raise GraphError(f"시작 칸에서 이어지지 않은 칸이 있습니다: {', '.join(missing)}")
-        for node in self.of_type("merge"):
-            if node.data.wait == "all":
-                self._check_merge_all(node)
 
-    def _check_merge_all(self, merge: EditorNode) -> None:
-        """갈래를 고르는 칸 때문에 합치기로 일부만 오는 길이 있는지. 다 오지 않으면 뒤 칸이 돌지 않은 채 실행이 끝난다.
-        고른 갈래와 상관없이 같은 칸들이 오거나, 전부 오거나 하나도 안 오면 괜찮다."""
-        lanes = frozenset(e.source for e in self.incoming(merge.id))
-        for node in self.nodes.values():
-            arrivals = set()
-            for branch in branches(node) or ():
-                targets = [e.target for e in self.outgoing(node.id) if e.branch == branch]
-                if node.type == "approval" and branch == "rejected" and not targets:
-                    continue  # 반려를 잇지 않으면 실행 전체를 멈춘다
-                arrivals.add(lanes & self._reach(targets, stop=merge.id))
-            if len(arrivals) > 1 and arrivals - {frozenset(), lanes}:
-                raise GraphError(f"{merge.name}: '{node.name}'에서 고른 갈래만 오기 때문에 모든 갈래를 기다리면 뒤 칸이 실행되지 않습니다. "
-                                 "기다리는 방식을 '먼저 끝난 갈래로 바로'로 바꾸거나 연결을 고쳐 주세요.")
-
-    def _reach(self, start: Iterable[str], stop: str | None = None) -> set[str]:
-        """start 에서 이어서 갈 수 있는 칸들 (start 포함). stop 칸 뒤로는 가지 않는다."""
+    def reach(self, start: Iterable[str], skip: Set[str] = frozenset()) -> set[str]:
+        """start 에서 앞으로 이어서 갈 수 있는 칸들 (start 포함). skip 칸으로는 들어가지 않는다."""
         reached, todo = set(), list(start)
         while todo:
             current = todo.pop()
             if current not in reached:
                 reached.add(current)
-                todo += [e.target for e in self.outgoing(current)] if current != stop else []
+                todo += [e.target for e in self.outgoing(current) if e not in self.back_edges and e.target not in skip]
         return reached
+
+    @cached_property
+    def back_edges(self) -> frozenset[EditorEdge]:
+        """이미 지나온 칸으로 되돌아가는 연결 (반려 → 다시 작성). 되돌아올 갈래까지 기다리면 서로 기다리다 멈춘다."""
+        found, seen, path = set(), {self.start}, {self.start}
+        stack = [(self.start, iter(self.outgoing(self.start)))]
+        while stack:
+            current, edges = stack[-1]
+            edge = next(edges, None)
+            if edge is None:
+                path.discard(current)
+                stack.pop()
+            elif edge.target in path:
+                found.add(edge)
+            elif edge.target not in seen:
+                seen.add(edge.target)
+                path.add(edge.target)
+                stack.append((edge.target, iter(self.outgoing(edge.target))))
+        return frozenset(found)
+
+    @cached_property
+    def joins(self) -> frozenset[str]:
+        """선이 둘 이상 모이는 칸들 (되돌아오는 연결은 빼고 센다)."""
+        return frozenset(i for i in self.nodes
+                         if len({e.source for e in self.incoming(i) if e not in self.back_edges}) > 1)
 
 
 def branches(node: EditorNode) -> tuple[str, ...] | None:
@@ -232,6 +235,7 @@ class Parts:
 # 반복 칸은 그래프 노드 셋으로 돈다: 칸 id(목록 확인) → 칸id__item(항목마다) → 칸id__done(결과 모으기)
 LOOP_ITEM = "__item"
 LOOP_DONE = "__done"
+JOIN = "__join"  # 선이 둘 이상 모이는 칸은 앞자리(칸id__join)에서 올 갈래를 기다린 뒤 돈다
 
 
 def loop_ids(graph: CompiledStateGraph) -> frozenset[str]:
@@ -247,7 +251,7 @@ def _exit(node: EditorNode) -> str:
 def _node(node: EditorNode, graph: EditorGraph, parts: Parts, config: WorkflowConfig) -> n.Node:
     d, i = node.data, node.id
     match node.type:
-        case "start" | "parallel":
+        case "start" | "parallel" | "merge":
             return n.passthrough(i)
         case "end":
             return n.end_node(i, d)
@@ -260,8 +264,6 @@ def _node(node: EditorNode, graph: EditorGraph, parts: Parts, config: WorkflowCo
             return n.condition_node(i, d)
         case "switch":
             return n.switch_node(i, d)
-        case "merge":
-            return n.merge_node(i)
         case "loop":
             return n.loop_start(i, d, config.max_loop_items)
         case "wait":
@@ -286,27 +288,36 @@ def _guards(parts: Parts) -> n.ToolGuards:
     return parts.tool_guards
 
 
-def _router(node: EditorNode, graph: EditorGraph):
-    """갈래 칸: 그 칸이 남긴 branch 로 다음 칸들을 고른다. 이어진 칸이 없거나 멈췄으면 끝."""
-    targets: dict[str, list[str]] = defaultdict(list)
-    for edge in graph.outgoing(node.id):
-        targets[edge.branch].append(edge.target)
-
-    def route(state: n.WorkflowState) -> list[str] | str:
-        if state.get("stopped"):
-            return END
-        branch = ((state.get("values") or {}).get(node.id) or {}).get("branch")
-        return targets.get(branch) or END
-
-    return route
+def _next(node: EditorNode, graph: EditorGraph) -> Callable[[Mapping[str, Any]], list[EditorEdge]]:
+    """칸이 끝난 뒤 나가는 연결. 갈래 칸이면 그 칸이 남긴 branch 의 것만."""
+    out = graph.outgoing(node.id)
+    if branches(node) is None:
+        return lambda values: out
+    return lambda values: [e for e in out if e.branch == (values.get(node.id) or {}).get("branch")]
 
 
-def _first_arrival(node: EditorNode, targets: list[str]):
-    def route(state: n.WorkflowState) -> list[str] | str:
-        arrivals = ((state.get("values") or {}).get(node.id) or {}).get("arrivals", 0)
-        return (targets or END) if arrivals == 1 else END
+def _coming(node_id: str, graph: EditorGraph) -> Callable[[Mapping[str, Any]], bool]:
+    """지금 도는 칸 가운데 node_id 로 올 수 있는 것이 있는지. 지금 도는 칸은 바로 앞 차례에 끝난 노드(moved)의 다음 칸이다."""
+    def coming(state: Mapping[str, Any]) -> bool:
+        passed = {i for i, done in (state.get("passed") or {}).items() if done}
+        running = set()
+        for name in state.get("moved") or ():
+            current, _, part = name.partition("__")
+            node = graph.nodes[current]
+            if name == _exit(node):
+                running |= {e.target for e in _next(node, graph)(state.get("values") or {})} - passed
+            else:  # 반복 칸의 항목을 도는 중이거나, 앞자리에서 기다리거나 막 지나갔다
+                running.add(current)
+        return any(node_id in graph.reach([i], skip=passed) for i in running - {node_id})
 
-    return route
+    return coming
+
+
+def _reopened(node: EditorNode, graph: EditorGraph) -> Callable[[Mapping[str, Any]], set[str]]:
+    """되돌아간 칸을 꼭 거쳐야 오는 칸은 갈래가 모두 다시 오므로, 먼저 온 갈래(wait=any)를 새로 받는다."""
+    again = {e: {i for i in graph.joins & graph.reach([e.target]) if i not in graph.reach([graph.start], skip={e.target})}
+             for e in graph.outgoing(node.id) if e in graph.back_edges}
+    return lambda update: {i for e in _next(node, graph)(update.get("values") or {}) for i in again.get(e, ())}
 
 
 def _fan_out(node: EditorNode):
@@ -326,37 +337,32 @@ def compile_workflow(graph: EditorGraph, parts: Parts, *, config: WorkflowConfig
                      checkpointer: BaseCheckpointSaver | None) -> CompiledStateGraph:
     """checkpointer=None 은 하위 워크플로 (부모의 체크포인터를 물려받는다)."""
     builder = StateGraph(n.WorkflowState, context_schema=RunContext)
+
+    def add(name: str, node: EditorNode, run: n.Node) -> None:
+        builder.add_node(name, n.marked(name, run, _reopened(node, graph) if name == _exit(node) else lambda update: ()))
+
+    def leave(node: EditorNode) -> Callable[[n.WorkflowState], list[str] | str]:
+        """다음 칸들. 이어진 칸이 없거나 멈췄으면 끝."""
+        def route(state: n.WorkflowState) -> list[str] | str:
+            if branches(node) is not None and state.get("stopped"):
+                return END
+            targets = {e.target: None for e in _next(node, graph)(state.get("values") or {})}
+            return [f"{i}{JOIN}" if i in graph.joins else i for i in targets] or END
+
+        return route
+
     for node in graph.nodes.values():
-        builder.add_node(node.id, _node(node, graph, parts, config))
+        add(node.id, node, _node(node, graph, parts, config))
+        if node.id in graph.joins:
+            name = f"{node.id}{JOIN}"
+            builder.add_node(name, n.join_node(name, node.id, node.data.wait, _coming(node.id, graph)))
         if node.type == "loop":
             limit = asyncio.Semaphore(node.data.concurrency)
-            builder.add_node(f"{node.id}{LOOP_ITEM}", n.loop_item(node.id, node.data, parts.agents[node.id], limit,
-                                                                       config.agent_timeout_seconds))
-            builder.add_node(f"{node.id}{LOOP_DONE}", n.loop_done(node.id))
+            add(f"{node.id}{LOOP_ITEM}", node, n.loop_item(node.id, node.data, parts.agents[node.id], limit,
+                                                          config.agent_timeout_seconds))
+            add(f"{node.id}{LOOP_DONE}", node, n.loop_done(node.id))
             builder.add_conditional_edges(node.id, _fan_out(node))
             builder.add_edge(f"{node.id}{LOOP_ITEM}", f"{node.id}{LOOP_DONE}")
+        builder.add_conditional_edges(_exit(node), leave(node))
     builder.add_edge(START, graph.start)
-
-    def waits_for_all(target: str) -> bool:
-        node = graph.nodes[target]
-        return node.type == "merge" and node.data.wait == "all"
-
-    for node in graph.nodes.values():
-        out = graph.outgoing(node.id)
-        if branches(node) is not None:
-            builder.add_conditional_edges(_exit(node), _router(node, graph))
-            continue
-        targets = [e.target for e in out if not waits_for_all(e.target)]
-        if node.type == "merge" and node.data.wait == "any":
-            builder.add_conditional_edges(node.id, _first_arrival(node, targets))
-            continue
-        for target in targets:
-            builder.add_edge(_exit(node), target)
-        if not out:
-            builder.add_edge(_exit(node), END)
-    for node in graph.nodes.values():
-        if waits_for_all(node.id):
-            sources = [_exit(graph.nodes[e.source]) for e in graph.incoming(node.id)]
-            if sources:
-                builder.add_edge(sources if len(sources) > 1 else sources[0], node.id)
     return builder.compile(checkpointer=checkpointer).with_config(recursion_limit=config.recursion_limit)

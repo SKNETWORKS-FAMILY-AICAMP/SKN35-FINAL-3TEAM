@@ -89,8 +89,6 @@ def answer(text: str) -> AIMessage:
     (wf(node("c", "condition", rules=[{"attr": "input.a", "op": "eq", "value": 1}]), node("e", "end"),
         edges=[("s", "c"), ("c", "e")]), "갈래"),
     (wf(node("e", "end"), node("x", "end"), edges=[("s", "e")]), "이어지지 않은"),
-    (wf(node("c", "condition", rules=[{"attr": "input.a", "op": "eq", "value": 1}]), node("m", "merge", wait="all"),
-        edges=[("s", "c"), ("c", "m", "true"), ("c", "m", "false")]), "모두 기다림"),
     (wf(node("a", "agent", agent_id=1, version_no=1, task=""), edges=[("s", "a")]), "a: 설정"),
     ({"nodes": [node("s", "start"), node("t", "start")], "edges": []}, "시작 칸은 하나"),
     (wf(node("values", "end"), edges=[("s", "values")]), "id 로 쓸 수 없는"),
@@ -98,45 +96,6 @@ def answer(text: str) -> AIMessage:
 def test_parse_rejects_bad_graphs(raw, message):
     with pytest.raises(GraphError, match=message):
         EditorGraph.parse(raw)
-
-
-def _lanes(*edges, wait: str = "all") -> dict:
-    """갈래 칸 c 와 일하는 칸 a·b·x, 합치기 m. 이어진 칸만 넣는다."""
-    used = {i for e in edges for i in e[:2]} - {"s"}
-    kinds = {"c": ("switch", {"attr": "input.k", "cases": [{"id": "yes", "op": "eq", "value": "1"}]}), "ap": ("approval", {}),
-             "p": ("parallel", {}), "m": ("merge", {"wait": wait}), "j": ("merge", {"wait": "any"}), "e": ("end", {}), "e2": ("end", {})}
-    work = ("transform", {"assignments": [{"key": "v", "value": "1"}]})
-    return wf(*(node(i, kind, **data) for i in sorted(used) for kind, data in [kinds.get(i, work)]), edges=list(edges), inputs=("k",))
-
-
-@pytest.mark.parametrize("edges", [
-    # 갈래마다 다른 길로 합치기에 온다
-    [("s", "c"), ("c", "a", "yes"), ("c", "b", "default"), ("a", "m"), ("b", "m"), ("m", "e")],
-    # 동시에 도는 한쪽이 갈래에 따라 합치기로 오지 않는다 (다른 칸으로 가거나, 이어진 칸이 없거나)
-    [("s", "p"), ("p", "c"), ("p", "b"), ("c", "a", "yes"), ("c", "e2", "default"), ("a", "m"), ("b", "m"), ("m", "e")],
-    [("s", "p"), ("p", "c"), ("p", "b"), ("c", "a", "yes"), ("a", "m"), ("b", "m"), ("m", "e")],
-    [("s", "p"), ("p", "ap"), ("p", "b"), ("ap", "a", "approved"), ("ap", "e2", "rejected"), ("a", "m"), ("b", "m"), ("m", "e")],
-])
-def test_merge_all_that_can_never_be_filled_is_rejected(edges):
-    """모두 기다리는 합치기에 일부만 오면 뒤 칸이 조용히 안 돈 채 '완료'가 된다. 게시할 때 막는다."""
-    with pytest.raises(GraphError, match="m: '(c|ap)'"):
-        EditorGraph.parse(_lanes(*edges))
-    EditorGraph.parse(_lanes(*edges, wait="any"))
-
-
-@pytest.mark.parametrize("edges", [
-    # 갈래 안에서 나눴다 모은다: 고르면 다 오고, 안 고르면 하나도 안 온다
-    [("s", "c"), ("c", "p", "yes"), ("c", "e2", "default"), ("p", "a"), ("p", "b"), ("a", "m"), ("b", "m"), ("m", "e")],
-    # 어느 갈래든 같은 칸(j)을 거쳐 온다
-    [("s", "p"), ("p", "c"), ("p", "x"), ("c", "a", "yes"), ("c", "b", "default"), ("a", "j"), ("b", "j"), ("j", "y"), ("y", "m"),
-     ("x", "m"), ("m", "e")],
-    # 반려를 잇지 않은 승인은 반려 때 실행을 멈춘다
-    [("s", "p"), ("p", "ap"), ("p", "b"), ("ap", "a", "approved"), ("a", "m"), ("b", "m"), ("m", "e")],
-    # 반려되면 앞 칸으로 돌아가 다시 온다
-    [("s", "p"), ("p", "x"), ("p", "b"), ("x", "ap"), ("ap", "x", "rejected"), ("ap", "a", "approved"), ("a", "m"), ("b", "m"), ("m", "e")],
-])
-def test_merge_all_behind_a_branch_is_fine_when_every_lane_arrives(edges):
-    EditorGraph.parse(_lanes(*edges))
 
 
 def test_note_nodes_and_their_edges_are_ignored():
@@ -290,34 +249,88 @@ async def test_approver_grade_is_checked_only_when_the_message_shows_values():
     assert len(seen) == 2
 
 
-async def test_parallel_then_merge_all_waits_for_every_branch():
+def lanes(*edges, wait: str = "all") -> dict:
+    """일하는 칸 a·b·x·y, 갈래 칸 c(k 가 1 이면 yes), 승인 ap, 선이 모이는 알림 칸 t, 종료 e·e2. 이어진 칸만 넣는다."""
+    kinds = {"c": ("switch", {"attr": "input.k", "cases": [{"id": "yes", "op": "eq", "value": "1"}]}), "ap": ("approval", {}),
+             "t": ("notify", {"channel": "inbox", "title": "모임", "wait": wait}), "e": ("end", {}), "e2": ("end", {}),
+             "p": ("parallel", {}), "m": ("merge", {"wait": wait})}
+    work = ("transform", {"assignments": [{"key": "v", "value": "1"}]})
+    return wf(*(node(i, kind, **data) for i in sorted({i for e in edges for i in e[:2]} - {"s"}) for kind, data in [kinds.get(i, work)]),
+              edges=list(edges), inputs=("k",))
+
+
+async def order(graph, payload, thread: str = "t") -> list[str]:
+    """칸이 끝난 순서 (기다리는 앞자리는 빼고)."""
+    config = {"configurable": {"thread_id": thread}}
+    return [name async for update in graph.astream(payload, config=config, context=CTX, stream_mode="updates")
+            for name in update if "__" not in name]
+
+
+FORK = [("s", "a"), ("s", "b")]  # 병렬 칸 없이 두 칸으로 바로 잇는다
+
+
+@pytest.mark.parametrize(("edges", "k", "done"), [
+    # 길이가 다른 두 갈래: 긴 쪽까지 기다린 뒤 한 번만 돈다
+    ([*FORK, ("b", "x"), ("x", "y"), ("a", "t"), ("y", "t"), ("t", "e")], "", "s a b x y t e"),
+    # 예전 병렬·합치기 칸이 있어도 같다
+    ([("s", "p"), ("p", "a"), ("p", "b"), ("b", "x"), ("a", "m"), ("x", "m"), ("m", "t"), ("t", "e")], "", "s p a b x m t e"),
+    # 고른 갈래만 온다 (바로 이어도, 칸을 거쳐도)
+    ([("s", "c"), ("c", "a", "yes"), ("c", "t", "default"), ("a", "t")], "1", "s c a t"),
+    ([("s", "c"), ("c", "a", "yes"), ("c", "t", "default"), ("a", "t")], "2", "s c t"),
+    # 동시에 도는 한쪽이 다른 곳에서 끝나면 온 갈래만으로 돈다
+    ([("s", "c"), ("s", "b"), ("c", "a", "yes"), ("c", "e2", "default"), ("a", "t"), ("b", "t")], "1", "s b c a t"),
+    ([("s", "c"), ("s", "b"), ("c", "a", "yes"), ("c", "e2", "default"), ("a", "t"), ("b", "t")], "2", "s b c e2 t"),
+    # 모이는 칸 뒤에 또 모이는 칸
+    ([*FORK, ("s", "x"), ("a", "m"), ("b", "y"), ("y", "m"), ("m", "t"), ("x", "t")], "", "s a b x y m t"),
+])
+async def test_step_with_many_lanes_waits_for_the_ones_that_come(edges, k, done):
     env = Env()
-    raw = wf(node("p", "parallel"),
-             node("x", "agent", agent_id=1, version_no=1, task="x"), node("y", "agent", agent_id=1, version_no=1, task="y"),
-             node("m", "merge", wait="all"),
-             node("e", "end", outputs=[{"key": "both", "value": "{{x.reply}}+{{y.reply}}"}]),
-             edges=[("s", "p"), ("p", "x"), ("p", "y"), ("x", "m"), ("y", "m"), ("m", "e")])
-    graph = env.compile(raw, agents={"x": env.agent(answer("X")), "y": env.agent(answer("Y"))})
-    state = await run(graph)
-    assert state.values["result"] == {"both": "X+Y"} and state.values["values"]["m"]["arrivals"] == 1
+    graph = env.compile(lanes(*edges), recipients={"t": [1]})
+    assert await order(graph, {"inputs": {"k": k}}) == done.split() and len(env.notified) == 1
 
 
-async def test_merge_any_goes_on_once():
+async def test_first_lane_goes_on_and_late_ones_stop():
     env = Env()
-    counted: list[str] = []
+    graph = env.compile(lanes(*FORK, ("b", "x"), ("a", "t"), ("x", "t"), ("t", "e"), wait="any"), recipients={"t": [1]})
+    done = await order(graph, {"inputs": {}})
+    assert done.count("t") == done.count("e") == 1 and done.index("t") == done.index("x") + 1 and "x" in done
 
-    async def count(user_ids, title, body, run_id, envelope):
-        counted.append(title)
 
-    raw = wf(node("p", "parallel"),
-             node("x", "transform", assignments=[{"key": "v", "value": "x"}]),
-             node("y1", "transform", assignments=[{"key": "v", "value": "y"}]),
-             node("y2", "transform", assignments=[{"key": "v", "value": "y"}]),
-             node("m", "merge", wait="any"),
-             node("t", "notify", channel="inbox", title="다음"),
-             edges=[("s", "p"), ("p", "x"), ("p", "y1"), ("y1", "y2"), ("x", "m"), ("y2", "m"), ("m", "t")])
-    state = await run(env.compile(raw, recipients={"t": [1]}, notifier=count))
-    assert state.values["values"]["m"]["arrivals"] == 2 and counted == ["다음"]  # 늦게 온 갈래는 합류에서 끝
+@pytest.mark.parametrize("wait", ["all", "any"])
+async def test_going_back_opens_the_join_again(wait):
+    """반려되어 앞으로 돌아가면 갈래가 다시 오고, 모이는 칸도 다시 한 번 돈다."""
+    env = Env()
+    graph = env.compile(lanes(("s", "y"), ("y", "a"), ("y", "b"), ("b", "x"), ("a", "t"), ("x", "t"), ("t", "ap"),
+                              ("ap", "y", "rejected"), ("ap", "e", "approved"), wait=wait), recipients={"t": [1]})
+    state = await run(graph, {})
+    assert len(env.notified) == 1
+    state = await run(graph, resume={state.interrupts[0].id: {"outcome": "rejected"}})
+    assert len(env.notified) == 2
+    state = await run(graph, resume={state.interrupts[0].id: {"outcome": "approved"}})
+    assert not state.interrupts and len(env.notified) == 2 and "e" in state.values["values"]
+
+
+async def test_join_waits_for_an_approval_and_never_runs_when_it_is_rejected():
+    env = Env()
+    raw = lanes(("s", "ap"), ("s", "b"), ("ap", "a", "approved"), ("a", "t"), ("b", "t"))
+    for outcome, sent in (("rejected", 0), ("approved", 1)):
+        env.notified.clear()
+        graph = env.compile(raw, recipients={"t": [1]})
+        state = await run(graph, {})
+        assert not env.notified
+        state = await run(graph, resume={state.interrupts[0].id: {"outcome": outcome}})
+        assert not state.interrupts and len(env.notified) == sent
+
+
+async def test_lane_redone_after_rejection_does_not_pass_twice():
+    """한 갈래만 되돌아가 다시 할 때: 먼저 온 갈래로 이미 지나간 칸은 다시 돌지 않는다."""
+    env = Env()
+    graph = env.compile(lanes(("s", "a"), ("s", "x"), ("x", "ap"), ("ap", "x", "rejected"), ("ap", "t", "approved"), ("a", "t"),
+                              wait="any"), recipients={"t": [1]})
+    state = await run(graph, {})
+    for outcome in ("rejected", "approved"):
+        state = await run(graph, resume={state.interrupts[0].id: {"outcome": outcome}})
+    assert not state.interrupts and len(env.notified) == 1
 
 
 async def test_agent_step_that_hit_call_limit_fails():
@@ -510,6 +523,26 @@ async def test_progress_reports_each_step_as_it_starts_and_ends():
     loop = [status for node_id, status in seen if node_id == "L"]
     assert loop[-1] == "done" and loop.count("done") == 1 and set(loop[:-1]) == {"running"}
     assert events[-1]["output"]["count"] == 2
+
+
+async def test_waiting_for_a_loop_lane_is_not_shown_as_running():
+    """한 갈래가 반복 칸이면 항목을 다 돌 때까지 기다리고, 기다리는 동안 다음 칸을 실행 중으로 보이지 않는다."""
+    from agents.workflow.compiler import loop_ids
+    from app.services.run_steps import workflow_progress
+
+    env = Env()
+    raw = wf(node("a", "transform", assignments=[{"key": "v", "value": "1"}]),
+             node("L", "loop", items="input.names", agent_id=1, version_no=1, task="{{item}}", outputs=[]),
+             node("e", "end", outputs=[{"key": "n", "value": "{{a.v}}-{{L.count}}"}]),
+             edges=[("s", "a"), ("s", "L"), ("a", "e"), ("L", "e")], inputs=("names",))
+    graph = env.compile(raw, agents={"L": env.agent(answer("가 끝"), answer("나 끝"))})
+    events: list[dict] = []
+    feed = workflow_progress(events.append, loop_ids(graph))
+    async for namespace, mode, data in graph.astream({"inputs": {"names": ["가", "나"]}}, config={"configurable": {"thread_id": "p"}},
+                                                     context=CTX, stream_mode=["tasks", "updates"], subgraphs=True):
+        feed(tuple(namespace), mode, data)
+    seen = [(e["node_id"], e["status"]) for e in events]
+    assert seen[-3:] == [("L", "done"), ("e", "running"), ("e", "done")] and events[-1]["output"] == {"n": "1-2"}
 
 
 async def test_loop_back_edge_reruns_until_condition_passes():
