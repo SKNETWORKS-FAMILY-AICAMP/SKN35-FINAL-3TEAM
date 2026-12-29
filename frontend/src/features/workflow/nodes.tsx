@@ -16,8 +16,9 @@ type DataOf<T extends WorkflowNodeType> = Extract<WorkflowNode, { type: T }>['da
 export type FlowNode = { [T in WorkflowNodeType]: Node<Extract<DataOf<T> & Live, Record<string, unknown>>, T> }[WorkflowNodeType]
 export type Branch = { id?: string; label: string } // 나가는 갈래 (id 가 없으면 하나뿐인 출구)
 
-export const FIELD_TYPES: Record<FieldDef['type'], string> = { string: '글', number: '숫자', boolean: '참/거짓', date: '날짜', file: '공유 파일' }
-export const INPUT_TYPES: Record<FieldDef['type'], string> = { ...FIELD_TYPES, file: '파일' } // 실행할 때는 사람이 파일을 올린다
+export const FIELD_TYPES: Record<FieldDef['type'], string> = { string: '글', number: '숫자', boolean: '참/거짓', date: '날짜', list: '목록', file: '공유 파일' }
+const { list: _list, ...ASKABLE } = FIELD_TYPES // 목록은 사람이 적지 않는다 (글로 받아 변수 단계에서 목록으로 바꾼다)
+export const INPUT_TYPES = { ...ASKABLE, file: '파일' } // 실행할 때는 사람이 파일을 올린다
 
 // 이미 쓴 이름과 겹치지 않는 기본 이름: result, result2, result3 …
 export function nextKey(base: string, keys: string[]) {
@@ -124,7 +125,7 @@ export const KINDS: { [T in WorkflowNodeType]: Kind<T> } = {
     hint: '목록의 항목마다 에이전트를 실행하고 결과를 목록으로 모아요.',
     branches: () => ONE,
     summary: (d, t) => t('{items} 항목마다 · {name} · {n}개씩', { items: pathText(d.items, t, d.names) || t('목록 없음'), name: d.caption ?? t('에이전트 #{id}', { id: d.agent_id }), n: d.concurrency }),
-    outputs: () => [{ key: 'results', type: 'string' }, { key: 'count', type: 'number' }],
+    outputs: () => [{ key: 'results', type: 'list' }, { key: 'count', type: 'number' }],
   },
   wait: {
     label: '대기', icon: Clock, tone: 'bg-muted-foreground/15 text-muted-foreground', accent: 'border-t-muted-foreground', group: '흐름 제어', target: true,
@@ -347,7 +348,7 @@ function innerKeys(value: unknown, base = '', depth = 0): { key: string; type: F
   if (depth >= MAX_DEPTH || !value || typeof value !== 'object' || Array.isArray(value)) return []
   return Object.entries(value).flatMap(([k, v]) => {
     const key = base ? `${base}.${k}` : k
-    const type: FieldDef['type'] = typeof v === 'number' ? 'number' : typeof v === 'boolean' ? 'boolean' : 'string'
+    const type: FieldDef['type'] = typeof v === 'number' ? 'number' : typeof v === 'boolean' ? 'boolean' : Array.isArray(v) ? 'list' : 'string'
     return [{ key, type }, ...innerKeys(v, key, depth + 1)]
   })
 }

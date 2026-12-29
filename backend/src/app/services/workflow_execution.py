@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
+from langchain_core.tools import BaseTool
 from langgraph.graph.state import CompiledStateGraph
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,6 +29,7 @@ from app.services.uploads import attachment_context
 from app.services.workflow_sharing import shared_release
 from core.config import load_yaml
 from core.models import ModelCatalog, load_catalog
+from core.renamed_tools import renamed_tools
 from core.run_context import RunContext, knowledge_of
 from db.engine import session_scope
 from db.models import AgentVersion, AuditLog, MailAccount, Notification, User, Workflow, WorkflowRelease, WorkflowRun
@@ -106,7 +108,7 @@ class _Resolver:
     def _tool(self, node, tool_id: str):
         tool = self.execution.tools.get(tool_id)
         if tool is None:
-            raise GraphError(f"{node.name}: 쓸 수 없는 툴입니다 ({tool_id}).")
+            raise _gone(node, tool_id, self.execution.tools)
         return tool
 
     async def _child(self, node, depth: int, seen: tuple[UUID, ...]) -> CompiledStateGraph:
@@ -181,9 +183,21 @@ class _Resolver:
             await session.commit()
 
 
-def check_graph(graph: Mapping[str, Any]) -> None:
-    """게시 전 모양 검사 (DB 를 보지 않는다). 안 되면 GraphError."""
-    EditorGraph.parse(graph)
+def _gone(node, tool_id: str, tools: Mapping[str, BaseTool]) -> GraphError:
+    """쓸 수 없는 도구. 다른 도구로 합쳤으면 무엇으로 바꿀지 알려 준다.
+    에이전트와 달리 이름만 바꿔 부르지 않는다: 적어 둔 값과 결과의 모양이 달라 틀린 값으로 돌 수 있다."""
+    now = tools.get(renamed_tools().get(tool_id, ""))
+    hint = f" '{(now.metadata or {}).get('display_name') or now.name}' 도구로 바꾸고 넘길 값을 다시 채워 주세요." if now else ""
+    return GraphError(f"{node.name}: 쓸 수 없는 툴입니다 ({tool_id}).{hint}")
+
+
+def check_graph(graph: Mapping[str, Any], tools: Mapping[str, BaseTool]) -> None:
+    """게시 전 검사: 모양과, 실행하면 꼭 실패할 값 (DB 를 보지 않는다). 안 되면 GraphError."""
+    parsed = EditorGraph.parse(graph)
+    parsed.check_values(tools)
+    for node in parsed.of_type("tool"):
+        if node.data.tool_id in renamed_tools():  # 없앤 도구. 연결이 잠시 끊긴 외부 도구는 막지 않는다
+            raise _gone(node, node.data.tool_id, tools)
 
 
 @dataclass(frozen=True)

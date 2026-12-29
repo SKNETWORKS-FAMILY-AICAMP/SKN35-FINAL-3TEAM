@@ -451,10 +451,10 @@ export interface ApprovalDecisionResponse {
 export type ConditionOp = 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte' | 'in' | 'not_in' | 'contains' // 정책 규칙과 같은 연산자
 
 // 노드 data 는 React Flow 가 Record<string, unknown> 을 요구해서 interface 대신 type 으로 둔다.
-// 노드 사이로 넘기는 값. 짧은 값은 구조화 출력, 긴 산출물은 공유 파일(type: file → 파일 경로)
+// 노드 사이로 넘기는 값 (에이전트 답에서 뽑은 구조화 출력). file 은 공유 파일 경로, 실행 입력에서는 올린 파일
 export interface FieldDef {
   key: string
-  type: 'string' | 'number' | 'boolean' | 'date' | 'file' // date: YYYY-MM-DD 글자
+  type: 'string' | 'number' | 'boolean' | 'date' | 'list' | 'file' // date: YYYY-MM-DD 글자, list: 반복에 넣을 글 목록 (실행 입력에는 없다)
   description: string
 }
 
@@ -611,6 +611,7 @@ export interface WorkflowDetail extends WorkflowSummary {
 export interface SaveWorkflowDraftRequest {
   name: string
   draft_graph: WorkflowGraph
+  base_updated_at?: string // 고치기 시작한 초안의 updated_at. 그 뒤에 다른 창이 저장했으면 409, 비우면 덮어쓴다
 }
 
 // POST /api/workflows/draft-from-text

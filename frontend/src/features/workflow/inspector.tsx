@@ -412,7 +412,8 @@ export function Inspector({ node, before, inputs, usedBy, newInput, agents, user
                 <Switch id={`loop-${node.id}`} checked={looping} onCheckedChange={toggle} />
               </div>
               {node.type === 'loop' && (
-                <Field label="반복할 목록" error={node.data.items ? undefined : '반복할 목록을 골라 주세요.'}>
+                <Field label="반복할 목록" error={node.data.items ? undefined : '반복할 목록을 골라 주세요.'}
+                  hint="에이전트가 만든 목록은 그 단계의 '넘길 값'에 목록 종류로 더하면 고를 수 있어요.">
                   <ValuePicker value={node.data.items} vars={vars} onChange={(items) => set({ items })} placeholder="목록 값 고르기" />
                 </Field>
               )}
@@ -426,7 +427,7 @@ export function Inspector({ node, before, inputs, usedBy, newInput, agents, user
             <Section title={looping ? '항목 하나에서 넘길 값' : '다음 단계로 넘길 값'}>
               <p className="text-xs text-muted-foreground">{looping
                 ? t('항목마다 에이전트 답에서 뽑을 값이에요. 뒤 단계는 results(항목별 결과 목록)와 count 를 써요.')
-                : t('에이전트 답에서 따로 뽑아 뒤 단계가 쓸 값이에요. 답 전체는 늘 reply 로 넘어가요. 긴 산출물은 공유 파일로 넘겨요.')}</p>
+                : t('에이전트 답에서 따로 뽑아 뒤 단계가 쓸 값이에요. 답 전체는 늘 reply 로 넘어가요.')}</p>
               <FieldsEditor fields={node.data.outputs} onChange={(outputs) => set({ outputs })} base="result" addLabel="넘길 값 추가" />
             </Section>
             <Advanced summary={`v${node.data.version_no} · ${policyText(node.data)}`}>

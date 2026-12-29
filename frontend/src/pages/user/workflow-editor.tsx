@@ -16,7 +16,7 @@ import {
 import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
-import { api } from '@/api/client'
+import { api, ApiRequestError } from '@/api/client'
 import { isActive, TRIGGER_LABEL, workflowApi, type WorkflowRunDetail } from '@/api/workflows'
 import { useCan, useMe } from '@/api/hooks'
 import { LoadError, QueryStatus } from '@/components/layout'
@@ -94,6 +94,7 @@ function MenuItem({ onClick, disabled, shortcut, children }: { onClick: () => vo
 
 function Editor({ workflow }: { workflow: WorkflowDetail }) {
   const [ask, askDialog] = useConfirm()
+  const openedAt = useRef(workflow.updated_at) // 이 창이 고치고 있는 초안의 저장 시각 (목록을 다시 읽어도 바뀌지 않는다)
   const t = useT()
   const qc = useQueryClient()
   const navigate = useNavigate()
@@ -389,11 +390,21 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
   }
 
   const onSaved = (w: WorkflowDetail) => {
+    openedAt.current = w.updated_at
     qc.setQueryData(['workflow', w.id], w)
     qc.invalidateQueries({ queryKey: ['workflows'] })
     setDirty(false)
   }
-  const saveDraft = () => api.workflows.saveDraft(workflow.id, { name, draft_graph: graph() })
+  // 이 창이 연 뒤에 다른 창이 저장했으면 덮어쓸지 묻는다. 그만두면 저장하지 않고, 고친 것은 이 창에 남는다
+  const saveDraft = async () => {
+    const send = (base?: string) => api.workflows.saveDraft(workflow.id, { name, draft_graph: graph(), base_updated_at: base })
+    try { return await send(openedAt.current) } catch (e) {
+      if (!(e instanceof ApiRequestError && e.status === 409) || !await ask({
+        title: t('다른 창에서 먼저 저장한 내용이 있어요. 덮어쓸까요?'), description: t('덮어쓰면 다른 창에서 저장한 내용은 사라져요. 취소하면 저장하지 않고, 지금 고친 것은 이 창에 남아요.'), action: t('덮어쓰기'),
+      })) throw e
+      return send()
+    }
+  }
   const save = useMutation({
     mutationFn: saveDraft,
     onSuccess: (w) => { onSaved(w); toast.success(t('초안을 저장했어요.')) },

@@ -1,6 +1,6 @@
 """말로 설명해 워크플로 초안 만들기. 저장은 하지 않는다 (화면이 편집기에 펼친 뒤 직원이 저장한다).
 
-모델이 낸 그래프는 게시 때와 같은 검사(EditorGraph.parse)를 거치고, 통과하지 못하면 오류를 알려 주고 다시 시킨다.
+모델이 낸 그래프는 게시 때와 같은 검사(EditorGraph.parse·check_values)를 거치고, 통과하지 못하면 오류를 알려 주고 다시 시킨다.
 에이전트는 직원이 쓸 수 있는 게시 버전만, 툴은 지금 서버에 있는 것만 받는다.
 """
 
@@ -16,8 +16,8 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import BaseTool
 
-from agents.workflow.compiler import EditorGraph, GraphError, branches
-from agents.workflow.nodes import BRANCHES, TEMPLATE, tool_params
+from agents.workflow.compiler import EditorGraph, GraphError, branches, references
+from agents.workflow.nodes import BRANCHES, tool_params
 from app.services.agent_drafts import DraftAnswerError, ask_json, json_model
 from core.config import load_yaml
 from core.renamed_tools import with_current_tools
@@ -68,11 +68,7 @@ def _check_flow(graph: EditorGraph, tools: Mapping[str, BaseTool]) -> None:
         if branches(node) is None and len(edges) > 1 and any(e.branch for e in edges):
             raise GraphError(f"{node.name}: branch 는 switch·approval 칸에서 나가는 연결에만 씁니다. 지금은 이어진 칸이 모두 실행됩니다. "
                              "조건에 따라 나누려면 이 칸 뒤에 switch 칸을 넣고 거기서 이으세요.")
-    texts = [json.dumps(node.data.model_dump(), ensure_ascii=False, default=str) for node in graph.nodes.values()]
-    used = {path.split(".")[0] for text in texts for path in TEMPLATE.findall(text)}
-    used |= {(c.attr or node.data.attr).split(".")[0] for node in graph.of_type("switch") for c in node.data.cases}
-    used |= {r.attr.split(".")[0] for node in graph.of_type("condition") for r in node.data.rules}
-    used |= {node.data.items.split(".")[0] for node in graph.of_type("loop")}
+    used = {path.split(".")[0] for node in graph.nodes.values() for path in references(node)}
     for node in graph.of_type("tool"):
         if (tools[node.data.tool_id].metadata or {}).get("effect") == "read" and node.id not in used:
             raise GraphError(f"{node.name}: 조회한 결과를 쓰는 칸이 없습니다. 결과는 저절로 넘어가지 않습니다. "
@@ -147,6 +143,8 @@ async def draft_workflow(model: BaseChatModel, prompt: str, agents: Sequence[Map
         HumanMessage(prompt),
     ]
 
+    drafts: list[tuple[dict, str]] = []  # 모양은 맞는 초안
+
     def check(answer: dict) -> tuple[dict, str]:
         try:
             raw = _tidy(dict(answer.get("graph") or {}), published, tools)
@@ -157,12 +155,16 @@ async def draft_workflow(model: BaseChatModel, prompt: str, agents: Sequence[Map
             _check_refs(graph, published, tools)
             _check_flow(graph, tools)
             _check_plan(answer, graph, agents, tools)
+            drafts.append((raw, str(answer.get("summary") or "워크플로 초안을 만들었어요.")))
+            graph.check_values(tools)
         except GraphError as error:
             raise DraftAnswerError(str(error)) from error
-        return raw, str(answer.get("summary") or "워크플로 초안을 만들었어요.")
+        return drafts[-1]
 
     try:
         return await ask_json(json_model(model, config), messages, int(config.get("max_attempts") or 1), check)
     except DraftAnswerError as error:
+        if drafts:  # 끝까지 못 고친 것이 빈 값·없는 값뿐이면 초안은 준다. 편집기가 '고칠 곳'으로 보이고, 고치기 전에는 게시되지 않는다
+            return drafts[-1]
         log.warning("워크플로 초안이 검사를 통과하지 못함: %s", error)  # 사용 기록에는 이유가 남지 않는다
         raise DraftAnswerError("설명한 대로 이어지는 초안을 만들지 못했어요.") from error

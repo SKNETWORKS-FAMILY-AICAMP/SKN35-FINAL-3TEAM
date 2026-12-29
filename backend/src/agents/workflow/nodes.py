@@ -38,7 +38,7 @@ from permission.checker import OPS
 # ── 편집기 칸 (data) ─────────────────────────────────────
 
 Scalar = str | int | float | bool
-FieldType = Literal["string", "number", "boolean", "date", "file"]  # date 는 YYYY-MM-DD 글자, 실행 입력의 file 은 첨부 file_id
+FieldType = Literal["string", "number", "boolean", "date", "list", "file"]  # date 는 YYYY-MM-DD 글자, list 는 반복 칸에 넣을 글 목록, 실행 입력의 file 은 첨부 file_id
 Op = Literal["eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "contains"]
 
 
@@ -186,7 +186,7 @@ def output_schema(name: str, fields: Sequence[FieldDef]) -> type[BaseModel] | No
     """칸의 출력 필드 → 에이전트 response_format 모델. 필드가 없으면 None (답 글만 {{칸id.reply}} 로 넘긴다)."""
     if not fields:
         return None
-    py = {"string": str, "number": float, "boolean": bool, "date": str, "file": str}
+    py = {"string": str, "number": float, "boolean": bool, "date": str, "list": list[str], "file": str}
     hints = {"date": " (YYYY-MM-DD)", "file": " (공유 파일 경로)"}
     return create_model(re.sub(r"[^A-Za-z0-9_]", "_", f"output_{name}"), **{
         f.key: (py[f.type], Field(description=f.description + hints.get(f.type, "")))
@@ -269,13 +269,35 @@ def lookup(path: str, state: Mapping[str, Any]) -> Any:
     return cur
 
 
+def failure_behind(path: str, state: Mapping[str, Any]) -> str | None:
+    """path 가 '실패해도 계속'으로 넘어간 단계의 없는 값이면 그 단계가 실패한 이유."""
+    head, _, rest = path.partition(".")
+    source = lookup(head, state) if head != "input" else None
+    if not isinstance(source, Mapping) or "error" not in source or rest.split(".")[0] in source:
+        return None
+    return _text(source["error"])
+
+
+def only_failure(template: str, state: Mapping[str, Any]) -> str | None:
+    """글 전체가 참조 하나이고 그 값을 낼 단계가 실패했으면 그 이유 (글이 아니라 값으로 쓰는 자리에 안내 글을 넣지 않게)."""
+    whole = TEMPLATE.fullmatch(template.strip())
+    return failure_behind(whole.group(1), state) if whole else None
+
+
+def failure_note(reason: str) -> str:
+    return f"(앞 단계 실패: {reason})"
+
+
 def render(template: str, state: Mapping[str, Any]) -> Any:
-    """{{…}} 를 채운다. 글 전체가 참조 하나면 값을 그대로(숫자·목록 그대로), 아니면 글로 바꿔 넣는다."""
+    """{{…}} 를 채운다. 글 전체가 참조 하나면 값을 그대로(숫자·목록 그대로), 아니면 글로 바꿔 넣는다.
+    실패했지만 계속하기로 한 단계의 값은 앞 단계가 실패했다는 안내 글로 채운다 (빈칸이면 모델이 내용을 지어낸다)."""
     def value(path: str) -> Any:
         found = lookup(path, state)
-        if found is _MISSING:
-            raise StepError(f"{{{{{path}}}}} 값을 찾을 수 없습니다.")
-        return found
+        if found is not _MISSING:
+            return found
+        if (reason := failure_behind(path, state)) is not None:
+            return failure_note(reason)
+        raise StepError(f"{{{{{path}}}}} 값을 찾을 수 없습니다.")
 
     whole = TEMPLATE.fullmatch(template.strip())
     if whole:
@@ -339,6 +361,8 @@ def cast(value: Any, kind: str) -> Any:
         return int(number) if number.is_integer() else number
     if kind == "boolean":
         return value if isinstance(value, bool) else str(value).strip().lower() in ("true", "1", "yes", "y", "예")
+    if kind == "list":
+        return value if isinstance(value, list) else _typed(_text(value), "array")
     return value if isinstance(value, str) else _text(value)
 
 
@@ -529,7 +553,9 @@ def switch_node(node_id: str, data: SwitchData) -> Node:
 def loop_start(node_id: str, data: LoopData, max_items: int) -> Node:
     async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
         items = lookup(data.items, state)
-        if items is _MISSING or not isinstance(items, list):
+        if items is _MISSING and (reason := failure_behind(data.items, state)) is not None:  # 목록을 낼 단계가 실패했다 → 돌릴 항목이 없다
+            return {"items": {node_id: None}, "values": {node_id: {"count": 0, "error": reason}}}
+        if not isinstance(items, list):
             raise StepError(f"반복할 목록({data.items})을 찾을 수 없습니다.")
         if len(items) > max_items:
             raise StepError(f"항목이 {len(items)}개라 한 번에 처리할 수 있는 {max_items}개를 넘습니다.")
@@ -558,10 +584,17 @@ def loop_done(node_id: str) -> Node:
     async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
         done = (state.get("items") or {}).get(node_id) or {}
         results = [done[i] for i in sorted(done, key=int)]
-        count = ((state.get("values") or {}).get(node_id) or {}).get("count", len(results))
-        return {"values": {node_id: {"count": count, "results": results}}}
+        started = (state.get("values") or {}).get(node_id) or {}
+        return {"values": {node_id: {"count": len(results), **started, "results": results}}}
 
     return run
+
+
+def read_time(text: str) -> datetime:
+    try:
+        return datetime.fromisoformat(text.strip())
+    except ValueError as error:
+        raise StepError(f"기다릴 시각을 읽을 수 없습니다: '{shorten(text, 60, placeholder='…')}'") from error
 
 
 def wait_node(node_id: str, data: WaitData) -> Node:
@@ -570,7 +603,7 @@ def wait_node(node_id: str, data: WaitData) -> Node:
         if data.mode == "duration":
             due = datetime.now(timezone.utc) + timedelta(minutes=data.minutes or 0)
         else:
-            due = datetime.fromisoformat(_text(render(data.until or "", state)))
+            due = read_time(_text(render(data.until or "", state)))
             due = due if due.tzinfo else due.replace(tzinfo=settings().timezone)  # 시간대를 적지 않았으면 서울 시간
         interrupt({"type": "workflow_wait", "node_id": node_id, "title": data.label or "대기",
                    "due_at": due.isoformat()})
@@ -658,10 +691,16 @@ def _typed(value: Any, kind: str | None) -> Any:
 
 
 def tool_node(node_id: str, data: ToolData, tool: BaseTool, guards: ToolGuards) -> Node:
-    kinds = {p["name"]: p["type"] for p in tool_params(tool)}
+    params = {p["name"]: p for p in tool_params(tool)}
 
     async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
-        args = {kv.key: _typed(render(kv.value, state), kinds.get(kv.key)) for kv in data.args if kv.value.strip()}
+        args = {}
+        for kv in data.args:
+            param = params.get(kv.key, {})
+            if (reason := only_failure(kv.value, state)) is None and kv.value.strip():
+                args[kv.key] = _typed(render(kv.value, state), param.get("type"))
+            elif reason and param.get("required"):
+                raise StepError(f"'{kv.key}'에 넣을 값이 없습니다. {failure_note(reason)}")
         value, update = await call_tool(tool, args, f"wf-{node_id}", guards, state, runtime)
         return {"values": {node_id: {"result": value}}, **update}
 
@@ -670,7 +709,13 @@ def tool_node(node_id: str, data: ToolData, tool: BaseTool, guards: ToolGuards) 
 
 def transform_node(node_id: str, data: TransformData) -> Node:
     async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
-        return {"values": {node_id: {a.key: cast(render(a.value, state), a.type) for a in data.assignments}}}
+        made = {}
+        for a in data.assignments:
+            if (reason := only_failure(a.value, state)) is not None:
+                made["error"] = reason  # 이 값을 쓰는 뒤 칸도 앞 단계가 실패했음을 알게
+            else:
+                made[a.key] = cast(render(a.value, state), a.type)
+        return {"values": {node_id: made}}
 
     return run
 

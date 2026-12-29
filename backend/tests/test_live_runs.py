@@ -435,6 +435,13 @@ async def test_workflow_and_chat_run_in_background_and_stream_events(db_sessions
                                  edges=[("start", "n1"), ("n1", "n2"), ("n2", "end")])
             saved = await client.put(f"/api/workflows/{wid}", json={"name": "월간 보고", "draft_graph": graph})
             assert saved.json()["draft_graph"] == graph
+            # 두 창에서 같은 빈 초안을 열었다: 먼저 저장한 창은 되고, 그 전 내용을 고치던 창은 덮어쓸지 정해야 한다
+            url, other = f"/api/workflows/{wid}", editor_graph(agent_node("n1", agents[1].id), edges=[("start", "n1"), ("n1", "end")])
+            late = await client.put(url, json={"name": "월간 보고", "draft_graph": other, "base_updated_at": again["updated_at"]})
+            assert late.status_code == 409 and (await client.get(url)).json()["draft_graph"] == graph
+            assert again["updated_at"] == created["updated_at"]
+            mine = await client.put(url, json={"name": "월간 보고", "draft_graph": graph, "base_updated_at": saved.json()["updated_at"]})
+            assert mine.status_code == 200
             assert (await client.post(f"/api/workflows/{wid}/runs", json={"inputs": {}})).status_code == 409
 
             release = await client.post(f"/api/workflows/{wid}/releases", json={"note": "첫 배포"})
@@ -456,6 +463,11 @@ async def test_workflow_and_chat_run_in_background_and_stream_events(db_sessions
             await client.put(f"/api/workflows/{wid}", json={"name": "월간 보고", "draft_graph": bad})
             rejected = await client.post(f"/api/workflows/{wid}/releases", json={})
             assert rejected.status_code == 422 and "대기" in rejected.json()["detail"]
+            lost = editor_graph({**agent_node("n1", agents[0].id), "data": {**agent_node("n1", agents[0].id)["data"], "task": "{{n9.reply}}"}},
+                                edges=[("start", "n1"), ("n1", "end")])
+            await client.put(f"/api/workflows/{wid}", json={"name": "월간 보고", "draft_graph": lost})
+            rejected = await client.post(f"/api/workflows/{wid}/releases", json={})
+            assert rejected.status_code == 422 and "n9.reply" in rejected.json()["detail"]
 
             chat = (await client.post("/api/chat/sessions", json={"agent_id": agents[0].id})).json()
             again = (await client.post("/api/chat/sessions", json={"agent_id": agents[0].id})).json()
