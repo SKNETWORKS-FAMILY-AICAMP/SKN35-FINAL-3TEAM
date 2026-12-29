@@ -13,6 +13,7 @@ import { api } from '@/api/client'
 import { useCan, useCatalog, useMe, useStartChat } from '@/api/hooks'
 import type { AgentDetail, AgentSpec, Catalog } from '@/api/types'
 import { meApi } from '@/api/me'
+import { useLeaveGuard } from '@/components/confirm-dialog'
 import { LoadError, QueryStatus } from '@/components/layout'
 import { useCrumb } from '@/components/shell'
 import { Button } from '@/components/ui/button'
@@ -202,6 +203,7 @@ function Builder({ agent, catalog, blockedReason }: { agent: AgentDetail; catalo
   const [picker, setPicker] = useState<Picker>(null)
   const [draft, setDraft] = useState<Draft>(() => toDraft(agent)) // 화면에서 고치는 초안 (저장 전까지 서버 값과 따로)
   const [dirty, setDirty] = useState(false)
+  const leaveDialog = useLeaveGuard(dirty)
   const [dialog, setDialog] = useState<'publish' | 'share' | 'template' | 'stop-share' | 'delete' | null>(null)
   const navigate = useNavigate()
   const [note, setNote] = useState('')
@@ -308,6 +310,7 @@ function Builder({ agent, catalog, blockedReason }: { agent: AgentDetail; catalo
 
   return (
     <div className="flex h-full min-h-0">
+      {leaveDialog}
       {/* 가운데: 설정 카드 */}
       <div className="@container/center min-w-0 flex-1 overflow-y-auto">
         <div className="sticky top-0 z-10 flex flex-wrap items-center justify-end gap-2 border-b bg-background/90 px-6 py-2.5 backdrop-blur">

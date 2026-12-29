@@ -52,7 +52,7 @@ import { useT } from '@/lib/i18n'
 import { cn, errorMessage } from '@/lib/utils'
 import { useThreadEvents } from '@/providers/stream'
 import { DraftModelSelect } from '@/features/agents/nl-edit'
-import { useConfirm } from '@/components/confirm-dialog'
+import { useConfirm, useLeaveGuard } from '@/components/confirm-dialog'
 
 type Snap = { nodes: FlowNode[]; edges: Edge[]; inputs: FieldDef[] }
 type Clip = { nodes: FlowNode[]; edges: Edge[] }
@@ -109,6 +109,7 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
   const fresh = (useLocation().state as { fresh?: boolean } | null)?.fresh // 막 만든 워크플로면 이름부터 고치게 골라 둔다
   useEffect(() => { if (fresh) titleRef.current?.select() }, [fresh])
   const [dirty, setDirty] = useState(false)
+  const leaveDialog = useLeaveGuard(dirty)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [dialog, setDialog] = useState<'draft' | 'publish' | 'run' | 'agent' | 'versions' | 'share' | null>(null)
   const [text, setText] = useState('')
@@ -875,6 +876,7 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
 
       {run && <ApprovalPrompt approvals={run.approvals} />}
       {askDialog}
+      {leaveDialog}
       <NewAgentDialog open={dialog === 'agent'} onOpenChange={(o) => setDialog(o ? 'agent' : null)} onCreated={(a: AgentRef) => insertStep({ type: 'agent', agent: a })} />
     </div>
   )
