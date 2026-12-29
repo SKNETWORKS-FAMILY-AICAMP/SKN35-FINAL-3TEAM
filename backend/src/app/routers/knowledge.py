@@ -17,6 +17,7 @@ from app.services.attachments import knowledge_docs
 from app.services.auth import principal_for
 from app.services.doc_intake import read_upload, register
 from app.settings import settings
+from core.safeguard import hide_flagged
 from db.models import (MAX_GRADE, Agent, AgentTemplate, AgentVersion, AuditLog, Dept, Doc, DocFile, DocVersion, IngestJob, Notification,
                        User, UserAdditionalDept, UserRole)
 from knowledge.retrieval import doc_conditions, principal_access
@@ -300,6 +301,8 @@ def _document_out(doc: Doc, version: DocVersion, job: IngestJob | None, departme
             "enabled": doc.status == "active", "version": version.version, "file_name": version.file_name,
             "delete_requested": doc.status == "pending_delete",
             "registered_at": version.registered_at, "status": version.status,
+            # 지시문 판정에 걸려 검색·답에 쓰지 않는 조각 수 (한 조각에서 여러 문장이 걸려도 하나로 센다)
+            "hidden_passages": len({f.get("chunk_index") for f in (version.safeguard or {}).get("flagged", ())}) if hide_flagged() else 0,
             "parsing": {"status": job.status, "attempts": job.attempts, "pages": job.pages,
                         "missing_pages": job.missing_pages or [], "error": job.error,
                         "finished_at": job.finished_at} if job else None}
@@ -330,7 +333,12 @@ async def admin_documents(
     if term := q.strip():
         query = query.where(or_(Doc.title.icontains(term, autoescape=True),
                                 DocVersion.file_name.icontains(term, autoescape=True)))
-    for column, value in ((Doc.category, category), (Doc.scope, scope), (DocVersion.status, status)):
+    if scope is not None:
+        query = query.where(Doc.scope == scope)
+    counted = (Doc.category, Doc.status == "active", DocVersion.status)  # 분류·검색 사용·처리 상태별 개수. 쪽과 아래 조건에 상관없이 센다
+    counts = [{"category": name, "enabled": active, "status": state, "count": count} for name, active, state, count in
+              await session.execute(query.with_only_columns(*counted, func.count()).group_by(*counted))]
+    for column, value in ((Doc.category, category), (DocVersion.status, status)):
         if value is not None:
             query = query.where(column == value)
     if enabled is not None:
@@ -341,7 +349,7 @@ async def admin_documents(
     rows = (await session.execute(query.order_by(Doc.id.desc()).limit(limit + 1))).all()
     items = [_document_out(*row) for row in rows[:limit]]
     return {"items": items, "next_before_id": items[-1]["id"] if len(rows) > limit else None,
-            "total_count": total_count}
+            "total_count": total_count, "counts": counts}
 
 
 @admin_router.get("/delete-requests")

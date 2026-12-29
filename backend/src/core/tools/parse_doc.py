@@ -209,7 +209,7 @@ class ParseDocTool:
                 return ToolResult(call.call_id, False, "열람 가능한 첨부 파일을 찾을 수 없습니다.")
             found = await store_call(self.uploads.locate, file_id.strip(), call.principal.user_id)
             if found is None:
-                return ToolResult(call.call_id, False, "열람 가능한 첨부 파일을 찾을 수 없습니다. 첨부 목록의 file_id 전체(확장자 포함)를 그대로 사용해 주세요.")
+                return ToolResult(call.call_id, False, "열람 가능한 첨부 파일을 찾을 수 없습니다. 이 도구는 첨부 목록에 적힌 file_id 전체(확장자 포함)로만 파일을 찾습니다.")
             attachment, path = found
         else:
             path = resolve_upload(self.upload_dir, call.arguments.get("file_id"))

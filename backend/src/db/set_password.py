@@ -1,7 +1,7 @@
 """Set a login password without passing it on the command line.
 
-    cd backend && PYTHONPATH=src uv run python -m db.set_password <login_id>   # 한 명
-    cd backend && PYTHONPATH=src uv run python -m db.set_password --all        # 조직 명단 전체
+    uv run --directory backend/src python -m db.set_password <login_id>   # 한 명
+    uv run --directory backend/src python -m db.set_password --all        # 조직 명단 전체
 """
 
 import argparse

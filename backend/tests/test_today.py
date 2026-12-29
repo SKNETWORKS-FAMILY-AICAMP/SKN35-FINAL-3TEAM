@@ -73,3 +73,23 @@ async def test_business_count_tells_the_days_it_skipped():
     same = await run(base_date="2026-12-25", days=0, mode="business")
     assert same["base_day_type"] == same["target_day_type"] == "휴일이라 영업일이 아님"
     assert (await run(base_date="2026-12-24", days=200, mode="business"))["skipped_days"].startswith("쉬는 날 ")
+
+
+async def test_counts_days_between_two_dates(monkeypatch):
+    monkeypatch.setattr(today, "get_today", lambda: {"date": "2026-12-29", "weekday": "화요일", "timezone": "Asia/Seoul"})
+    tool = TodayTool(holiday_path=config_dir() / "holidays.json")
+
+    async def run(tool=tool, **args):
+        return await tool.run(ToolCall("c", "today", args, Principal("u"), "s"))
+
+    left = (await run(until_date="2027-01-08")).data  # 신정과 주말 하나를 뺀다
+    assert (left["calendar_days"], left["business_days"], left["business_days_with_start"]) == (10, 7, 8)
+    assert left["answer"].startswith("2026-12-29 화요일부터 2027-01-08 금요일까지 달력으로 10일, 영업일로 7일")
+    assert calculate_business_date("2026-12-29", 7, today.load_holidays(config_dir() / "holidays.json")) == "2027-01-08"  # 'N영업일 뒤'와 같은 셈
+    march = (await run(base_date="2027-03-01", until_date="2027-03-31", mode="business")).data  # 휴일에서 시작
+    assert march["business_days"] == march["business_days_with_start"] == 22
+    assert (await run(until_date="2026-12-29")).data["calendar_days"] == 0
+    assert "2030년은 휴일 목록에 없어" in (await run(base_date="2030-01-01", until_date="2030-01-31")).data["answer"]
+    assert "business_days" not in (await run(TodayTool(), until_date="2027-01-08")).data  # 휴일 목록이 없으면 달력일만
+    for bad in ({"until_date": "2026-12-01"}, {"until_date": "1월 8일"}, {"until_date": "2027-01-08", "days": 3}, {"until_date": "2099-01-01"}):
+        assert not (await run(**bad)).ok

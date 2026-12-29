@@ -10,6 +10,7 @@ import { toast } from 'sonner'
 import { api, ApiRequestError } from '@/api/client'
 import { canOpenConsole, useCan, useMe, usePendingApprovals, useSharesToDecide, type ConsoleView } from '@/api/hooks'
 import type { Me } from '@/api/types'
+import { ErrorBoundary } from '@/components/error-boundary'
 import { QueryStatus } from '@/components/layout'
 import { Shell } from '@/components/shell'
 import { KoreanOnly, useT } from '@/lib/i18n'
@@ -129,6 +130,7 @@ function Workspace({ me }: { me?: Me }) {
       }}
     >
       {ready && (
+        <ErrorBoundary key={pathname}>{/* 다른 메뉴로 가면 다시 그린다 */}
         <Routes>
           <Route path="/" element={userHome === '/' ? <Notice text={t('쓸 수 있는 화면이 없어요. 관리자에게 화면 권한을 요청해 주세요.')} /> : <Navigate to={me?.is_admin && adminHome ? adminHome : userHome} replace />} />
           <Route path="/login" element={<Navigate to={me?.is_admin && adminHome ? adminHome : userHome} replace />} />
@@ -140,6 +142,7 @@ function Workspace({ me }: { me?: Me }) {
           ))}
           <Route path="*" element={<Notice text={t('없는 화면이에요.')} />} />
         </Routes>
+        </ErrorBoundary>
       )}
     </Shell>
   )

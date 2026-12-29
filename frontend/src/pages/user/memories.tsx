@@ -6,6 +6,7 @@ import { useState } from 'react'
 import { toast } from 'sonner'
 import { api } from '@/api/client'
 import type { UserMemory } from '@/api/types'
+import { useConfirm } from '@/components/confirm-dialog'
 import { PageHeader, Panel, QueryStatus } from '@/components/layout'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -38,6 +39,7 @@ export default function MemoriesPage() {
 function MemoryCard({ title, hint, agentId, memory }: { title: string; hint: string; agentId: number | null; memory: UserMemory | null }) {
   const t = useT()
   const qc = useQueryClient()
+  const [ask, askDialog] = useConfirm()
   const [text, setText] = useState(memory?.content ?? '')
   const done = (message: string) => () => { qc.invalidateQueries({ queryKey: ['memories'] }); toast.success(message) }
   const save = useMutation({ mutationFn: () => api.memories.save(agentId, text), onSuccess: done(t('저장했어요.')),
@@ -57,9 +59,10 @@ function MemoryCard({ title, hint, agentId, memory }: { title: string; hint: str
       <Textarea rows={5} value={text} onChange={(e) => setText(e.target.value)}
         placeholder={agentId ? '' : t('예: 보고서는 표로, 금액은 원 단위로 써 줘')} />
       <div className="flex justify-end gap-2">
-        {memory && <Button variant="ghost" disabled={remove.isPending} onClick={() => remove.mutate()}><Trash2 /> {t('지우기')}</Button>}
+        {memory && <Button variant="ghost" disabled={remove.isPending} onClick={async () => { if (await ask({ title: t('‘{name}’ 기억을 지울까요?', { name: title }), description: t('지우면 되돌릴 수 없어요.') })) remove.mutate() }}><Trash2 /> {t('지우기')}</Button>}
         <Button disabled={save.isPending || text === (memory?.content ?? '')} onClick={() => save.mutate()}>{t('저장')}</Button>
       </div>
+      {askDialog}
     </Panel>
   )
 }

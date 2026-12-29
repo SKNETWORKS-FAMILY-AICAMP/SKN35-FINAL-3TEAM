@@ -261,4 +261,10 @@ export const EN_AGENTS: Record<string, string> = {
   "'저장하기'를 누른 뒤에 대화할 수 있어요": 'You can chat after pressing Save',
   '고른 문서 중 {n}개를 지금 찾을 수 없어요. 지워졌거나, 검색에서 빠졌거나, 볼 권한이 없어진 문서예요.': '{n} selected documents can no longer be found. They were deleted, taken out of search, or you lost access.',
   '찾을 수 없는 문서 빼기': 'Remove missing documents',
+  '저장 안 한 변경이 있어요. 이 화면을 떠날까요?': 'You have unsaved changes. Leave this page?',
+  '떠나면 고친 내용이 사라져요.': 'Your edits will be lost.',
+  '저장하지 않고 떠나기': 'Leave without saving',
+  '이 화면을 여는 중에 문제가 생겼어요.': 'Something went wrong while opening this page.',
+  '다시 열어도 같으면 아래 내용을 관리자에게 알려 주세요.': 'If it happens again after reopening, send the details below to your administrator.',
+  '다시 열기': 'Reopen',
 }

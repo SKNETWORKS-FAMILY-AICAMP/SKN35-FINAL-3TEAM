@@ -91,8 +91,8 @@ async def test_account_from_creation_to_leaving(db_sessions):
         async with db_sessions() as session:
             logs = list(await session.scalars(select(AuditLog).where(AuditLog.target_type == "user",
                                                                      AuditLog.target_id == user["id"]).order_by(AuditLog.id)))
-        assert [log.event_type for log in logs] == ["user_created", "user_changed", "user_deactivated", "user_reactivated"]
-        assert logs[1].context["changes"]["is_admin"] == [False, True]
+        assert [log.event_type for log in logs] == ["user_created", "login_failed", "user_changed", "user_deactivated", "user_reactivated"]
+        assert logs[2].context["changes"]["is_admin"] == [False, True]
         assert not any(made["token"] in str(log.context) for log in logs)
 
 
@@ -175,6 +175,9 @@ async def test_company_document_delete_tells_agent_owners(db_sessions):
             await session.commit()
         listed = (await admin.get("/api/admin/knowledge/documents", params={"q": title, "scope": "company"})).json()
         assert [d["id"] for d in listed["items"]] == [docs[0].id] and listed["total_count"] == 1
+        # 상태별 개수는 고른 상태와 불러온 쪽에 상관없이 센다
+        failed = (await admin.get("/api/admin/knowledge/documents", params={"q": title, "scope": "company", "status": "failed"})).json()
+        assert not failed["items"] and failed["counts"] == [{"category": "내규", "enabled": True, "status": "ready", "count": 1}]
         url = f"/api/admin/knowledge/documents/{docs[0].id}"
         usage = (await admin.get(f"{url}/usage")).json()
         assert [(a["name"], a["owner"]["id"]) for a in usage["agents"]] == [("규정 도우미", owner.id)]

@@ -9,6 +9,7 @@ import { useCatalog, useMe } from '@/api/hooks'
 import type { Catalog, ConditionOp, PolicyCondition } from '@/api/types'
 import { PageHeader, QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -92,8 +93,15 @@ function RuleDialog({ rule, isNew, onClose }: { rule: PolicyRuleWithMode; isNew:
             </Select>
           </div>
           <div className="col-span-2 space-y-1">
-            <Label>{t('역할 (쉼표로 나눔, 비우면 모든 사용자)')}</Label>
-            <Input value={r.roles.join(', ')} onChange={(e) => set('roles', e.target.value.split(',').map((s) => s.trim()).filter(Boolean))} />
+            <Label>{t('역할 (고르지 않으면 모든 사용자)')}</Label>
+            <div className="flex flex-wrap gap-x-5 gap-y-2 rounded-md border px-3 py-2.5">
+              {[...new Set([...Object.keys(ROLE_LABEL), ...rule.roles])].map((role) => (
+                <label key={role} className="flex items-center gap-2 text-sm">
+                  <Checkbox checked={r.roles.includes(role)} onCheckedChange={(on) => set('roles', on === true ? [...r.roles, role] : r.roles.filter((x) => x !== role))} />
+                  {ROLE_LABEL[role] ? t(ROLE_LABEL[role]) : role}
+                </label>
+              ))}
+            </div>
           </div>
         </div>
         <div className="space-y-2">
@@ -219,7 +227,12 @@ export default function PoliciesPage() {
                       )}
                     </TableCell>
                     <TableCell className="min-w-24 text-sm break-keep whitespace-normal [overflow-wrap:anywhere]">{r.roles.length ? <span title={r.roles.map(roleLabel).join(', ')} className="line-clamp-2">{r.roles.map(roleLabel).join(', ')}</span> : <span className="whitespace-nowrap">{t('모든 사용자')}</span>}</TableCell>
-                    <TableCell><Switch aria-label={t('{id} 켜기', { id: r.policy_rule_id })} checked={r.enabled} disabled={!canEdit} onCheckedChange={(on) => update.mutate({ id: r.policy_rule_id, on })} /></TableCell>
+                    <TableCell><Switch aria-label={t('{id} 켜기', { id: r.policy_rule_id })} checked={r.enabled} disabled={!canEdit} onCheckedChange={async (on) => {
+                      if (await ask({
+                        title: on ? t('{id} 규칙을 켤까요?', { id: r.policy_rule_id }) : t('{id} 규칙을 끌까요?', { id: r.policy_rule_id }),
+                        description: t('모든 직원의 에이전트와 워크플로에 바로 적용돼요.'), action: on ? t('켜기') : t('끄기'), destructive: !on,
+                      })) update.mutate({ id: r.policy_rule_id, on })
+                    }} /></TableCell>
                     <TableCell className="pr-3! text-right whitespace-nowrap">
                       {canEdit && <><Button size="icon" variant="ghost" className="size-8 text-muted-foreground" aria-label={t('편집')} title={t('편집')} onClick={() => setEditing({ rule: r, isNew: false })}><Pencil /></Button>
                       <Button size="icon" variant="ghost" className="size-8 text-muted-foreground hover:text-destructive" aria-label={t('지우기')} title={t('지우기')} onClick={async () => { if (await ask({ title: t('{id} 규칙을 지울까요?', { id: r.policy_rule_id }) })) remove.mutate(r.policy_rule_id) }}><Trash2 /></Button></>}

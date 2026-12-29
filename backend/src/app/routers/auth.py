@@ -65,6 +65,9 @@ async def _login(body: LoginIn, request: Request, response: Response, session: D
         raise HTTPException(401, "로그인 정보를 확인해 주세요.")
     if not matches:
         _count_failure(user, now)
+        # 없는 계정은 남길 직원 번호가 없고, 잠긴 뒤의 시도는 남기지 않는다 (틀린 횟수 한도까지만 쌓인다)
+        session.add(AuditLog(event_type="login_failed", user_id=user.id, target_type="user", target_id=user.id,
+                             context={"failures": user.failed_login_count, "locked": user.locked_until is not None}))
         await session.commit()
         raise HTTPException(401, "로그인 정보를 확인해 주세요.")
 

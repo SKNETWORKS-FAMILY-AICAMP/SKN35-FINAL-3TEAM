@@ -7,11 +7,12 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
-from agents.deep.builder import AgentSpec, SubAgentSpec, build_agent
+from agents.deep.builder import AgentSpec, MissingTools, SubAgentSpec, build_agent
 from core.middleware.stack import GuardDeps, load_middleware_config, middleware_factory
 from core.run_context import RunContext
 from core.tools.registry import BusinessTool
 from permission.contracts import Decision, PermissionResult, Principal
+from permission.store import DbAuditLogger, audit_clipper, load_permission_config
 from tests.fakes import ListAudit, TableChecker, call_tool, make_tools, scripted, test_catalog, tool_names
 
 PRINCIPAL = Principal(user_id="u1", roles=("teller",), attributes={"dept_id": "d1", "security_grade": 2})
@@ -56,8 +57,24 @@ async def test_allow_runs_tool_and_audits():
     assert executed == ["search_doc"]
     assert checker.calls[0].principal == PRINCIPAL
     assert checker.calls[0].context["tool"]["effect"] == "read"
-    assert audit.records[0].executed and audit.records[0].tool_ok
+    assert audit.records[0].executed and audit.records[0].tool_ok and "failure" not in audit.records[0].call.context
     assert state["messages"][-1].content == "끝"
+
+
+async def test_failed_tool_leaves_its_reason_in_the_audit():
+    async def broken(**_):
+        return ToolMessage("메일 서버가 답하지 않습니다. 받는 사람 010-1234-5678", tool_call_id="c1", name="search_doc", status="error")
+
+    tools = make_tools([])
+    tools["search_doc"] = tools["search_doc"].model_copy(update={"coroutine": broken})
+    models = {None: scripted(call_tool("search_doc", {"query": "여신"}, "c1"), AIMessage(content="끝"))}
+    agent, _, audit = build(SPEC, models, {"search_doc": Decision.ALLOW}, [], tools=tools)
+    await run(agent, {"messages": [{"role": "user", "content": "규정 찾아줘"}]})
+
+    [record] = audit.records
+    assert record.executed and record.tool_ok is False
+    row = DbAuditLogger(audit_clipper(load_permission_config())).row(record, 1)
+    assert "메일 서버가 답하지 않습니다" in row["context"]["failure"] and "1234" not in row["context"]["failure"]
 
 
 async def test_deny_skips_tool():
@@ -194,8 +211,9 @@ async def test_general_purpose_subagent_is_guarded():
 
 def test_unknown_tool_and_reserved_name_rejected():
     models = {None: scripted(AIMessage(content=""))}
-    with pytest.raises(KeyError):
-        build(AgentSpec(name="m", system_prompt="", tools=("nope",)), models, {}, [])
+    helper = SubAgentSpec(name="helper", description="", system_prompt="", tools=("gone", "nope"))
+    with pytest.raises(MissingTools, match="nope, gone$"):  # 서브에이전트의 도구까지 한 번에 알려 준다
+        build(AgentSpec(name="m", system_prompt="", tools=("nope",), subagents=(helper,)), models, {}, [])
     bad = AgentSpec(name="m", system_prompt="", subagents=(SubAgentSpec(name="general-purpose", description="", system_prompt=""),))
     with pytest.raises(ValueError):
         build(bad, models, {}, [])

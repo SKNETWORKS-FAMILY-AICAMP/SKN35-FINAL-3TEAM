@@ -42,6 +42,7 @@ class WorkflowIn(BaseModel):
 
 class DraftIn(WorkflowIn):
     draft_graph: dict
+    base_updated_at: datetime | None = None  # 고치기 시작한 초안의 updated_at. 그 뒤에 다른 창이 저장했으면 409. 비우면 확인하지 않고 덮어쓴다
 
 
 class ReleaseIn(BaseModel):
@@ -378,7 +379,7 @@ async def create_workflow(body: WorkflowIn, user: CurrentUser, session: Database
         workflow = Workflow(owner_user_id=user.id, name=body.name, draft_graph=EMPTY_GRAPH)
         session.add(workflow)
     else:
-        workflow.name, workflow.updated_at = body.name, func.now()
+        workflow.name = body.name  # updated_at 은 그대로 둔다. 같은 빈 초안을 연 다른 창이 먼저 저장할 수 있게
     await session.flush()
     await session.refresh(workflow)
     result = await detail(session, workflow)
@@ -399,6 +400,7 @@ async def draft_from_text(body: DraftTextIn, user: CurrentUser, session: Databas
     except PermissionError as error:
         raise HTTPException(403, str(error)) from error
     agents = await visible_agents(session, user)
+    await session.commit()  # 모델을 기다리는 동안 DB 연결을 쥐지 않는다
     try:
         async with live.execution.runner.measure("draft", user.login_id):
             graph, summary = await draft_workflow(
@@ -469,8 +471,12 @@ async def get_workflow(workflow: Owned, session: Database):
 
 @router.put("/{workflow_id}")
 async def save_draft(body: DraftIn, workflow: Owned, session: Database):
+    await session.refresh(workflow, with_for_update=True)  # 동시에 온 저장은 차례로 본다
+    if body.base_updated_at is not None and body.base_updated_at != workflow.updated_at:
+        raise HTTPException(409, "다른 창에서 먼저 저장한 내용이 있어요.")
     workflow.name, workflow.draft_graph = body.name, body.draft_graph
-    workflow.updated_at = func.now()  # 배포 시각(published_at, DB now())과 같은 시계로 비교한다 (화면의 '배포 안 한 변경')
+    # 배포 시각(published_at)과 같은 DB 시계로 비교한다 (화면의 '배포 안 한 변경'). 앞 저장을 기다린 뒤의 시각이라야 저장마다 다르다
+    workflow.updated_at = func.clock_timestamp()
     await session.flush()
     await session.refresh(workflow, ["updated_at"])
     result = await detail(session, workflow)
@@ -479,9 +485,9 @@ async def save_draft(body: DraftIn, workflow: Owned, session: Database):
 
 
 @router.post("/{workflow_id}/releases", status_code=201)
-async def publish(workflow: Owned, user: CurrentUser, session: Database, body: ReleaseIn | None = None):
+async def publish(workflow: Owned, user: CurrentUser, session: Database, live: Live, body: ReleaseIn | None = None):
     try:
-        check_graph(workflow.draft_graph)  # 실행할 수 없는 그래프는 배포하지 않는다
+        check_graph(workflow.draft_graph, live.execution.tools)  # 실행할 수 없는 그래프는 배포하지 않는다
     except UnsupportedGraph as error:
         raise HTTPException(422, str(error)) from error
     release = WorkflowRelease(workflow_id=workflow.id, release_no=(await session.scalar(_latest(workflow.id)) or 0) + 1,

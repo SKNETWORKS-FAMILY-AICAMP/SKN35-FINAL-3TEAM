@@ -234,7 +234,7 @@ function DepartmentDocumentsDialog({ open, onOpenChange }: { open: boolean; onOp
     <QueryStatus query={query} />
     <ul className="max-h-[60vh] divide-y overflow-auto rounded-lg border">
       {query.data?.items.map((d: ManagedDoc) => <li key={d.id} className="grid gap-2.5 p-3">
-        <div className="min-w-0"><p className="truncate text-sm font-semibold" title={d.title}>{d.title}</p><p className="text-xs text-muted-foreground">{d.owner_dept} · {UPLOAD_STATUS[d.status as keyof typeof UPLOAD_STATUS] ?? d.status} · {t('등급')} {d.security_grade}{d.delete_requested ? ` · ${t('관리자 삭제 확인 대기')}` : ''}</p></div>
+        <div className="min-w-0"><p className="truncate text-sm font-semibold" title={d.title}>{d.title}</p><p className="text-xs text-muted-foreground">{d.owner_dept} · {UPLOAD_STATUS[d.status as keyof typeof UPLOAD_STATUS] ?? d.status} · {t('등급')} {d.security_grade}{d.delete_requested ? ` · ${t('관리자 삭제 확인 대기')}` : ''}{d.hidden_passages > 0 && ` · ${t('보안 검사로 {n}곳 숨김', { n: d.hidden_passages })}`}</p></div>
         <div className="flex flex-wrap items-center gap-2">
         <a className="mr-1 text-sm underline" href={documentsApi.deptDocs.fileUrl(d.id)} download>{t('원본 받기')}</a>
         {d.status === 'failed' || d.status === 'partial' ? <Button size="sm" variant="outline" disabled={retry.isPending} onClick={() => retry.mutate(d.id)}>{t('다시 읽기')}</Button> : null}

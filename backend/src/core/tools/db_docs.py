@@ -286,7 +286,7 @@ class DbReadDocTool(_PinnedScope):
             except Exception:
                 return ToolResult(call.call_id, False, "문서를 열 수 없습니다. 잠시 뒤 다시 시도해 주세요.")
         if row is None:  # 없는 문단과 권한 없는 문단을 같은 문구로 (존재 여부를 숨김)
-            return ToolResult(call.call_id, False, "문단을 찾을 수 없습니다. 문서 검색 결과의 chunk_id 를 그대로 넣어 주세요 (doc_id 가 아닙니다).")
+            return ToolResult(call.call_id, False, "문단을 찾을 수 없습니다. 이 도구는 문서 검색 결과에 있는 chunk_id 로만 문단을 찾습니다. doc_id 로는 찾지 못합니다.")
 
         payload = {
             "doc_id": str(row["doc_id"]),
@@ -328,7 +328,7 @@ class DbFindDocsTool(_PinnedScope):
         except ValueError:
             return ToolResult(call.call_id, False, "날짜는 YYYY-MM-DD 로 적어 주세요 (예: 2026-12-01).")
         if start and end and start > end:
-            return ToolResult(call.call_id, False, "from_date 가 to_date 보다 늦습니다. 날짜를 바꿔 주세요.")
+            return ToolResult(call.call_id, False, "from_date 가 to_date 보다 늦어 조회할 기간이 없습니다.")
 
         access = principal_access(call.principal)
         found, total, pinned = [], 0, False

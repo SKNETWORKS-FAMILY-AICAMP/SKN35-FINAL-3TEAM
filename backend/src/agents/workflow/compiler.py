@@ -1,6 +1,7 @@
 """저장한 워크플로(편집기 그래프) → LangGraph StateGraph.
 
-  EditorGraph.parse(graph)  모양 검사만 (DB 없이). 게시할 때 부른다
+  EditorGraph.parse(graph)  모양 검사만 (DB 없이)
+  graph.check_values(tools)  실행하면 꼭 실패할 값 검사. 게시할 때와 초안을 만들 때만 부른다 (이미 게시한 버전은 그대로 돈다)
   compile_workflow(graph, parts, …)  실행 그래프. 에이전트·승인자·툴·하위 워크플로는 서비스가 찾아 parts 로 넘긴다
 
 연결 규칙
@@ -152,6 +153,50 @@ class EditorGraph:
         if missing := [self.nodes[i].name for i in self.nodes if i not in reached]:
             raise GraphError(f"시작 칸에서 이어지지 않은 칸이 있습니다: {', '.join(missing)}")
 
+    def check_values(self, tools: Mapping[str, BaseTool]) -> None:
+        """없는 칸의 값, 빈 필수 값, 못 읽는 시각 (화면의 checks.ts 와 같은 규칙)."""
+        for node in self.nodes.values():
+            d = node.data
+            for name in ("task", "title"):
+                if not getattr(d, name, "-").strip():
+                    raise GraphError(f"{node.name}: {_FIELDS[name]}이(가) 비어 있습니다.")
+            if node.type == "tool" and d.tool_id in tools:
+                filled = {kv.key for kv in d.args if kv.value.strip()}
+                if empty := [p["name"] for p in n.tool_params(tools[d.tool_id]) if p["required"] and p["name"] not in filled]:
+                    raise GraphError(f"{node.name}: 꼭 채울 값이 비어 있습니다 ({', '.join(empty)}).")
+            if node.type == "wait" and d.mode == "until" and not n.TEMPLATE.search(d.until or ""):
+                try:
+                    n.read_time(d.until or "")
+                except n.StepError as error:
+                    raise GraphError(f"{node.name}: {error}") from error
+            before = self._upstream(node.id)
+            if lost := [path for path in dict.fromkeys(references(node)) if not self._made(path, node, before)]:
+                raise GraphError(f"{node.name}: 앞 단계에 없는 값을 쓰고 있습니다 ({', '.join(lost)}).")
+
+    def _upstream(self, node_id: str) -> set[str]:
+        """이 칸보다 먼저 돌 수 있는 칸들 (되돌아오는 연결로 오는 칸도)."""
+        found, todo = set(), [node_id]
+        while todo:
+            new = {e.source for e in self.incoming(todo.pop())} - found
+            found |= new
+            todo += new
+        return found
+
+    def _made(self, path: str, node: EditorNode, before: Set[str]) -> bool:
+        head, _, rest = path.partition(".")
+        key = rest.split(".")[0]
+        if head == "item":
+            return node.type == "loop"
+        if head == "input":
+            return not key or key in {f.key for f in self.inputs}
+        if head not in before:
+            return False
+        source = self.nodes[head]
+        # 에이전트·변수 설정은 적어 둔 이름만 낸다. 나머지는 결과 안쪽 경로라 여기서 알 수 없다
+        names = {"agent": lambda d: {"reply", *(f.key for f in d.outputs)},
+                 "transform": lambda d: {a.key for a in d.assignments}}.get(source.type)
+        return names is None or not key or key in names(source.data) | {"error"}
+
     def reach(self, start: Iterable[str], skip: Set[str] = frozenset()) -> set[str]:
         """start 에서 앞으로 이어서 갈 수 있는 칸들 (start 포함). skip 칸으로는 들어가지 않는다."""
         reached, todo = set(), list(start)
@@ -188,6 +233,30 @@ class EditorGraph:
                          if len({e.source for e in self.incoming(i) if e not in self.back_edges}) > 1)
 
 
+def references(node: EditorNode) -> list[str]:
+    """칸 설정이 가리키는 값 경로 전부 ({{…}} 와, 분기·반복이 바로 적는 경로)."""
+    def texts(value: Any) -> Iterable[str]:
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, Mapping):
+            for item in value.values():
+                yield from texts(item)
+        elif isinstance(value, list):
+            for item in value:
+                yield from texts(item)
+
+    d = node.data
+    found = [path for text in texts(d.model_dump(exclude={"label"})) for path in n.TEMPLATE.findall(text)]
+    match node.type:
+        case "switch":
+            found += [c.attr or d.attr for c in d.cases]
+        case "condition":
+            found += [r.attr for r in d.rules]
+        case "loop":
+            found.append(d.items)
+    return found
+
+
 def branches(node: EditorNode) -> tuple[str, ...] | None:
     """갈래를 고르는 칸이면 갈래 이름들, 아니면 None."""
     if node.type == "switch":
@@ -205,7 +274,7 @@ _MESSAGES = {
 
 
 # 설정 칸 이름 → 화면에 보이는 이름 (inspector.tsx 의 Field label 과 같게). 없는 이름은 그대로
-_FIELDS = {"task": "시킬 일", "agent_id": "에이전트", "version_no": "버전", "items": "목록"}
+_FIELDS = {"task": "시킬 일", "title": "제목", "agent_id": "에이전트", "version_no": "버전", "items": "목록"}
 
 
 def _first(error: ValidationError) -> str:
@@ -324,7 +393,7 @@ def _fan_out(node: EditorNode):
     """반복 칸: 항목마다 Send. 항목이 없으면 바로 결과 모으기로."""
     def route(state: n.WorkflowState) -> list[Send] | str:
         items = n.lookup(node.data.items, state)
-        if not items:
+        if not items or not isinstance(items, list):  # 목록이 아닌 것은 목록을 낼 단계가 실패한 때뿐이다 (loop_start)
             return f"{node.id}{LOOP_DONE}"
         shared = {key: state.get(key) for key in ("inputs", *n.CARRIED)}
         return [Send(f"{node.id}{LOOP_ITEM}", {**shared, "loop": {"index": index, "item": item}})

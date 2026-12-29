@@ -261,5 +261,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="ECOS 금리·환율을 받아 시장 DB 에 적재")
     parser.add_argument("--days", type=int, default=10, help="오늘부터 며칠 전까지 받을지 (기본 10)")
     args = parser.parse_args()
-    result = asyncio.run(collect_and_load(collect_provider_from_env(), pg_store_from_env(), days=args.days))
+    # Windows 기본 루프로는 psycopg 가 DB 에 붙지 못한다 (server.py 의 main 과 같은 이유)
+    result = asyncio.run(collect_and_load(collect_provider_from_env(), pg_store_from_env(), days=args.days),
+                         loop_factory=asyncio.SelectorEventLoop)
     print(json.dumps(result, ensure_ascii=False, indent=1, default=str))

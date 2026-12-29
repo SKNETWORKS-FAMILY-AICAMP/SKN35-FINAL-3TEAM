@@ -451,10 +451,10 @@ export interface ApprovalDecisionResponse {
 export type ConditionOp = 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte' | 'in' | 'not_in' | 'contains' // 정책 규칙과 같은 연산자
 
 // 노드 data 는 React Flow 가 Record<string, unknown> 을 요구해서 interface 대신 type 으로 둔다.
-// 노드 사이로 넘기는 값. 짧은 값은 구조화 출력, 긴 산출물은 공유 파일(type: file → 파일 경로)
+// 노드 사이로 넘기는 값 (에이전트 답에서 뽑은 구조화 출력). file 은 공유 파일 경로, 실행 입력에서는 올린 파일
 export interface FieldDef {
   key: string
-  type: 'string' | 'number' | 'boolean' | 'date' | 'file' // date: YYYY-MM-DD 글자
+  type: 'string' | 'number' | 'boolean' | 'date' | 'list' | 'file' // date: YYYY-MM-DD 글자, list: 반복에 넣을 글 목록 (실행 입력에는 없다)
   description: string
 }
 
@@ -611,6 +611,7 @@ export interface WorkflowDetail extends WorkflowSummary {
 export interface SaveWorkflowDraftRequest {
   name: string
   draft_graph: WorkflowGraph
+  base_updated_at?: string // 고치기 시작한 초안의 updated_at. 그 뒤에 다른 창이 저장했으면 409, 비우면 덮어쓴다
 }
 
 // POST /api/workflows/draft-from-text
@@ -633,12 +634,13 @@ export interface StartWorkflowRunRequest {
 
 export type StreamEvent =
   | { type: 'run_started'; thread_id: string }
-  | { type: 'message_delta'; message_id: string; text: string } // AI 답 조각
+  // saved_id: 저장된 답의 번호 (대화 내용 API 의 id). 답이 저장된 뒤 끝 신호가 오기 전에 연 대화에서 같은 답인지 가린다
+  | { type: 'message_delta'; message_id: string; saved_id: string | null; text: string } // AI 답 조각
   | { type: 'step'; message_id: string; step: RunStep } // 진행 상황 (같은 step.id 면 갱신)
   | { type: 'approval_required'; message_id: string | null; approval: Approval }
   | { type: 'node'; node_id: string; status: 'running' | 'done' | 'waiting' | 'failed' | 'skipped'; output?: Record<string, unknown>; activity?: string } // 워크플로 노드
-  | ({ type: 'memory_updated'; message_id: string } & MemoryResult) // 기억해 달라고 한 말을 저장한 결과
-  | { type: 'documents'; message_id: string; documents: MadeDocument[] } // 이 답 중에 도구가 만든 문서
+  | ({ type: 'memory_updated'; message_id: string; saved_id: string | null } & MemoryResult) // 기억해 달라고 한 말을 저장한 결과
+  | { type: 'documents'; message_id: string; saved_id: string | null; documents: MadeDocument[] } // 이 답 중에 도구가 만든 문서
   | { type: 'run_finished'; status: 'completed' | 'waiting' | 'failed' | 'cancelled'; error?: string }
 
 // ── 관리자 ──
@@ -687,6 +689,8 @@ export interface AuditLogQuery {
   user_id?: number
   tool_name?: string
   decision?: string
+  event_type?: string
+  tool_ok?: boolean
   from?: string
   to?: string
   cursor?: string
@@ -720,7 +724,7 @@ export interface ShareRequestDetail extends ShareRequest {
   submitted_graph?: WorkflowGraph | null // 워크플로 요청일 때
   agents?: WorkflowUsedAgent[]
   description: string | null
-  safeguard: { checked: number; unchecked: number; flagged: { name: string; excerpt: string; where?: string }[] } | null // 지시문 판정. 걸린 문장이 없으면 flagged 가 빈 목록
+  safeguard: { checked: number; unchecked: number; flagged: { name: string; excerpt: string; where?: string }[] } | null // 지시문 판정. 걸린 문장이 없으면 flagged 가 빈 목록. null = 검사하지 않고 게시함, unchecked = 검사하지 못한 조각 수
   submitted_spec: (Partial<Omit<AgentSpec, 'subagents'>> & { subagents?: (string | { name?: string; system_prompt?: string })[] }) | null
   knowledge?: { id: number; title: string; security_grade: number; scope: AgentScope }[]
   missing_knowledge?: number // 제출한 뒤 지워진 문서 수

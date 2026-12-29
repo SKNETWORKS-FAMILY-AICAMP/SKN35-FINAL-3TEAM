@@ -253,7 +253,7 @@ async def test_automatic_run_failure_reaches_the_owners_inbox(db_sessions):
             told = {str(n.run_id): n for n in await session.scalars(select(Notification).where(
                 Notification.user_id == user_id, Notification.run_id.in_([run.id for run in runs])))}
         assert {n.title for n in told.values()} == {"‘아침 정리’ 예약 실행이 실패했어요"} and len(told) == 2
-        assert told[str(runs[1].id)].body.startswith("‘아침 정리’ 워크플로를 시작하지 못했습니다.\n이유: 워크플로 게시본을")
+        assert told[str(runs[1].id)].body.startswith("‘아침 정리’ 워크플로를 끝까지 실행하지 못했습니다.\n이유: 워크플로 게시본을")
         assert told[str(runs[0].id)].payload == {"workflow_id": wid, "workflow_run_id": str(runs[0].id),
                                                   "workflow_run_status": "failed", "trigger": "schedule"}
         assert "모델 서버가 꺼져 있음" not in told[str(runs[0].id)].body  # 안쪽 오류 글은 보이지 않는다

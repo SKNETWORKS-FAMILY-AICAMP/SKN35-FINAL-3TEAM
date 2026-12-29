@@ -56,6 +56,7 @@ export interface ManagedDoc {
   file_name: string
   registered_at: string
   status: ParseStatus | string
+  hidden_passages: number // 지시문 검사에 걸려 검색·답에 쓰지 않는 조각 수
   parsing: {
     status: string
     attempts: number
@@ -70,7 +71,10 @@ export interface DocUsage {
   agents: { id: number; name: string; scope: DocScope; owner: { id: number; name: string; is_active: boolean } }[]
   templates: { id: number; name: string }[]
 }
-export interface ManagedDocPage { items: ManagedDoc[]; next_before_id: number | null; total_count?: number }
+export interface ManagedDocPage {
+  items: ManagedDoc[]; next_before_id: number | null; total_count?: number
+  counts: { category: string; enabled: boolean; status: string; count: number }[] // 분류·상태 조건과 쪽에 상관없이 센 개수
+}
 export interface ManagedDocQuery { q?: string; category?: string; status?: string; enabled?: boolean; before_id?: number; limit?: number }
 
 export interface DocUpload { file: File; title?: string; category: string; security_grade: number; department_id?: number }

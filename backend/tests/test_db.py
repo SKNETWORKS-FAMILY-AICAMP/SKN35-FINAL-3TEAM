@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import ast
+from pathlib import Path
+
 import pytest
 
 import db.engine
@@ -44,3 +47,14 @@ async def test_both_connection_pools_notice_dropped_connections(monkeypatch):
     assert {"keepalives_idle", "tcp_user_timeout"} <= expected.keys()
     assert seen["engine"] == expected
     assert expected.items() <= seen["checkpoints"].items()
+
+
+def test_db_commands_choose_the_event_loop():
+    """윈도우 기본 이벤트 루프로는 psycopg 가 DB 에 붙지 못한다: DB 를 쓰는 명령은 loop_factory 를 직접 넘긴다."""
+    backend = Path(__file__).resolve().parents[1]
+    missing = [f"{file.relative_to(backend)}:{call.lineno}"
+               for folder in ("src", "alembic", "mcp-servers/market/src") for file in (backend / folder).rglob("*.py")
+               for call in ast.walk(ast.parse(file.read_text(encoding="utf-8")))
+               if isinstance(call, ast.Call) and ast.unparse(call.func) in ("asyncio.run", "asyncio.Runner")
+               and "loop_factory" not in {keyword.arg for keyword in call.keywords}]
+    assert missing == []

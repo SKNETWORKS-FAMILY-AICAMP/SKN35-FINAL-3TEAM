@@ -1,11 +1,11 @@
 // 관리자: 전사 문서 관리. 관리자 문서 API(/api/admin/knowledge/documents)에 scope=company 를 붙여 전사 문서만 다룬다.
 // 직원 개인 문서·부서 문서는 이 화면에 나오지 않는다.
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { LucideIcon } from 'lucide-react'
 import { CircleOff, Download, FileCheck, Loader, Lock, RefreshCw, Search, Trash2, TriangleAlert, Upload } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
-import { formatDate, documentsApi, type ManagedDoc } from '@/api/documents'
+import { formatDate, documentsApi, type ManagedDoc, type ManagedDocPage } from '@/api/documents'
 import { useConfirm } from '@/components/confirm-dialog'
 import { PageHeader, Panel, QueryStatus } from '@/components/layout'
 import { Badge } from '@/components/ui/badge'
@@ -34,20 +34,21 @@ export default function CompanyDocsPage() {
   const [selected, setSelected] = useState<number | null>(null)
   const [uploading, setUploading] = useState(false)
   const [deleteQueueOpen, setDeleteQueueOpen] = useState(false)
-  const filter = { q: text.trim() || undefined, status: status === ALL ? undefined : status }
+  const filter = { q: text.trim() || undefined, status: status === ALL ? undefined : status, category: category === ALL ? undefined : category }
 
   const q = useInfiniteQuery({
     queryKey: ['company-docs', filter],
     queryFn: ({ pageParam }) => documentsApi.companyDocs.list({ ...filter, before_id: pageParam }),
     initialPageParam: undefined as number | undefined,
     getNextPageParam: (last) => last.next_before_id ?? undefined,
+    placeholderData: keepPreviousData, // 분류·상태를 바꾸는 동안 숫자와 단추가 사라지지 않게
     refetchInterval: (query) => (query.state.data?.pages.some((p) => p.items.some((d) => d.status === 'processing')) ? 4000 : false),
   })
-  const all = q.data?.pages.flatMap((p) => p.items) ?? []
-  const categories = [...new Set(all.map((d) => d.category))].sort()
-  const rows = all.filter((d) => category === ALL || d.category === category)
+  const rows = q.data?.pages.flatMap((p) => p.items) ?? []
+  const counts = q.data?.pages[0]?.counts ?? [] // 불러온 쪽만이 아니라 서버가 전부 센 값
+  const categories = [...new Set(counts.map((c) => c.category))].sort()
   const current = rows.find((d) => d.id === selected) ?? rows[0] ?? null
-  const count = (pred: (d: ManagedDoc) => boolean) => all.filter(pred).length
+  const count = (pred: (c: ManagedDocPage['counts'][number]) => boolean) => counts.filter(pred).reduce((sum, c) => sum + c.count, 0)
 
   return (
     <div>
@@ -68,7 +69,7 @@ export default function CompanyDocsPage() {
           <Stat icon={Loader} tile="bg-tile-orange" label={t('처리 중')} value={count((d) => d.status === 'processing')} hint={t('읽고 나누는 중이에요')} />
           <Stat icon={TriangleAlert} tile="bg-tile-pink" label={t('확인 필요')} value={count((d) => d.status === 'failed' || d.status === 'partial')} danger hint={t('처리 실패·일부만 읽힌 문서')} />
         </div>
-        {q.data && <p className="-mt-2 text-xs text-muted-foreground">{t('전사 문서 {n}건', { n: q.data.pages[0]?.total_count ?? all.length })}</p>}
+        {q.data && <p className="-mt-2 text-xs text-muted-foreground">{t('전사 문서 {n}건', { n: q.data.pages[0]?.total_count ?? rows.length })}</p>}
 
         <div className="flex flex-wrap items-center gap-2">
           {categories.length > 0 && (
@@ -76,7 +77,7 @@ export default function CompanyDocsPage() {
               {[ALL, ...categories].map((c) => (
                 <button key={c} type="button" onClick={() => setCategory(c)}
                   className={cn('rounded-lg px-3 py-1.5 text-[13px] text-strong hover:text-foreground', category === c && 'bg-card font-semibold text-foreground shadow-sm')}>
-                  {c === ALL ? t('전체') : c} <span className="ml-0.5 text-xs font-normal text-muted-foreground">{c === ALL ? (q.data?.pages[0]?.total_count ?? all.length) : count((d) => d.category === c)}</span>
+                  {c === ALL ? t('전체') : c} <span className="ml-0.5 text-xs font-normal text-muted-foreground">{count((d) => (c === ALL || d.category === c) && (status === ALL || d.status === status))}</span>
                 </button>
               ))}
             </div>
@@ -121,13 +122,13 @@ export default function CompanyDocsPage() {
                       <TableCell className="tabular-nums">v{d.version}</TableCell>
                       <TableCell className="tabular-nums">{t('{n}등급', { n: d.security_grade })}</TableCell>
                       <TableCell><Badge variant={d.enabled ? 'outline' : 'secondary'}>{d.enabled ? t('켜짐') : t('꺼짐')}</Badge></TableCell>
-                      <TableCell><ParseState status={d.status} /></TableCell>
+                      <TableCell><ParseState status={d.status} />{d.hidden_passages > 0 && <div className="text-xs text-warning">{t('{n}곳 숨김', { n: d.hidden_passages })}</div>}</TableCell>
                       <TableCell className="text-muted-foreground tabular-nums">{formatDate(d.registered_at)}</TableCell>
                     </TableRow>
                   ))}
                   {!rows.length && (
                     <TableRow><TableCell colSpan={7} className="py-10 text-center text-muted-foreground">
-                      {all.length ? t('조건에 맞는 전사 문서가 없어요.') : t('아직 올린 전사 문서가 없어요.')}
+                      {counts.length ? t('조건에 맞는 전사 문서가 없어요.') : t('아직 올린 전사 문서가 없어요.')}
                     </TableCell></TableRow>
                   )}
                 </TableBody>
@@ -267,6 +268,7 @@ function Detail({ doc: row }: { doc: ManagedDoc }) {
             {p?.pages != null && <span className="ml-auto text-muted-foreground">{t('{n}쪽', { n: p.pages })}{p.attempts > 1 ? ` · ${t('{n}번째 시도', { n: p.attempts })}` : ''}</span>}
           </div>
           {doc.status === 'partial' && p?.missing_pages.length ? <p className="text-warning">{t('못 읽은 쪽: {pages}', { pages: p.missing_pages.join(', ') })}</p> : null}
+          {doc.hidden_passages > 0 && <p className="text-warning">{t('AI를 속이려는 글로 의심되는 {n}곳은 보안 검사가 숨겨서 검색과 답변에 쓰지 않아요. 원본을 받아 확인해 주세요.', { n: doc.hidden_passages })}</p>}
           {p?.error && <p className="break-words text-destructive">{p.error}</p>}
           <p className="text-muted-foreground">
             {doc.status === 'failed' ? t('문서를 읽지 못해 답변 근거로 쓰이지 않아요. 파일을 확인하고 다시 처리해 주세요.')

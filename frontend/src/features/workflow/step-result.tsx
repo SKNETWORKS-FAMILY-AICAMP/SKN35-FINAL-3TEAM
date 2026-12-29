@@ -187,7 +187,8 @@ export function StepTest({ node, graph, fields, labels, view, values, onValues, 
           <dl className="space-y-2.5 text-[13px]">
             {needs.values.map((v) => (
               <Row key={v.path} name={labels.find((l) => l.path === v.path)?.label ?? v.path} side={v.value !== undefined && ranAt(v.from)}>
-                {v.value === undefined ? <span className="text-muted-foreground">{t('(아직 없음)')}</span>
+                {v.failed !== undefined ? <span className="text-destructive">{t('앞 단계 실패: {reason}', { reason: v.failed })}</span>
+                  : v.value === undefined ? <span className="text-muted-foreground">{t('(아직 없음)')}</span>
                   : <OutputValue value={v.value} depth={0} rich={byAgent(graph, graph.nodes.find((n) => n.id === v.head), v.key)} />}
               </Row>
             ))}

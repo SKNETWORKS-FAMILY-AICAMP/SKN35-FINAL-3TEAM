@@ -70,6 +70,11 @@ export function ShareDetailDialog({ request, onClose }: { request: ShareRequest;
                 <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />{t('지시문에 모델을 속이려는 것으로 의심되는 문장이 있어요. 아래 지시문을 꼭 읽어 보세요.')}
               </p>
             )}
+            {(!d.safeguard || d.safeguard.unchecked > 0) && ( // 검사 모델이 꺼져 있거나 답하지 않았다. 게시는 막지 않으므로 결정하는 사람에게 알린다
+              <p className="flex items-start gap-2 rounded-lg bg-warning/10 px-3 py-2 text-[13px] text-warning">
+                <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />{t('이 버전은 지시문 자동 검사를 다 하지 못했어요. 아래 지시문을 직접 읽고 결정해 주세요.')}
+              </p>
+            )}
             <Row title={t('시스템 프롬프트')} empty={spec.system_prompt ? undefined : t('적은 내용이 없어요.')}>
               <pre className="max-h-72 overflow-y-auto rounded-lg bg-surface-2 p-3 font-sans text-[13px] leading-relaxed whitespace-pre-wrap">{spec.system_prompt}</pre>
             </Row>

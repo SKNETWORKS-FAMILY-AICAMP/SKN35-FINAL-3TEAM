@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import uuid
 from dataclasses import replace
 
@@ -18,6 +19,8 @@ from agents.deep.builder import AgentSpec, build_agent
 from agents.workflow import nodes as n
 from agents.workflow.compiler import EditorGraph, GraphError, Parts, WorkflowConfig, compile_workflow
 from app.services.runs import RunOutcome
+from app.services.workflow_drafts import draft_workflow
+from app.services.workflow_execution import check_graph
 from core.middleware.stack import GuardDeps, load_middleware_config, middleware_factory, tool_middleware
 from core.run_context import RunContext
 from permission.contracts import Decision, Principal
@@ -632,3 +635,106 @@ async def test_failed_step_says_why_and_shows_what_the_agent_is_doing():
 
     failed = (await play(n.PublishedAgent(1, Broken(lambda: asyncio.sleep(5))), replace(CONFIG, agent_timeout_seconds=0.05)))[-1]
     assert "0.05초 안에 끝내지 못해" in failed["output"]["error"]
+
+
+# ── 실패해도 계속 · 목록 값 · 게시 전 검사 ───────────────────
+
+async def test_steps_after_a_failed_one_run_and_say_so():
+    """'실패해도 계속'으로 넘어간 칸의 값을 쓰는 다음 칸이 멈추지 않고, 글에는 앞 단계가 실패했다고 적힌다."""
+    env = Env({"send_mail": Decision.DENY})
+    raw = wf(node("a", "tool", tool_id="send_mail", args=[{"key": "to", "value": "x"}], on_error="continue"),
+             node("v", "transform", assignments=[{"key": "n", "value": "{{a.result.count}}", "type": "number"},
+                                                 {"key": "ok", "value": "그대로"}]),
+             node("t", "notify", channel="inbox", title="알림", message="조사: {{a.result}} / 개수: {{v.n}} / {{v.ok}}"),
+             node("e", "end", outputs=[{"key": "r", "value": "{{a.result}}"}]),
+             edges=[("s", "a"), ("a", "v"), ("v", "t"), ("t", "e")])
+    state = await run(env.compile(raw, tools={"a": env.tools["send_mail"]}, recipients={"t": [1]}))
+    reason = state.values["values"]["a"]["error"]
+    [(_, _, body)] = env.notified
+    assert body.count(f"(앞 단계 실패: {reason})") == 2 and body.endswith("/ 그대로")
+    assert state.values["result"] == {"r": f"(앞 단계 실패: {reason})"}
+    assert state.values["values"]["v"] == {"ok": "그대로", "error": reason}  # 숫자 칸에 안내 글을 넣지 않는다
+    # 앞 단계가 성공했는데 없는 값을 가리키면 지금처럼 멈춘다
+    typo = wf(node("a", "transform", assignments=[{"key": "x", "value": "1"}]),
+              node("e", "end", outputs=[{"key": "r", "value": "{{a.y}}"}]), edges=[("s", "a"), ("a", "e")])
+    with pytest.raises(ValueError, match="찾을 수 없습니다"):
+        await run(env.compile(typo), thread="t2")
+
+
+async def test_tools_and_loops_after_a_failed_step():
+    """실패한 단계의 값이 꼭 필요한 도구는 안내 글로 부르지 않고 그 이유로 실패하고, 반복은 항목 없이 지나간다."""
+    called = []
+
+    @tool
+    def pick(text: str, memo: str = "") -> str:
+        """고른다."""
+        called.append((text, memo))
+        return "ok"
+
+    env = Env({"send_mail": Decision.DENY, "pick": Decision.ALLOW})
+    failing = node("a", "tool", tool_id="send_mail", args=[{"key": "to", "value": "x"}], on_error="continue")
+    tools = {"a": env.tools["send_mail"], "p": pick}
+    required = wf(failing, node("p", "tool", tool_id="pick", args=[{"key": "text", "value": "{{a.result}}"}]), edges=[("s", "a"), ("a", "p")])
+    with pytest.raises(ValueError, match="text.*앞 단계 실패"):
+        await run(env.compile(required, tools=tools))
+    optional = wf(failing, node("p", "tool", tool_id="pick", args=[{"key": "text", "value": "글"}, {"key": "memo", "value": "{{a.result}}"}]),
+                  node("L", "loop", items="a.result", agent_id=1, version_no=1, task="{{item}}"),
+                  edges=[("s", "a"), ("a", "p"), ("p", "L")])
+    state = await run(env.compile(optional, tools=tools, agents={"L": env.agent()}), thread="t2")
+    assert called == [("글", "")]
+    assert state.values["values"]["L"] == {"count": 0, "results": [], "error": state.values["values"]["a"]["error"]}
+
+
+async def test_agent_list_output_feeds_a_loop():
+    env = Env()
+    fields = [{"key": "names", "type": "list", "description": "거래처"}]
+    made = env.agent(answer("거래처는 가, 나입니다."), answer('{"names": ["가", "나"]}'), outputs=fields)
+    raw = wf(node("a", "agent", agent_id=1, version_no=1, task="목록", outputs=fields),
+             node("L", "loop", items="a.names", agent_id=1, version_no=1, task="{{item}} 안내"),
+             edges=[("s", "a"), ("a", "L")])
+    state = await run(env.compile(raw, agents={"a": made, "L": env.agent(answer("완료"), answer("완료"))}))
+    assert state.values["values"]["a"]["names"] == ["가", "나"] and state.values["values"]["L"]["count"] == 2
+    assert n.cast("가, 나\n다", "list") == ["가", "나", "다"] and n.cast('["가"]', "list") == ["가"] and n.cast(["가"], "list") == ["가"]
+
+
+def test_publishing_rejects_values_that_cannot_work():
+    tools = make_tools([])
+    ok = [node("a", "agent", agent_id=1, version_no=1, task="{{input.q}}", outputs=[{"key": "k", "type": "string"}]),
+          node("m", "tool", tool_id="send_mail", args=[{"key": "to", "value": "{{a.k}} {{a.reply}} {{a.error}}"}]),
+          node("w", "wait", mode="until", until="2026-12-30T09:00"),
+          node("e", "end", outputs=[{"key": "r", "value": "{{m.result.anything}}"}])]
+    edges = [("s", "a"), ("a", "m"), ("m", "w"), ("w", "e")]
+    check_graph(wf(*ok, edges=edges, inputs=("q",)), tools)
+
+    def changed(index: int, **data) -> dict:
+        return wf(*[{**x, "data": {**x["data"], **data}} if i == index else x for i, x in enumerate(ok)], edges=edges, inputs=("q",))
+
+    for raw, message in [
+        (changed(0, task="{{n9.reply}}"), "a: 앞 단계에 없는 값.*n9.reply"),
+        (changed(0, task="{{m.result}}"), "a: 앞 단계에 없는 값.*m.result"),  # 뒤 단계의 값
+        (changed(0, task="{{input.gone}}"), "a: .*input.gone"),
+        (changed(0, task="  "), "a: 시킬 일"),
+        (changed(1, args=[{"key": "to", "value": " "}]), "m: .*to"),
+        (changed(1, args=[{"key": "to", "value": "{{a.typo}}"}]), "m: .*a.typo"),
+        (changed(2, until="내일 아침"), "w: .*시각"),
+        (changed(2, until=""), "w: .*시각"),
+        (changed(3, outputs=[{"key": "r", "value": "{{item}}"}]), "e: .*item"),
+    ]:
+        with pytest.raises(GraphError, match=message):
+            check_graph(raw, tools)
+    check_graph(changed(2, until="{{a.k}}"), tools)
+
+
+async def test_draft_retries_unusable_values_but_still_returns_the_draft():
+    agents = [{"id": 1, "name": "작성", "latest_version_no": 1, "published_spec": {"tools": []}}]
+
+    def reply(task: str) -> AIMessage:
+        return answer(json.dumps({"graph": wf(node("n1", "agent", agent_id=1, version_no=1, task=task), node("e", "end"),
+                                              edges=[("s", "n1"), ("n1", "e")]), "summary": "요약"}, ensure_ascii=False))
+
+    async def drafted(*tasks: str) -> str:
+        graph, _ = await draft_workflow(scripted(*map(reply, tasks)), "안내문", agents, make_tools([]))
+        return graph["nodes"][1]["data"]["task"]
+
+    assert await drafted("{{item}} 안내", "안내문을 쓴다") == "안내문을 쓴다"  # 없는 값을 알려 주고 다시 시킨다
+    assert await drafted("{{item}} 하나", "{{item}} 둘", "{{item}} 셋") == "{{item}} 셋"  # 끝내 못 고치면 편집기에서 고치게 준다

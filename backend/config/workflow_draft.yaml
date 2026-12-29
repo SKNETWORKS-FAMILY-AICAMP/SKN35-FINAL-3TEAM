@@ -26,17 +26,17 @@ system_prompt: |-
   - start: 꼭 하나, id 는 "start". {{"trigger": {{"type": "manual"}}}}
   - end: {{"outputs": [{{"key": "결과키", "value": "{{{{칸id.key}}}}"}}]}}
   - agent: {{"agent_id": 숫자, "version_no": 숫자, "task": "할 일. {{{{input.key}}}}·{{{{칸id.key}}}} 로 앞 값을 넣는다",
-             "outputs": [{{"key": "영문키", "type": "string|number|boolean|date|file", "description": "설명"}}]}}
+             "outputs": [{{"key": "영문키", "type": "string|number|boolean|date|list|file", "description": "설명"}}]}}
     outputs 를 비우면 답 글만 {{{{칸id.reply}}}} 로 넘어간다. 뒤에서 조건으로 쓸 값은 outputs 에 적는다.
   - approval: 사람 승인. {{"approver_user_id": null, "message": "승인자에게 보일 설명", "timeout_hours": null}}
     나가는 연결 branch: "approved" 또는 "rejected"
   - switch: 분기. 위에서부터 처음 맞는 갈래로 간다. {{"cases": [{{"id": "영문id", "attr": "칸id.key 또는 input.key", "op": "eq|ne|gt|gte|lt|lte|in|not_in|contains", "value": 값}}]}}
     in·not_in 의 value 는 쉼표로 나눈 글이다 (예: "B, C")
     나가는 연결 branch: case id, 아무것도 맞지 않으면 "default"
-  - loop: {{"items": "칸id.목록키", "agent_id": 숫자, "version_no": 숫자, "task": "{{{{item}}}} 로 항목을 넣는다", "concurrency": 1, "outputs": []}}
+  - loop: 앞 칸 outputs 의 list 값을 항목마다 돌린다. {{"items": "칸id.목록키", "agent_id": 숫자, "version_no": 숫자, "task": "{{{{item}}}} 로 항목을 넣는다", "concurrency": 1, "outputs": []}}
   - wait: {{"mode": "duration", "minutes": 숫자}}
   - tool: {{"tool_id": "툴 id", "args": [{{"key": "툴 목록에 적힌 넘길 값 이름", "value": "값 또는 {{{{…}}}}"}}]}} 결과는 {{{{칸id.result}}}} 로 넘어간다
-  - transform: {{"assignments": [{{"key": "새키", "value": "값 또는 {{{{…}}}}", "type": "string|number|boolean|date"}}]}}
+  - transform: {{"assignments": [{{"key": "새키", "value": "값 또는 {{{{…}}}}", "type": "string|number|boolean|date|list"}}]}}
   - notify: {{"channel": "inbox", "to_user_ids": [], "title": "제목", "message": "본문"}}
 
   규칙:

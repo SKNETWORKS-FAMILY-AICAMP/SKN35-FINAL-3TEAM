@@ -191,48 +191,57 @@ scripts/deploy/       서버에서 새 버전으로 교체하는 스크립트
 - 임베딩 모델 KURE-v3 폴더 (팀 공유 폴더)
 - 모델 서버 파드 ([scripts/runpod/README.md](scripts/runpod/README.md))
 
+명령은 모두 저장소 맨 위에서 실행합니다. 맥 터미널과 윈도우 PowerShell에서 똑같이 씁니다 (다른 것은 공개 MCP 묶음 하나이고, 두 가지를 다 적었습니다).
+
 ### 1. 처음 한 번
+
+PC마다:
 
 ```bash
 cp .env.example .env                 # 값은 .env.example 의 설명대로 채운다 (키는 저장소·채팅에 올리지 않는다)
-cd backend
-uv sync --all-packages
-uv run alembic upgrade head
-uv run python -m src.db.seed_org                 # 부서·직원·플랫폼 관리자
-uv run python -m src.db.seed_department_policy   # 부서별 도구 권한 규칙
-PYTHONPATH=src uv run python -m db.seed_default_agent --apply   # 기본 에이전트 '업무 도우미'
-PYTHONPATH=src uv run python -m db.set_password --all
-cd src && uv run python -m knowledge.rag.load_seed_docs ../../data/seed_docs/ibk   # 사내 문서 넣기
-```
-
-```bash
+uv sync --directory backend --all-packages
 npm --prefix frontend ci
 ```
 
-### 2. 매번 켜기 (저장소 맨 위에서, 터미널마다 하나씩)
+DB를 새로 만들었을 때만 합니다. **`.env`의 `DATABASE_URL`이 팀 DB면 하지 마세요.** 특히 `set_password --all`은 전 직원의 비밀번호를 바꿉니다.
 
 ```bash
-cd backend && uv run --no-sync --env-file ../.env --package market-mcp market-mcp   # 시장 MCP (8002)
+uv run --directory backend alembic upgrade head
+uv run --directory backend/src python -m db.seed_org                       # 부서·직원·플랫폼 관리자
+uv run --directory backend/src python -m db.seed_department_policy         # 부서별 도구 권한 규칙
+uv run --directory backend/src python -m db.seed_default_agent --apply     # 기본 에이전트 '업무 도우미'
+uv run --directory backend/src python -m db.set_password --all
+uv run --directory backend/src python -m knowledge.rag.load_seed_docs ../../data/seed_docs/ibk   # 사내 문서 넣기
+```
+
+### 2. 매번 켜기 (터미널마다 하나씩)
+
+```bash
+uv run --directory backend --no-sync --env-file ../.env --package market-mcp market-mcp   # 시장 MCP (8002)
 ```
 
 ```bash
-cd backend && uv run --no-sync --env-file ../.env --package gmail-mcp gmail-mcp     # Gmail MCP (8001)
+uv run --directory backend --no-sync --env-file ../.env --package gmail-mcp gmail-mcp     # Gmail MCP (8001)
 ```
 
 ```bash
-bash backend/mcp-servers/extra/start.sh                                             # 공개 MCP 묶음 (9100)
+bash backend/mcp-servers/extra/start.sh                                                   # 공개 MCP 묶음 (9100), 맥
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File backend/mcp-servers/extra/start.ps1              # 공개 MCP 묶음 (9100), 윈도우
 ```
 
 ```bash
-cd backend && uv run --no-sync uvicorn app.main:app --app-dir src --port 8000       # API (8000)
+uv run --directory backend --no-sync uvicorn app.main:app --app-dir src --port 8000 --loop app.main:selector_loop   # API (8000)
 ```
 
 ```bash
-cd backend && PYTHONPATH=src uv run --no-sync python -m app.ingest_worker           # 문서 적재 워커
+uv run --directory backend/src --no-sync python -m app.ingest_worker                      # 문서 적재 워커
 ```
 
 ```bash
-npm --prefix frontend run dev                                                       # 화면 (5173)
+npm --prefix frontend run dev                                                             # 화면 (5173)
 ```
 
 - http://localhost:5173 에서 로그인합니다. `/api` 요청은 Vite 프록시가 8000으로 넘깁니다.
@@ -284,15 +293,15 @@ docker compose run --rm --no-deps backend sh -c "alembic upgrade head && python 
 ## 시험
 
 ```bash
-cd backend && uv run pytest                          # 백엔드 (DB 시험은 DATABASE_URL 이 있을 때만, 되돌림)
+uv run --directory backend pytest                          # 백엔드 (DB 시험은 DATABASE_URL 이 있을 때만, 되돌림)
 ```
 
 ```bash
-cd backend && uv run pytest mcp-servers/gmail/tests  # Gmail MCP
+uv run --directory backend pytest mcp-servers/gmail/tests  # Gmail MCP
 ```
 
 ```bash
-npm --prefix frontend run build                      # 화면 타입 검사 + 빌드
+npm --prefix frontend run build                            # 화면 타입 검사 + 빌드
 ```
 
 ## 더 보기

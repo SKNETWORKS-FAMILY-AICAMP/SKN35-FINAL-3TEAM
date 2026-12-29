@@ -1,5 +1,6 @@
 from contextlib import AsyncExitStack
 from secrets import token_urlsafe
+from types import SimpleNamespace
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -33,6 +34,7 @@ async def test_company_share_removes_creators_edit_permission(db_sessions, alrea
             yield session
 
     app.dependency_overrides[get_session] = test_session
+    app.state.agent_execution = SimpleNamespace(tools={}, egress=None)  # 게시할 때 도구가 있는지 본다
     try:
         async with AsyncExitStack() as stack:
             async def client():
@@ -125,6 +127,7 @@ async def test_company_share_removes_creators_edit_permission(db_sessions, alrea
             assert [tuple(log) for log in logs] == [("agent_published", creator, None), *before, ("share_decided", admin, "approved")]
     finally:
         app.dependency_overrides.pop(get_session)
+        app.state.agent_execution = None
 
 
 # ── 게시 에이전트를 서브에이전트로: 참조 확인 · 지식 합치기 · 공유 범위 ─────────────

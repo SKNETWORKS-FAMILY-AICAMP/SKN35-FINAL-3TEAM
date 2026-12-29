@@ -3,6 +3,7 @@ import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query'
 import type { LucideIcon } from 'lucide-react'
 import { Brain, CalendarDays, CircleDot, Copy, Download, FileText, KeyRound, LayoutTemplate, Play, Plug, Rocket, Send, Share2, ShieldCheck, Trash2, Users, Wrench, X } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
+import { useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { api } from '@/api/client'
 import { useCatalog } from '@/api/hooks'
@@ -21,7 +22,11 @@ export default function AuditPage() {
   const t = useT()
   const tools = useCatalog().data?.tools ?? []
   const users = useQuery({ queryKey: ['users', ''], queryFn: () => api.users('') }).data ?? []
-  const [filter, setFilter] = useState<AuditLogQuery>({})
+  const [link] = useSearchParams() // 대시보드의 '실패한 에이전트 실행'이 조건을 주소에 담아 연다
+  const [filter, setFilter] = useState<AuditLogQuery>(() => ({
+    event_type: link.get('event_type') ?? undefined, tool_ok: link.has('tool_ok') ? link.get('tool_ok') === 'true' : undefined,
+    from: link.get('from') ?? undefined, to: link.get('to') ?? undefined,
+  }))
   const [open, setOpen] = useState<AuditLog | null>(null)
   const set = (k: keyof AuditLogQuery, v: string) => setFilter((f) => ({ ...f, [k]: v === ALL || v === '' ? undefined : k === 'user_id' ? Number(v) : v }))
 
@@ -72,6 +77,11 @@ export default function AuditPage() {
           <span className="text-muted-foreground">–</span>
           <input type="date" aria-label={t('끝 날짜')} className="bg-transparent outline-none" value={filter.to ?? ''} onChange={(e) => set('to', e.target.value)} />
         </label>
+        {filter.event_type && (
+          <Button variant="outline" className={trigger} title={t('이 조건 빼기')} onClick={() => setFilter(({ event_type: _, tool_ok: __, ...rest }) => rest)}>
+            {eventOf(filter.event_type, t).label}{filter.tool_ok === false && ` · ${t('실패')}`} <X />
+          </Button>
+        )}
         {q.data && <span className="ml-auto text-xs text-muted-foreground">{t('불러온 기록 {n}건', { n: rows.length })}{q.hasNextPage && t(' · 더 있음')}</span>}
       </div>
 
@@ -141,6 +151,9 @@ export default function AuditPage() {
                 ))}
               </dl>
               {open.reason && <p className="rounded-[10px] bg-surface-2 px-3 py-2.5 text-[13px]">{open.reason}</p>}
+              {typeof open.context?.failure === 'string' && (
+                <div className="rounded-[10px] bg-destructive/10 px-3 py-2.5 text-[13px]"><b className="font-semibold">{t('실패한 이유')}</b><p className="[overflow-wrap:anywhere]">{open.context.failure}</p></div>
+              )}
               {same.length > 1 && (
                 <div>
                   <p className="mb-2 text-xs text-muted-foreground">{t('같은 실행의 기록')} <span className="text-muted-foreground/80">{t('(불러온 것 중)')}</span></p>
@@ -190,8 +203,13 @@ const EVENTS: Record<string, Event> = {
   agent_published: { label: '에이전트 게시', icon: Rocket, tile: 'bg-tile-violet' },
   workflow_published: { label: '워크플로 게시', icon: Rocket, tile: 'bg-tile-violet' },
   workflow_deleted: { label: '워크플로 삭제됨', icon: Trash2, tile: 'bg-tile-orange' },
+  agent_deleted: { label: '에이전트 삭제됨', icon: Trash2, tile: 'bg-tile-orange' },
   agent_share_stopped: { label: '에이전트 공유 종료', icon: Share2, tile: 'bg-tile-pink' },
   memory_write: { label: '기억 저장', icon: Brain, tile: 'bg-tile-green' },
+  egress_blocked: { label: '외부 전송 막음', icon: Send, tile: 'bg-tile-pink' },
+  model_egress: { label: '외부 모델 사용', icon: Send, tile: 'bg-tile-violet' },
+  prompt_risk: { label: '지시문 공격 의심', icon: ShieldCheck, tile: 'bg-tile-pink' },
+  login_failed: { label: '로그인 실패', icon: KeyRound, tile: 'bg-tile-orange' },
   password_changed: { label: '비밀번호 변경', icon: KeyRound, tile: 'bg-tile-orange' },
   password_reset_issued: { label: '비밀번호 재설정', icon: KeyRound, tile: 'bg-tile-orange' },
   user_created: { label: '계정 추가', icon: Users, tile: 'bg-tile-green' },
@@ -205,6 +223,12 @@ const EVENTS: Record<string, Event> = {
   template_created: { label: '템플릿 추가', icon: LayoutTemplate, tile: 'bg-tile-blue' },
   template_changed: { label: '템플릿 변경', icon: LayoutTemplate, tile: 'bg-tile-blue' },
   template_deleted: { label: '템플릿 삭제', icon: LayoutTemplate, tile: 'bg-tile-blue' },
+  knowledge_registered: { label: '문서 등록', icon: FileText, tile: 'bg-tile-blue' },
+  knowledge_file_download: { label: '문서 파일 받음', icon: FileText, tile: 'bg-tile-blue' },
+  knowledge_visibility_changed: { label: '문서 검색 사용 변경', icon: FileText, tile: 'bg-tile-blue' },
+  knowledge_parse_retried: { label: '문서 다시 처리', icon: FileText, tile: 'bg-tile-blue' },
+  knowledge_partial_accepted: { label: '읽힌 부분만 쓰기 승인', icon: FileText, tile: 'bg-tile-blue' },
+  knowledge_delete_requested: { label: '부서 문서 삭제 요청', icon: FileText, tile: 'bg-tile-orange' },
   knowledge_deleted: { label: '전사 문서 삭제', icon: FileText, tile: 'bg-tile-pink' },
   knowledge_delete_finalized: { label: '부서 문서 삭제', icon: FileText, tile: 'bg-tile-pink' },
 }

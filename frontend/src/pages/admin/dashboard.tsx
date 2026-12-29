@@ -258,17 +258,22 @@ function niceStep(raw: number) {
 }
 
 // ── 확인이 필요한 일: 관리자가 바로 처리할 수 있는 3가지만, 카드 높이에 나눠 크게 ──
-// 공유 요청(승인 화면) · 실패한 실행(감사 로그) · MCP 서버 연결 문제(MCP 서버 화면). 0건이면 흐리게 '없음'.
+// 공유 요청(승인 화면) · 실패한 에이전트 실행(감사 로그) · MCP 서버 연결 문제(MCP 서버 화면). 0건이면 흐리게 '없음'.
 function Attention({ d }: { d: AdminDashboard }) {
   const t = useT()
   const me = useMe().data // 보기 권한만 받은 사람에게는 열 수 있는 화면의 일만 보인다
   const servers = useQuery({ queryKey: ['admin-mcp-servers'], queryFn: api.admin.mcpServers, enabled: !!me?.is_admin })
   const mcpDown = servers.data?.filter((s) => s.enabled && s.status !== 'connected') // MCP 서버 화면과 같은 기준
   const { share, share_oldest_at } = d.pending_approvals
+  // 누르면 감사 로그가 같은 조건으로 열린다. 감사 로그에는 에이전트 실행만 남으므로 워크플로 실패는 따로 적는다
+  const failed = (days: { by_status: Record<string, number> }[]) => days.reduce((sum, day) => sum + (day.by_status.failed ?? 0), 0)
+  const workflowFailed = failed(d.daily_workflow_runs)
   const todos = ([
     { icon: Share2, tone: 'text-tile-blue', n: share, title: t('공유 요청'),
       sub: share && share_oldest_at ? t('가장 오래된 것 {time}', { time: formatTime(share_oldest_at) }) : t('부서·전사 공개를 결정해요'), to: '/admin/shares' },
-    { icon: TriangleAlert, tone: 'text-destructive', n: d.executions.failed, title: t('실패한 실행'), sub: t('이 기간 에이전트·워크플로 실행'), to: '/admin/audit', view: 'audit' },
+    { icon: TriangleAlert, tone: 'text-destructive', n: failed(d.daily_agent_runs), title: t('실패한 에이전트 실행'),
+      sub: workflowFailed ? t('워크플로 실패 {n}건은 빼고 셌어요', { n: workflowFailed }) : t('이 기간에 답을 끝내지 못한 실행'),
+      to: `/admin/audit?event_type=agent_run_finished&tool_ok=false&from=${d.from}&to=${d.to}`, view: 'audit' },
     { icon: Plug, tone: 'text-tile-orange', n: mcpDown ? mcpDown.length : null, title: t('MCP 서버 연결 문제'),
       sub: mcpDown?.length ? mcpDown.map((s) => s.label).join(', ') : t('켜 두었지만 연결이 안 되는 서버'), to: '/admin/mcp' },
   ] as { icon: LucideIcon; tone: string; n: number | null; title: string; sub: string; to: string; view?: 'audit' }[]).filter((x) => canOpenConsole(me, x.view))

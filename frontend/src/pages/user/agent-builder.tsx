@@ -13,6 +13,7 @@ import { api } from '@/api/client'
 import { useCan, useCatalog, useMe, useStartChat } from '@/api/hooks'
 import type { AgentDetail, AgentSpec, Catalog } from '@/api/types'
 import { meApi } from '@/api/me'
+import { useLeaveGuard } from '@/components/confirm-dialog'
 import { LoadError, QueryStatus } from '@/components/layout'
 import { useCrumb } from '@/components/shell'
 import { Button } from '@/components/ui/button'
@@ -202,6 +203,7 @@ function Builder({ agent, catalog, blockedReason }: { agent: AgentDetail; catalo
   const [picker, setPicker] = useState<Picker>(null)
   const [draft, setDraft] = useState<Draft>(() => toDraft(agent)) // 화면에서 고치는 초안 (저장 전까지 서버 값과 따로)
   const [dirty, setDirty] = useState(false)
+  const leaveDialog = useLeaveGuard(dirty)
   const [dialog, setDialog] = useState<'publish' | 'share' | 'template' | 'stop-share' | 'delete' | null>(null)
   const navigate = useNavigate()
   const [note, setNote] = useState('')
@@ -307,7 +309,8 @@ function Builder({ agent, catalog, blockedReason }: { agent: AgentDetail; catalo
   const setTools = (ids: string[]) => setSpec({ ...spec, tools: ids })
 
   return (
-    <div className="flex h-full min-h-0">
+    <div className="flex h-full min-h-0 max-lg:flex-col">
+      {leaveDialog}
       {/* 가운데: 설정 카드 */}
       <div className="@container/center min-w-0 flex-1 overflow-y-auto">
         <div className="sticky top-0 z-10 flex flex-wrap items-center justify-end gap-2 border-b bg-background/90 px-6 py-2.5 backdrop-blur">
@@ -451,7 +454,7 @@ function Builder({ agent, catalog, blockedReason }: { agent: AgentDetail; catalo
       </div>
 
       {/* 오른쪽: AI 수정 · 테스트 · 설정 */}
-      <aside className="flex w-[360px] shrink-0 flex-col border-l bg-card max-lg:hidden">
+      <aside className="flex w-[360px] shrink-0 flex-col border-l bg-card max-lg:h-1/2 max-lg:w-full max-lg:border-t max-lg:border-l-0">
         <div role="tablist" className="flex shrink-0 gap-5 border-b px-5">
           {([['ai', 'AI 수정', Sparkles], ['test', '테스트', Play], ['settings', '설정', SlidersHorizontal]] as const).map(([key, label, Icon]) => (
             <button key={key} type="button" role="tab" aria-selected={side === key} onClick={() => setSide(key)}

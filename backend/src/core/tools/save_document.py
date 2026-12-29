@@ -103,8 +103,8 @@ class SaveDocumentTool:
         # 만든 엑셀을 저장해 달라고 했는데 같은 내용을 글로 옮겨 저장하던 것. 한 번만 되묻고, 글 문서도 필요해 다시 부르면 저장한다
         before = (call.context or {}).get("earlier_tools") or ()
         if any(map(self.makes_file, before)) and not {SAVE_FILE, self.spec.name} & set(before):
-            return ToolResult(call.call_id, False, "방금 만든 파일이 아직 문서함에 없습니다. 직원이 그 파일을 달라고 했으면 "
-                                                   f"{SAVE_FILE} 로 저장하세요. 파일과 별도로 글 문서도 필요할 때만 이 도구를 다시 부르세요.")
+            return ToolResult(call.call_id, False, f"방금 만든 파일이 아직 문서함에 없습니다. 만든 파일은 {SAVE_FILE} 도구가 문서함에 저장합니다. "
+                                                   "이 도구는 파일과 별도인 글 문서를 만들고, 한 번 더 부르면 저장합니다.")
         title = _plain(title)[:TITLE_CHARS]
         blocks = text_blocks(body, title)
         if not blocks:

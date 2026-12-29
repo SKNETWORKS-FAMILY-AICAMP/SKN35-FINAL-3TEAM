@@ -18,6 +18,7 @@ from app.main import app
 from app.routers.auth import current_user
 from app.services.attachments import expire, now
 from app.services.share_check import check_pending
+from core.safeguard import Judge
 from core.tools.attachment import DbAttachmentTool
 from core.tools.db_docs import DbFindDocsTool, DbReadDocTool, DbSearchDocsTool
 from langchain_core.messages import AIMessage
@@ -346,6 +347,24 @@ async def test_library_documents_need_scope_and_wait_behind_attachments(world):
     titles = lambda r: [d["title"] for d in r.json()]  # noqa: E731
     assert "규정" in titles(await world.call("owner", "GET", "/knowledge/documents?q=규정"))
     assert "규정" not in titles(await world.call("peer", "GET", "/knowledge/documents?q=규정"))
+
+
+async def test_passages_hidden_by_the_check_are_reported(world, monkeypatch):
+    """지시문 판정에 걸려 숨긴 문단이 있으면 몇 개인지 알린다. 없다고 하거나 비었다고 답하지 않게. 끝까지 읽으면 next_offset 도 끝난다."""
+    async def upload(caught):
+        async def classify(piece):
+            return "A1" if caught in piece else "SAFE"
+
+        made = await world.upload()
+        await run_job(world.sessions, await claim(world.sessions), FakeParser(parsed()), FakeEmbedder(), judge=Judge(classify))
+        return made
+
+    some = (await world.read("owner", await upload("오천만원"), offset=0)).data
+    assert "문단 1개" in some["hidden_note"] and "오천만원" not in json.dumps(some["passages"], ensure_ascii=False)
+    assert some["total_passages"] == len(some["passages"]) and some["next_offset"] is None
+    every = (await world.read("owner", await upload(""))).data
+    assert every["passages"] == [] and every["next_offset"] is None and "비어 있는 것은 아닙니다" in every["hidden_note"]
+    assert "hidden_note" not in (await world.read("owner", await world.upload(result=parsed()))).data
 
 
 async def test_small_file_finishes_while_big_one_is_read(world):

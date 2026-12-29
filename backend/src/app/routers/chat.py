@@ -14,7 +14,7 @@ from app.routers.auth import CurrentUser, Database
 from app.routers.runs import Live
 from app.services.agent_sharing import can_use_agent
 from app.services.attachments import for_message
-from app.services.live_runs import chat_denial, chat_history, removed_agent_graph, reopen_chat
+from app.services.live_runs import chat_denial, chat_history, history_graph, reopen_chat
 from app.services.uploads import MAX_ATTACHMENTS, attachment_context
 from db.models import Agent, AgentVersion, ApprovalRequest, ChatSession
 
@@ -145,7 +145,7 @@ async def create_session(body: SessionIn, user: CurrentUser, session: Database):
 
 
 async def chat_graph(chat: ChatSession, live: Live):
-    """대화에 고정한 게시 버전의 그래프와 실행 정보. 대화 상태(체크포인터)도 이 그래프로 읽는다."""
+    """대화에 고정한 게시 버전의 그래프와 실행 정보. 도구가 없으면 MissingTools (app/main.py 가 422 로 알린다)."""
     try:
         return await reopen_chat(str(chat.id), live.execution, sessions=live.sessions)
     except (KeyError, ValueError) as error:
@@ -157,11 +157,7 @@ async def chat_graph(chat: ChatSession, live: Live):
 @router.get("/sessions/{session_id}/messages")
 async def messages(chat: Owned, user: CurrentUser, live: Live, request: Request):
     running = live.running(str(chat.id))
-    if chat.agent_removed or chat.agent_id is None:  # 에이전트가 지워진 대화는 저장된 기록만 보여 준다 (보내기는 send 가 막는다)
-        graph = removed_agent_graph(live.execution)
-    else:
-        graph, _ = await chat_graph(chat, live)
-    history = await chat_history(graph, str(chat.id), live.step_labels(), running=running)
+    history = await chat_history(history_graph(live.execution), str(chat.id), live.step_labels(), running=running)
     return await with_document_kinds(history, getattr(request.app.state, "documents", None), user.login_id)
 
 

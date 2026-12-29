@@ -19,7 +19,7 @@ from permission.contracts import ToolCall
 
 log = logging.getLogger(__name__)
 PAGE_SIZE = 8  # 한 번에 돌려줄 문단 수 (문단 하나가 최대 512토큰)
-NOT_FOUND = "열람 가능한 첨부 파일을 찾을 수 없습니다. 첨부 목록의 file_id 를 그대로 사용해 주세요."
+NOT_FOUND = "열람 가능한 첨부 파일을 찾을 수 없습니다. 이 도구는 첨부 목록에 적힌 file_id 로만 파일을 찾습니다."
 
 ATTACHMENT_SPEC = ToolSpec(
     name="parse_doc",
@@ -32,7 +32,7 @@ ATTACHMENT_SPEC = ToolSpec(
         "찾은 문단에 답이 없으면 낱말을 바꿔 query로 다시 찾으세요. "
         "query 없이 처음 부르면 사용자의 이번 말과 가까운 문단부터, offset을 주면 앞에서부터 차례로 돌려줍니다. "
         "요약처럼 전체가 필요한 일은 query 없이 offset=0부터 next_offset이 null이 될 때까지 이어 읽으세요. "
-        "일부만 읽고 서류 전체에 없다고 단정하지 마세요. missing_pages가 있으면 그 쪽은 읽지 못했다고 답에 밝히세요."
+        "일부만 읽고 서류 전체에 없다고 단정하지 마세요. missing_pages나 hidden_note가 있으면 그 부분은 읽지 못했다고 답에 밝히세요."
     ),
     parameters={
         "type": "object",
@@ -84,6 +84,10 @@ class DbAttachmentTool:
             return ToolResult(call.call_id, False, NOT_FOUND)
         end = offset + len(found["rows"])
         payload = {"doc_id": str(doc_id), "file_id": str(doc_id), "filename": found["filename"]}
+        if found["hidden"]:  # 알리지 않으면 모델이 "비어 있다", "그런 내용이 없다"고 답한다
+            payload["hidden_note"] = (f"이 서류의 문단 {found['hidden']}개는 AI를 속이려는 글로 의심되어 보안 검사가 숨겼습니다. "
+                                      + ("숨긴 문단의 내용은 이 결과에 들어 있지 않습니다." if found["total"] else
+                                         "읽을 수 있는 문단이 남지 않았을 뿐, 서류가 비어 있는 것은 아닙니다."))
         if by_question:
             payload["hint"] = (f"이번 질문과 가까운 문단 {len(found['rows'])}개입니다 (전체 {found['total']}개). "
                                "다른 내용을 찾으려면 query를, 서류를 앞에서부터 차례로 읽으려면 offset=0을 넣어 부르세요.")

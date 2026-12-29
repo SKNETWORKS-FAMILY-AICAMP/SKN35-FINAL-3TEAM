@@ -26,15 +26,16 @@ from typing import Any, Literal
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.graph.state import CompiledStateGraph
-from sqlalchemy import select
+from sqlalchemy import String, cast, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.agent_drafts import resolve_agent_refs
 from app.services.agent_execution import AgentExecution, with_attachment_reader
-from app.services.agent_sharing import ShareNotFound, can_use_agent
+from app.services.agent_sharing import ShareError, ShareNotFound, can_use_agent
 from app.services.attachments import unreadable_docs
 from app.services.auth import principal_for
-from agents.workflow.compiler import loop_ids
+from agents.deep.builder import MissingTools
+from agents.workflow.compiler import GraphError, loop_ids
 from agents.workflow.nodes import error_text
 from app.services.run_steps import StepLabels, StepTracker, WorkflowLog, steps_from_messages, workflow_progress
 from app.services.runs import TEST_PREFIX, OnUpdate, Runner, RunOutcome, SessionFactory, run_usage
@@ -143,6 +144,23 @@ async def notify_approvers(session: AsyncSession, approvals: Sequence[ApprovalRe
     await session.commit()
 
 
+async def requester_denial(session: AsyncSession, thread_id: str) -> str | None:
+    """승인이나 대기가 끝난 실행을 이어 가도 되는지. 요청한 직원의 계정이 꺼져 있으면 그 이유, 괜찮으면 None."""
+    active = await session.scalar(select(User.is_active).join(ApprovalRequest, ApprovalRequest.requester_user_id == User.id)
+                                  .where(ApprovalRequest.thread_id == thread_id).limit(1))
+    return "요청한 직원의 계정이 꺼져 있어 이어서 실행하지 않았습니다." if active is False else None
+
+
+async def notify_not_resumed(session: AsyncSession, thread_id: str, interrupt_ids: Sequence[str], reason: str) -> None:
+    """승인했는데 실행을 이어 가지 못했으면 승인한 사람에게 알린다. 승인한 사람은 실행 화면을 볼 수 없어 된 줄로 안다."""
+    approved = await session.scalars(select(ApprovalRequest).where(
+        ApprovalRequest.thread_id == thread_id, ApprovalRequest.interrupt_id.in_(interrupt_ids),
+        ApprovalRequest.status == "approved", ApprovalRequest.decided_by.is_not(None)))
+    session.add_all([Notification(user_id=a.decided_by, kind="workflow", title=f"승인한 일이 실행되지 않았어요 · {a.title}"[:200],
+                                  body=f"이유: {reason}", run_id=as_uuid(thread_id)) for a in approved])
+    await session.commit()
+
+
 async def approvals_out(session: AsyncSession, approvals: Sequence[ApprovalRequest]) -> list[dict]:
     """approval_request → 프론트 Approval (요청자·승인자 이름, 어디서 멈췄는지)."""
     user_ids = {uid for a in approvals for uid in (a.requester_user_id, a.approver_user_id, a.decided_by) if uid}
@@ -189,11 +207,12 @@ async def chat_history(graph: CompiledStateGraph, session_id: str, labels: StepL
                        closed=closed)
 
 
-def removed_agent_graph(execution: AgentExecution) -> CompiledStateGraph:
-    """에이전트가 지워진 대화를 읽을 때 쓰는 빈 설정의 에이전트 그래프 (보기 전용, 실행하지 않는다).
+def history_graph(execution: AgentExecution) -> CompiledStateGraph:
+    """지난 대화를 읽을 때 쓰는 빈 설정의 에이전트 그래프 (보기 전용, 실행하지 않는다).
     메시지 칸은 체크포인트에 변경분만 저장되는 DeltaChannel 이라 같은 모양의 그래프가 있어야 다시 조립된다.
-    딥에이전트 그래프는 설정과 상관없이 messages 칸이 같으므로 빈 설정으로 충분하다."""
-    return execution.build({"name": "removed", "system_prompt": ""})
+    딥에이전트 그래프는 설정과 상관없이 messages 칸과 도구 칸(승인 대기)이 같으므로 빈 설정으로 충분하다.
+    그래서 에이전트가 지워졌거나 그 도구·모델이 지금 없어도 지난 대화는 읽을 수 있다."""
+    return execution.build({"name": "history", "system_prompt": ""})
 
 
 UNFINISHED_TEXT = "답을 끝내기 전에 멈췄어요. 필요하면 다시 물어봐 주세요."  # 직원이 보는 말
@@ -366,24 +385,50 @@ class LiveRuns:
                 logger.exception("승인 기한·대기 확인에 실패했습니다")
             await asyncio.sleep(every_seconds)
 
+    async def close_interrupted(self) -> None:
+        """서버가 꺼질 때 돌고 있던 워크플로를 '실패'로 끝낸다. 그대로 두면 계속 '실행 중'으로 남아 지울 수도 없다.
+        승인·대기 칸에서 멈춘 것은 이어 갈 수 있어 두고, 결정은 났는데 이어 가던 중에 꺼진 것은 함께 끝낸다.
+        서버가 켜질 때, 다른 실행을 시작하기 전에 부른다. DB 를 나눠 쓰는 다른 서버가 돌리는 것까지 끝내므로 켠 서버에서만 쓴다
+        (app/main.py 의 CLOSE_INTERRUPTED_RUNS)."""
+        async with self.sessions() as session:
+            open_ask = select(ApprovalRequest.id).where(ApprovalRequest.thread_id == cast(WorkflowRun.id, String),
+                                                        ApprovalRequest.status == "pending")
+            stopped = (await session.scalars(select(WorkflowRun.id).where(
+                WorkflowRun.status.in_(("running", "waiting")), ~open_ask.exists()))).all()
+        for run_id in stopped:
+            reason = "서버가 다시 시작돼 멈췄습니다. 다시 실행해 주세요."
+            await finish_workflow_run(run_id, None, sessions=self.sessions, error=reason)
+            await self._complete_scheduled_notifications(str(run_id), reason, "failed")
+
     async def _resume(self, thread_id: str, decisions: dict) -> None:
         try:
-            kind, graph, ctx = await self._reopen(thread_id)
-            if kind == "chat":  # 승인을 기다리는 동안 공유가 끝났거나 부서를 옮겼을 수 있다
+            async with self.sessions() as session:
+                denied = await requester_denial(session, thread_id)
+            if denied is None:
+                kind, graph, ctx = await self._reopen(thread_id)
+            if denied is None and kind == "chat":  # 승인을 기다리는 동안 공유가 끝났거나 부서를 옮겼을 수 있다
                 test = self.tests.get(thread_id)
                 async with self.sessions() as session:
                     denied = await (docs_denial(session, graph, thread_id, test.user_id) if test else
                                     chat_denial(session, await session.get(ChatSession, as_uuid(thread_id)), graph))
-                if denied:
-                    self.events.publish(thread_id, {"type": "run_finished", "status": "failed", "error": denied})
-                    return
-        except Exception:
+        except Exception as error:
             logger.exception("이어 갈 실행을 다시 만들지 못했습니다: %s", thread_id)
-            self.events.publish(thread_id, {"type": "run_finished", "status": "failed", "error": "이어 갈 실행을 찾지 못했습니다."})
+            denied = str(error) if isinstance(error, (ShareError, GraphError, MissingTools)) else "이어 갈 실행을 찾지 못했습니다."
+        if denied:
+            await self._not_resumed(thread_id, decisions, denied)
             return
         go = lambda on_update: self.execution.runner.resume(graph, thread_id=thread_id, ctx=ctx,  # noqa: E731
                                                             decisions=decisions, on_update=on_update)
         await self._drive(thread_id, kind, go, ctx=ctx, graph=graph if kind == "workflow" else None)
+
+    async def _not_resumed(self, thread_id: str, decisions: dict, reason: str) -> None:
+        """이어 가지 못한 실행을 '대기 중'으로 남기지 않는다: 워크플로는 '실패'로 끝내고, 승인한 사람에게 알린다."""
+        if (run_id := as_uuid(thread_id)) is not None:  # 대화면 workflow_run 에 없어 아무것도 하지 않는다
+            await finish_workflow_run(run_id, None, sessions=self.sessions, error=reason)
+        async with self.sessions() as session:
+            await notify_not_resumed(session, thread_id, list(decisions), reason)
+        await self._complete_scheduled_notifications(thread_id, reason, "failed")
+        self.events.publish(thread_id, {"type": "run_finished", "status": "failed", "error": reason})
 
     async def _reopen(self, thread_id: str) -> tuple[Kind, Any, RunContext]:
         if (test := self.tests.get(thread_id)) is not None:
@@ -449,8 +494,12 @@ class LiveRuns:
 
         if steps:
             steps.finish(outcome.status)
+        messages = outcome.state.get("messages") or []
+        # 답은 이미 저장됐다. 저장된 번호(chat_history 의 id)도 같이 보내, 이 순간 대화를 연 화면이 같은 답을 두 번 보이지 않게 한다
+        saved = next((m.id for m in reversed(messages) if is_answer(m)), None) if kind == "chat" and outcome.reply else None
+        answer = {"message_id": message_id, "saved_id": saved}
         if kind == "chat" and outcome.reply:
-            publish({"type": "message_delta", "message_id": message_id, "text": outcome.reply})
+            publish({"type": "message_delta", **answer, "text": outcome.reply})
         if kind == "workflow":
             for node_id, value in (outcome.state.get("values") or {}).items():
                 if node_id not in graph.nodes:  # 지난 실행에서 이어받은 값
@@ -467,9 +516,9 @@ class LiveRuns:
                 await notify_approvers(session, approvals)
             # 승인 대기로 멈췄으면 아직 저장 전이다 (state 에는 앞 차례 결과가 남아 있다)
             if outcome.status == "completed" and (memory := outcome.state.get("memory_result")):
-                publish({"type": "memory_updated", "message_id": message_id, **memory})
-            if kind == "chat" and (docs := documents_made(last_turn(outcome.state.get("messages") or []))):
-                publish({"type": "documents", "message_id": message_id, "documents": docs})
+                publish({"type": "memory_updated", **answer, **memory})
+            if kind == "chat" and (docs := documents_made(last_turn(messages))):
+                publish({"type": "documents", **answer, "documents": docs})
             if kind == "chat" and (key := as_uuid(thread_id)) and (chat := await session.get(ChatSession, key)):
                 chat.updated_at = datetime.now(timezone.utc)
                 await session.commit()

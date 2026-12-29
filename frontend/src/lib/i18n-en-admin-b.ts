@@ -50,6 +50,8 @@ export const EN_ADMIN_B: Record<string, string> = {
   '파일': 'File',
   '{n}쪽': '{n} pages',
   '{n}번째 시도': 'attempt {n}',
+  '{n}곳 숨김': '{n} hidden',
+  'AI를 속이려는 글로 의심되는 {n}곳은 보안 검사가 숨겨서 검색과 답변에 쓰지 않아요. 원본을 받아 확인해 주세요.': 'The security check hid {n} passages that may be trying to manipulate the AI. They are not used in search or answers. Download the original to review them.',
   '못 읽은 쪽: {pages}': 'Unread pages: {pages}',
   '문서를 읽지 못해 답변 근거로 쓰이지 않아요. 파일을 확인하고 다시 처리해 주세요.': "The document couldn't be read, so it isn't used as an answer source. Check the file and reprocess it.",
   '일부 쪽을 읽지 못했어요. 읽힌 부분만 쓸지 승인하거나 다시 처리해 주세요.': "Some pages couldn't be read. Approve using only the parts that were read, or reprocess.",

@@ -1,10 +1,15 @@
 """없앤 도구의 예전 ID 가 저장된 에이전트에 남아 있어도 지금 도구로 읽힌다 (config/tools.yaml renamed_tools)."""
 
 import json
+from types import SimpleNamespace
 
+import pytest
+from langchain_core.tools import StructuredTool
 from sqlalchemy import select, text
 
+from agents.workflow.compiler import GraphError
 from app.services.run_steps import StepLabels
+from app.services.workflow_execution import _Resolver, check_graph
 from core.config import load_yaml
 from core.renamed_tools import renamed_tools, with_current_tools
 from db.models import Agent, AgentVersion, User
@@ -38,6 +43,26 @@ def test_past_chats_show_the_current_tool_name():
     labels.tools["calculate"], labels.reads = "계산", labels.reads | {"calculate"}
     assert labels.tool("multiply") == "계산" and labels.is_read("multiply")
     assert labels.tool("없는_도구") == "없는_도구"
+
+
+def test_workflow_step_names_the_tool_that_replaced_the_old_one():
+    """워크플로 도구 칸은 적어 둔 값의 모양이 달라 저절로 바꾸지 않는다. 대신 무엇으로 바꿀지 알려 준다."""
+    now = StructuredTool.from_function(lambda expressions: "", name="calculate", description="계산", metadata={"display_name": "계산"})
+    resolver = _Resolver(None, None, SimpleNamespace(tools={"calculate": now}), None, None, None)
+    step = SimpleNamespace(name="곱하기")
+    assert resolver._tool(step, "calculate") is now
+    with pytest.raises(GraphError, match=r"곱하기: .*multiply.*'계산' 도구로"):
+        resolver._tool(step, "multiply")
+    with pytest.raises(GraphError, match=r"\(gone\)\.$"):
+        resolver._tool(step, "gone")
+
+    def graph(tool_id: str) -> dict:
+        nodes = [{"id": "s", "type": "start", "data": {}}, {"id": "t", "type": "tool", "data": {"label": "곱하기", "tool_id": tool_id}}]
+        return {"nodes": nodes, "edges": [{"source": "s", "target": "t"}]}
+
+    with pytest.raises(GraphError, match="'계산' 도구로"):
+        check_graph(graph("multiply"), {"calculate": now})
+    check_graph(graph("erp__lookup"), {"calculate": now})  # 연결이 잠시 끊긴 외부 도구일 수 있다
 
 
 @needs_db

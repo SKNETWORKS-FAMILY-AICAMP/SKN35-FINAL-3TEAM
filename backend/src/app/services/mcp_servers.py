@@ -49,6 +49,9 @@ SHOWN = ("display_name", "summary")  # 관리자가 고치는, 직원에게 보�
 Lister = Callable[[McpServer], Awaitable[list]]  # 서버 → MCP 도구 목록 (시험에서 바꾼다)
 
 
+UNCONFIGURED = "서버 관리자의 설정이 필요해요. 무엇이 빠졌는지는 서버 로그에 있어요."  # 설정 파일·환경변수 이름은 화면에 보이지 않는다
+
+
 class McpError(ValueError):
     """화면에 그대로 보여 줄 문장. status: 돌려줄 HTTP 상태."""
 
@@ -255,7 +258,8 @@ class McpHub:
                 self.live[name] = tool
         cfg = self.builtin.get(row.id, {})
         if not tools:
-            row.status, row.error = "unconfigured", f"서버 설정(tools.yaml 의 {row.id}·{cfg.get('url_env')})이 꺼져 있거나 비어 도구가 없어요. 설정 후 서버를 다시 켜 주세요."
+            log.warning("MCP 서버 '%s' 도구 없음: tools.yaml 의 %s 가 꺼져 있거나 환경변수 %s 가 비어 있습니다", row.id, row.id, cfg.get("url_env"))
+            row.status, row.error = "unconfigured", UNCONFIGURED
             return
         url = os.environ.get(cfg.get("url_env") or "", "")
         token = os.environ.get(cfg["token_env"]) if cfg.get("token_env") else None
@@ -305,7 +309,8 @@ class McpHub:
     async def _check(self, row: McpServerRow, server: McpServer | None) -> list | None:
         """연결해서 도구 목록을 받아 본다. 안 되면 status=error 로 남기고 None."""
         if server is None:
-            row.status, row.error = "unconfigured", "서버 주소 환경변수가 비어 있어요."
+            log.warning("MCP 서버 '%s' 주소 환경변수가 비어 있습니다", row.id)
+            row.status, row.error = "unconfigured", UNCONFIGURED
             return None
         started = perf_counter()
         try:

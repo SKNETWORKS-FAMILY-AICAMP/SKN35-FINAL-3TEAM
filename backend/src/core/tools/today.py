@@ -14,6 +14,7 @@ WEEKDAYS = (
 
 RELATIVE_DAYS = {1: "내일", 2: "모레", -1: "어제", -2: "그저께"}  # 오늘을 기준으로 셀 때 직원이 쓰는 말
 AHEAD_DAYS = 7  # 오늘을 물으면 며칠 앞까지 쉬는 날을 함께 알려 줄지
+MAX_COUNT_DAYS = 3660  # 두 날 사이를 셀 수 있는 최대 일수 (약 10년)
 MAX_SKIPPED_DAYS = 31  # 영업일을 세며 건너뛴 날을 하나씩 적는 최대 개수 (넘으면 몇 일인지만)
 
 TODAY_SPEC = ToolSpec(
@@ -22,19 +23,23 @@ TODAY_SPEC = ToolSpec(
     effect="read",
     domain="날짜",
     description=(
-        "한국 시간 기준 오늘 날짜와 요일을 확인하고, 기준일에서 N일 뒤 날짜를 계산합니다. "
+        "한국 시간 기준 오늘 날짜와 요일을 확인하고, 기준일에서 N일 뒤 날짜와 두 날짜 사이의 일수를 계산합니다. "
         "달력일 계산과 영업일 계산(주말과 휴일 제외)을 모두 할 수 있습니다. "
         f"days 없이 부르면 오늘(date·weekday·day_type)과 앞으로 {AHEAD_DAYS}일 안의 쉬는 날(days_off_ahead)을 주고, "
         "days를 넣으면 기준일(base_ 로 시작)과 계산 결과(target_ 으로 시작)의 날짜·요일·영업일 여부(day_type)를 줍니다. "
         "내일이나 어떤 날이 영업일인지, 그날 일정을 잡아도 되는지 물으면 mode 없이 그 날짜를 계산해 target_day_type을 봅니다 (내일은 {\"days\": 1}). "
         "mode가 business이면 쉬는 날을 건너뛴 결과를 주고, 건너뛴 날은 skipped_days에 있습니다. "
         "오늘 날짜와 요일만 물으면 반드시 빈 객체 {}로 호출하세요. "
-        "날짜 계산이 필요할 때만 days를 넣으세요. "
-        "mode와 base_date를 지정할 때는 days도 함께 넣어야 합니다. "
+        "'며칠 뒤가 언제인지'처럼 날짜를 구할 때는 days를 넣으세요. "
+        "'그날까지 며칠인지·영업일로 며칠인지'처럼 일수를 구할 때는 끝 날짜를 until_date에 넣으세요. "
+        "달력일과 영업일 수를 함께 세어 주므로 days와 mode는 넣지 않습니다. "
+        "mode를 지정할 때는 days도, base_date를 지정할 때는 days나 until_date도 함께 넣어야 합니다. "
         "호출 예시: 오늘 조회는 {}; "
         "3일 뒤는 {\"days\": 3}; "
         "3영업일 뒤는 {\"days\": 3, \"mode\": \"business\"}; "
-        "기한 2영업일 전은 {\"base_date\": \"2027-01-11\", \"days\": -2, \"mode\": \"business\"}. "
+        "기한 2영업일 전은 {\"base_date\": \"2027-01-11\", \"days\": -2, \"mode\": \"business\"}; "
+        "오늘부터 3월 26일까지 며칠인지·영업일로 며칠인지는 {\"until_date\": \"2027-03-26\"}; "
+        "3월 2일부터 3월 26일까지 영업일이 며칠인지는 {\"base_date\": \"2027-03-02\", \"until_date\": \"2027-03-26\"}. "
     ),
     parameters={
         "type": "object",
@@ -45,12 +50,17 @@ TODAY_SPEC = ToolSpec(
             },
             "days": {
                 "type": "integer",
-                "description": "더할 일수. 음수면 기준일 이전으로 센다 (calendar·business 모두)",
+                "description": "더할 일수. 음수면 기준일 이전으로 센다 (calendar·business 모두). "
+                               "끝 날짜를 알고 그 사이가 며칠인지 물은 것이면 여기에 짐작한 수를 넣지 말고 until_date를 쓴다",
+            },
+            "until_date": {
+                "type": "string",
+                "description": "끝 날짜 YYYY-MM-DD. 기준일(생략하면 오늘)부터 이날까지 달력으로 며칠, 영업일로 며칠인지 센다. days와 함께 쓰지 않는다",
             },
             "mode" : {
                 "type": "string",
                 "enum": ["calendar", "business"],
-                "description": "'3영업일 뒤'처럼 영업일 수를 세어 달라고 했을 때만 business(주말과 서버의 테스트용 휴일 파일에 있는 날짜를 "
+                "description": "days를 세는 방식. '3영업일 뒤'처럼 영업일을 건너 센 날짜를 물었을 때만 business(주말과 공휴일을 "
                                "제외한 일수). 그 밖의 날짜 계산은 모두 calendar(달력일)",
             },
         },
@@ -136,6 +146,25 @@ def skipped_days(base_date: str, target_date: str, holidays: set[date]) -> list[
             for day in days if day.weekday() >= 5 or day in holidays]
 
 
+def days_between(start: date, end: date, holidays: set[date] | None) -> dict:
+    """두 날 사이의 달력일·영업일 수. 'N영업일 뒤'와 맞게 시작일은 빼고 마지막 날은 넣어 세고, 시작일도 넣은 수를 같이 준다.
+    그대로 옮기면 되는 문장(answer)을 맨 앞에 준다. holidays 가 None 이면 달력일만."""
+    count = (end - start).days
+    found = {
+        "answer": f"{start} {WEEKDAYS[start.weekday()]}부터 {end} {WEEKDAYS[end.weekday()]}까지 달력으로 {count}일",
+        "calendar_days": count,
+    }
+    if holidays is None:
+        return found
+    business = [day for day in (start + timedelta(days=n) for n in range(count + 1)) if day.weekday() < 5 and day not in holidays]
+    after = sum(day > start for day in business)
+    found["answer"] += f", 영업일로 {after}일 (시작일은 빼고 마지막 날은 넣음. 시작일도 넣으면 달력으로 {count + 1}일, 영업일로 {len(business)}일)"
+    found |= {"business_days": after, "business_days_with_start": len(business)}
+    if unknown := sorted({start.year, end.year} - {h.year for h in holidays}):
+        found["answer"] += f". {', '.join(map(str, unknown))}년은 휴일 목록에 없어 공휴일을 빼지 못했음"
+    return found
+
+
 class TodayTool:
     spec = TODAY_SPEC
 
@@ -159,12 +188,34 @@ class TodayTool:
             found["days_off_ahead"] = skipped_days(payload["date"], end.isoformat(), holidays)
         return found
 
+    async def _count(self, call: ToolCall, today: str) -> ToolResult:
+        if call.arguments.get("days"):
+            return ToolResult(call.call_id, False, "days 와 until_date 는 함께 쓸 수 없습니다. 며칠 뒤 날짜는 days, 며칠인지 셀 때는 until_date 만 씁니다.")
+        try:
+            start = date.fromisoformat(call.arguments.get("base_date", today))
+            end = date.fromisoformat(call.arguments["until_date"])
+        except (TypeError, ValueError):
+            return ToolResult(call.call_id, False, "날짜는 실제로 있는 날을 YYYY-MM-DD 로 적습니다.")
+        if end < start:
+            return ToolResult(call.call_id, False, f"until_date({end})가 기준일({start})보다 앞섭니다. 지난 날부터 세려면 그날을 base_date 로 넣습니다.")
+        if (end - start).days > MAX_COUNT_DAYS:
+            return ToolResult(call.call_id, False, f"{MAX_COUNT_DAYS}일까지만 셀 수 있습니다.")
+        try:
+            holidays = await asyncio.to_thread(load_holidays, self.holiday_path)
+        except (OSError, UnicodeError, ValueError, AttributeError):  # 파일이 없거나 설정되지 않음
+            holidays = None
+        data = days_between(start, end, holidays)
+        return ToolResult(call.call_id, True, json.dumps(data, ensure_ascii=False), data=data)
+
     async def run(self, call: ToolCall) -> ToolResult:
         payload = get_today()
         mode = call.arguments.get("mode", "calendar")
 
         if mode not in ("calendar", "business"):
             return ToolResult(call.call_id, False, "계산 방식은 calendar 또는 business입니다.",)
+
+        if "until_date" in call.arguments:
+            return await self._count(call, payload["date"])
 
         if "mode" in call.arguments and "days" not in call.arguments:
             return ToolResult(call.call_id, False, "계산 방식을 지정하려면 days도 입력해 주세요.",)
@@ -219,7 +270,7 @@ class TodayTool:
                 "target_date": target_date,
                 "target_weekday": WEEKDAYS[date.fromisoformat(target_date).weekday()],
                 "calculation_basis" : (
-                    "토요일·일요일과 테스트용 휴일 파일의 날짜 제외"
+                    "토요일·일요일과 공휴일 제외"
                     if mode == "business" else "모든 날짜 포함"
                 ),
             }

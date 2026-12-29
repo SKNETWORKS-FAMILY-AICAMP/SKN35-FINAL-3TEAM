@@ -33,15 +33,22 @@ const valueAt = (path: string, results: StepResults) => {
   return keys.reduce<unknown>((v, k) => (v && typeof v === 'object' ? (v as Record<string, unknown>)[k] : undefined), results.get(id)?.output)
 }
 
+// '실패해도 계속'으로 넘어간 단계의 없는 값이면 그 단계가 실패한 이유 (서버 failure_behind)
+const failureBehind = (path: string, results: StepResults) => {
+  const [id, key] = path.split('.')
+  const output = results.get(id)?.output
+  return output && 'error' in output && !(key in output) ? String(output.error) : undefined
+}
+
 // 한 단계만 돌릴 때 받아 쓰는 것: 실행 입력(fields)과 앞 단계 값(values). 반복 항목(item)은 돌면서 생긴다.
 // missing: 앞 단계 값이 없어 돌릴 수 없다. 분기는 값이 없으면 '아니면'으로 가므로 괜찮다 (서버 holds)
 export function stepNeeds(n: FlowNode, inputs: FieldDef[], results: StepResults) {
   const paths = [...new Set(references(n))].map((path) => ({ path, head: path.split('.')[0], key: path.split('.')[1] }))
-  const values = paths.filter((p) => !['input', 'item'].includes(p.head)).map((p) => ({ ...p, from: results.get(p.head), value: valueAt(p.path, results) }))
+  const values = paths.filter((p) => !['input', 'item'].includes(p.head)).map((p) => ({ ...p, from: results.get(p.head), value: valueAt(p.path, results), failed: failureBehind(p.path, results) }))
   return {
     fields: inputs.filter((f) => paths.some((p) => p.head === 'input' && p.key === f.key)),
     values,
-    missing: !['condition', 'switch'].includes(n.type) && values.some((v) => v.value === undefined),
+    missing: !['condition', 'switch'].includes(n.type) && values.some((v) => v.value === undefined && v.failed === undefined),
   }
 }
 

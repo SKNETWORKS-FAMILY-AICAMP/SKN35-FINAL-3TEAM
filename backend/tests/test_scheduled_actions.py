@@ -4,11 +4,16 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import select
 
+from core.tools.mcp_client import McpReply
 from core.tools.scheduled_actions import (CancelScheduledActionTool, ListScheduledActionsTool, MailArgs, NotificationArgs, ScheduleNotificationTool, _future_time,
-                                           build_scheduled_action_tools, complete_scheduled_notifications,
+                                           build_scheduled_action_tools, close_interrupted_actions, complete_scheduled_notifications,
                                            dispatch_scheduled_action_once)
+from db.models import Notification, ScheduledAction, User
+from db.seed_org import seed_org
 from permission.contracts import Principal, ToolCall
+from tests.conftest import needs_db
 
 
 def test_schedule_mail_accepts_iso_time_and_uses_seoul_for_naive_values():
@@ -308,3 +313,37 @@ async def test_scheduled_list_shows_seoul_time():
     tool = ListScheduledActionsTool(sessions=sessions)
     result = await tool.run(ToolCall("c", tool.spec.name, {}, Principal("employee"), "s"))
     assert result.data[0]["due_at"] == "2027-01-10T09:00+09:00"
+
+
+@needs_db
+async def test_requester_is_told_when_scheduled_mail_did_not_go_out(db_sessions):
+    """메일 서버가 거절했거나, 답이 없거나, 보내는 중에 서버가 꺼진 메일은 예약한 직원 알림함에 이유를 넣는다. 보냈으면 알리지 않는다."""
+    now = datetime.now(timezone.utc)
+
+    class MailServer:
+        async def call(self, _name, arguments):
+            if arguments["subject"] == "응답 없음":
+                raise ConnectionError
+            return McpReply(arguments["subject"] == "성공", "" if arguments["subject"] == "성공" else "받는 사람 주소가 없습니다.")
+
+    async with db_sessions() as session:
+        await seed_org(session)
+        user_id = await session.scalar(select(User.id).where(User.login_id == "G1002"))
+        session.add_all([ScheduledAction(user_id=user_id, kind="mail", trigger="time", due_at=now - timedelta(minutes=20), status=status,
+                                         updated_at=now - timedelta(minutes=20), payload={
+            "mailbox_user_id": "G1002", "to": ["a@example.test"], "cc": [], "subject": subject, "body": "본문"})
+            for subject, status in (("성공", "scheduled"), ("거절", "scheduled"), ("응답 없음", "scheduled"), ("중단", "sending"))])
+        await session.commit()
+
+    await close_interrupted_actions(db_sessions)
+    while await dispatch_scheduled_action_once(MailServer(), sessions=db_sessions):
+        pass
+    await close_interrupted_actions(db_sessions)  # 다시 확인해도 한 번만 알린다
+    async with db_sessions() as session:
+        states = {row.payload["subject"]: row.status for row in await session.scalars(select(ScheduledAction))}
+        told = {row.title: row for row in await session.scalars(select(Notification).where(Notification.user_id == user_id))}
+    assert states == {"성공": "sent", "거절": "failed", "응답 없음": "unknown", "중단": "unknown"}
+    assert set(told) == {"예약한 메일을 보내지 못했어요 · 거절", "예약한 메일이 나갔는지 확인할 수 없어요 · 응답 없음",
+                         "예약한 메일이 나갔는지 확인할 수 없어요 · 중단"}
+    assert "이유: 받는 사람 주소가 없습니다." in told["예약한 메일을 보내지 못했어요 · 거절"].body
+    assert all("thread_id" not in row.payload for row in told.values())  # 대화로 넘어가지 않고 이유를 보인다

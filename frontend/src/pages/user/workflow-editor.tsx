@@ -16,7 +16,7 @@ import {
 import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
-import { api } from '@/api/client'
+import { api, ApiRequestError } from '@/api/client'
 import { isActive, TRIGGER_LABEL, workflowApi, type WorkflowRunDetail } from '@/api/workflows'
 import { useCan, useMe } from '@/api/hooks'
 import { LoadError, QueryStatus } from '@/components/layout'
@@ -52,7 +52,7 @@ import { useT } from '@/lib/i18n'
 import { cn, errorMessage } from '@/lib/utils'
 import { useThreadEvents } from '@/providers/stream'
 import { DraftModelSelect } from '@/features/agents/nl-edit'
-import { useConfirm } from '@/components/confirm-dialog'
+import { useConfirm, useLeaveGuard } from '@/components/confirm-dialog'
 
 type Snap = { nodes: FlowNode[]; edges: Edge[]; inputs: FieldDef[] }
 type Clip = { nodes: FlowNode[]; edges: Edge[] }
@@ -94,6 +94,7 @@ function MenuItem({ onClick, disabled, shortcut, children }: { onClick: () => vo
 
 function Editor({ workflow }: { workflow: WorkflowDetail }) {
   const [ask, askDialog] = useConfirm()
+  const openedAt = useRef(workflow.updated_at) // 이 창이 고치고 있는 초안의 저장 시각 (목록을 다시 읽어도 바뀌지 않는다)
   const t = useT()
   const qc = useQueryClient()
   const navigate = useNavigate()
@@ -109,6 +110,7 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
   const fresh = (useLocation().state as { fresh?: boolean } | null)?.fresh // 막 만든 워크플로면 이름부터 고치게 골라 둔다
   useEffect(() => { if (fresh) titleRef.current?.select() }, [fresh])
   const [dirty, setDirty] = useState(false)
+  const leaveDialog = useLeaveGuard(dirty)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [dialog, setDialog] = useState<'draft' | 'publish' | 'run' | 'agent' | 'versions' | 'share' | null>(null)
   const [text, setText] = useState('')
@@ -388,11 +390,21 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
   }
 
   const onSaved = (w: WorkflowDetail) => {
+    openedAt.current = w.updated_at
     qc.setQueryData(['workflow', w.id], w)
     qc.invalidateQueries({ queryKey: ['workflows'] })
     setDirty(false)
   }
-  const saveDraft = () => api.workflows.saveDraft(workflow.id, { name, draft_graph: graph() })
+  // 이 창이 연 뒤에 다른 창이 저장했으면 덮어쓸지 묻는다. 그만두면 저장하지 않고, 고친 것은 이 창에 남는다
+  const saveDraft = async () => {
+    const send = (base?: string) => api.workflows.saveDraft(workflow.id, { name, draft_graph: graph(), base_updated_at: base })
+    try { return await send(openedAt.current) } catch (e) {
+      if (!(e instanceof ApiRequestError && e.status === 409) || !await ask({
+        title: t('다른 창에서 먼저 저장한 내용이 있어요. 덮어쓸까요?'), description: t('덮어쓰면 다른 창에서 저장한 내용은 사라져요. 취소하면 저장하지 않고, 지금 고친 것은 이 창에 남아요.'), action: t('덮어쓰기'),
+      })) throw e
+      return send()
+    }
+  }
   const save = useMutation({
     mutationFn: saveDraft,
     onSuccess: (w) => { onSaved(w); toast.success(t('초안을 저장했어요.')) },
@@ -414,7 +426,14 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
   })
   const draft = useMutation({
     mutationFn: () => api.workflows.draftFromText({ prompt: text, model_id: draftModel }),
-    onSuccess: (r) => { replaceGraph(r.graph, true); setDialog(null); setText(''); toast.success(r.summary) },
+    onSuccess: (r) => {
+      replaceGraph(r.graph, true)
+      setDialog(null)
+      setText('')
+      // 요약은 모델이 쓴 글이라 "매일 9시에 보내요"처럼 예약된 듯 말하기도 한다. 켠 트리거가 없으면 사실을 같이 알린다
+      toast.success(r.summary, onTriggers.length ? undefined : { closeButton: true, duration: Infinity,
+        description: t('아직은 직접 실행할 때만 돌아요. 정한 시각이나 새 메일·문서에 맞춰 저절로 돌게 하려면 시작 단계에서 켜고 게시해 주세요.') })
+    },
     onError: (e) => toast.error(errorMessage(e)),
   })
   const loadVersion = useMutation({
@@ -868,6 +887,7 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
 
       {run && <ApprovalPrompt approvals={run.approvals} />}
       {askDialog}
+      {leaveDialog}
       <NewAgentDialog open={dialog === 'agent'} onOpenChange={(o) => setDialog(o ? 'agent' : null)} onCreated={(a: AgentRef) => insertStep({ type: 'agent', agent: a })} />
     </div>
   )
