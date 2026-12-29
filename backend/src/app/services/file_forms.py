@@ -10,7 +10,7 @@
     name, hint   칸 이름, 무엇을 적는 칸인지 (모델이 읽는다)
     at           위치: {"paragraph": 문단} | {"cell": [표, 행, 칸(, 문단)]} | {"sheet": 시트, "cell": "B4"}
     find         그 문단·칸의 일부만 바꿀 때: 바꿀 곳을 괄호로 감싼 정규식
-    pad          true 면 넣은 글만큼 뒤 빈자리를 줄인다 (뒤에 오는 '(인)' 같은 글이 밀리지 않게)
+    pad          true 면 넣은 글만큼 뒤 빈자리(빈칸·탭)를 줄인다 (뒤에 오는 '(인)' 같은 글이 밀리지 않게)
     choices      네모(□)에 표시하는 칸의 보기
     max_chars    문장으로 적는 칸의 최대 글자 수
     optional     true 면 비어 있어도 묻지 않는다
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import re
 import zipfile
 from collections.abc import Callable, Mapping
@@ -125,6 +126,17 @@ def _box(choice: str, text: str) -> re.Match | None:
     return re.search(r"([☐□])\s*" + re.escape(choice), text)
 
 
+def _drop(node) -> None:
+    """요소 하나를 뺀다. 바로 뒤의 글은 남긴다."""
+    parent, before, tail = node.getparent(), node.getprevious(), node.tail or ""
+    if before is not None:
+        before.tail = (before.tail or "") + tail
+    else:
+        parent.text = (parent.text or "") + tail
+    node.tail = None
+    parent.remove(node)
+
+
 class XmlForm:
     """DOCX·HWPX 공통: 압축 안 본문 XML 의 글자(t)만 바꾼다."""
 
@@ -175,6 +187,31 @@ class XmlForm:
             self._add_run(element, new)
         for seg in list(element.iter(self.ns + "linesegarray")):  # HWPX 줄 배치 저장값: 글이 바뀌면 다시 계산하게
             seg.getparent().remove(seg)
+
+    def line_height(self, element) -> int:
+        """글자 크기 (HWPX 줄 배치 저장값의 단위). 저장값이 없으면 0."""
+        line = next(element.iter(self.ns + "lineseg"), None)
+        return int(line.get("textheight", 0)) if line is not None else 0
+
+    def absorb(self, element, at: int, width: float, space: float) -> float:
+        """at 뒤의 탭과 빈칸을 넣은 글의 폭(width)만큼 빼고, 다 빼지 못한 폭을 돌려준다. 탭은 다음 눈금까지 스스로 줄어드니 다 덮인 것만 뺀다."""
+        position = 0
+        for node, attr, text in self.slots(element):
+            start, position = max(at - position, 0), position + len(text)
+            if start >= len(text):
+                continue
+            if attr is None:
+                if (tab := int(node.get("width", 0))) > width:
+                    return 0
+                _drop(node)
+                return self.absorb(element, at, width - tab, space)
+            blanks = len(text) - start - len(text[start:].lstrip(" "))
+            cut = min(blanks, max(math.ceil(width / space), 0))
+            setattr(node, attr, text[:start] + text[start + cut:])
+            width -= cut * space
+            if width <= 0 or start + blanks < len(text):
+                break
+        return width
 
     def _add_run(self, element, new: str) -> None:
         paragraph = element if element.tag == self.ns + "p" else element.find(".//" + self.ns + "p")
@@ -236,9 +273,18 @@ def fill_file(form: FileForm, values: Mapping[str, str], mark: Mark | None = Non
         places.setdefault(str(blank.at), []).append(blank)
     for same in places.values():
         element, text = source.place(same[0].at), source.text(same[0].at)
-        edits = [edit for blank in same for edit in _edits(blank, text, values.get(blank.name, ""), mark)]
-        for start, end, new in sorted(edits, reverse=True):  # 뒤에서부터 바꿔야 앞 글자의 자리가 밀리지 않는다
+        height = 0 if mark else source.line_height(element)
+        edits = [(*edit, blank.pad) for blank in same for edit in _edits(blank, text, values.get(blank.name, ""), mark)]
+        for start, end, new, _ in sorted(edits, reverse=True):  # 뒤에서부터 바꿔야 앞 글자의 자리가 밀리지 않는다
             source.replace(element, start, end, new)
+        moved, over = 0, 0.0  # over: 앞 칸의 글이 길어 아직 줄이지 못한 폭. 같은 줄의 다음 빈자리에서 마저 줄인다
+        for start, end, new, pad in sorted(edits) if height else ():
+            moved += len(new) - (end - start)
+            if pad and text[end:end + 1] == "\t":
+                width = sum(height if ord(char) > 0x2E7F else height / 2 for char in new)
+                before = len(source.text(same[0].at))
+                over = source.absorb(element, end + moved, over + width, height / 2)
+                moved -= before - len(source.text(same[0].at))
     return source.save()
 
 

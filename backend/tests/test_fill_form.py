@@ -20,7 +20,7 @@ from app.services.documents import DocumentStore
 from app.services.file_forms import fill_file, load_file_forms, open_form
 from app.services.form_dialogue import known_numbers, right_weekday, to_ask
 from app.services.form_fills import UNKNOWN_TEXT, FormFills
-from core.config import DEFAULT_CONFIG_DIR
+from core.config import DEFAULT_CONFIG_DIR, config_path
 from core.middleware.tool_reply import ToolReplyMiddleware
 from core.tools.fill_form import FillFormTool
 from core.tools.registry import earlier_words
@@ -230,6 +230,35 @@ async def test_dates_and_people_from_the_story_are_confirmed(tmp_path, forms):
     assert moved.fill["cells"]["작성일"]["why"] == ["not_named"]
     named = await service.say("H1002", "s2", "trip", "어제 부산에서 계약을 맺었어. 작성일은 어제로 해 줘")
     assert named.fill["cells"]["작성일"]["status"] == "filled"
+
+
+async def test_a_form_with_another_name_is_opened_only_when_asked_again(tmp_path, forms):
+    service = fills(tmp_path, forms, record(("출장지", "부산", "부산")), questions("언제?", "무엇을?", "누구와?"),
+                    record(("작성일", "작성일은 오늘", "2026년 12월 23일")), questions("무엇을?", "누구와?"))
+
+    async def call(name, said, *before, earlier=()):
+        return await FillFormTool(service).run(ToolCall(
+            "c1", "fill_form", {"document_name": name, "form_id": "trip"}, Principal("H1002"), session_id="s1",
+            context={"question": said, "earlier": list(earlier), "earlier_tools": list(before)}))
+
+    refused = await call("2026년 4분기 전산 점검 보고서", "부산")
+    assert not refused.ok and "전산 점검" in refused.content and await service.documents.list("H1002") == []
+    assert (await call("부산 다녀온 보고서", "부산", "fill_form")).ok  # 같은 문서를 다르게 불렀다
+    assert "지금까지 2칸" in (await call("그 보고서 작성일", "작성일은 오늘", earlier=["부산"])).content  # 채우는 중이면 묻지 않는다
+
+
+def test_signature_line_keeps_its_length(monkeypatch):
+    """탭으로 띄운 서명 줄: 이름을 넣은 만큼 뒤의 탭·빈칸을 줄인다. 긴 부서명은 다음 빈자리까지 줄인다."""
+    monkeypatch.setenv("CONFIG_PROFILE", "bank")
+    form = load_file_forms(config_path("file_forms"))["vault-inspection-result"]
+
+    def line(**values):
+        opened = open_form(form, fill_file(form, {f"반원1.{name}": value for name, value in values.items()}))
+        return opened.text({"paragraph": 13})
+
+    assert line(소속="감사부", 직="과장", 성명="박서연") == "   반원 : 소속 감사부 \t   직 과장 \t  성명 박서연 \t   (인)"
+    assert line(소속="디지털 및 IT 부서", 직="과장", 성명="박서연").count("\t") == 0
+    assert line(성명="박서연").startswith("   반원 : 소속\t\t\t   직\t \t  성명 박서연 \t")
 
 
 async def test_tool_text_becomes_the_answer_without_the_model():
