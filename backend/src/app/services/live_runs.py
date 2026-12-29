@@ -26,7 +26,7 @@ from typing import Any, Literal
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.graph.state import CompiledStateGraph
-from sqlalchemy import select
+from sqlalchemy import String, cast, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.agent_drafts import resolve_agent_refs
@@ -384,6 +384,21 @@ class LiveRuns:
             except Exception:
                 logger.exception("승인 기한·대기 확인에 실패했습니다")
             await asyncio.sleep(every_seconds)
+
+    async def close_interrupted(self) -> None:
+        """서버가 꺼질 때 돌고 있던 워크플로를 '실패'로 끝낸다. 그대로 두면 계속 '실행 중'으로 남아 지울 수도 없다.
+        승인·대기 칸에서 멈춘 것은 이어 갈 수 있어 두고, 결정은 났는데 이어 가던 중에 꺼진 것은 함께 끝낸다.
+        서버가 켜질 때, 다른 실행을 시작하기 전에 부른다. DB 를 나눠 쓰는 다른 서버가 돌리는 것까지 끝내므로 켠 서버에서만 쓴다
+        (app/main.py 의 CLOSE_INTERRUPTED_RUNS)."""
+        async with self.sessions() as session:
+            open_ask = select(ApprovalRequest.id).where(ApprovalRequest.thread_id == cast(WorkflowRun.id, String),
+                                                        ApprovalRequest.status == "pending")
+            stopped = (await session.scalars(select(WorkflowRun.id).where(
+                WorkflowRun.status.in_(("running", "waiting")), ~open_ask.exists()))).all()
+        for run_id in stopped:
+            reason = "서버가 다시 시작돼 멈췄습니다. 다시 실행해 주세요."
+            await finish_workflow_run(run_id, None, sessions=self.sessions, error=reason)
+            await self._complete_scheduled_notifications(str(run_id), reason, "failed")
 
     async def _resume(self, thread_id: str, decisions: dict) -> None:
         try:

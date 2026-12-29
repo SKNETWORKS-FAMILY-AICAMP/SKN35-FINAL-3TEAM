@@ -337,7 +337,7 @@ async def _result_notice(session: AsyncSession, run: WorkflowRun) -> Notificatio
     status = shown_status(run)
     if status == "failed":
         step = (run.output or {}).get("stopped_at")
-        where = f"워크플로의 ‘{step}’ 단계가 실패했습니다." if step else "워크플로를 시작하지 못했습니다."
+        where = f"워크플로의 ‘{step}’ 단계가 실패했습니다." if step else "워크플로를 끝까지 실행하지 못했습니다."
         ended, body = "실패했어요", f"‘{name}’ {where}\n이유: {run.error}"
     elif status == "completed":
         ended, body = "끝났어요", f"‘{name}’ 결과가 나왔습니다."

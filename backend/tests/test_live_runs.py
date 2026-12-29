@@ -337,6 +337,36 @@ async def test_approval_after_the_requester_left_ends_the_run_and_tells_the_appr
 
 
 @needs_db
+async def test_runs_cut_off_by_a_restart_are_closed_but_waiting_ones_stay(db_sessions):
+    """서버가 꺼지며 끊긴 실행만 '실패'로 끝낸다. 승인·대기를 기다리는 것은 다시 켠 서버가 이어 갈 수 있어 그대로 둔다."""
+    async with db_sessions() as session:
+        await seed_org(session)
+        me = await session.scalar(select(User.id).where(User.login_id == "G1002"))
+        workflow = Workflow(owner_user_id=me, name="아침 정리", draft_graph={})
+        session.add(workflow)
+        await session.flush()
+        runs = {name: WorkflowRun(workflow_id=workflow.id, release_no=1, user_id=me, trigger=trigger, status=status, inputs={},
+                                  graph_snapshot={"nodes": []})
+                for name, trigger, status in (("도는 중", "schedule", "running"), ("승인 대기", "manual", "waiting"),
+                                              ("이어 가던 중", "manual", "waiting"), ("끝남", "manual", "completed"), ("줄 섬", "manual", "queued"))}
+        session.add_all(runs.values())
+        await session.flush()
+        session.add_all([ApprovalRequest(kind="workflow_step", thread_id=str(runs[name].id), interrupt_id="i", requester_user_id=me,
+                                         title="확인", payload={}, status=status)
+                         for name, status in (("승인 대기", "pending"), ("이어 가던 중", "approved"))])
+        await session.commit()
+
+    await LiveRuns(None, sessions=db_sessions).close_interrupted()
+    async with db_sessions() as session:
+        after = {name: await session.get(WorkflowRun, run.id) for name, run in runs.items()}
+        told = (await session.scalars(select(Notification).where(Notification.user_id == me))).all()
+    assert {name: run.status for name, run in after.items()} == {
+        "도는 중": "failed", "승인 대기": "waiting", "이어 가던 중": "failed", "끝남": "completed", "줄 섬": "queued"}
+    assert "서버가 다시 시작돼" in after["도는 중"].error and after["도는 중"].finished_at
+    assert [n.payload["workflow_run_id"] for n in told] == [str(after["도는 중"].id)]  # 저절로 돈 실행은 알림함에도
+
+
+@needs_db
 async def test_only_the_requester_follows_run_events(db_sessions):
     """승인자는 승인함에서 결정만 한다. 요청한 직원의 대화나 워크플로 실행 이벤트는 받지 못한다."""
     async with db_sessions() as session:

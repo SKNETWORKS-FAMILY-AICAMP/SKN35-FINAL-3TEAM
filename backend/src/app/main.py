@@ -86,6 +86,8 @@ async def lifespan(_app: FastAPI):
                 egress=egress,
             )
             _app.state.live_runs = LiveRuns(_app.state.agent_execution)
+            if os.environ.get("CLOSE_INTERRUPTED_RUNS", "").strip().lower() == "true":
+                await _app.state.live_runs.close_interrupted()
             background = [asyncio.create_task(_app.state.live_runs.sweep(load_workflow_config().sweep_seconds)),
                           asyncio.create_task(scheduler(_app.state.live_runs))]  # 멈춘 실행 정리, 예약 실행
             mail = load_yaml("tools.yaml")["platform_mail"]
