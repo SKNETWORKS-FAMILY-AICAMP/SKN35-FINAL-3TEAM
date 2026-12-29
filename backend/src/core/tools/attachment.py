@@ -1,6 +1,7 @@
 """첨부서류 판독(parse_doc)의 DB 판. 파일을 올릴 때 이미 파싱·적재가 끝나 있어, 여기서는 DB 의 청크만 읽는다.
 
 이름·권한 규칙은 파일 판(core/tools/parse_doc.py)과 같다 → 이미 만든 에이전트와 서브에이전트가 그대로 쓴다.
+서류 안 검색은 내규 검색(db_docs)과 같은 흐름이다: 질문 벡터 → 가까운 후보 → 리랭커가 다시 줄 세움.
 볼 수 있는지는 부를 때마다 확인하고(올린 사람, 또는 열려 있는 공유), 읽으면 보관 기간을 다시 30일로 센다.
 """
 
@@ -13,7 +14,7 @@ import logging
 from sqlalchemy import select
 
 from core.tools.contracts import ToolResult, ToolSpec
-from core.tools.db_docs import _location, _session_factory
+from core.tools.db_docs import _location, _session_factory, rerank_rows
 from db.models import User
 from permission.contracts import ToolCall
 
@@ -49,9 +50,27 @@ ATTACHMENT_SPEC = ToolSpec(
 class DbAttachmentTool:
     spec = ATTACHMENT_SPEC
 
-    def __init__(self, embedder, *, session_factory=_session_factory) -> None:
+    def __init__(self, embedder, *, session_factory=_session_factory, reranker=None, candidates: int = PAGE_SIZE) -> None:
+        """reranker 를 주면 가까운 문단 candidates 개를 질문과 함께 다시 읽혀 순서를 정한다 (DbSearchDocsTool 과 같음)."""
         self.embedder = embedder
+        self.reranker = reranker
+        self.candidates = candidates
         self.session_factory = session_factory
+
+    def _window(self, offset: int) -> tuple[int, int]:
+        """뜻이 가까운 순서에서 읽을 (시작, 개수). 리랭커가 다시 줄 세우는 앞쪽 후보에 걸치면 후보를 처음부터 다 읽는다
+        → 이어 읽을 때 같은 문단이 또 나오거나 빠지지 않는다."""
+        if self.reranker is None or offset >= self.candidates:
+            return offset, PAGE_SIZE
+        return 0, max(self.candidates, offset + PAGE_SIZE)
+
+    async def _rerank(self, text: str, found: dict, offset: int) -> list[dict]:
+        """_window(offset) 로 읽은 문단의 앞쪽 후보를 다시 줄 세우고 이번에 돌려줄 만큼 자른다."""
+        if self.reranker is None or offset >= self.candidates:
+            return found["rows"]
+        head = [{**r, "title": found["filename"]} for r in found["rows"][:self.candidates]]
+        rows = await rerank_rows(self.reranker, text, head, len(head)) + found["rows"][self.candidates:]
+        return rows[offset:offset + PAGE_SIZE]
 
     async def run(self, call: ToolCall) -> ToolResult:
         from app.services.attachments import read_chunks
@@ -68,15 +87,19 @@ class DbAttachmentTool:
         by_question = False
         try:
             qvec = await asyncio.to_thread(self.embedder.embed_query, query) if query else None
+            start, limit = self._window(offset) if query else (offset, PAGE_SIZE)
             async with self.session_factory() as session:
                 user = await session.scalar(select(User).where(User.login_id == call.principal.user_id, User.is_active))
-                found = await read_chunks(session, doc_id, user, qvec=qvec, offset=offset, limit=PAGE_SIZE) if user else None
+                found = await read_chunks(session, doc_id, user, qvec=qvec, offset=start, limit=limit) if user else None
                 # query 없이 처음 부른 긴 서류: 앞 몇 문단보다 이번 사용자 말과 가까운 문단이 쓸모 있다 (서류 안 검색을 그대로 쓴다)
                 if found and not query and first_call and question and found["total"] > PAGE_SIZE:
                     qvec = await asyncio.to_thread(self.embedder.embed_query, question)
-                    found = await read_chunks(session, doc_id, user, qvec=qvec, offset=0, limit=PAGE_SIZE)
+                    start, limit = self._window(0)
+                    found = await read_chunks(session, doc_id, user, qvec=qvec, offset=start, limit=limit)
                     by_question = found is not None
                 await session.commit()
+            if found and (query or by_question):
+                found["rows"] = await self._rerank(query or question, found, offset)
         except Exception:
             log.exception("첨부 읽기 실패: %s", doc_id)
             return ToolResult(call.call_id, False, "첨부 서류를 열 수 없습니다. 잠시 뒤 다시 시도해 주세요.")

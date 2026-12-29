@@ -8,6 +8,7 @@ import threading
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -189,13 +190,15 @@ async def test_personal_docs_as_agent_knowledge(world):
 
 
 async def test_find_documents_lists_only_what_the_person_can_see(world):
-    """문서 찾기: 검색과 같은 권한 안에서 제목·부서·등록일로 목록을 준다. 고정한 문서가 있으면 그 안에서만."""
+    """문서 찾기: 검색과 같은 권한 안에서 제목·부서·등록일로 목록을 준다. 고정한 문서가 있으면 그 안에서만.
+    공용 DB 에 이미 있는 문서가 걸리지 않게, 돌릴 때마다 새로 만든 표시를 제목에 붙이고 그 표시로 찾는다."""
+    mark = uuid4().hex[:10]
     async with world.sessions() as s:
         owner, team, other = world.users["owner"].id, world.team.id, world.other.id
         docs = {}
         for key, title, scope, grade, dept, day in (
-                ("rule", "QA 여비 지급 규정", "company", 1, team, 1), ("dept", "QA 여비 정산 안내", "dept", 1, team, 5),
-                ("secret", "QA 여비 특별 지침", "company", 3, other, 9)):
+                ("rule", f"{mark} 여비 지급 규정", "company", 1, team, 1), ("dept", f"{mark} 여비 정산 안내", "dept", 1, team, 5),
+                ("secret", f"{mark} 여비 특별 지침", "company", 3, other, 9)):
             docs[key] = doc = Doc(owner_user_id=owner, owner_dept_id=dept, title=title, category="내규", scope=scope, security_grade=grade)
             s.add(doc)
             await s.flush()
@@ -209,16 +212,16 @@ async def test_find_documents_lists_only_what_the_person_can_see(world):
         principal = Principal(user.login_id, (), {"dept_id": user.dept_id, "security_grade": user.security_grade})
         context = {"knowledge": pinned} if pinned is not None else {}
         result = await DbFindDocsTool(2, session_factory=world.sessions).run(
-            ToolCall("c", "find_documents", {"title": "QA 여비", **args}, principal, "s", context=context))
+            ToolCall("c", "find_documents", {"title": f"{mark} 여비", **args}, principal, "s", context=context))
         return result.ok, result.data, [d["doc_id"] for d in (result.data or {}).get("documents", [])]
 
     ok, data, found = await find("owner")  # 2등급: 3등급 문서는 있는지도 모른다. 최근 등록한 순서
     assert ok and found == [ids["dept"], ids["rule"]] and data["total"] == 2
-    assert data["documents"][0] == {"doc_id": ids["dept"], "title": "QA 여비 정산 안내", "kind": "부서 문서", "category": "내규",
+    assert data["documents"][0] == {"doc_id": ids["dept"], "title": f"{mark} 여비 정산 안내", "kind": "부서 문서", "category": "내규",
                                     "department": "시험팀", "registered_on": "2026-11-06"}  # 한국 날짜
     assert (await find("peer"))[2] == [ids["secret"], ids["rule"]]  # 다른 부서의 부서 문서는 안 보인다
     assert (await find("head"))[1]["total"] == 3 and "3개 가운데 최근 2개" in (await find("head"))[1]["note"]
-    assert (await find("owner", title="여비지급"))[2] == [ids["rule"]]  # 띄어쓰기가 달라도 찾는다
+    assert (await find("owner", title=f"{mark}여비지급"))[2] == [ids["rule"]]  # 띄어쓰기가 달라도 찾는다
     assert (await find("owner", department="시험팀", from_date="2026-11-06", to_date="2026-11-06"))[2] == [ids["dept"]]
     assert (await find("owner", department="다른팀"))[2] == []
     ok, data, found = await find("owner", [docs["rule"].id, docs["secret"].id])
@@ -510,3 +513,43 @@ async def test_first_read_without_query_starts_near_the_question(world, monkeypa
     assert "시험용" in (await read())["passages"][0]["text"]  # 사용자 말을 모르면 예전처럼 앞에서부터
     found = await read(query="한도")  # query 순서의 다음 위치를 next_offset 으로 주면 query 를 빼고 이어 읽어 앞 문단을 건너뛴다
     assert "한도" in found["passages"][0]["text"] and found["next_offset"] == 0 and "offset=1" in found["hint"]
+
+
+async def test_search_in_attachment_reranks_like_company_search(world, monkeypatch):
+    """서류 안 검색도 내규 검색처럼 가까운 후보를 리랭커가 다시 줄 세운다. 이어 읽어도 같은 문단이 또 나오거나 빠지지 않는다."""
+    monkeypatch.setattr("core.tools.attachment.PAGE_SIZE", 2)
+    result = parsed()
+    result.elements = [e for i in range(1, 8) for e in (
+        {"type": "section_header", "text": f"제{i}조 항목{i}", "level": 1, "page": i, "pages": [i]},
+        {"type": "text", "text": f"항목{i} 내용이다. " * 30, "page": i, "pages": [i]})]
+    doc_id = await world.upload(result=result)
+    asked = []
+
+    class Reverse:
+        def rerank(self, question, rows, keep):
+            asked.append((question, len(rows), {r["title"] for r in rows}))
+            return [{**r, "rerank_score": float(i)} for i, r in enumerate(reversed(rows))][:keep]
+
+    class Broken:
+        def rerank(self, question, rows, keep):
+            raise RuntimeError("모델을 불러오지 못했습니다")
+
+    async def read(reranker=None, question=None, **args):
+        tool = DbAttachmentTool(FakeEmbedder(), session_factory=world.sessions, reranker=reranker, candidates=3)
+        found = await tool.run(ToolCall("c", "parse_doc", {"file_id": str(doc_id), **args}, Principal("t-owner"), "s",
+                                        context={"question": question} if question else {}))
+        assert found.ok
+        return [p["chunk_id"] for p in found.data["passages"]]
+
+    async def pages(reranker=None):
+        return [chunk for offset in range(0, 8, 2) for chunk in await read(reranker, query="항목", offset=offset)]
+
+    near = await pages()
+    assert len(near) == len(set(near)) == 7
+    assert await pages(Reverse()) == near[:3][::-1] + near[3:]  # 앞쪽 후보 3개만 순서가 바뀌고 7개가 한 번씩 나온다
+    assert asked == [("항목", 3, {"서류.pdf"})] * 2  # 후보를 지난 뒤로는 다시 읽히지 않는다
+    assert await pages(Broken()) == near
+    assert await read(Reverse(), question="항목") == near[:3][::-1][:2]  # 사용자 말로 찾은 첫 읽기도 같다
+    asked.clear()
+    in_order = await read(Reverse(), offset=0)
+    assert in_order == sorted(in_order, key=int) and not asked  # 앞에서부터 차례로 읽을 때는 순서를 바꾸지 않는다

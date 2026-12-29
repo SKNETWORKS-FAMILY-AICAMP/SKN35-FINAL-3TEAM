@@ -15,12 +15,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import threading
 from datetime import date, datetime, time, timedelta
 
 from core.tools.contracts import ToolResult, ToolSpec
 from permission.contracts import ToolCall
 
+log = logging.getLogger(__name__)
 DEFAULT_TOP_K = 5  # 검색 실험: 정답이 99% 이상 들어오는 가장 작은 k
 SEARCH_MODES = ("vector", "hybrid")
 PREVIEW_LENGTH = 500
@@ -99,7 +101,11 @@ class BackgroundModel:
     (CPU 로딩 약 24초 → 첫 검색이 툴 시간 제한에 걸리지 않게).
 
     factory 는 실제 모델을 만드는 함수 (예: lambda: KureEmbedder()). 메서드는 로딩이 끝날 때까지 기다린 뒤 그대로 부른다.
+    모델이 여럿이면 하나씩 차례로 올린다: 두 스레드가 transformers 를 동시에 처음 불러오면 한쪽이 import 오류로 죽고,
+    그 모델을 쓰는 검색은 서버를 다시 켤 때까지 모두 실패한다 (12-29 임베더·리랭커를 같이 올렸을 때).
     """
+
+    _loading = threading.Lock()  # 모든 모델이 같이 쓴다
 
     def __init__(self, factory) -> None:
         self._factory = factory
@@ -110,9 +116,11 @@ class BackgroundModel:
 
     def _load(self) -> None:
         try:
-            self._embedder = self._factory()
+            with self._loading:
+                self._embedder = self._factory()
         except BaseException as e:  # 로딩 실패는 검색 때 알린다
             self._error = e
+            log.exception("검색 모델을 불러오지 못했습니다")
         finally:
             self._ready.set()
 
@@ -130,6 +138,18 @@ class BackgroundModel:
 
 
 BackgroundEmbedder = BackgroundModel  # 예전 이름
+
+
+async def rerank_rows(reranker, query: str, rows: list[dict], keep: int) -> list[dict]:
+    """벡터 검색 후보를 리랭커로 다시 줄 세워 위에서 keep 개 (내규 검색과 첨부 판독이 같이 쓴다).
+    리랭커가 없거나 실패하면 벡터 순서 그대로: 다시 줄 세우지 못해도 이미 찾은 결과는 쓸 수 있다."""
+    if reranker is None or not rows:
+        return rows[:keep]
+    try:
+        return await asyncio.to_thread(reranker.rerank, query, rows, keep)
+    except Exception:
+        log.exception("리랭커를 쓰지 못해 벡터 순서로 돌려줍니다")
+        return rows[:keep]
 
 
 def _location(row: dict) -> str:
@@ -235,10 +255,10 @@ class DbSearchDocsTool(_PinnedScope):
                         rows = await search_chunks(session, qvec, **scope)
                     if name:
                         named = await has_document(session, name, **access._asdict(), doc_ids=doc_ids, personal=personal)
-                if self.reranker is not None and rows:
-                    rows = [{**r, "score": r["rerank_score"]} for r in
-                            await asyncio.to_thread(self.reranker.rerank, query, rows, self.top_k)]
+                rows = [{**r, "score": r.get("rerank_score", r["score"])}
+                        for r in await rerank_rows(self.reranker, query, rows, self.top_k)]
             except Exception:
+                log.exception("문서 검색 실패")
                 return ToolResult(call.call_id, False, "문서 검색을 할 수 없습니다. 잠시 뒤 다시 시도해 주세요.")
 
         matches = [{
@@ -251,7 +271,8 @@ class DbSearchDocsTool(_PinnedScope):
             "is_truncated": len(r["content"]) > PREVIEW_LENGTH,
             "score": r["score"],
         } for r in rows]
-        backend = f"db_{self.mode}" + ("_rerank" if self.reranker is not None else "")
+        reranked = self.reranker is not None and all("rerank_score" in r for r in rows)
+        backend = f"db_{self.mode}" + ("_rerank" if reranked else "")
         payload = {"query": query, **({} if named else {"note": NO_DOCUMENT_NOTE.format(name=name)}),
                    "matches": matches, "search_backend": backend}
         return ToolResult(call.call_id, True, json.dumps(payload, ensure_ascii=False), data=payload)
@@ -284,6 +305,7 @@ class DbReadDocTool(_PinnedScope):
                     row = await get_chunk(session, int(chunk_id), **access._asdict(), doc_ids=doc_ids,
                                           personal=self._personal(call, access))
             except Exception:
+                log.exception("문단 열람 실패: %s", chunk_id)
                 return ToolResult(call.call_id, False, "문서를 열 수 없습니다. 잠시 뒤 다시 시도해 주세요.")
         if row is None:  # 없는 문단과 권한 없는 문단을 같은 문구로 (존재 여부를 숨김)
             return ToolResult(call.call_id, False, "문단을 찾을 수 없습니다. 이 도구는 문서 검색 결과에 있는 chunk_id 로만 문단을 찾습니다. doc_id 로는 찾지 못합니다.")
@@ -353,6 +375,7 @@ class DbFindDocsTool(_PinnedScope):
                 async with self.session_factory() as session:
                     rows = (await session.execute(query)).all()
             except Exception:
+                log.exception("문서 목록 조회 실패")
                 return ToolResult(call.call_id, False, "문서 목록을 볼 수 없습니다. 잠시 뒤 다시 시도해 주세요.")
             from app.settings import settings
             total = rows[0].total if rows else 0
@@ -371,7 +394,7 @@ def doc_tools_from_env() -> tuple[list, object] | tuple[None, None]:
     """서버가 뜰 때: EMBEDDING_MODEL_PATH 가 있으면 팀 DB 툴을 만든다 → (문서 검색·열람·목록·표 조회 툴, 첨부 판독 툴).
     없으면 (None, None) → 문서 검색 툴 없이 파일 첨부 판독만.
 
-    임베더 하나를 문서 검색과 첨부 판독이 같이 쓴다 (다른 스레드에서 미리 올린다).
+    임베더와 리랭커를 문서 검색과 첨부 판독이 같이 쓴다 (다른 스레드에서 미리 올린다). 그래서 두 도구의 검색 순서가 같다.
     RERANKER_MODEL_PATH 가 있으면 SEARCH_K 개를 찾아 리랭커로 KEEP_K 개만 (knowledge.rag.settings, RAG 재실험 값).
     없으면 벡터 검색 KEEP_K 개. 검색 방식은 DOC_SEARCH_MODE (vector 기본 · hybrid).
     """
@@ -398,4 +421,4 @@ def doc_tools_from_env() -> tuple[list, object] | tuple[None, None]:
     mode = os.environ.get("DOC_SEARCH_MODE", "vector").strip() or "vector"
     search = [DbSearchDocsTool(embed, top_k=settings.KEEP_K, candidates=settings.SEARCH_K, reranker=rerank, mode=mode),
               DbReadDocTool(), DbFindDocsTool(int(load_yaml("tools.yaml")["document_list_max"])), TableQueryTool()]
-    return search, DbAttachmentTool(embed)
+    return search, DbAttachmentTool(embed, reranker=rerank, candidates=settings.SEARCH_K)

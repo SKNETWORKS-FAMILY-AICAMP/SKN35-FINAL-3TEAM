@@ -8,6 +8,16 @@ from __future__ import annotations
 
 from knowledge.rag import settings
 from knowledge.rag.step3_title import display_text
+from knowledge.retrieval import plain_name
+
+
+def path_of(row: dict) -> list[str]:
+    """[문서 제목, 장, 조 …]. 내규는 heading_path 가 제목으로 시작하지만 화면에서 올린 문서는 제목이 없어 앞에 붙인다."""
+    title, path = row.get("title") or "", list(row.get("heading_path") or [])
+    names = [plain_name(title), plain_name(path[0])] if path else []
+    if names and all(names) and (names[0] in names[1] or names[1] in names[0]):
+        return path
+    return [title, *path]
 
 
 class KureReranker:
@@ -31,7 +41,6 @@ class KureReranker:
 
     def rerank(self, question: str, rows: list[dict], keep: int = settings.KEEP_K) -> list[dict]:
         """rows: step6 결과(title·content 있음). 점수 높은 순으로 keep 개, 각 행에 rerank_score 를 붙여 돌려준다."""
-        # 경로 = heading_path(적재 때 [문서 제목, 장, 조 …]). 없으면 doc.title
-        s = self.scores(question, [display_text(r.get("heading_path") or [r.get("title") or ""], r["content"]) for r in rows])
+        s = self.scores(question, [display_text(path_of(r), r["content"]) for r in rows])
         order = sorted(range(len(rows)), key=lambda i: -s[i])[:keep]
         return [{**rows[i], "rerank_score": s[i]} for i in order]

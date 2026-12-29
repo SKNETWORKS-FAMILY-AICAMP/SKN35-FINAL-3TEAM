@@ -1,7 +1,9 @@
 """에이전트 문서 검색 툴: 고정 문서(RunContext.knowledge)가 검색 범위가 되고, 리랭커가 있으면 후보를 다시 줄 세운다."""
 
 import json
+import time
 
+import pytest
 from langchain.tools import ToolRuntime
 
 from core.run_context import RunContext, knowledge_of
@@ -105,3 +107,58 @@ async def test_named_document_that_is_missing_is_said_so(monkeypatch):
     guessed = await run("출장 가면 얼마 줘?", "출장비규정")
     assert "note" not in guessed and guessed["query"] == "적을 내용"
     assert asked == ["예외 승인 기록", "여비지급규정"]
+
+
+async def test_search_keeps_vector_order_when_reranker_fails(monkeypatch):
+    """다시 줄 세우는 단계만 멈췄으면 이미 찾은 결과를 돌려준다 (검색 전체를 실패로 끝내지 않는다)."""
+    import knowledge.retrieval as retrieval
+
+    async def search_chunks(session, qvec, *, k, **scope):
+        return _rows(k)
+
+    class Session:
+        async def __aenter__(self):
+            return None
+
+        async def __aexit__(self, *exc):
+            return False
+
+    class Broken:
+        def rerank(self, question, rows, keep):
+            raise RuntimeError("모델을 불러오지 못했습니다")
+
+    monkeypatch.setattr(retrieval, "search_chunks", search_chunks)
+    data = await _search(DbSearchDocsTool(Embedder(), session_factory=Session, top_k=3, candidates=5, reranker=Broken()), None)
+    assert [m["chunk_id"] for m in data["matches"]] == ["0", "1", "2"] and data["search_backend"] == "db_vector"
+
+
+def test_models_load_one_at_a_time():
+    """두 모델을 동시에 올리면 한쪽 import 가 깨져 그 검색이 계속 실패한다."""
+    loading, most = [], []
+
+    def factory():
+        loading.append(1)
+        most.append(len(loading))
+        time.sleep(0.05)
+        loading.pop()
+        return Embedder()
+
+    def broken():
+        factory()
+        raise ImportError("없는 모델")
+
+    models = [db_docs.BackgroundModel(f) for f in (factory, broken, factory)]
+    assert models[0].embed_query("가") == models[2].embed_query("가") == [0.0]  # 하나가 실패해도 다음 모델은 올린다
+    with pytest.raises(RuntimeError):
+        models[1].embed_query("가")
+    assert most == [1, 1, 1]
+
+
+def test_reranker_reads_title_of_every_document():
+    """내규는 경로가 제목으로 시작하고, 화면에서 올린 문서는 제목이 따로 온다. 리랭커에는 둘 다 제목부터 넘긴다."""
+    from knowledge.rag.step7_rerank import path_of
+
+    assert path_of({"title": "여비지급규정", "heading_path": ["여비 지급 규정", "제2장"]}) == ["여비 지급 규정", "제2장"]
+    assert path_of({"title": "업무안내.pdf", "heading_path": ["업무안내", "제2장"]}) == ["업무안내", "제2장"]
+    assert path_of({"title": "업무안내.pdf", "heading_path": ["제2장"]}) == ["업무안내.pdf", "제2장"]
+    assert path_of({"title": "업무안내.pdf", "heading_path": None}) == ["업무안내.pdf"]
