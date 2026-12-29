@@ -224,6 +224,20 @@ async def test_approval_branches_and_stop_without_rejected_edge():
     assert state.values["stopped"]["node_id"] == "ap" and "ok" not in state.values["values"]
 
 
+async def test_two_approvals_rejected_together_stop_without_error():
+    """동시에 열린 승인이 함께 반려돼도 오류가 아니라 중단으로 끝나고, 먼저 멈춘 자리 하나를 남긴다."""
+    env = Env()
+    raw = wf(node("a", "approval"), node("b", "approval"), node("ok", "end"),
+             edges=[("s", "a"), ("s", "b"), ("a", "ok", "approved"), ("b", "ok", "approved")])
+    graph = env.compile(raw)
+    state = await run(graph)
+    assert len(state.interrupts) == 2
+    state = await run(graph, resume={i.id: {"outcome": "rejected"} for i in state.interrupts})
+    assert not state.next and "ok" not in state.values["values"]
+    assert {state.values["values"][i]["outcome"] for i in ("a", "b")} == {"rejected"}
+    assert RunOutcome("completed", state=state.values).ending() == ("cancelled", "승인이 반려되어 실행을 멈췄습니다.", "a")
+
+
 async def test_approver_grade_is_checked_only_when_the_message_shows_values():
     """설명에 앞 칸의 값이 들어가면 승인자 등급을 먼저 본다. 막히면 묻지 않고 이유와 함께 실패한다."""
     env, seen = Env(), []

@@ -222,6 +222,10 @@ def _add(a: list | None, b: list | None) -> list:
     return [*(a or []), *(b or [])]
 
 
+def _first(a: dict | None, b: dict | None) -> dict:
+    return a or b or {}
+
+
 class WorkflowState(TypedDict):
     inputs: dict[str, Any]  # 실행할 때 받은 값 (graph.inputs)
     values: NotRequired[Annotated[dict[str, Any], _merge]]  # 칸 id → 그 칸이 낸 값
@@ -231,7 +235,7 @@ class WorkflowState(TypedDict):
     doc_label: NotRequired[Annotated[int | None, _max]]
     doc_sources: NotRequired[Annotated[list[str], _union]]
     result: NotRequired[Annotated[dict[str, Any], _merge]]  # 종료 칸이 내보낸 값
-    stopped: NotRequired[dict[str, Any]]  # 반려 갈래가 없어 멈춘 자리
+    stopped: NotRequired[Annotated[dict[str, Any], _first]]  # 반려 갈래가 없어 멈춘 자리 (승인 여럿이 함께 반려되면 먼저 것)
     undelivered: NotRequired[Annotated[dict[str, str | None], _merge]]  # 알림·메일을 보내지 못한 칸 id → 이유 (보냈으면 None)
     loop: NotRequired[dict[str, Any]]  # 반복 칸 항목 하나를 돌 때만 (Send 로 받는다)
     moved: NotRequired[Annotated[list[str], Topic(str)]]  # 바로 앞 차례에 끝난 그래프 노드 이름 (차례마다 비워진다)
