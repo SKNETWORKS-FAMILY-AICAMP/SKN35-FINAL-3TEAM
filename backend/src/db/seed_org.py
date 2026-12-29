@@ -88,8 +88,9 @@ async def seed_org(session: AsyncSession) -> tuple[int, int]:
                     raise ValueError(f"이미 다른 팀장이 지정돼 있습니다: {department_name}")
                 department.head_user_id = user.id
 
-            if await session.get(UserRole, (role, user.id)) is None:
-                session.add(UserRole(role=role, user_id=user.id))
+            for needed in {role, "member"}:  # 부서장·관리자도 직원 역할을 같이 갖는다 (화면에서 지정한 부서장과 같게)
+                if await session.get(UserRole, (needed, user.id)) is None:
+                    session.add(UserRole(role=needed, user_id=user.id))
 
     await session.flush()
     return len(ROSTER), sum(len(names) for _, _, names in ROSTER) + 1
