@@ -28,6 +28,9 @@ log = logging.getLogger(__name__)
 _USER_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 SAVE_FILE = "save_file_to_documents"
 _NUMBER = re.compile(r"-?(?:0|[1-9]\d*|[1-9]\d{0,2}(?:,\d{3})+)(?:\.\d+)?")  # 0 으로 시작하는 번호(007)는 숫자가 아니다
+SQUEEZED = ("아직 쓰지 않았어요. 한 칸에 '{}'가 함께 들어 있어요. 직원의 요청을 다시 보고 하나를 고르세요. "
+            "(1) 직원이 한 칸에 함께 적으라고 했으면 같은 표를 그대로 다시 보내면 저장돼요. "
+            "(2) 제목마다 값이 하나씩인 표면 칸마다 값을 하나씩 나눠 첫 줄부터 다시 적으세요.")
 BAD_PATH = "파일 경로는 내 작업 폴더 안의 상대 경로(예: 보고서.xlsx)로만 쓸 수 있어요."
 
 
@@ -97,21 +100,47 @@ def user_folders(config: dict, base: Path) -> dict[str, UserFolder]:
     return folders
 
 
+def _numbers(value: Any) -> list[str]:
+    """한 칸에 이어 적은 숫자들 ('30, 28' → 30 과 28, '1,250, 30' → 1,250 과 30). 숫자 하나이거나 다른 글자면 빈 목록."""
+    if not isinstance(value, str) or _NUMBER.fullmatch(value):
+        return []
+    for mark in (r",\s+", r",\s*"):
+        found = re.split(mark, value)
+        if len(found) > 1 and all(map(_NUMBER.fullmatch, found)):
+            return found
+    return []
+
+
 def squeezed_cell(rows: list[list]) -> str | None:
     """여러 숫자가 한 칸에 몰린 값 ('30, 28'). 오른쪽 칸이 비었거나 같은 숫자가 또 적혔을 때, 한 줄에 그런 칸이 둘 이상일 때만
     잘못으로 본다 (비고에 적은 '1, 3' 은 둔다)."""
-    def parts(value: Any) -> list[str]:
-        found = re.split(r",\s*", value) if isinstance(value, str) and not _NUMBER.fullmatch(value) else []
-        return found if len(found) > 1 and all(map(_NUMBER.fullmatch, found)) else []
-
     width = max(map(len, rows), default=0)
     for row in rows:
-        squeezed = [i for i, value in enumerate(row) if parts(value)]
+        squeezed = [i for i, value in enumerate(row) if _numbers(value)]
         for i in squeezed:
             right = row[i + 1] if i + 1 < len(row) else None
-            if len(squeezed) > 1 or (i < width - 1 and (right in (None, "") or str(right) in parts(row[i]))):
+            if len(squeezed) > 1 or (i < width - 1 and (right in (None, "") or str(right) in _numbers(row[i]))):
                 return row[i]
     return None
+
+
+def split_cells(rows: list[list]) -> list[list] | None:
+    """뒤 숫자를 옆 칸에 또 적은 줄들 ('30, 28' | 28) 을 칸마다 하나씩으로 (30 | 28). 두 줄 이상이 모두 그럴 때만 고치고 아니면 None:
+    옆 칸이 비었거나 다른 값이면 '1, 3' 이 원래 한 칸일 수도, 다른 줄 값이 섞였을 수도 있다."""
+    done, fixed = [], 0
+    for n, row in enumerate(rows):
+        squeezed = [i for i, value in enumerate(row) if _numbers(value)]
+        if not squeezed:  # 제목 줄과 합계 수식 줄 말고 제대로 적은 줄이 섞여 있으면 우연히 같은 값일 수 있다
+            if n and any(value not in (None, "") and not str(value).startswith("=") for value in row[1:]):
+                return None
+            done.append(row)
+            continue
+        at, numbers = squeezed[0], _numbers(row[squeezed[0]])
+        if len(squeezed) > 1 or [str(value) for value in row[at + 1:at + len(numbers)]] != numbers[1:]:
+            return None
+        done.append([*row[:at], numbers[0], *row[at + 1:]])
+        fixed += 1
+    return done if fixed > 1 else None
 
 
 def typed(rows: list[list], text_digits: int) -> tuple[list[list], int]:
@@ -157,6 +186,7 @@ class UserFolderTool:
         name = tool.spec.name.removeprefix(f"{folder.server}__")
         self.alone = name in folder.alone
         self.cells = ((folder.cells or {}).get("args") or {}).get(name)  # 칸 값이 든 인자
+        self.asked: dict[str, list[list]] = {}  # 대화 → 한 칸에 몰린 값이 맞는지 되물은 표
 
     async def approval_preview(self, call: ToolCall) -> ApprovalPreview | None:
         how, args = self.folder.preview, call.arguments or {}
@@ -185,15 +215,22 @@ class UserFolderTool:
             return ToolResult(call.call_id, False, str(error))
         except OSError:
             log.warning("직원 폴더를 만들지 못함 (%s)", self.folder.server, exc_info=True)
-        changed, rows = 0, arguments.get(self.cells) if self.cells else None
+        notes, rows = [], arguments.get(self.cells) if self.cells else None
         if isinstance(rows, list) and all(isinstance(row, list) for row in rows):
-            if squeezed := squeezed_cell(rows):
-                return ToolResult(call.call_id, False, f"여러 값이 한 칸에 들어 있어 이번 표는 한 칸도 쓰지 않았어요: '{squeezed}'. 칸마다 값을 하나씩 "
-                                                       "나누고, 같은 시작 칸에 첫 줄부터 다시 적으면 저장돼요. 한 칸에 함께 둘 값은 쉼표 대신 '·'로 이어 적어요.")
+            table = [["" if value is None else value for value in row] for row in rows]
+            resent = self.asked.pop(call.session_id, None) == table  # 되물은 표가 그대로 다시 왔다: 원래 한 칸에 함께 적을 값이다
+            squeezed = None if resent else squeezed_cell(rows)
+            if squeezed and (rows := split_cells(rows)) is None:
+                self.asked[call.session_id] = table
+                return ToolResult(call.call_id, False, SQUEEZED.format(squeezed))
+            if squeezed:
+                notes.append(f"한 칸에 이어 적고 옆 칸에 또 적은 숫자('{squeezed}')는 칸마다 하나씩 넣었어요.")
             arguments[self.cells], changed = typed(rows, self.folder.cells["text_digits"])
+            if changed:
+                notes.append(f"글자로 적힌 숫자 {changed}개는 숫자로 넣었어요.")
         result = await self.tool.run(replace(call, arguments=arguments))
-        if changed and result.ok:
-            result = replace(result, content=f"{result.content}\n(글자로 적힌 숫자 {changed}개는 숫자로 넣었어요.)")
+        if notes and result.ok:
+            result = replace(result, content=f"{result.content}\n({' '.join(notes)})")
         data = result.data
         if data is not None:
             data = json.loads(self.folder.hide(user, json.dumps(data, ensure_ascii=False)))
