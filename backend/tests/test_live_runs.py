@@ -196,6 +196,13 @@ async def test_workflow_and_chat_run_in_background_and_stream_events(db_sessions
             assert sessions[0]["title"] == "이번 달 정리해 줘" and sessions[0]["agent_name"] == "정리"
             fresh = (await client.post("/api/chat/sessions", json={"agent_id": agents[0].id})).json()
             assert fresh["id"] != chat["id"]  # 한 번 보낸 대화는 다시 쓰지 않는다
+            async with db_sessions() as session:  # 공유가 끝나 남의 개인 에이전트가 되면 이어서 보낼 수 없고 읽을 수만 있다
+                stranger_id = await session.scalar(select(User.id).where(User.id != user.id).limit(1))
+                await session.execute(update(Agent).where(Agent.id == agents[0].id).values(owner_user_id=stranger_id))
+                await session.commit()
+            refused = await client.post(f"/api/chat/sessions/{chat['id']}/messages", json={"text": "하나 더"})
+            assert refused.status_code == 403 and "공유가 끝나" in refused.json()["detail"]
+            assert (await client.get(f"/api/chat/sessions/{chat['id']}/messages")).json() == history
             assert (await client.get("/api/approvals?box=to_decide&status=pending")).json() == []
             async with db_sessions() as session:
                 run = await session.get(WorkflowRun, UUID(thread))

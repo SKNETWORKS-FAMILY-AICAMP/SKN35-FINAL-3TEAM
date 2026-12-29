@@ -4,7 +4,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { LucideIcon } from 'lucide-react'
 import {
-  BookOpen, ChevronRight, Cpu, LayoutTemplate, Layers, Play, Plug, Plus, RotateCcw, Search, Share2, ShieldCheck, SlidersHorizontal, Sparkles, Trash2, UsersRound, Wrench, X,
+  BookOpen, ChevronRight, Cpu, LayoutTemplate, Layers, Play, Plug, Plus, RotateCcw, Search, Share2, ShieldCheck, SlidersHorizontal, Sparkles, Trash2, UserRoundX, UsersRound, Wrench, X,
 } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { Link, NavLink, useNavigate, useParams } from 'react-router'
@@ -203,7 +203,7 @@ function Builder({ agent, catalog, blockedReason }: { agent: AgentDetail; catalo
   const [picker, setPicker] = useState<Picker>(null)
   const [draft, setDraft] = useState<Draft>(() => toDraft(agent)) // 화면에서 고치는 초안 (저장 전까지 서버 값과 따로)
   const [dirty, setDirty] = useState(false)
-  const [dialog, setDialog] = useState<'publish' | 'share' | 'template' | 'delete' | null>(null)
+  const [dialog, setDialog] = useState<'publish' | 'share' | 'template' | 'stop-share' | 'delete' | null>(null)
   const navigate = useNavigate()
   const [note, setNote] = useState('')
   const [shareScope, setShareScope] = useState<'dept' | 'company'>('dept')
@@ -276,6 +276,19 @@ function Builder({ agent, catalog, blockedReason }: { agent: AgentDetail; catalo
     onError: (e) => toast.error(errorMessage(e)),
   })
 
+  // 공유 그만하기: 관리할 수 있는 사람(전사는 관리자, 부서는 부서장)만. 만든 사람만 쓰게 되어 이 화면을 더 못 볼 수 있어 목록으로 간다
+  const stopShare = useMutation({
+    mutationFn: () => api.agents.stopShare(agentId),
+    onSuccess: () => {
+      setDialog(null)
+      qc.removeQueries({ queryKey: ['agent', agentId] })
+      qc.invalidateQueries({ queryKey: ['agents'] })
+      toast.success(t('공유를 그만뒀어요.'))
+      navigate('/agents', { replace: true })
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  })
+
   const canEdit = can('agents.edit') && !blockedReason
   const modelId = spec.model_id ?? catalog.default_model
   const model = catalog.models.find((m) => m.id === modelId)
@@ -306,6 +319,8 @@ function Builder({ agent, catalog, blockedReason }: { agent: AgentDetail; catalo
             <Button variant="ghost" size="icon-sm" title={t('공유 요청', undefined, '단추')} aria-label={t('공유 요청', undefined, '단추')} disabled={!agent.latest_version_no} onClick={() => setDialog('share')}><Share2 /></Button>}
           {canTemplate &&
             <Button variant="ghost" size="icon-sm" title={t('템플릿으로 등록')} aria-label={t('템플릿으로 등록')} onClick={() => setDialog('template')}><LayoutTemplate /></Button>}
+          {canEdit && agent.scope !== 'personal' &&
+            <Button variant="ghost" size="icon-sm" title={t('공유 그만하기')} aria-label={t('공유 그만하기')} onClick={() => setDialog('stop-share')}><UserRoundX /></Button>}
           {canEdit &&
             <Button variant="ghost" size="icon-sm" title={t('에이전트 삭제')} aria-label={t('에이전트 삭제')} onClick={() => setDialog('delete')}><Trash2 /></Button>}
           {canEdit && <Button variant="outline" size="sm" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>{t('임시 저장')}</Button>}
@@ -539,6 +554,21 @@ function Builder({ agent, catalog, blockedReason }: { agent: AgentDetail; catalo
             </DialogDescription>
           </DialogHeader>
           <DialogFooter><Button onClick={() => toTemplate.mutate()} disabled={toTemplate.isPending}>{t('등록')}</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={dialog === 'stop-share'} onOpenChange={(o) => setDialog(o ? 'stop-share' : null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t('‘{name}’ 공유를 그만둘까요?', { name: agent.name })}</DialogTitle>
+            <DialogDescription>
+              {t('만든 사람({owner})만 쓸 수 있게 돼요. 다른 사람은 이 에이전트로 새 대화를 하거나 나누던 대화를 이어 갈 수 없어요. 설정과 저장된 버전은 그대로 남고, 다시 공유하려면 승인을 새로 받아야 해요.', { owner: agent.owner.name })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDialog(null)}>{t('취소')}</Button>
+            <Button variant="destructive" onClick={() => stopShare.mutate()} disabled={stopShare.isPending}>{stopShare.isPending ? t('공유를 그만두는 중…') : t('공유 그만하기')}</Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

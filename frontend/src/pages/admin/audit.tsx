@@ -1,7 +1,7 @@
 // 관리자: 감사 로그 (audit_log). 추가만 되는 기록이라 보기만 한다.
 import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query'
 import type { LucideIcon } from 'lucide-react'
-import { Brain, CalendarDays, CircleDot, Copy, Download, FileText, KeyRound, LayoutTemplate, Play, Plug, ShieldCheck, Users, Wrench, X } from 'lucide-react'
+import { Brain, CalendarDays, CircleDot, Copy, Download, FileText, KeyRound, LayoutTemplate, Play, Plug, Share2, ShieldCheck, Users, Wrench, X } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { api } from '@/api/client'
@@ -116,7 +116,7 @@ export default function AuditPage() {
           {!open ? (
             <p className="py-8 text-center text-sm text-muted-foreground">{t('기록을 누르면 자세한 내용이 여기 보여요.')}</p>
           ) : (
-            <div className="grid gap-4">
+            <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
               <div className="flex items-start gap-3">
                 <EventIcon event={eventOf(open.event_type, t)} big />
                 <div className="min-w-0 flex-1">
@@ -183,6 +183,7 @@ const EVENTS: Record<string, Event> = {
   screen_role_assigned: { label: '화면 권한', icon: KeyRound, tile: 'bg-tile-cyan' },
   screen_role_changed: { label: '화면 권한', icon: KeyRound, tile: 'bg-tile-cyan' },
   screen_role_revoked: { label: '화면 권한', icon: KeyRound, tile: 'bg-tile-cyan' },
+  agent_share_stopped: { label: '에이전트 공유 종료', icon: Share2, tile: 'bg-tile-pink' },
   memory_write: { label: '기억 저장', icon: Brain, tile: 'bg-tile-green' },
   password_changed: { label: '비밀번호 변경', icon: KeyRound, tile: 'bg-tile-orange' },
   password_reset_issued: { label: '비밀번호 재설정', icon: KeyRound, tile: 'bg-tile-orange' },

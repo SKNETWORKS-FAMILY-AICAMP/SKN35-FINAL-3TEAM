@@ -193,3 +193,75 @@ async def test_flagged_version_cannot_be_shared(db_sessions):
         with pytest.raises(ShareError, match="의심"):
             await request_share(session, agent.id, "G1002", "dept")
         await session.rollback()
+
+
+@needs_db
+@pytest.mark.parametrize("scope", ["dept", "company"])
+async def test_only_managers_stop_sharing_an_agent(db_sessions, scope):
+    """부서 공유는 부서장이, 전사 공유는 관리자가 끈다. 만든 사람은 못 끄고, 남이 쓰고 있으면 막는다."""
+    from db.models import AgentAssignment, AgentVersion, AuditLog, ChatSession, Notification, Workflow, WorkflowRelease
+
+    logins = {"owner": "G1002", "head": "G1001", "admin": "admin"}
+    password = token_urlsafe(24)
+    spec = {"name": "credit", "system_prompt": "x"}
+    async with db_sessions() as session:
+        await seed_org(session)
+        await session.execute(update(User).where(User.login_id.in_(logins.values())).values(
+            password_hash=hash_password(password), failed_login_count=0, locked_until=None))
+        users = dict((await session.execute(select(User.login_id, User.id).where(User.login_id.in_(logins.values())))).all())
+        ids = {role: users[login] for role, login in logins.items()}
+        dept_id = await session.scalar(select(User.dept_id).where(User.id == ids["owner"]))
+        agent = Agent(owner_user_id=ids["owner"], name="공유 끄기 검증", draft_spec=spec, scope=scope)
+        session.add(agent)
+        await session.flush()
+        agent_id = agent.id
+        session.add(AgentVersion(agent_id=agent_id, version_no=1, spec=spec, published_by=ids["owner"]))
+        if scope == "dept":
+            session.add(AgentAssignment(agent_id=agent_id, dept_id=dept_id, assigned_by=ids["head"]))
+        uses = {"nodes": [{"id": "n1", "type": "agent", "data": {"agent_id": agent_id, "version_no": 1}}], "edges": []}
+        mine = Workflow(owner_user_id=ids["owner"], name="내 워크플로", draft_graph=uses)
+        others = Workflow(owner_user_id=ids["head"], name="남의 워크플로", draft_graph={"nodes": [], "edges": []})
+        chat = ChatSession(user_id=ids["head"], agent_id=agent_id, agent_version_no=1)
+        session.add_all([mine, others, chat])
+        await session.flush()
+        # 지난 버전에만 남은 참조는 막지 않고, 지금 실행되는 버전에 있으면 막는다
+        session.add_all([WorkflowRelease(workflow_id=others.id, release_no=no, graph=uses, published_by=ids["head"]) for no in (1, 2)])
+        others_id, chat_id = others.id, chat.id
+        await session.commit()
+
+    async def test_session():
+        async with db_sessions() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = test_session
+    try:
+        async with AsyncExitStack() as stack:
+            browsers = {}
+            for role, login in logins.items():
+                browsers[role] = await stack.enter_async_context(AsyncClient(transport=ASGITransport(app=app), base_url="https://test"))
+                assert (await browsers[role].post("/api/auth/login", json={"login_id": login, "password": password})).status_code == 200
+            manager = "head" if scope == "dept" else "admin"
+            url = f"/api/agents/{agent_id}"
+            for role in {"owner", "head", "admin"} - {manager}:
+                assert (await browsers[role].delete(f"{url}/share")).status_code == 403
+            blocked = await browsers[manager].delete(f"{url}/share")
+            assert blocked.status_code == 409 and "남의 워크플로" in blocked.text and "내 워크플로" not in blocked.text
+            async with db_sessions() as session:
+                await session.execute(update(WorkflowRelease).where(
+                    WorkflowRelease.workflow_id == others_id, WorkflowRelease.release_no == 2).values(graph={"nodes": [], "edges": []}))
+                await session.commit()
+            assert (await browsers[manager].delete(f"{url}/share")).status_code == 204
+            detail = (await browsers["owner"].get(url)).json()
+            assert detail["scope"] == "personal" and detail["can_edit"] and detail["latest_version_no"] == 1
+            assert (await browsers[manager].get(url)).status_code == 404
+            assert (await browsers["owner"].delete(f"{url}/share")).status_code == 409  # 이미 끝났다
+        async with db_sessions() as session:
+            assert await session.get(AgentAssignment, (agent_id, dept_id)) is None
+            assert await session.scalar(select(AuditLog.id).where(
+                AuditLog.event_type == "agent_share_stopped", AuditLog.agent_id == agent_id, AuditLog.user_id == ids[manager]))
+            notice = await session.scalar(select(Notification).where(
+                Notification.user_id == ids["owner"], Notification.payload["agent_id"].as_integer() == agent_id))
+            assert notice.title == "에이전트 공유 종료"
+            assert (await session.get(ChatSession, chat_id)).agent_removed is False
+    finally:
+        app.dependency_overrides.pop(get_session)
