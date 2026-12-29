@@ -1,4 +1,5 @@
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from secrets import token_urlsafe
@@ -7,6 +8,7 @@ from uuid import UUID, uuid4
 import pytest
 from httpx import ASGITransport, AsyncClient
 from langchain_core.messages import AIMessage
+from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agents.workflow.compiler import EditorGraph, Parts, compile_workflow, load_workflow_config
 from app.main import app
 from app.services.agent_execution import AgentExecution
+from app.services.attachments import unreadable_docs
 from app.services.auth import hash_password
 from app.services.live_runs import LiveRuns, ThreadEvents, notify_approvers
 from app.services.runs import DbApprovalStore, Runner
@@ -21,7 +24,7 @@ from core.middleware.stack import GuardDeps, load_middleware_config, middleware_
 from core.models import load_catalog
 from core.tools.registry import tool_registry
 from db.engine import get_session
-from db.models import Agent, AgentVersion, ApprovalRequest, Notification, User, WorkflowRun
+from db.models import Agent, AgentVersion, ApprovalRequest, Doc, DocVersion, Notification, User, WorkflowRun
 from db.seed_org import seed_org
 from db.seed_department_policy import seed_department_policy
 from permission.store import build_permission_stores, load_permission_config
@@ -118,6 +121,119 @@ async def events_until_finished(live: LiveRuns, thread_id: str, runs: int = 1) -
                 if sum(e["type"] == "run_finished" for e in out) == runs:
                     return out
     return out
+
+
+@asynccontextmanager
+async def serving(db_sessions, tools, model):
+    """이 툴·모델로 도는 서버. (LiveRuns, 로그인한 클라이언트를 여는 함수)를 준다."""
+    test_session, graph_sessions = request_scoped(db_sessions)
+    stores = build_permission_stores(load_permission_config(), graph_sessions, unreadable=unreadable_docs)
+    guards = GuardDeps(checker=stores.checker, audit=stores.audit, tools=tools, doc_grades=stores.doc_grades)
+    execution = AgentExecution(tools, lambda _: model, middleware_factory(load_middleware_config(), guards, load_catalog()),
+                               InMemorySaver(), Runner(DbApprovalStore(graph_sessions)))
+    live = LiveRuns(execution, sessions=graph_sessions)
+    app.dependency_overrides[get_session] = test_session
+    app.state.live_runs, app.state.agent_execution = live, execution
+    clients: list[AsyncClient] = []
+
+    async def login(login_id: str) -> AsyncClient:
+        password = token_urlsafe(24)
+        async with db_sessions() as session:
+            await session.execute(update(User).where(User.login_id == login_id).values(
+                password_hash=hash_password(password), failed_login_count=0, locked_until=None))
+            await session.commit()
+        clients.append(AsyncClient(transport=ASGITransport(app=app), base_url="https://test"))
+        assert (await clients[-1].post("/api/auth/login", json={"login_id": login_id, "password": password})).status_code == 200
+        return clients[-1]
+
+    try:
+        yield live, login
+    finally:
+        app.dependency_overrides.pop(get_session)
+        app.state.live_runs = app.state.agent_execution = None
+        for client in clients:
+            await client.aclose()
+
+
+def calls(name: str, args: dict, call_id: str) -> AIMessage:
+    return AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": call_id, "type": "tool_call"}])
+
+
+@needs_db
+async def test_chat_stops_when_a_document_it_read_is_no_longer_readable(db_sessions):
+    """대화에 남은 검색 결과를 모델이 다시 읽으므로, 부서를 옮기거나 문서가 지워지면 보내기·시험 대화·승인 뒤 이어 가기를 모두 막는다.
+    지난 대화 읽기는 되고, 다시 볼 수 있게 되면 이어 갈 수 있다. 본인이 올린 첨부는 기한이 지나 지워져도 막지 않는다."""
+    async with db_sessions() as session:
+        await seed_org(session)
+        await session.execute(text("""INSERT INTO policy_rule (policy_rule_id, priority, tool, decision, reason)
+            VALUES ('t-ask-send', 0, 'send_mail', 'ask', '확인'), ('t-search', 1, 'search_doc', 'allow', '검색')"""))
+        user = await session.scalar(select(User).where(User.login_id == "G1002"))
+        elsewhere = await session.scalar(select(User.dept_id).where(User.login_id == "H1002"))
+        home = user.dept_id
+        doc = Doc(title="부서 문서", category="기타", scope="dept", security_grade=1, owner_user_id=user.id, owner_dept_id=home)
+        spec = {"name": "검색", "system_prompt": "", "model_id": None, "tools": ["search_doc", "send_mail"], "subagents": [],
+                "middleware": []}
+        agent = Agent(owner_user_id=user.id, name="검색", draft_spec=spec)
+        session.add_all([doc, agent])
+        await session.flush()
+        session.add_all([AgentVersion(agent_id=agent.id, version_no=1, spec=spec),
+                         DocVersion(doc_id=doc.id, version=1, file_name="a.txt", mime_type="text/plain", storage_path="t/none",
+                                    sha256="0" * 64, status="ready")])
+        await session.commit()
+
+    executed: list[str] = []
+    tools = make_tools(executed)
+
+    @tool
+    def search_doc(query: str) -> str:
+        """사내 문서를 검색한다."""
+        return json.dumps({"matches": [{"doc_id": str(doc.id), "preview": "부서만 아는 수치"}]}, ensure_ascii=False)
+
+    search_doc.metadata = tools["search_doc"].metadata
+    tools["search_doc"] = search_doc
+    find = calls("search_doc", {"query": "수치"}, "s1")
+    model = scripted(find, AIMessage(content="첫 답"), find, AIMessage(content="시험 답"), AIMessage(content="이어서 답"),
+                     AIMessage(content="첨부 답"), calls("send_mail", {"to": "x"}, "m1"), AIMessage(content="보냈어요"))
+
+    async def change(table, row_id: int, **values) -> None:
+        async with db_sessions() as session:
+            await session.execute(update(table).where(table.id == row_id).values(**values))
+            await session.commit()
+
+    async with serving(db_sessions, tools, model) as (live, login):
+        client = await login("G1002")
+        chat = (await client.post("/api/chat/sessions", json={"agent_id": agent.id})).json()["id"]
+        url, test_url = f"/api/chat/sessions/{chat}/messages", f"/api/agents/{agent.id}/test-runs"
+
+        async def send(status: int) -> str:
+            sent = await client.post(url, json={"text": "더 알려줘"})
+            assert sent.status_code == status
+            if status == 202:
+                return (await events_until_finished(live, chat))[-1]["status"]
+            return sent.json()["detail"]
+
+        assert await send(202) == "completed"
+        test = (await client.post(test_url, json={"message": "찾아줘"})).json()["thread_id"]
+        assert (await events_until_finished(live, test))[-1]["status"] == "completed"
+
+        await change(User, user.id, dept_id=elsewhere)
+        assert "지금 볼 수 없는" in await send(403)
+        assert (await client.post(test_url, json={"message": "또", "thread_id": test})).status_code == 403
+        assert len((await client.get(url)).json()) == 2  # 지난 대화는 읽힌다
+        await change(User, user.id, dept_id=home)
+        assert await send(202) == "completed"
+        await change(Doc, doc.id, status="deleted")
+        assert "지금 볼 수 없는" in await send(403)
+        await change(Doc, doc.id, scope="personal")
+        assert await send(202) == "completed"
+
+        await change(Doc, doc.id, scope="dept", status="active")
+        assert await send(202) == "waiting"  # 메일 승인을 기다리는 동안 부서를 옮긴다
+        await change(User, user.id, dept_id=elsewhere)
+        (approval,) = (await client.get("/api/approvals?box=to_decide&status=pending")).json()
+        assert (await client.post(f"/api/approvals/{approval['id']}/decision", json={"outcome": "approved"})).status_code == 200
+        last = (await events_until_finished(live, chat, runs=2))[-1]
+        assert last["status"] == "failed" and "지금 볼 수 없는" in last["error"] and executed == []
 
 
 @needs_db

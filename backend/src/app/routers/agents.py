@@ -24,7 +24,7 @@ from app.services.agent_sharing import (
     visible_agents, visible_share_requests,
 )
 from app.services.auth import principal_for
-from app.services.live_runs import TestThread, new_test_thread, test_agent_id
+from app.services.live_runs import TestThread, docs_denial, new_test_thread, test_agent_id
 from app.services.mcp_servers import is_extra
 from app.services.runs import run_usage
 from app.services.template_icons import without_icon
@@ -484,6 +484,8 @@ async def test_run_agent(
     thread_id = body.thread_id
     if not (thread_id and test_agent_id(thread_id) == agent_id and live.test_owner(thread_id) == user.id):
         thread_id = new_test_thread(agent_id)
+    elif denied := await docs_denial(session, graph, thread_id, user.id):
+        raise HTTPException(403, denied)
     ctx = RunContext(await principal_for(session, user), session_id=thread_id, agent_id=str(agent_id), run_id=thread_id,
                      memory="read", knowledge=knowledge_of(spec))  # 시험에선 기억을 읽기만
     live.start_test(thread_id, TestThread(user.id, agent_id, ctx), graph, body.message)

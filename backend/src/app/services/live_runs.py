@@ -31,7 +31,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.agent_drafts import resolve_agent_refs
 from app.services.agent_execution import AgentExecution, with_attachment_reader
-from app.services.agent_sharing import ShareNotFound
+from app.services.agent_sharing import ShareNotFound, can_use_agent
+from app.services.attachments import unreadable_docs
 from app.services.auth import principal_for
 from agents.workflow.compiler import loop_ids
 from agents.workflow.nodes import error_text
@@ -373,6 +374,14 @@ class LiveRuns:
     async def _resume(self, thread_id: str, decisions: dict) -> None:
         try:
             kind, graph, ctx = await self._reopen(thread_id)
+            if kind == "chat":  # 승인을 기다리는 동안 공유가 끝났거나 부서를 옮겼을 수 있다
+                test = self.tests.get(thread_id)
+                async with self.sessions() as session:
+                    denied = await (docs_denial(session, graph, thread_id, test.user_id) if test else
+                                    chat_denial(session, await session.get(ChatSession, as_uuid(thread_id)), graph))
+                if denied:
+                    self.events.publish(thread_id, {"type": "run_finished", "status": "failed", "error": denied})
+                    return
         except Exception:
             logger.exception("이어 갈 실행을 다시 만들지 못했습니다: %s", thread_id)
             self.events.publish(thread_id, {"type": "run_finished", "status": "failed", "error": "이어 갈 실행을 찾지 못했습니다."})
@@ -491,6 +500,23 @@ class LiveRuns:
             await record_agent_run(self.sessions, user_id, agent_id, ok, test=thread_id in self.tests, usage=usage)
         except Exception:
             logger.exception("Failed to record execution metrics for %s", thread_id)
+
+
+async def docs_denial(session: AsyncSession, graph: CompiledStateGraph, thread_id: str, user_id: int) -> str | None:
+    """대화에는 전에 찾은 문서 내용이 남아 있어 모델이 다시 읽는다. 그래서 그동안 읽은 문서(doc_sources)를 지금 권한으로 다시 본다.
+    볼 수 없는 것이 있으면 이어 갈 수 없는 이유, 없으면 None."""
+    read = (await graph.aget_state(Runner.config(thread_id))).values.get("doc_sources") or []
+    if read and await unreadable_docs(session, user_id, read, user_id):
+        return "이 대화에서 읽은 문서 중 지금 볼 수 없는 것이 있어 이어서 대화할 수 없습니다. 새 대화를 시작해 주세요."
+    return None
+
+
+async def chat_denial(session: AsyncSession, chat: ChatSession, graph: CompiledStateGraph) -> str | None:
+    """이 대화를 이어 갈 수 없는 이유 (공유가 끝났거나 부서를 옮김, 읽은 문서를 지금 볼 수 없음). 이어 가도 되면 None."""
+    login_id = await session.scalar(select(User.login_id).where(User.id == chat.user_id))
+    if not await can_use_agent(session, chat.agent_id, login_id):
+        return "이 에이전트의 공유가 끝나 이어서 대화할 수 없습니다."
+    return await docs_denial(session, graph, str(chat.id), chat.user_id)
 
 
 async def reopen_chat(session_id: str, execution: AgentExecution, *, sessions: SessionFactory = session_scope):
