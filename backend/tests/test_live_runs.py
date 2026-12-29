@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agents.workflow.compiler import EditorGraph, Parts, compile_workflow, load_workflow_config
 from app.main import app
+from app.routers.runs import _can_watch
 from app.services.agent_execution import AgentExecution
 from app.services.attachments import unreadable_docs
 from app.services.auth import hash_password
@@ -24,7 +25,9 @@ from core.middleware.stack import GuardDeps, load_middleware_config, middleware_
 from core.models import load_catalog
 from core.tools.registry import tool_registry
 from db.engine import get_session
-from db.models import Agent, AgentVersion, ApprovalRequest, Doc, DocVersion, Notification, User, WorkflowRun
+from db.models import (
+    Agent, AgentVersion, ApprovalRequest, ChatSession, Doc, DocVersion, Notification, User, Workflow, WorkflowRun,
+)
 from db.seed_org import seed_org
 from db.seed_department_policy import seed_department_policy
 from permission.store import build_permission_stores, load_permission_config
@@ -234,6 +237,34 @@ async def test_chat_stops_when_a_document_it_read_is_no_longer_readable(db_sessi
         assert (await client.post(f"/api/approvals/{approval['id']}/decision", json={"outcome": "approved"})).status_code == 200
         last = (await events_until_finished(live, chat, runs=2))[-1]
         assert last["status"] == "failed" and "지금 볼 수 없는" in last["error"] and executed == []
+
+
+@needs_db
+async def test_only_the_requester_follows_run_events(db_sessions):
+    """승인자는 승인함에서 결정만 한다. 요청한 직원의 대화나 워크플로 실행 이벤트는 받지 못한다."""
+    async with db_sessions() as session:
+        await seed_org(session)
+        me, boss = [await session.scalar(select(User).where(User.login_id == login)) for login in ("G1002", "H1002")]
+        chat, workflow = ChatSession(user_id=me.id), Workflow(owner_user_id=me.id, name="보고", draft_graph={})
+        session.add_all([chat, workflow])
+        await session.flush()
+        run = WorkflowRun(workflow_id=workflow.id, release_no=1, user_id=me.id, trigger="manual", status="waiting", inputs={},
+                          graph_snapshot={})
+        session.add(run)
+        await session.flush()
+        session.add_all([ApprovalRequest(kind=kind, thread_id=str(thread.id), interrupt_id=kind, requester_user_id=me.id,
+                                         approver_user_id=boss.id, title="승인", payload={})
+                         for kind, thread in (("tool", chat), ("workflow_step", run))])
+        await session.commit()
+
+    async with serving(db_sessions, {}, None) as (live, login):
+        approver = await login("H1002")
+        assert len((await approver.get("/api/approvals?box=to_decide&status=pending")).json()) == 2
+        for thread in (chat, run):
+            assert (await approver.get(f"/api/threads/{thread.id}/events")).status_code == 404
+            async with db_sessions() as session:
+                assert await _can_watch(session, me, str(thread.id), live)
+                assert not await _can_watch(session, boss, str(thread.id), live)
 
 
 @needs_db

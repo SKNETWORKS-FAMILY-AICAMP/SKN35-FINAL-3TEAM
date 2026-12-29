@@ -87,16 +87,15 @@ async def decide(approval_id: int, body: DecisionIn, user: CurrentUser, session:
 
 
 async def _can_watch(session: Database, user: User, thread_id: str, live: LiveRuns) -> bool:
+    """실행한 본인만 본다. 이벤트에는 답과 각 단계의 결과(읽은 문서 내용)가 그대로 들어 있어 승인자에게도 열지 않는다.
+    승인자가 볼 것은 승인함의 요청 내용이다."""
     if live.test_owner(thread_id) == user.id:
         return True
     key = as_uuid(thread_id)
-    if key is not None:
-        if await session.scalar(select(ChatSession.id).where(ChatSession.id == key, ChatSession.user_id == user.id)):
-            return True
-        if await session.scalar(select(WorkflowRun.id).where(WorkflowRun.id == key, WorkflowRun.user_id == user.id)):
-            return True
-    return await session.scalar(select(ApprovalRequest.id).where(
-        ApprovalRequest.thread_id == thread_id, _sees(user)).limit(1)) is not None
+    if key is None:
+        return False
+    return any([await session.scalar(select(model.id).where(model.id == key, model.user_id == user.id))
+                for model in (ChatSession, WorkflowRun)])
 
 
 @router.get("/threads/{thread_id}/events")
