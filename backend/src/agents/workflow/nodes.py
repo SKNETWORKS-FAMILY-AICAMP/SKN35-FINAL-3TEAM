@@ -232,6 +232,7 @@ class WorkflowState(TypedDict):
     doc_sources: NotRequired[Annotated[list[str], _union]]
     result: NotRequired[Annotated[dict[str, Any], _merge]]  # 종료 칸이 내보낸 값
     stopped: NotRequired[dict[str, Any]]  # 반려 갈래가 없어 멈춘 자리
+    undelivered: NotRequired[Annotated[dict[str, str | None], _merge]]  # 알림·메일을 보내지 못한 칸 id → 이유 (보냈으면 None)
     loop: NotRequired[dict[str, Any]]  # 반복 칸 항목 하나를 돌 때만 (Send 로 받는다)
     moved: NotRequired[Annotated[list[str], Topic(str)]]  # 바로 앞 차례에 끝난 그래프 노드 이름 (차례마다 비워진다)
     passed: NotRequired[Annotated[dict[str, bool], _merge]]  # 먼저 온 갈래로 이미 지나간 칸 (wait=any)
@@ -682,7 +683,10 @@ def subworkflow_node(node_id: str, data: SubworkflowData, child: CompiledStateGr
                                       "doc_sources": state.get("doc_sources") or []}, context=runtime.context)
         if result.get("stopped"):
             raise StepError(f"하위 워크플로가 멈췄습니다 — {result['stopped'].get('reason')}")
-        return {"values": {node_id: {"result": result.get("result") or {}}},
+        missed = [reason for reason in (result.get("undelivered") or {}).values() if reason]
+        error = f"하위 워크플로에서 보내지 못했습니다 — {' / '.join(missed)}" if missed else None
+        return {"values": {node_id: {"result": result.get("result") or {}, **({"error": error} if error else {})}},
+                "undelivered": {node_id: error},
                 "doc_label": result.get("doc_label"), "doc_sources": result.get("doc_sources") or []}
 
     return policy(node_id, data, run)
@@ -696,7 +700,10 @@ def notify_node(node_id: str, data: NotifyData, *, recipients: Sequence[int], no
                 mail: tuple[BaseTool, Sequence[str], ToolGuards] | None = None) -> Node:
     """알림함에 넣거나 메일을 보낸다. 메일은 send_mail 툴을 툴 가드와 함께 불러 정책에 따라 승인을 받는다.
     받는 사람이 볼 수 없는 문서를 읽은 실행이면 둘 다 보내지 않는다.
-    거부·반려되면 실행을 멈추지 않고 이 칸에 오류로 남긴다 (진행 화면에 실패로 보인다)."""
+    거부·반려되면 뒤 칸은 계속 돌리되 이유를 남긴다(undelivered). 그런 칸이 있으면 실행은 '실패'로 끝난다."""
+    def missed(error: StepError) -> dict:
+        return {"values": {node_id: {"error": str(error)}}, "undelivered": {node_id: str(error)}}
+
     async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
         title, body = _text(render(data.title, state)), _text(render(data.message, state)) if data.message else ""
         if data.channel == "mail":
@@ -705,12 +712,12 @@ def notify_node(node_id: str, data: NotifyData, *, recipients: Sequence[int], no
                 value, update = await call_tool(tool, {"to": list(emails), "subject": title, "body": body or title},
                                                 f"wf-{node_id}", guards, state, runtime)
             except StepError as error:
-                return {"values": {node_id: {"error": str(error)}}}
-            return {"values": {node_id: {"sent": value}}, **update}
+                return missed(error)
+            return {"values": {node_id: {"sent": value}}, "undelivered": {node_id: None}, **update}
         try:
             await notifier(recipients, title, body, runtime.context.run_id, _read_docs(state))
         except StepError as error:
-            return {"values": {node_id: {"error": str(error)}}}
-        return {"values": {node_id: {"notified": len(recipients)}}}
+            return missed(error)
+        return {"values": {node_id: {"notified": len(recipients)}}, "undelivered": {node_id: None}}
 
     return run

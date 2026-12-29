@@ -23,7 +23,7 @@ from app.services.agent_sharing import ShareDenied, ShareNotFound, can_use_agent
 from app.services.attachments import for_message, unreadable_docs
 from app.services.auth import principal_for
 from app.services.run_steps import WorkflowLog
-from app.services.runs import RunOutcome, Runner, SessionFactory
+from app.services.runs import Ending, RunOutcome, Runner, SessionFactory
 from app.services.uploads import attachment_context
 from app.services.workflow_sharing import shared_release
 from core.config import load_yaml
@@ -291,23 +291,17 @@ async def reopen_workflow_run(
 
 async def finish_workflow_run(run_id: UUID, outcome: RunOutcome | None, *, sessions: SessionFactory = session_scope,
                               error: str | None = None, log: WorkflowLog | None = None) -> None:
-    """실행 결과를 workflow_run 에 적는다. outcome 이 없으면 실패(error: 직원에게 보일 이유), 반려로 멈췄으면 cancelled.
+    """실행 결과를 workflow_run 에 적는다. outcome 이 없으면 실패(error: 직원에게 보일 이유), 있으면 outcome.ending() 대로.
     log: 이번에 돈 칸들의 기록. 저절로 돈 실행은 아무도 보고 있지 않으므로 끝나면 알림함에 넣는다."""
     async with sessions() as session:
         run = await session.get(WorkflowRun, run_id, with_for_update=True)
         if run is None or run.status == "cancelled":
             return
-        stopped = None
-        if outcome is None:
-            run.status = "failed"
-            run.error = error or "워크플로 단계 실행에 실패했습니다."
-        else:
-            stopped = outcome.state.get("stopped")
-            run.status = "cancelled" if stopped and outcome.status == "completed" else outcome.status
-            run.error = stopped.get("reason") if stopped else None
+        ending = outcome.ending() if outcome else Ending("failed", error or "워크플로 단계 실행에 실패했습니다.")
+        run.status, run.error = ending.status, ending.reason
         if run.status != "waiting":
             run.finished_at = datetime.now(timezone.utc)
-        await record_steps(session, run, log, stopped.get("node_id") if stopped else None)
+        await record_steps(session, run, log, ending.node_id)
         if outcome is not None:
             run.output = {**(run.output or {}), "result": outcome.state.get("result") or {}, "reply": outcome.reply,
                           "nodes": outcome.state.get("values") or {}}
@@ -317,7 +311,7 @@ async def finish_workflow_run(run_id: UUID, outcome: RunOutcome | None, *, sessi
 
 
 async def record_steps(session: AsyncSession, run: WorkflowRun, log: WorkflowLog | None, stopped_id: str | None = None) -> None:
-    """칸별 상태·시각과 어느 단계에서 멈췄는지를 run.output 에 남긴다 (커밋은 부른 쪽)."""
+    """칸별 상태·시각과 어느 단계에서 멈추거나 실패했는지를 run.output 에 남긴다 (커밋은 부른 쪽)."""
     if log is not None:
         if run.status != "waiting":
             log.close(run.status)
@@ -339,7 +333,7 @@ async def _result_notice(session: AsyncSession, run: WorkflowRun) -> Notificatio
     status = shown_status(run)
     if status == "failed":
         step = (run.output or {}).get("stopped_at")
-        where = f"워크플로가 ‘{step}’ 단계에서 멈췄습니다." if step else "워크플로를 시작하지 못했습니다."
+        where = f"워크플로의 ‘{step}’ 단계가 실패했습니다." if step else "워크플로를 시작하지 못했습니다."
         ended, body = "실패했어요", f"‘{name}’ {where}\n이유: {run.error}"
     elif status == "completed":
         ended, body = "끝났어요", f"‘{name}’ 결과가 나왔습니다."

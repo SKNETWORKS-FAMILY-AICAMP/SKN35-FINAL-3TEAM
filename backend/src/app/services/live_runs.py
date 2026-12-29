@@ -476,10 +476,10 @@ class LiveRuns:
         status = outcome.status
         if kind == "workflow":
             await finish_workflow_run(uuid.UUID(thread_id), outcome, sessions=self.sessions, log=self.logs.pop(thread_id, None))
-            if (stopped := outcome.state.get("stopped")) and status == "completed":
-                await self._complete_scheduled_notifications(thread_id, stopped.get("reason") or "실행이 중지되었습니다.",
-                                                             "cancelled")
-                publish({"type": "run_finished", "status": "cancelled", "error": stopped.get("reason")})
+            ending = outcome.ending()
+            if ending.status in ("failed", "cancelled"):
+                await self._complete_scheduled_notifications(thread_id, ending.reason or "실행이 중지되었습니다.", ending.status)
+                publish({"type": "run_finished", "status": ending.status, "error": ending.reason})
                 return
         elif status == "completed" and ctx is not None:
             await self._audit_chat(thread_id, ctx, True, run_usage(outcome.state))

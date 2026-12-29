@@ -1,5 +1,6 @@
 """저절로 도는 워크플로: 예약 시각, 내 문서함에 올린 새 문서와 내 받은편지함에 온 새 메일. 돈 결과는 한곳에 모인다."""
 
+import json
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
@@ -11,10 +12,13 @@ from app.services.documents import DocumentStore
 from app.services.inbox import DbInboxStore, InboxStore
 from app.services.mail_accounts import GmailAccountLink
 from app.services.workflow_triggers import check_documents, check_mail, launch_queued, start_schedules
+from core.tools.contracts import ToolResult
+from core.tools.db_docs import SEARCH_DOC_SPEC
 from core.tools.gmail import GmailTool
 from core.tools.mcp_client import McpReply
 from core.tools.save_document import SaveDocumentTool
 from db.models import AuditLog, Doc, DocVersion, MailAccount, Notification, User, WorkflowRun, WorkflowTrigger
+from permission.contracts import ToolCall
 from tests.conftest import needs_db
 from tests.test_live_runs import agent_node, editor_graph, events_until_finished
 from tests.test_workflow_sharing_api import MATE, OWNER, publish, published_agent, running_app
@@ -216,6 +220,51 @@ async def test_mail_that_cannot_be_read_is_reported_not_run(db_sessions, monkeyp
         async with db_sessions() as session:
             [told] = await session.scalars(select(Notification).where(Notification.run_id == run.id))
         assert told.title == "‘새로 오면 정리’ 메일 자동 실행이 실패했어요" and told.payload["workflow_run_status"] == "failed"
+
+
+@needs_db
+async def test_run_that_could_not_deliver_its_notice_ends_as_failed(db_sessions):
+    """알림이 막히면 뒤 단계는 돌지만 실행은 실패로 끝나고, 예약 실행 알림에도 어느 단계가 왜 실패했는지 나온다.
+    같은 워크플로라도 보냈으면 완료다."""
+    def step(node_id: str, kind: str, **data) -> dict:
+        return {"id": node_id, "type": kind, "position": {"x": 0, "y": 0}, "data": {"label": f"{node_id} 단계", **data}}
+
+    class SearchDoc:
+        spec = SEARCH_DOC_SPEC
+
+        async def run(self, call: ToolCall) -> ToolResult:
+            return ToolResult(call.call_id, True, json.dumps({"matches": [{"doc_id": "999999", "preview": "내용"}]}, ensure_ascii=False))
+
+    async with running_app(db_sessions, tools=[SearchDoc()]) as (browser, live):
+        owner, mate = await browser(OWNER), await browser(MATE)
+        me, other = [(await client.get("/api/auth/me")).json()["id"] for client in (owner, mate)]
+        for to, status in ((other, "failed"), (me, "completed")):
+            graph = editor_graph(
+                step("find", "tool", tool_id="search_doc", args=[{"key": "query", "value": "규정"}]),
+                step("tell", "notify", channel="inbox", to_user_ids=[to], title="찾은 내용", message="{{find.result}}"),
+                step("after", "transform", assignments=[{"key": "v", "value": "뒤 단계", "type": "string"}]),
+                edges=[("start", "find"), ("find", "tell"), ("tell", "after"), ("after", "end")])
+            wid = await publish(owner, f"보고 {status}", graph)
+            assert (await owner.put(f"/api/workflows/{wid}/triggers/schedule",
+                                    json={"enabled": True, "time": "09:00", "inputs": {"month": "1월"}})).status_code == 200
+            await due(db_sessions, wid)
+            await start_schedules(live)
+            await launch_queued(live)
+            [run] = await runs_of(db_sessions, wid)
+            finished = (await events_until_finished(live, str(run.id)))[-1]
+            shown = (await owner.get(f"/api/workflows/{wid}/runs/{run.id}")).json()
+            async with db_sessions() as session:
+                [told] = await session.scalars(select(Notification).where(
+                    Notification.run_id == run.id, Notification.payload["trigger"].astext == "schedule"))
+            assert finished["status"] == shown["status"] == told.payload["workflow_run_status"] == status
+            assert shown["outputs"]["after"] == {"v": "뒤 단계"}
+            if status == "failed":
+                assert "보낼 수 없습니다" in shown["error"] and finished["error"] == shown["error"]
+                assert shown["stopped_at"] == "tell 단계"
+                assert told.title.endswith("예약 실행이 실패했어요")
+                assert "‘tell 단계’ 단계가 실패했습니다" in told.body and shown["error"] in told.body
+            else:
+                assert shown["error"] is None and told.title.endswith("예약 실행이 끝났어요")
 
 
 @needs_db

@@ -17,7 +17,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, NamedTuple, Protocol
 
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.graph.state import CompiledStateGraph
@@ -247,6 +247,14 @@ class DbApprovalStore:
 
 # ── 실행 ────────────────────────────────────────────────
 
+class Ending(NamedTuple):
+    """실행이 어떻게 끝났는지. reason·node_id 는 멈추거나 실패한 이유와 그 칸."""
+
+    status: Literal["completed", "waiting", "failed", "cancelled"]
+    reason: str | None = None
+    node_id: str | None = None
+
+
 @dataclass(frozen=True)
 class RunOutcome:
     status: Literal["completed", "waiting"]
@@ -254,6 +262,15 @@ class RunOutcome:
     structured: Any = None  # response_format 을 쓴 에이전트의 구조화 결과
     approvals: Sequence[int] = field(default_factory=tuple)  # 이번에 새로 쌓인 승인 대기 id
     state: Mapping[str, Any] = field(default_factory=dict, repr=False)
+
+    def ending(self) -> Ending:
+        """그래프가 끝까지 돌았어도, 반려로 멈췄으면 cancelled, 보내지 못한 알림·메일이 있으면 failed 다."""
+        if stopped := self.state.get("stopped"):
+            return Ending("cancelled" if self.status == "completed" else self.status, stopped.get("reason"), stopped.get("node_id"))
+        missed = {node_id: reason for node_id, reason in (self.state.get("undelivered") or {}).items() if reason}
+        if missed and self.status == "completed":
+            return Ending("failed", " / ".join(dict.fromkeys(missed.values())), next(iter(missed)))
+        return Ending(self.status)
 
 
 def run_usage(state: Mapping[str, Any]) -> dict[str, Any]:
@@ -288,7 +305,9 @@ def _run_kind(thread_id: str, ctx: RunContext) -> Kind:
 
 def _measured(outcome: RunOutcome, result: Measured) -> None:
     """예외 없이 끝난 실행의 상태를 사용량 기록에 옮긴다."""
-    result.status = "cancelled" if outcome.status == "completed" and outcome.state.get("stopped") else outcome.status
+    result.status = outcome.ending().status
+    if result.status == "failed":
+        result.failure = Failure("undelivered")
     last = (outcome.state.get("messages") or [None])[-1]
     if outcome.status == "completed" and hit_call_limit(last):  # 한도 안내 문장으로 끝난 것은 답을 못 낸 것이다
         result.status, result.failure = "failed", Failure("call_limit")

@@ -30,7 +30,7 @@ export function RunHistory({ workflowId, pickedId, onPick, onStop, stopping }: {
                   <span className="ml-auto shrink-0 text-muted-foreground tabular-nums">{formatSeconds(runSeconds(r), t)}</span>
                 </span>
                 <span className="truncate text-muted-foreground">
-                  {formatTime(r.started_at)}{r.stopped_at && r.status !== 'rejected' && ` · ${t('{step}에서 멈춤', { step: r.stopped_at })}`}
+                  {formatTime(r.started_at)}{r.stopped_at && r.status !== 'rejected' && ` · ${t(r.status === 'failed' ? '{step}에서 실패' : '{step}에서 멈춤', { step: r.stopped_at })}`}
                 </span>
               </button>
               {onStop && isActive(r.status) && <Button size="sm" variant="ghost" className="mr-1" disabled={stopping} onClick={() => onStop(r.id)}>{t('멈추기')}</Button>}
