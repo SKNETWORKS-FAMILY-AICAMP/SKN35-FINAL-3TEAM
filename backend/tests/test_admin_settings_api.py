@@ -13,6 +13,7 @@ from langchain_core.messages import AIMessage
 from sqlalchemy import select, update
 
 from app.main import app
+from app.routers.admin import dashboard
 from app.services.agent_drafts import DraftError
 from app.services.auth import hash_password
 from app.services.mcp_servers import McpError, McpHub
@@ -20,7 +21,7 @@ from core.config import load_yaml
 from core.middleware.egress import Destination
 from app.services.workflow_drafts import draft_workflow
 from db.engine import get_session
-from db.models import AuditLog, Doc, DocVersion, User
+from db.models import AuditLog, Doc, DocVersion, User, Workflow, WorkflowRun
 from db.seed_org import seed_org
 from tests.conftest import needs_db
 from tests.fakes import make_tools, scripted
@@ -87,6 +88,29 @@ async def test_policy_rules_and_knowledge_documents(db_sessions):
 def _listed(*names: str):
     return [SimpleNamespace(name=n, description=f"{n} 설명", input_schema={"type": "object", "properties": {}},
                             title=None, annotations=None) for n in names]
+
+
+@needs_db
+async def test_dashboard_totals_agree(db_sessions):
+    """기간 합계와 부서별 실행 수의 합이 같다. 취소됐거나 아직 안 끝난 워크플로는 어느 쪽에도 세지 않는다."""
+    async with db_sessions() as session:
+        await seed_org(session)
+        owner = await session.scalar(select(User).where(User.login_id == "G1002"))
+        workflow = Workflow(owner_user_id=owner.id, name="집계 시험", draft_graph={})
+        session.add(workflow)
+        await session.flush()
+
+        async def totals():
+            result = await dashboard(session, 7)
+            return (result["executions"]["completed"] + result["executions"]["failed"],
+                    sum(row["runs"] for row in result["dept_usage"]))
+
+        before = await totals()
+        session.add_all([WorkflowRun(workflow_id=workflow.id, release_no=1, user_id=owner.id, trigger="manual", status=status)
+                         for status in ("completed", "failed", "cancelled", "waiting", "running")])
+        await session.flush()
+        after = await totals()
+        assert [b - a for a, b in zip(before, after)] == [2, 2]
 
 
 @needs_db

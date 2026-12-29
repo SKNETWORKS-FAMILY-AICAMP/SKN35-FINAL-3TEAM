@@ -53,6 +53,7 @@ async def dashboard(session: Database, days: Annotated[int, Query(ge=1, le=31)] 
         ).group_by(AuditLog.decision)
     )
     run_day = func.date(func.timezone(zone.key, WorkflowRun.started_at))
+    workflow_finished = WorkflowRun.status.in_(("completed", "failed"))  # 실행 횟수는 끝난 것만 센다 (멈춘 것·아직 도는 것 제외)
     run_rows = await session.execute(
         select(run_day, WorkflowRun.status, func.count()).where(WorkflowRun.started_at >= lower,
             WorkflowRun.started_at < upper, WorkflowRun.trigger != "test").group_by(run_day, WorkflowRun.status)
@@ -74,7 +75,7 @@ async def dashboard(session: Database, days: Annotated[int, Query(ge=1, le=31)] 
             agent_daily[day]["completed" if ok else "failed"] += count
     previous_workflows = await session.scalar(select(func.count()).select_from(WorkflowRun).where(
         WorkflowRun.started_at >= previous_lower, WorkflowRun.started_at < lower, WorkflowRun.trigger != "test",
-        WorkflowRun.status.in_(("completed", "failed")),
+        workflow_finished,
     ))
     successes = sum(counts.get("completed", 0) for counts in daily.values()) + sum(
         counts["completed"] for counts in agent_daily.values())
@@ -104,7 +105,7 @@ async def dashboard(session: Database, days: Annotated[int, Query(ge=1, le=31)] 
     agent_user_day = select(AuditLog.user_id, agent_day, func.count()).where(
         AuditLog.event_type == "agent_run_finished", AuditLog.user_id.is_not(None), *in_period,
     ).group_by(AuditLog.user_id, agent_day)
-    workflow_user_day = select(WorkflowRun.user_id, run_day, func.count()).where(
+    workflow_user_day = select(WorkflowRun.user_id, run_day, func.count().filter(workflow_finished)).where(
         WorkflowRun.started_at >= lower, WorkflowRun.started_at < upper, WorkflowRun.trigger != "test",
     ).group_by(WorkflowRun.user_id, run_day)
     runs_by_user: dict[int, int] = {}
