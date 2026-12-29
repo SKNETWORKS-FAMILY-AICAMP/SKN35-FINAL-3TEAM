@@ -109,7 +109,7 @@ export default function CompanyDocsPage() {
                 <TableBody>
                   {rows.map((d) => (
                     <TableRow key={d.id} onClick={() => setSelected(d.id)} data-state={current?.id === d.id ? 'selected' : undefined} className="cursor-pointer">
-                      <TableCell className="w-full max-w-0">
+                      <TableCell className="w-full max-w-0 min-w-38">
                         <div className="flex items-center gap-3">
                           <FileTile name={d.file_name} />
                           <div className="min-w-0">
