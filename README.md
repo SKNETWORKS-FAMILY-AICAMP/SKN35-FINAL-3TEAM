@@ -224,7 +224,7 @@ bash backend/mcp-servers/extra/start.sh                                         
 ```
 
 ```bash
-cd backend && uv run --no-sync uvicorn app.main:app --app-dir src --port 8000       # API (8000)
+cd backend && uv run --no-sync uvicorn app.main:app --app-dir src --port 8000 --loop app.main:selector_loop   # API (8000)
 ```
 
 ```bash
