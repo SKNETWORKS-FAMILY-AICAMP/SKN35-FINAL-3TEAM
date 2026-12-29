@@ -608,5 +608,6 @@ export const EN_WORKFLOW: Record<string, string> = {
   "쓰는 단계: {list}": "Used by: {list}",
   "아직 쓰는 단계가 없어요.": "No step uses it yet.",
   "실행할 때마다 달라지는 값만 있으면 돼요. 값을 쓸 단계에서 '실행할 때 물어보기'로 만들면 여기에 모여요.": "Only values that change per run belong here. Create them with 'Ask at run time' in the step that needs them, and they are listed here.",
+  "아직은 직접 실행할 때만 돌아요. 정한 시각이나 새 메일·문서에 맞춰 저절로 돌게 하려면 시작 단계에서 켜고 게시해 주세요.": "For now it only runs when you start it. To run it on a schedule or when new mail or documents arrive, turn that on in the start step and publish.",
   "켜 둔 {name} 트리거에 넣을 값을 정하고 저장해 주세요: {list}": "Set and save values for the {name} trigger that is on: {list}",
 }

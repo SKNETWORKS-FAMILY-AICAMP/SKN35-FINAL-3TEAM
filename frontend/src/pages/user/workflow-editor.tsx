@@ -414,7 +414,14 @@ function Editor({ workflow }: { workflow: WorkflowDetail }) {
   })
   const draft = useMutation({
     mutationFn: () => api.workflows.draftFromText({ prompt: text, model_id: draftModel }),
-    onSuccess: (r) => { replaceGraph(r.graph, true); setDialog(null); setText(''); toast.success(r.summary) },
+    onSuccess: (r) => {
+      replaceGraph(r.graph, true)
+      setDialog(null)
+      setText('')
+      // 요약은 모델이 쓴 글이라 "매일 9시에 보내요"처럼 예약된 듯 말하기도 한다. 켠 트리거가 없으면 사실을 같이 알린다
+      toast.success(r.summary, onTriggers.length ? undefined : { closeButton: true, duration: Infinity,
+        description: t('아직은 직접 실행할 때만 돌아요. 정한 시각이나 새 메일·문서에 맞춰 저절로 돌게 하려면 시작 단계에서 켜고 게시해 주세요.') })
+    },
     onError: (e) => toast.error(errorMessage(e)),
   })
   const loadVersion = useMutation({
