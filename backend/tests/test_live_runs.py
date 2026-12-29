@@ -240,6 +240,52 @@ async def test_chat_stops_when_a_document_it_read_is_no_longer_readable(db_sessi
 
 
 @needs_db
+async def test_missing_tool_is_named_and_past_chat_stays_readable(db_sessions):
+    """도구 서버를 꺼 도구가 없어지면: 지난 대화는 읽히고, 보내기·시험·게시·워크플로 실행은 어느 도구 때문인지 알려 주며 막는다."""
+    async with db_sessions() as session:
+        await seed_org(session)
+        await session.execute(text("INSERT INTO policy_rule (policy_rule_id, priority, tool, decision, reason)"
+                                   " VALUES ('t-ask-send', 0, 'send_mail', 'ask', '확인')"))
+        user = await session.scalar(select(User).where(User.login_id == "G1002"))
+        spec = {"name": "메일", "system_prompt": "", "model_id": None, "tools": ["send_mail"], "subagents": [], "middleware": []}
+        mailer = Agent(owner_user_id=user.id, name="메일", draft_spec=spec)
+        session.add(mailer)
+        await session.flush()
+        parent = Agent(owner_user_id=user.id, name="맡기기", draft_spec={
+            **spec, "tools": [], "subagents": [{"agent_id": mailer.id, "version_no": 1}]})
+        session.add_all([parent, AgentVersion(agent_id=mailer.id, version_no=1, spec=spec)])
+        await session.commit()
+
+    tools = make_tools([])
+    model = scripted(AIMessage(content="첫 답"), calls("send_mail", {"to": "x"}, "m1"), AIMessage(content="보냈어요"))
+    async with serving(db_sessions, tools, model) as (live, login):
+        client = await login("G1002")
+        chat = (await client.post("/api/chat/sessions", json={"agent_id": mailer.id})).json()["id"]
+        url = f"/api/chat/sessions/{chat}/messages"
+        for turn in (1, 2):  # 두 번째는 메일 승인을 기다리며 멈춘다
+            assert (await client.post(url, json={"text": "메일 써줘"})).status_code == 202
+            await events_until_finished(live, chat)
+        workflow = (await client.post("/api/workflows", json={"name": "메일"})).json()["id"]
+        graph = editor_graph(agent_node("보내기", mailer.id), edges=[("start", "보내기"), ("보내기", "end")])
+        await client.put(f"/api/workflows/{workflow}", json={"name": "메일", "draft_graph": graph})
+        assert (await client.post(f"/api/workflows/{workflow}/releases", json={})).status_code == 201
+
+        before, gone = (await client.get(url)).json(), tools.pop("send_mail")
+        assert [m["content"] for m in before] == ["메일 써줘", "첫 답", "메일 써줘"]  # 기다리는 답을 멈춘 것으로 보이지 않는다
+        assert (await client.get(url)).json() == before
+        blocked = [await client.post(path, json=body) for path, body in (
+            (url, {"text": "또 써줘"}), (f"/api/agents/{mailer.id}/test-runs", {"message": "써줘"}),
+            (f"/api/agents/{mailer.id}/publish", {}), (f"/api/agents/{parent.id}/publish", {}),
+            (f"/api/workflows/{workflow}/runs", {"inputs": {"month": "3월"}}))]
+        assert [r.status_code for r in blocked] == [422] * 5
+        assert all(r.json()["detail"].endswith("지금 쓸 수 없는 도구가 있습니다: send_mail") for r in blocked)
+        assert blocked[-1].json()["detail"].startswith("보내기: ")  # 워크플로는 어느 단계인지도
+
+        tools["send_mail"] = gone
+        assert (await client.post(f"/api/agents/{parent.id}/publish", json={})).status_code == 201
+
+
+@needs_db
 async def test_only_the_requester_follows_run_events(db_sessions):
     """승인자는 승인함에서 결정만 한다. 요청한 직원의 대화나 워크플로 실행 이벤트는 받지 못한다."""
     async with db_sessions() as session:

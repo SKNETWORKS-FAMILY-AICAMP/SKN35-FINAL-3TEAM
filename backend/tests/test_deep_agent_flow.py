@@ -7,7 +7,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
-from agents.deep.builder import AgentSpec, SubAgentSpec, build_agent
+from agents.deep.builder import AgentSpec, MissingTools, SubAgentSpec, build_agent
 from core.middleware.stack import GuardDeps, load_middleware_config, middleware_factory
 from core.run_context import RunContext
 from core.tools.registry import BusinessTool
@@ -194,8 +194,9 @@ async def test_general_purpose_subagent_is_guarded():
 
 def test_unknown_tool_and_reserved_name_rejected():
     models = {None: scripted(AIMessage(content=""))}
-    with pytest.raises(KeyError):
-        build(AgentSpec(name="m", system_prompt="", tools=("nope",)), models, {}, [])
+    helper = SubAgentSpec(name="helper", description="", system_prompt="", tools=("gone", "nope"))
+    with pytest.raises(MissingTools, match="nope, gone$"):  # 서브에이전트의 도구까지 한 번에 알려 준다
+        build(AgentSpec(name="m", system_prompt="", tools=("nope",), subagents=(helper,)), models, {}, [])
     bad = AgentSpec(name="m", system_prompt="", subagents=(SubAgentSpec(name="general-purpose", description="", system_prompt=""),))
     with pytest.raises(ValueError):
         build(bad, models, {}, [])

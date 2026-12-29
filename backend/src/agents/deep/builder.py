@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -77,14 +77,21 @@ def model_ids(spec: AgentSpec) -> list[str | None]:
     return found
 
 
+class MissingTools(LookupError):
+    """에이전트에 넣은 도구가 지금 서버에 없다 (도구 서버가 꺼졌거나 도구를 없앰). 문장은 화면에 그대로 보인다."""
+
+
+def require_tools(spec: AgentSpec, registry: Mapping[str, BaseTool]) -> None:
+    """이 에이전트와 서브에이전트·참조 에이전트가 쓰는 도구가 모두 있는지. 없으면 빼고 돌리지 않고 MissingTools."""
+    def names(item: AgentSpec | SubAgentSpec) -> list[str]:
+        subs = [sub.spec if isinstance(sub, AgentRefSpec) else sub for sub in getattr(item, "subagents", ())]
+        return [*item.tools, *(name for sub in subs if sub is not None for name in names(sub))]
+
+    if missing := [name for name in dict.fromkeys(names(spec)) if name not in registry]:
+        raise MissingTools(f"지금 쓸 수 없는 도구가 있습니다: {', '.join(missing)}")
+
+
 ModelResolver = Callable[[str | None], BaseChatModel]
-
-
-def _pick_tools(names: Sequence[str], registry: Mapping[str, BaseTool]) -> list[BaseTool]:
-    missing = [n for n in names if n not in registry]
-    if missing:
-        raise KeyError(f"등록되지 않은 툴입니다: {', '.join(missing)}")
-    return [registry[n] for n in names]
 
 
 def build_agent(
@@ -103,9 +110,10 @@ def build_agent(
         결과는 state["structured_response"].
     actor: 이 에이전트의 실행 주체 (감사 기록용). 비우면 메인 에이전트.
     user_memory: 메인 에이전트에 사용자 기억을 붙일지. 서브에이전트에는 붙이지 않는다 (참조 에이전트·워크플로 칸은 False)."""
+    require_tools(spec, tools)
     actor = dict(actor or {"kind": "main", "name": spec.name})
     main_model = resolve_model(spec.model_id)
-    main_tools = _pick_tools(spec.tools, tools)
+    main_tools = [tools[name] for name in spec.tools]
     main_middleware = middleware(spec.model_id, spec.middleware, actor=actor, memory=user_memory)
     memory = next((m for m in main_middleware if isinstance(m, UserMemoryMiddleware)), None)
 
@@ -136,7 +144,7 @@ def build_agent(
                 description=sub.description,
                 system_prompt=sub.system_prompt,
                 model=resolve_model(sub.model_id) if sub.model_id else main_model,
-                tools=_pick_tools(sub.tools, tools),
+                tools=[tools[name] for name in sub.tools],
                 middleware=middleware(sub_model_id, sub.middleware, actor=_sub_actor(sub.name, actor)),
             )
         )

@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from agents.deep.builder import MissingTools
 from agents.workflow.compiler import load_workflow_config
 from app.routers import (admin, agents, attachments, auth, chat, collections, connections, documents, employees, inbox, knowledge,
                          memories, runs, screen_roles, templates, workflows)
@@ -128,6 +129,11 @@ async def mcp_error(_request: Request, error: McpError):
 async def share_error(_request: Request, error: ShareError):
     statuses = {ShareDenied: 403, ShareNotFound: 404}
     return JSONResponse({"detail": str(error)}, status_code=statuses.get(type(error), 409))
+
+
+@app.exception_handler(MissingTools)
+async def missing_tools(_request: Request, error: MissingTools):
+    return JSONResponse({"detail": str(error)}, status_code=422)
 
 
 def selector_loop():

@@ -189,11 +189,12 @@ async def chat_history(graph: CompiledStateGraph, session_id: str, labels: StepL
                        closed=closed)
 
 
-def removed_agent_graph(execution: AgentExecution) -> CompiledStateGraph:
-    """에이전트가 지워진 대화를 읽을 때 쓰는 빈 설정의 에이전트 그래프 (보기 전용, 실행하지 않는다).
+def history_graph(execution: AgentExecution) -> CompiledStateGraph:
+    """지난 대화를 읽을 때 쓰는 빈 설정의 에이전트 그래프 (보기 전용, 실행하지 않는다).
     메시지 칸은 체크포인트에 변경분만 저장되는 DeltaChannel 이라 같은 모양의 그래프가 있어야 다시 조립된다.
-    딥에이전트 그래프는 설정과 상관없이 messages 칸이 같으므로 빈 설정으로 충분하다."""
-    return execution.build({"name": "removed", "system_prompt": ""})
+    딥에이전트 그래프는 설정과 상관없이 messages 칸과 도구 칸(승인 대기)이 같으므로 빈 설정으로 충분하다.
+    그래서 에이전트가 지워졌거나 그 도구·모델이 지금 없어도 지난 대화는 읽을 수 있다."""
+    return execution.build({"name": "history", "system_prompt": ""})
 
 
 UNFINISHED_TEXT = "답을 끝내기 전에 멈췄어요. 필요하면 다시 물어봐 주세요."  # 직원이 보는 말

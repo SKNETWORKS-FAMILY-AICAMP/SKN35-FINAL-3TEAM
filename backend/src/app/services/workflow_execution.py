@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agents.workflow import nodes as n
 from agents.workflow.compiler import EditorGraph, GraphError, Parts, WorkflowConfig, compile_workflow, load_workflow_config
-from agents.deep.builder import model_ids
+from agents.deep.builder import MissingTools, model_ids
 from app.services.agent_drafts import resolve_agent_refs
 from app.services.agent_execution import AGENT_SPEC, AgentExecution, with_attachment_reader
 from app.services.agent_sharing import ShareDenied, ShareNotFound, can_use_agent
@@ -88,7 +88,10 @@ class _Resolver:
         attached = [{"file_id": f"{{{{input.{key}}}}}", "filename": name} for key, name in files.items() if f"input.{key}" in used]
         if attached:
             spec = with_attachment_reader(spec, self.execution.tools)
-        graph = self.execution.build(spec, nested=True, response_format=n.output_schema(node.id, d.outputs))
+        try:
+            graph = self.execution.build(spec, nested=True, response_format=n.output_schema(node.id, d.outputs))
+        except MissingTools as error:
+            raise GraphError(f"{node.name}: {error}") from error
         return n.PublishedAgent(d.agent_id, graph, _max_input_grade(spec, self.models), knowledge_of(spec),
                                 attachment_context(d.task, attached) if attached else None)
 

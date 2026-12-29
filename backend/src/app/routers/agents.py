@@ -2,11 +2,12 @@ from datetime import datetime, timezone
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import cast, func, or_, select, update
 from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.orm import aliased
 
+from agents.deep.builder import require_tools
 from agents.deep.subagents import load_subagents
 from agents.workflow.nodes import tool_params
 from app.routers.auth import CurrentUser, Database
@@ -17,7 +18,7 @@ from app.services.agent_drafts import (
     DraftError, admit_draft_model, draft_edit, draft_from_published, draft_model, draft_model_id, new_spec,
     is_agent_ref, resolve_agent_refs, spec_ready,
 )
-from app.services.agent_execution import AgentExecution
+from app.services.agent_execution import AGENT_SPEC, AgentExecution
 from app.services.agent_sharing import (
     Scope, can_decide_share, can_manage_agent, can_use_agent, decide_share, default_agent, request_share, require_agent_edit,
     screen_spec, stop_agent_sharing,
@@ -441,14 +442,16 @@ async def delete_agent(agent_id: int, user: CurrentUser, session: Database):
 
 @router.post("/agents/{agent_id}/publish", status_code=201)
 async def publish_agent(agent_id: int, user: CurrentUser, session: Database, request: Request,
-                        body: PublishIn | None = None):
+                        execution: Annotated[AgentExecution, Depends(get_agent_execution)], body: PublishIn | None = None):
     agent = await require_agent_edit(session, agent_id, user.login_id)
     latest = await session.scalar(select(func.max(AgentVersion.version_no)).where(AgentVersion.agent_id == agent_id))
     version = (latest or 0) + 1
     try:  # 게시 에이전트 참조는 확인만 하고 참조 모양으로 저장한다 (버전 spec 은 실행할 때마다 다시 읽고 권한 확인)
         spec = await resolve_agent_refs(session, agent.draft_spec, user.login_id, attach=False)
-    except KeyError as error:
-        raise HTTPException(422, "등록되지 않은 서브에이전트입니다.") from error
+        runnable = AGENT_SPEC.validate_python(await resolve_agent_refs(session, agent.draft_spec, user.login_id))
+    except (KeyError, ValidationError) as error:
+        raise HTTPException(422, "초안의 모델·도구·서브에이전트를 확인해 주세요.") from error
+    require_tools(runnable, execution.tools)  # 대화에서 막힐 에이전트는 게시하지 않는다 (참조한 에이전트의 도구까지)
     screened = await screen_spec(getattr(request.app.state, "publish_judge", None), spec)
     session.add(AgentVersion(agent_id=agent_id, version_no=version, spec=spec, published_by=user.id,
                              note=body.note if body else None, safeguard=screened))
