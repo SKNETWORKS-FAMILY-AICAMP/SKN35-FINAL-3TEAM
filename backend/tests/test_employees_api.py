@@ -91,8 +91,8 @@ async def test_account_from_creation_to_leaving(db_sessions):
         async with db_sessions() as session:
             logs = list(await session.scalars(select(AuditLog).where(AuditLog.target_type == "user",
                                                                      AuditLog.target_id == user["id"]).order_by(AuditLog.id)))
-        assert [log.event_type for log in logs] == ["user_created", "user_changed", "user_deactivated", "user_reactivated"]
-        assert logs[1].context["changes"]["is_admin"] == [False, True]
+        assert [log.event_type for log in logs] == ["user_created", "login_failed", "user_changed", "user_deactivated", "user_reactivated"]
+        assert logs[2].context["changes"]["is_admin"] == [False, True]
         assert not any(made["token"] in str(log.context) for log in logs)
 
 
