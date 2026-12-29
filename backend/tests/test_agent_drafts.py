@@ -18,7 +18,7 @@ from db.models import Agent, AgentTemplate, AgentVersion, Doc, DocVersion, User
 from db.seed_org import seed_org
 from tests.conftest import needs_db
 from core.models import ModelCatalog, ModelSpec
-from tests.fakes import make_tools, scripted, test_catalog
+from tests.fakes import ScriptedChatModel, make_tools, scripted, test_catalog
 
 SPEC = {"name": "x", "system_prompt": "", "model_id": None, "tools": [], "subagents": [], "middleware": []}
 
@@ -152,6 +152,47 @@ async def test_draft_edit_can_pick_a_document_late_in_the_list(db_sessions):
     finally:
         app.dependency_overrides.pop(get_session)
         app.state.agent_execution = None
+
+
+@needs_db
+async def test_drafts_do_not_hold_a_db_connection_while_the_model_answers(db_sessions):
+    """에이전트·워크플로 초안과 템플릿 아이콘: 모델을 기다리는 동안 연결을 쥐면 초안 15개로 다른 요청이 모두 멈춘다."""
+    password = token_urlsafe(24)
+    async with db_sessions() as session:
+        await seed_org(session)
+        await session.execute(update(User).where(User.login_id == "admin").values(
+            password_hash=hash_password(password), failed_login_count=0, locked_until=None, is_active=True))
+        await session.commit()
+    current, held = [], []
+
+    async def test_session():
+        async with db_sessions() as session:
+            current[:] = [session]
+            yield session
+
+    def answers():
+        flow = {"inputs": [], "nodes": [{"id": "s", "type": "start", "data": {}}, {"id": "e", "type": "end", "data": {}}],
+                "edges": [{"source": "s", "target": "e"}]}
+        while True:
+            held.append(current[0].in_transaction())
+            yield AIMessage(content=json.dumps({"system_prompt": "규정을 찾아 답하세요.", "graph": flow, "summary": "요약"}))
+
+    execution = AgentExecution(make_tools([]), lambda _: ScriptedChatModel(messages=answers()), lambda *a, **k: [],
+                               InMemorySaver(), Runner(DbApprovalStore(db_sessions)))
+    app.dependency_overrides[get_session] = test_session
+    app.state.agent_execution, app.state.live_runs = execution, LiveRuns(execution)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+            assert (await client.post("/api/auth/login", json={"login_id": "admin", "password": password})).status_code == 200
+            for path, body in (("/api/agents/draft-edit", {"spec": SPEC, "instruction": "규정 도우미"}),
+                               ("/api/workflows/draft-from-text", {"prompt": "아무것도 안 하는 워크플로"}),
+                               ("/api/admin/templates", {"name": "연결 시험", "description": "설명", "spec": SPEC, "enabled": False})):
+                held.clear()
+                response = await client.post(path, json=body)
+                assert response.status_code < 300 and held and not any(held), (path, response.text, held)
+    finally:
+        app.dependency_overrides.pop(get_session)
+        app.state.agent_execution = app.state.live_runs = None
 
 
 @needs_db

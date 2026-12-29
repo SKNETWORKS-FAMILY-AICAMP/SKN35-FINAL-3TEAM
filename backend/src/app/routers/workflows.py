@@ -400,6 +400,7 @@ async def draft_from_text(body: DraftTextIn, user: CurrentUser, session: Databas
     except PermissionError as error:
         raise HTTPException(403, str(error)) from error
     agents = await visible_agents(session, user)
+    await session.commit()  # 모델을 기다리는 동안 DB 연결을 쥐지 않는다
     try:
         async with live.execution.runner.measure("draft", user.login_id):
             graph, summary = await draft_workflow(

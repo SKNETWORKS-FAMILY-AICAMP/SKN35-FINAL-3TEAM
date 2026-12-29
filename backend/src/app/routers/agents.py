@@ -304,6 +304,7 @@ async def draft_edit_agent(body: DraftEditIn, user: CurrentUser, session: Databa
     except PermissionError as error:
         raise HTTPException(403, str(error)) from error
     documents = await readable_documents(session, user)  # 지식으로 고를 후보
+    await session.commit()  # 모델을 기다리는 동안 DB 연결을 쥐지 않는다
     try:
         async with execution.runner.measure("draft", user.login_id):
             spec, summary = await draft_edit(execution.resolve_model(model_id), body.spec, body.instruction,

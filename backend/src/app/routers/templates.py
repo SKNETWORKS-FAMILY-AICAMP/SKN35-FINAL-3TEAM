@@ -65,8 +65,10 @@ async def templates_out(session: Database, request: Request, templates: list[Age
              "updated_at": t.updated_at, "updated_by": users.get(t.updated_by)} for t in templates]
 
 
-async def _icon(template: AgentTemplate, user: User, session: Database, request: Request) -> str | None:
-    """템플릿 카드 아이콘을 모델에게 고르게 한다. 모델을 못 쓰면 None (화면이 도구 분류로 정한다)."""
+async def _icon(name: str, description: str | None, example: str | None, spec: dict, user: User, session: Database,
+                request: Request) -> str | None:
+    """템플릿 카드 아이콘을 모델에게 고르게 한다. 모델을 못 쓰면 None (화면이 도구 분류로 정한다).
+    모델을 기다리는 동안 DB 연결을 돌려주려고 커밋하므로, 템플릿을 고치기 전에 부른다."""
     execution = getattr(request.app.state, "agent_execution", None)
     if execution is None:
         return None
@@ -78,18 +80,15 @@ async def _icon(template: AgentTemplate, user: User, session: Database, request:
     except (ValueError, PermissionError, RuntimeError) as error:  # 모델 설정 없음·외부 모델 권한 없음
         log.warning("템플릿 아이콘 모델을 쓸 수 없습니다: %s", error)
         return None
-    labels = [(execution.tools[name].metadata or {}).get("display_name", name)
-              for name in template.spec.get("tools") or [] if name in execution.tools]
+    labels = [(execution.tools[tool].metadata or {}).get("display_name", tool)
+              for tool in spec.get("tools") or [] if tool in execution.tools]
+    await session.commit()
     async with execution.runner.measure("icon", user.login_id):
-        return await pick_icon(model, template.name, template.description, template.example, labels, config)
+        return await pick_icon(model, name, description, example, labels, config)
 
 
-async def _set_icon(template: AgentTemplate, before: tuple | None, icon: str | None, user: User,
-                    session: Database, request: Request) -> None:
-    """이름·설명·예시·도구가 그대로면 이전 아이콘을 쓰고, 바뀌었거나 없으면 새로 고른다."""
-    if icon is None or before != icon_inputs(template.name, template.description, template.example, template.spec):
-        icon = await _icon(template, user, session, request)
-    template.spec = {**without_icon(template.spec), **({ICON_KEY: icon} if icon else {})}
+def _with_icon(spec: dict, icon: str | None) -> dict:
+    return {**without_icon(spec), **({ICON_KEY: icon} if icon else {})}
 
 
 @router.get("/templates")
@@ -142,9 +141,10 @@ async def submit_agent_template(agent_id: int, user: CurrentUser, session: Datab
                                      .order_by(AgentVersion.version_no.desc()).limit(1))
     if published is None:
         raise HTTPException(409, "배포한 에이전트만 템플릿으로 등록할 수 있습니다.")
-    template = AgentTemplate(name=agent.name, description=agent.description, spec=draft_from_published(published),
+    spec = draft_from_published(published)
+    icon = await _icon(agent.name, agent.description, None, spec, user, session, request)
+    template = AgentTemplate(name=agent.name, description=agent.description, spec=_with_icon(spec, icon),
                              enabled=False, department_id=user.dept_id, updated_by=user.id)
-    await _set_icon(template, None, None, user, session, request)
     session.add(template)
     await session.flush()
     await session.refresh(template)
@@ -160,17 +160,19 @@ async def admin_templates(_admin: Admin, session: Database, request: Request):
 
 
 async def _apply(template: AgentTemplate, body: TemplateIn, user: User, session: Database, request: Request) -> None:
-    old = template.spec or {}
-    before = icon_inputs(template.name, template.description, template.example, old) if template.name else None
-    template.name, template.description, template.example = body.name, body.description, body.example
-    template.spec, template.enabled = new_spec(body.name, without_icon(body.spec)), body.enabled
-    template.updated_by, template.updated_at = user.id, datetime.now(timezone.utc)
     if body.department_id is not None and await session.get(Dept, body.department_id) is None:
         raise HTTPException(422, "공개할 부서를 찾을 수 없습니다.")
+    old, spec = template.spec or {}, new_spec(body.name, without_icon(body.spec))
+    icon = old.get(ICON_KEY)  # 이름·설명·예시·도구가 그대로면 이전 아이콘을 쓰고, 바뀌었거나 없으면 새로 고른다
+    if icon is None or (icon_inputs(template.name, template.description, template.example, old)
+                        != icon_inputs(body.name, body.description, body.example, spec)):
+        icon = await _icon(body.name, body.description, body.example, spec, user, session, request)
+    template.name, template.description, template.example = body.name, body.description, body.example
+    template.spec, template.enabled = _with_icon(spec, icon), body.enabled
+    template.updated_by, template.updated_at = user.id, datetime.now(timezone.utc)
     for key in ("category", "department_id", "display_order", "recommended", "banner"):
         if key in body.model_fields_set:
             setattr(template, key, getattr(body, key))
-    await _set_icon(template, before, old.get(ICON_KEY), user, session, request)
 
 
 def _audit(session: Database, user: User, template: AgentTemplate, event_type: str) -> None:
