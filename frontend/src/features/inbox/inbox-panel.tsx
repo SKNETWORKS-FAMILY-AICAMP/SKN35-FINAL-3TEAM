@@ -45,7 +45,7 @@ export function InboxPanel({ open: shown, onOpenChange }: { open: boolean; onOpe
       } else if (alert.payload?.approval_id) {
         setDetail(null)
         onOpenChange(false)
-        navigate('/approvals')
+        navigate(`/approvals?id=${alert.payload.approval_id}`)
       } else if (alert.payload?.share_request_id) {
         setDetail(null)
         onOpenChange(false)

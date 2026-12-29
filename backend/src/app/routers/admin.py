@@ -290,6 +290,8 @@ class PolicyCreateIn(PolicyIn):
 
 
 async def save_rule(rule: PolicyRule, body: PolicyIn, actor: User, session: Database, request: Request):
+    if unknown := set(body.roles) - BUILTIN_ROLES:  # 권한 검사가 보는 역할은 기본 역할뿐이다. 다른 이름을 적으면 아무에게도 맞지 않는 규칙이 된다
+        raise HTTPException(422, f"정책에 쓸 수 없는 역할입니다: {', '.join(sorted(unknown))}")
     for key, value in body.model_dump().items():
         setattr(rule, key, value)
     try:

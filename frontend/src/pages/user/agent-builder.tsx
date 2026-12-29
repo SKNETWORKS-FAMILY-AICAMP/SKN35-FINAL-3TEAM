@@ -309,7 +309,7 @@ function Builder({ agent, catalog, blockedReason }: { agent: AgentDetail; catalo
   const setTools = (ids: string[]) => setSpec({ ...spec, tools: ids })
 
   return (
-    <div className="flex h-full min-h-0">
+    <div className="flex h-full min-h-0 max-lg:flex-col">
       {leaveDialog}
       {/* 가운데: 설정 카드 */}
       <div className="@container/center min-w-0 flex-1 overflow-y-auto">
@@ -454,7 +454,7 @@ function Builder({ agent, catalog, blockedReason }: { agent: AgentDetail; catalo
       </div>
 
       {/* 오른쪽: AI 수정 · 테스트 · 설정 */}
-      <aside className="flex w-[360px] shrink-0 flex-col border-l bg-card max-lg:hidden">
+      <aside className="flex w-[360px] shrink-0 flex-col border-l bg-card max-lg:h-1/2 max-lg:w-full max-lg:border-t max-lg:border-l-0">
         <div role="tablist" className="flex shrink-0 gap-5 border-b px-5">
           {([['ai', 'AI 수정', Sparkles], ['test', '테스트', Play], ['settings', '설정', SlidersHorizontal]] as const).map(([key, label, Icon]) => (
             <button key={key} type="button" role="tab" aria-selected={side === key} onClick={() => setSide(key)}

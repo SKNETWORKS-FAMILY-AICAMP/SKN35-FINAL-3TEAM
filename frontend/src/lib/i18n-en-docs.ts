@@ -102,6 +102,8 @@ export const EN_DOCS: Record<string, string> = {
   '처리한 요청이 없어요.': 'No handled requests.',
   '요청한 것이 없어요.': "You haven't requested anything.",
   '고른 요청이 여기 보여요.': 'The request you pick shows up here.',
+  '알림이 가리킨 요청을 찾지 못했어요.': 'The request in that notification could not be found.',
+  '‘{name}’ 기억을 지울까요?': 'Delete the memory “{name}”?',
   '승인됨': 'Approved',
   '거절됨': 'Rejected',
   '시간 초과': 'Timed out',

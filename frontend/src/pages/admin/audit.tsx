@@ -3,6 +3,7 @@ import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query'
 import type { LucideIcon } from 'lucide-react'
 import { Brain, CalendarDays, CircleDot, Copy, Download, FileText, KeyRound, LayoutTemplate, Play, Plug, Rocket, Send, Share2, ShieldCheck, Trash2, Users, Wrench, X } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
+import { useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { api } from '@/api/client'
 import { useCatalog } from '@/api/hooks'
@@ -21,7 +22,11 @@ export default function AuditPage() {
   const t = useT()
   const tools = useCatalog().data?.tools ?? []
   const users = useQuery({ queryKey: ['users', ''], queryFn: () => api.users('') }).data ?? []
-  const [filter, setFilter] = useState<AuditLogQuery>({})
+  const [link] = useSearchParams() // 대시보드의 '실패한 에이전트 실행'이 조건을 주소에 담아 연다
+  const [filter, setFilter] = useState<AuditLogQuery>(() => ({
+    event_type: link.get('event_type') ?? undefined, tool_ok: link.has('tool_ok') ? link.get('tool_ok') === 'true' : undefined,
+    from: link.get('from') ?? undefined, to: link.get('to') ?? undefined,
+  }))
   const [open, setOpen] = useState<AuditLog | null>(null)
   const set = (k: keyof AuditLogQuery, v: string) => setFilter((f) => ({ ...f, [k]: v === ALL || v === '' ? undefined : k === 'user_id' ? Number(v) : v }))
 
@@ -72,6 +77,11 @@ export default function AuditPage() {
           <span className="text-muted-foreground">–</span>
           <input type="date" aria-label={t('끝 날짜')} className="bg-transparent outline-none" value={filter.to ?? ''} onChange={(e) => set('to', e.target.value)} />
         </label>
+        {filter.event_type && (
+          <Button variant="outline" className={trigger} title={t('이 조건 빼기')} onClick={() => setFilter(({ event_type: _, tool_ok: __, ...rest }) => rest)}>
+            {eventOf(filter.event_type, t).label}{filter.tool_ok === false && ` · ${t('실패')}`} <X />
+          </Button>
+        )}
         {q.data && <span className="ml-auto text-xs text-muted-foreground">{t('불러온 기록 {n}건', { n: rows.length })}{q.hasNextPage && t(' · 더 있음')}</span>}
       </div>
 

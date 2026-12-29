@@ -58,7 +58,6 @@ const BASE: Record<string, string> = {
   '메뉴 펼치기': 'Expand menu',
   '메뉴 접기': 'Collapse menu',
   '관리자 모드': 'Admin mode',
-  '운영 서버': 'Production',
   '시스템 관리자': 'System admin',
   '로그아웃': 'Sign out',
   '현재 위치': 'Current location',

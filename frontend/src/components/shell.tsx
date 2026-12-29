@@ -131,7 +131,6 @@ export function Shell({ admin, home, groups, counts, switchTo, crumbs, me, onLog
               <div className="flex h-[42px] items-center gap-2 rounded-[10px] border border-tile-orange/30 bg-tile-orange/10 px-3 text-[13px]">
                 <ShieldCheck className="size-4 text-tile-orange" aria-hidden />
                 <strong className="flex-1 font-semibold">{t('관리자 모드')}</strong>
-                <small className="text-xs text-muted-foreground">{t('운영 서버')}</small>
               </div>
             ) : <span title={t('관리자 모드')} className="grid size-10 place-items-center rounded-[10px] bg-tile-orange/10 text-tile-orange"><ShieldCheck className="size-[18px]" /></span>
           ) : (

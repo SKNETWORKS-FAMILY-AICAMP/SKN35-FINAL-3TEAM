@@ -1,6 +1,7 @@
 """관리자 설정 API: 정책 규칙 CRUD, 지식 문서 목록, MCP 서버 등록·수정, 워크플로 초안. (화면 권한은 test_screen_operations)"""
 
 import json
+import re
 from contextlib import AsyncExitStack
 from hashlib import sha256
 from secrets import token_urlsafe
@@ -63,10 +64,13 @@ async def test_policy_rules_and_knowledge_documents(db_sessions):
             assert (await admin.post("/api/admin/policy-rules", json={**rule, "reason": None})).status_code == 422
             bad_op = {**rule, "conditions": [{"attr": "principal.security_grade", "op": "near", "value": 3}]}
             assert (await admin.post("/api/admin/policy-rules", json=bad_op)).status_code == 422
+            no_role = await admin.post("/api/admin/policy-rules", json={**rule, "roles": ["member", "부서장"]})  # 화면 이름은 역할이 아니다
+            assert no_role.status_code == 422 and "부서장" in no_role.json()["detail"] and "member" not in no_role.json()["detail"]
             assert (await admin.post("/api/admin/policy-rules", json=rule)).status_code == 201
             assert (await admin.post("/api/admin/policy-rules", json=rule)).status_code == 409
             url = f"/api/admin/policy-rules/{rule['policy_rule_id']}"
             assert (await admin.put(url, json={**rule, "mode": "observe"})).json()["mode"] == "observe"
+            assert (await admin.put(url, json={**rule, "roles": ["member", "dept_head"]})).json()["roles"] == ["member", "dept_head"]
             assert (await admin.patch(url, json={"enabled": False})).json()["enabled"] is False
             assert (await grade1.patch(url, json={"enabled": True})).status_code == 403
             assert (await admin.delete(url)).status_code == 204
@@ -106,6 +110,8 @@ async def test_mcp_hub_registers_edits_and_removes_tools(db_sessions, monkeypatc
     # 기본 서버의 반출 설정은 tools.yaml 값 그대로, 화면에서 바꿀 수 없다
     assert {sid: (s["external"], s["max_doc_grade"]) for sid, s in builtin.items()} == {
         sid: (cfg["external"], cfg["max_doc_grade"]) for sid, cfg in hub.builtin.items()}
+    for server in builtin.values():  # 설정이 빈 서버: 설정 파일·환경변수 이름은 화면에 보이지 않는다
+        assert server["status"] == "unconfigured" and not re.search(r"yaml|_URL|환경변수", server["error"])
     with pytest.raises(McpError) as error:
         await hub.delete("gmail", SimpleNamespace(id=None))
     assert error.value.status == 409

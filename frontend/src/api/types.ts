@@ -689,6 +689,8 @@ export interface AuditLogQuery {
   user_id?: number
   tool_name?: string
   decision?: string
+  event_type?: string
+  tool_ok?: boolean
   from?: string
   to?: string
   cursor?: string

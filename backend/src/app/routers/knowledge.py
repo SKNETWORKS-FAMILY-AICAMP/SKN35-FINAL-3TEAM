@@ -333,7 +333,12 @@ async def admin_documents(
     if term := q.strip():
         query = query.where(or_(Doc.title.icontains(term, autoescape=True),
                                 DocVersion.file_name.icontains(term, autoescape=True)))
-    for column, value in ((Doc.category, category), (Doc.scope, scope), (DocVersion.status, status)):
+    if scope is not None:
+        query = query.where(Doc.scope == scope)
+    counted = (Doc.category, Doc.status == "active", DocVersion.status)  # 분류·검색 사용·처리 상태별 개수. 쪽과 아래 조건에 상관없이 센다
+    counts = [{"category": name, "enabled": active, "status": state, "count": count} for name, active, state, count in
+              await session.execute(query.with_only_columns(*counted, func.count()).group_by(*counted))]
+    for column, value in ((Doc.category, category), (DocVersion.status, status)):
         if value is not None:
             query = query.where(column == value)
     if enabled is not None:
@@ -344,7 +349,7 @@ async def admin_documents(
     rows = (await session.execute(query.order_by(Doc.id.desc()).limit(limit + 1))).all()
     items = [_document_out(*row) for row in rows[:limit]]
     return {"items": items, "next_before_id": items[-1]["id"] if len(rows) > limit else None,
-            "total_count": total_count}
+            "total_count": total_count, "counts": counts}
 
 
 @admin_router.get("/delete-requests")
