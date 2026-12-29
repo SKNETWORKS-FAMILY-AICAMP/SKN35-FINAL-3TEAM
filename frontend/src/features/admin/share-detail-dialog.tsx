@@ -5,7 +5,7 @@ import { TriangleAlert } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { api } from '@/api/client'
 import { useCatalog } from '@/api/hooks'
-import type { ShareRequest, ToolEffect, WorkflowGraph } from '@/api/types'
+import type { ShareRequest, WorkflowGraph } from '@/api/types'
 import { QueryStatus } from '@/components/layout'
 import { Badge } from '@/components/ui/badge'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -13,9 +13,8 @@ import { useWorkflowNames } from '@/features/workflow/names'
 import type { FlowNode } from '@/features/workflow/nodes'
 import { StepList } from '@/features/workflow/step-list'
 import { useT } from '@/lib/i18n'
-import { SCOPE } from '@/lib/utils'
+import { EFFECT, SCOPE } from '@/lib/utils'
 
-const EFFECT: Record<ToolEffect, string> = { read: '읽기', write: '쓰기 · 승인', send: '발송 · 승인' }
 
 function Row({ title, empty, children }: { title: string; empty?: string; children?: ReactNode }) {
   return (

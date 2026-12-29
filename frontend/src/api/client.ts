@@ -106,6 +106,7 @@ export const api = {
     draftEdit: (b: T.DraftEditRequest) => post<T.DraftEditResponse>('/agents/draft-edit', b), // POST /api/agents/draft-edit
     requestShare: (id: number, b: T.ShareRequestCreate) => // POST /api/agents/:id/share-requests
       post<T.ShareRequest>(`/agents/${id}/share-requests`, { scope: b.requested_scope, comment: b.comment }),
+    stopShare: (id: number) => del(`/agents/${id}/share`), // DELETE /api/agents/:id/share (관리자·부서장만)
     testRun: (id: number, b: T.TestRunRequest) => post<T.RunStarted>(`/agents/${id}/test-runs`, b), // POST /api/agents/:id/test-runs
     remove: (id: number) => del(`/agents/${id}`), // DELETE /api/agents/:id (워크플로·다른 에이전트가 쓰면 409)
   },

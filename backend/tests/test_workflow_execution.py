@@ -12,7 +12,9 @@ from app.services.workflow_execution import _Resolver, run_workflow
 from core.middleware.stack import GuardDeps, load_middleware_config, middleware_factory
 from core.models import ModelCatalog, load_catalog
 from core.tools.registry import tool_registry
-from db.models import Agent, AgentVersion, AuditLog, Dept, Notification, User, Workflow, WorkflowRelease, WorkflowRun
+from db.models import (
+    Agent, AgentVersion, AuditLog, Dept, Doc, DocVersion, Notification, User, UserAdditionalDept, Workflow, WorkflowRelease, WorkflowRun,
+)
 from db.seed_org import seed_org
 from db.seed_department_policy import seed_department_policy
 from permission.store import build_permission_stores, load_permission_config
@@ -97,28 +99,41 @@ async def test_published_workflow_passes_results_and_uses_callers_department(db_
 
 
 @needs_db
-async def test_inbox_notice_is_blocked_when_document_grade_is_above_recipient(db_sessions):
-    """메일과 같은 등급 기준으로 막고 감사 기록을 남긴다. 한 명만 낮아도 아무에게도 안 가고, 본인에게는 늘 간다."""
+async def test_notice_and_approval_reach_only_people_who_can_read_the_documents(db_sessions):
+    """등급이 낮거나, 다른 부서 문서이거나, 지운 문서면 막고 감사 기록을 남긴다. 한 명만 볼 수 없어도 아무에게도 안 간다.
+    볼 수 있는 사람과 본인에게는 그대로 가고, 본인이 올린 첨부는 등급만 본다."""
     async with db_sessions() as session:
-        dept = Dept(name="시험부")
-        session.add(dept)
+        dept, other_dept = Dept(name="시험부"), Dept(name="다른 부")
+        session.add_all([dept, other_dept])
         await session.flush()
-        people = [User(login_id=f"t-{name}", name="시험", dept_id=dept.id, security_grade=grade)
-                  for name, grade in (("me", 2), ("low", 1), ("same", 2))]
+        people = [User(login_id=f"t-{name}", name="시험", dept_id=at.id, security_grade=grade) for name, at, grade in (
+            ("me", dept, 2), ("low", dept, 1), ("same", dept, 2), ("other", other_dept, 2), ("joined", other_dept, 2))]
         session.add_all(people)
+        await session.flush()
+        me, low, same, other, joined = people
+        session.add(UserAdditionalDept(user_id=joined.id, dept_id=dept.id, security_grade=2))
+        docs = {name: Doc(title=name, category="기타", scope=scope, security_grade=grade, owner_user_id=me.id,
+                          owner_dept_id=dept.id, status="deleted" if name == "gone" else "active")
+                for name, scope, grade in (("open", "company", 1), ("dept", "dept", 2), ("gone", "company", 1), ("mine", "personal", 2))}
+        session.add_all(docs.values())
+        await session.flush()
+        session.add_all([DocVersion(doc_id=doc.id, version=1, file_name="a.txt", mime_type="text/plain", storage_path="t/none",
+                                    sha256=f"{doc.id:064d}", status="ready") for doc in docs.values()])
         await session.commit()
-        me, low, same = people
     resolver = _Resolver(None, me, None, None, None, db_sessions)
-
     ids = [user.id for user in people]
 
-    async def send(*to, **envelope) -> list[int] | str:
+    def read(*names: str) -> dict:
+        return {"label": max((docs[name].security_grade for name in names), default=None),
+                "sources": [str(docs[name].id) for name in names]}
+
+    async def send(*to, envelope: dict) -> list[int] | str:
         """새로 알림을 받은 사람. 막혔으면 이유."""
         async with db_sessions() as session:
             before = await session.scalar(select(func.max(Notification.id))) or 0
         reason = None
         try:
-            await resolver._notify([u.id for u in to], "보고", "본문", None, {"label": None, "sources": [], **envelope})
+            await resolver._notify([u.id for u in to], "보고", "본문", None, envelope)
         except StepError as error:
             reason = str(error)
         async with db_sessions() as session:
@@ -127,22 +142,32 @@ async def test_inbox_notice_is_blocked_when_document_grade_is_above_recipient(db
         assert not (reason and got)  # 막혔으면 아무에게도 가지 않는다
         return reason or list(got)
 
-    assert await send(low) == [low.id]  # 문서를 읽지 않은 실행
-    assert await send(low, label=1, sources=["1"]) == [low.id]
-    assert await send(same, label=2, sources=["1"]) == [same.id]
-    assert await send(me, label=4, sources=["1"]) == [me.id]
-    assert "열람 등급보다 높아" in await send(low, label=2, sources=["1"])
-    assert "열람 등급보다 높아" in await send(same, low, label=2, sources=["1"])
-    assert "확인할 수 없어" in await send(same, sources=["1"])
+    assert await send(other, envelope=read()) == [other.id]  # 문서를 읽지 않은 실행
+    assert await send(low, other, envelope=read("open")) == [low.id, other.id]
+    assert await send(same, joined, envelope=read("open", "dept")) == [same.id, joined.id]  # 추가 부서도 그 부서 문서를 본다
+    assert await send(me, envelope=read("dept", "gone")) == [me.id]
+    assert await send(other, envelope=read("mine")) == [other.id]
+    grade, access = "열람 등급보다 높아", "볼 수 없는 문서"
+    for to, names, why in (((low,), ("dept",), grade), ((same, low), ("dept",), grade), ((low,), ("mine",), grade),
+                           ((other,), ("open", "dept"), access), ((same, other), ("dept",), access), ((same,), ("gone",), access)):
+        assert why in await send(*to, envelope=read(*names))
+    assert "확인할 수 없어" in await send(same, envelope={"label": None, "sources": ["1"]})
 
     # 승인 요청도 같은 기준. 승인자가 본인이면 이미 읽은 문서라 막지 않는다
-    high = {"label": 2, "sources": ["1"]}
-    await resolver._check_approver(same.id, None, high)
-    await resolver._check_approver(me.id, None, high)
-    with pytest.raises(StepError, match="열람 등급보다 높아"):
-        await resolver._check_approver(low.id, None, high)
+    await resolver._check_approver(same.id, None, read("dept"))
+    await resolver._check_approver(me.id, None, read("dept"))
+    for user, why in ((low, grade), (other, access)):
+        with pytest.raises(StepError, match=why):
+            await resolver._check_approver(user.id, None, read("dept"))
 
     async with db_sessions() as session:
         audits = (await session.scalars(select(AuditLog).where(AuditLog.user_id == me.id).order_by(AuditLog.id))).all()
-    assert [(a.tool_name, a.decision, a.executed, a.rule_id) for a in audits] == [
-        (name, "deny", False, "org-recipient-grade") for name in ["notify_inbox"] * 3 + ["workflow_approval"]]
+    blocked = [a for a in audits if a.event_type == "tool_call"]
+    assert [(a.tool_name, a.decision, a.executed) for a in blocked] == [
+        (name, "deny", False) for name in ["notify_inbox"] * 7 + ["workflow_approval"] * 2]
+    assert {a.rule_id for a in blocked} == {"org-recipient-grade", "org-recipient-access"}
+    sent = [a for a in audits if a.event_type == "delivery_sent"]  # 나에게 보낸 것은 남기지 않는다
+    assert [(a.tool_name, a.context["to_user_ids"]) for a in sent] == [
+        ("notify_inbox", [other.id]), ("notify_inbox", [low.id, other.id]), ("notify_inbox", [same.id, joined.id]),
+        ("notify_inbox", [other.id]), ("workflow_approval", [same.id])]
+    assert sent[2].context["envelope"] == read("open", "dept") and "본문" not in str(sent[2].context)

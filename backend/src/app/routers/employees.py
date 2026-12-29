@@ -227,6 +227,7 @@ async def _set_role(session: Database, user_id: int, role: str, on: bool) -> Non
         session.add(UserRole(role=role, user_id=user_id))
     elif not on and row is not None:
         await session.delete(row)
+        await _set_role(session, user_id, MEMBER, True)  # 부서장·관리자에서 내려와도 직원이다. 역할이 없으면 도구를 하나도 못 쓴다
 
 
 async def _appoint_head(session: Database, user: User) -> None:

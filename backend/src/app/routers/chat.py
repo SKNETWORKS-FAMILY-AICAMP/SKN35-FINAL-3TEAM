@@ -14,7 +14,7 @@ from app.routers.auth import CurrentUser, Database
 from app.routers.runs import Live
 from app.services.agent_sharing import can_use_agent
 from app.services.attachments import for_message
-from app.services.live_runs import chat_history, removed_agent_graph, reopen_chat
+from app.services.live_runs import chat_denial, chat_history, removed_agent_graph, reopen_chat
 from app.services.uploads import MAX_ATTACHMENTS, attachment_context
 from db.models import Agent, AgentVersion, ApprovalRequest, ChatSession
 
@@ -190,6 +190,8 @@ async def send(body: MessageIn, chat: Owned, user: CurrentUser, session: Databas
     files = await for_message(session, body.attachment_ids, user)
     session_id = str(chat.id)
     graph, ctx = await chat_graph(chat, live)
+    if denied := await chat_denial(session, chat, graph):  # 지난 대화는 읽을 수 있다
+        raise HTTPException(403, denied)
     chat.title = chat.title or body.text.strip()[:TITLE_MAX]
     chat.updated_at = datetime.now(timezone.utc)
     await session.commit()

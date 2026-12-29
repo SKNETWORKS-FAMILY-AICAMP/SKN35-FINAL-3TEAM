@@ -116,7 +116,7 @@ function Result({ workflowId, runId }: { workflowId: string; runId: string }) {
       {(failed || note || made) && <div className="max-h-80 space-y-3 overflow-auto px-[18px] pb-4 text-[13px]">
         {failed && (
           <div className="rounded-lg bg-destructive/10 px-3 py-2 text-destructive">
-            {detail.stopped_at && <p className="font-medium">{t("'{step}' 단계에서 멈췄어요.", { step: detail.stopped_at })}</p>}
+            {detail.stopped_at && <p className="font-medium">{t("'{step}' 단계가 실패했어요.", { step: detail.stopped_at })}</p>}
             <p className="break-words whitespace-pre-wrap">{run.error}</p>
           </div>
         )}

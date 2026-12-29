@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import cast, func, or_, select, update
 from sqlalchemy.dialects.postgresql import JSONPATH
+from sqlalchemy.orm import aliased
 
 from agents.deep.subagents import load_subagents
 from agents.workflow.nodes import tool_params
@@ -19,11 +20,11 @@ from app.services.agent_drafts import (
 from app.services.agent_execution import AgentExecution
 from app.services.agent_sharing import (
     Scope, can_decide_share, can_manage_agent, can_use_agent, decide_share, default_agent, request_share, require_agent_edit,
-    screen_spec,
+    screen_spec, stop_agent_sharing,
     visible_agents, visible_share_requests,
 )
 from app.services.auth import principal_for
-from app.services.live_runs import TestThread, new_test_thread, test_agent_id
+from app.services.live_runs import TestThread, docs_denial, new_test_thread, test_agent_id
 from app.services.mcp_servers import is_extra
 from app.services.runs import run_usage
 from app.services.template_icons import without_icon
@@ -35,6 +36,7 @@ from core.run_context import RunContext, knowledge_of
 from db.models import (Agent, AgentShareRequest, AgentTemplate, AgentVersion, AuditLog, ChatSession, Dept, Doc, User,
                        Workflow, WorkflowRelease, WorkflowShareRequest)
 from permission.contracts import ADMIN, DEPT_HEAD, Decision
+from permission.store import audit_text
 
 router = APIRouter(prefix="/api", tags=["agent sharing"])
 
@@ -300,7 +302,7 @@ async def draft_edit_agent(body: DraftEditIn, user: CurrentUser, session: Databa
         await admit_draft_model(execution.egress, await principal_for(session, user), models, model_id)
     except PermissionError as error:
         raise HTTPException(403, str(error)) from error
-    documents = await readable_documents(session, user, limit=50)  # 지식으로 고를 후보
+    documents = await readable_documents(session, user)  # 지식으로 고를 후보
     try:
         async with execution.runner.measure("draft", user.login_id):
             spec, summary = await draft_edit(execution.resolve_model(model_id), body.spec, body.instruction,
@@ -346,7 +348,7 @@ async def get_agent(agent_id: int, user: CurrentUser, session: Database):
     result = await agent_out(session, agent)
     return {**result, "can_manage": manages, "can_edit": manages and pending is None,
             "edit_block_reason": ("공유 승인 대기 중에는 설정을 변경할 수 없습니다." if manages and pending else None),
-            "draft_spec": agent.draft_spec if manages else None,
+            "draft_spec": agent.draft_spec if manages else None, "share_pending": pending is not None,
             "can_request_share": bool(versions and pending is None and may_request and dept
                                       and dept.head_user_id not in (None, user.id)),
             "latest_version_no": versions[0][0].version_no if versions else None,
@@ -391,16 +393,34 @@ def _refers_to(column, agent_id: int):
                                   func.jsonb_build_object("id", agent_id, "text", str(agent_id)))
 
 
-async def agent_users(session: Database, agent_id: int) -> list[str]:
-    """이 에이전트를 쓰고 있는 워크플로·다른 에이전트 이름. 지우면 그쪽이 깨지므로 먼저 알려 준다."""
-    workflows = select(Workflow.name).where(or_(
-        _refers_to(Workflow.draft_graph, agent_id),
-        Workflow.id.in_(select(WorkflowRelease.workflow_id).where(_refers_to(WorkflowRelease.graph, agent_id)))))
-    agents = select(Agent.name).where(Agent.id != agent_id, or_(
+async def agent_users(session: Database, agent_id: int, beyond_owner: int | None = None) -> list[str]:
+    """이 에이전트를 쓰고 있는 워크플로·다른 에이전트 이름과 만든 사람. 지우면 그쪽이 깨지므로 먼저 알려 준다.
+    beyond_owner 를 주면 그 사람만 쓰게 되었을 때 깨지는 것만: 남이 만들었거나 공유 중인 것.
+    이때 실행되지 않는 지난 워크플로 버전은 보지 않는다 (남의 지난 버전 때문에 공유를 영영 못 끄지 않게)."""
+    releases = select(WorkflowRelease.workflow_id).where(_refers_to(WorkflowRelease.graph, agent_id))
+    workflows = select(Workflow.name, User.name).join(User, User.id == Workflow.owner_user_id)
+    agents = select(Agent.name, User.name).join(User, User.id == Agent.owner_user_id).where(Agent.id != agent_id, or_(
         _refers_to(Agent.draft_spec, agent_id),
         Agent.id.in_(select(AgentVersion.agent_id).where(_refers_to(AgentVersion.spec, agent_id)))))
-    return ([f"워크플로 '{name}'" for name in (await session.scalars(workflows)).all()]
-            + [f"에이전트 '{name}'" for name in (await session.scalars(agents)).all()])
+    if beyond_owner is not None:
+        shared = select(WorkflowShareRequest.id).where(WorkflowShareRequest.status.in_(("approved", "pending")))
+        newer = aliased(WorkflowRelease)
+        releases = releases.where(or_(
+            ~select(newer.workflow_id).where(newer.workflow_id == WorkflowRelease.workflow_id,
+                                             newer.release_no > WorkflowRelease.release_no).exists(),
+            shared.where(WorkflowShareRequest.workflow_id == WorkflowRelease.workflow_id,
+                         WorkflowShareRequest.release_no == WorkflowRelease.release_no).exists()))
+        workflows = workflows.where(or_(Workflow.owner_user_id != beyond_owner,
+                                        shared.where(WorkflowShareRequest.workflow_id == Workflow.id).exists()))
+        agents = agents.where(or_(Agent.owner_user_id != beyond_owner, Agent.scope != "personal"))
+    workflows = workflows.where(or_(_refers_to(Workflow.draft_graph, agent_id), Workflow.id.in_(releases)))
+    return ([f"워크플로 '{name}'({owner})" for name, owner in (await session.execute(workflows)).all()]
+            + [f"에이전트 '{name}'({owner})" for name, owner in (await session.execute(agents)).all()])
+
+
+def _in_use(users: list[str], action: str) -> HTTPException:
+    return HTTPException(409, f"{', '.join(users[:3])}{' 외' if len(users) > 3 else ''}에서 쓰고 있어 {action} 수 없어요. "
+                              "그쪽에서 먼저 빼 주세요.")
 
 
 @router.delete("/agents/{agent_id}", status_code=204)
@@ -411,8 +431,7 @@ async def delete_agent(agent_id: int, user: CurrentUser, session: Database):
     agent = await require_agent_edit(session, agent_id, user.login_id)
     users = await agent_users(session, agent_id)
     if users:
-        raise HTTPException(409, f"{', '.join(users[:3])}{' 외' if len(users) > 3 else ''}에서 쓰고 있어 지울 수 없어요. "
-                                 "그쪽에서 먼저 빼 주세요.")
+        raise _in_use(users, "지울")
     session.add(AuditLog(event_type="agent_deleted", user_id=user.id, agent_id=agent_id, target_type="agent",
                          target_id=agent_id, context={"name": agent.name, "scope": agent.scope}))
     await session.execute(update(ChatSession).where(ChatSession.agent_id == agent_id).values(agent_removed=True))
@@ -436,6 +455,8 @@ async def publish_agent(agent_id: int, user: CurrentUser, session: Database, req
     if screened and screened["flagged"]:  # 게시는 막지 않는다 (본인만 쓰는 버전). 공유 요청은 막는다 (agent_sharing)
         session.add(AuditLog(event_type="prompt_risk", user_id=user.id, agent_id=agent_id,
                              target_type="agent_version", target_id=version, context=screened))
+    session.add(AuditLog(event_type="agent_published", user_id=user.id, agent_id=agent_id, target_type="agent",
+                         target_id=agent_id, context={"name": agent.name, "version_no": version}))
     await session.commit()
     return {"agent_id": agent_id, "version_no": version, "safeguard": screened}
 
@@ -466,6 +487,8 @@ async def test_run_agent(
     thread_id = body.thread_id
     if not (thread_id and test_agent_id(thread_id) == agent_id and live.test_owner(thread_id) == user.id):
         thread_id = new_test_thread(agent_id)
+    elif denied := await docs_denial(session, graph, thread_id, user.id):
+        raise HTTPException(403, denied)
     ctx = RunContext(await principal_for(session, user), session_id=thread_id, agent_id=str(agent_id), run_id=thread_id,
                      memory="read", knowledge=knowledge_of(spec))  # 시험에선 기억을 읽기만
     live.start_test(thread_id, TestThread(user.id, agent_id, ctx), graph, body.message)
@@ -526,6 +549,22 @@ async def create_share(agent_id: int, body: ShareIn, user: CurrentUser, session:
     return result
 
 
+@router.delete("/agents/{agent_id}/share", status_code=204)
+async def stop_share(agent_id: int, user: CurrentUser, session: Database):
+    """공유 그만하기: 전사 공유는 관리자가, 부서 공유는 그 부서장이 끈다. 만든 사람만 쓰는 상태로 돌아간다."""
+    agent = await require_agent_edit(session, agent_id, user.login_id)
+    if agent.scope == "personal":
+        raise HTTPException(409, "공유 중인 에이전트가 아닙니다.")
+    if agent.is_default:
+        raise HTTPException(409, "모든 직원이 쓰는 기본 에이전트라 공유를 끌 수 없습니다.")
+    if users := await agent_users(session, agent_id, beyond_owner=agent.owner_user_id):
+        raise _in_use(users, "공유를 끌")
+    session.add(AuditLog(event_type="agent_share_stopped", user_id=user.id, agent_id=agent_id, target_type="agent",
+                         target_id=agent_id, context={"name": agent.name, "scope": agent.scope}))
+    await stop_agent_sharing(session, agent, user)
+    await session.commit()
+
+
 @router.get("/share-requests")
 async def list_shares(user: CurrentUser, session: Database,
                       status: Literal["pending", "approved", "rejected"] | None = None):
@@ -577,5 +616,11 @@ async def review_share(request_id: ShareId, body: DecisionIn, user: CurrentUser,
     else:
         share = await decide_share(session, int(request_id), user.login_id, body.approved, body.comment)
         (result,) = await shares_out(session, [share], user)
+    session.add(AuditLog(  # 에이전트·워크플로를 지우면 공유 요청도 지워지므로 결정은 감사 로그에도 남긴다
+        event_type="share_decided", user_id=user.id, agent_id=share.agent_id if result["kind"] == "agent" else None,
+        approval=share.status, reason=audit_text(share.decision_comment), target_type=f"{result['kind']}_share_request",
+        target_id=share.id, context={"kind": result["kind"], "name": result["name"], "version_no": result["version_no"],
+                                     "scope": share.requested_scope,
+                                     "requester": {"id": share.requester_id, "name": (result["requester"] or {}).get("name")}}))
     await session.commit()
     return result

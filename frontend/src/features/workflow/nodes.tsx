@@ -135,7 +135,7 @@ export const KINDS: { [T in WorkflowNodeType]: Kind<T> } = {
   },
   tool: {
     label: '도구', icon: Wrench, tone: 'bg-success/12 text-success', accent: 'border-t-success', group: '도구·데이터', target: true,
-    hint: '도구 하나를 모델 없이 바로 불러요. 쓰기·발송 도구는 실행 전에 승인을 받아요.',
+    hint: '도구 하나를 모델 없이 바로 불러요. 실행 전에 승인이 필요한지는 회사 정책 규칙이 정해요.',
     branches: () => ONE,
     summary: (d, t) => d.caption ?? (d.tool_id || t('도구 없음')),
     create: () => ({ label: '도구', tool_id: '', args: [] }),

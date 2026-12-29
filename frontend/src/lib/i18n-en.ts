@@ -187,7 +187,6 @@ const BASE: Record<string, string> = {
   '거절@상태': 'Rejected',
   '취소@상태': 'Cancelled',
   '승인@항목': 'Approval',
-  '승인@배지': 'Approval',
   '승인함@탭': 'Approved',
   '거절함@탭': 'Rejected',
   '에이전트@하나': 'Agent',

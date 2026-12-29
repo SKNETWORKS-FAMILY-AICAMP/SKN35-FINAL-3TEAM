@@ -17,7 +17,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, NamedTuple, Protocol
 
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.graph.state import CompiledStateGraph
@@ -30,7 +30,9 @@ from app.services.model_usage import Kind, Measured, UsageStore, measure
 from core.middleware.call_limit import hit_call_limit
 from core.run_context import RunContext
 from core.usage import Failure
+from db.models import AuditLog
 from permission.contracts import ApprovalOutcome
+from permission.store import as_uuid, audit_text
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +97,7 @@ def _checked_edits(payload: Mapping[str, Any], edits: Mapping[str, str] | None, 
 class ApprovalStore(Protocol):
     async def open(self, ticket: ApprovalTicket) -> int: ...
     async def decide(self, approval_id: int, decider: str, outcome: ApprovalOutcome,
-                     edits: Mapping[str, str] | None = None) -> Decided: ...
+                     edits: Mapping[str, str] | None = None, comment: str | None = None) -> Decided: ...
     async def expire_due(self) -> list[Decided]: ...
 
 
@@ -170,13 +172,17 @@ class DbApprovalStore:
             return row_id
 
     async def decide(self, approval_id: int, decider: str, outcome: ApprovalOutcome,
-                     edits: Mapping[str, str] | None = None) -> Decided:
-        """edits: 승인하면서 고친 글 인자. 처음 값은 payload.arguments 에 그대로 두고 payload.edits 에 따로 남긴다."""
+                     edits: Mapping[str, str] | None = None, comment: str | None = None) -> Decided:
+        """edits: 승인하면서 고친 글 인자. 처음 값은 payload.arguments 에 그대로 두고 payload.edits 에 따로 남긴다.
+        comment: 결정한 사유 (payload.decision_comment). 요청한 사람도 본다.
+        승인 요청은 대화·워크플로를 지우면 같이 지워지므로, 누가 어떻게 결정했는지는 감사 로그에도 같이 남긴다."""
         if outcome not in APPROVAL_OUTCOMES:
             raise ApprovalError(f"알 수 없는 결정입니다: {outcome}")
         async with self.sessions() as s:
             row = (await s.execute(text("""
-                SELECT a.thread_id, a.status, a.kind, a.payload, coalesce(ap.login_id, rq.login_id) AS allowed
+                SELECT a.thread_id, a.status, a.kind, a.payload, a.title, a.call_id, a.tool_name,
+                       rq.id AS requester_id, rq.name AS requester_name,
+                       coalesce(ap.id, rq.id) AS decider_id, coalesce(ap.login_id, rq.login_id) AS allowed
                 FROM approval_request a JOIN users rq ON rq.id = a.requester_user_id
                 LEFT JOIN users ap ON ap.id = a.approver_user_id
                 WHERE a.id = :i""").columns(payload=JSONB), {"i": approval_id})).one_or_none()
@@ -185,17 +191,24 @@ class DbApprovalStore:
             if row.allowed != decider:
                 raise ApprovalError("이 승인을 결정할 권한이 없습니다")
             changed = _checked_edits(row.payload, edits, outcome)
+            comment = (comment or "").strip() or None
             # 같은 실행의 대기 건을 잠가서 동시에 결정해도 한 번만 이어 가게 한다
             await s.execute(text("SELECT id FROM approval_request WHERE thread_id = :t FOR UPDATE"), {"t": row.thread_id})
             updated = await s.execute(text("""
-                UPDATE approval_request SET status = :o, decided_at = now(),
-                       decided_by = (SELECT id FROM users WHERE login_id = :d),
-                       payload = payload || CAST(:edits AS JSONB)
+                UPDATE approval_request SET status = :o, decided_at = now(), decided_by = :d,
+                       payload = payload || CAST(:added AS JSONB)
                 WHERE id = :i AND status = 'pending'"""), {
-                "o": outcome, "d": decider, "i": approval_id,
-                "edits": json.dumps({"edits": changed} if changed else {}, ensure_ascii=False)})
+                "o": outcome, "d": row.decider_id, "i": approval_id,
+                "added": json.dumps({**({"edits": changed} if changed else {}),
+                                     **({"decision_comment": comment} if comment else {})}, ensure_ascii=False)})
             if updated.rowcount == 0:
                 raise ApprovalError("이미 결정된 승인입니다")
+            s.add(AuditLog(  # decision(정책 판정)은 비운다. 대시보드가 이 칸으로 허용·승인·거부를 센다
+                event_type="approval_decided", user_id=row.decider_id, run_id=as_uuid(row.thread_id), call_id=row.call_id,
+                tool_name=row.tool_name, approval=outcome, reason=audit_text(comment),
+                target_type="approval_request", target_id=approval_id,
+                context={"name": row.title, "requester": {"id": row.requester_id, "name": row.requester_name},
+                         **({"approval_edits": sorted(changed)} if changed else {})}))
             decided = await self._collect(s, row.thread_id)
             await s.commit()
             return decided
@@ -234,6 +247,14 @@ class DbApprovalStore:
 
 # ── 실행 ────────────────────────────────────────────────
 
+class Ending(NamedTuple):
+    """실행이 어떻게 끝났는지. reason·node_id 는 멈추거나 실패한 이유와 그 칸."""
+
+    status: Literal["completed", "waiting", "failed", "cancelled"]
+    reason: str | None = None
+    node_id: str | None = None
+
+
 @dataclass(frozen=True)
 class RunOutcome:
     status: Literal["completed", "waiting"]
@@ -241,6 +262,15 @@ class RunOutcome:
     structured: Any = None  # response_format 을 쓴 에이전트의 구조화 결과
     approvals: Sequence[int] = field(default_factory=tuple)  # 이번에 새로 쌓인 승인 대기 id
     state: Mapping[str, Any] = field(default_factory=dict, repr=False)
+
+    def ending(self) -> Ending:
+        """그래프가 끝까지 돌았어도, 반려로 멈췄으면 cancelled, 보내지 못한 알림·메일이 있으면 failed 다."""
+        if stopped := self.state.get("stopped"):
+            return Ending("cancelled" if self.status == "completed" else self.status, stopped.get("reason"), stopped.get("node_id"))
+        missed = {node_id: reason for node_id, reason in (self.state.get("undelivered") or {}).items() if reason}
+        if missed and self.status == "completed":
+            return Ending("failed", " / ".join(dict.fromkeys(missed.values())), next(iter(missed)))
+        return Ending(self.status)
 
 
 def run_usage(state: Mapping[str, Any]) -> dict[str, Any]:
@@ -275,7 +305,9 @@ def _run_kind(thread_id: str, ctx: RunContext) -> Kind:
 
 def _measured(outcome: RunOutcome, result: Measured) -> None:
     """예외 없이 끝난 실행의 상태를 사용량 기록에 옮긴다."""
-    result.status = "cancelled" if outcome.status == "completed" and outcome.state.get("stopped") else outcome.status
+    result.status = outcome.ending().status
+    if result.status == "failed":
+        result.failure = Failure("undelivered")
     last = (outcome.state.get("messages") or [None])[-1]
     if outcome.status == "completed" and hit_call_limit(last):  # 한도 안내 문장으로 끝난 것은 답을 못 낸 것이다
         result.status, result.failure = "failed", Failure("call_limit")

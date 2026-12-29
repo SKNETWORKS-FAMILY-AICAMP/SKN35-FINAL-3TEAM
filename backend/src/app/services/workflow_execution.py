@@ -20,10 +20,10 @@ from agents.deep.builder import model_ids
 from app.services.agent_drafts import resolve_agent_refs
 from app.services.agent_execution import AGENT_SPEC, AgentExecution, with_attachment_reader
 from app.services.agent_sharing import ShareDenied, ShareNotFound, can_use_agent
-from app.services.attachments import for_message
+from app.services.attachments import for_message, unreadable_docs
 from app.services.auth import principal_for
 from app.services.run_steps import WorkflowLog
-from app.services.runs import RunOutcome, Runner, SessionFactory
+from app.services.runs import Ending, RunOutcome, Runner, SessionFactory
 from app.services.uploads import attachment_context
 from app.services.workflow_sharing import shared_release
 from core.config import load_yaml
@@ -31,7 +31,7 @@ from core.models import ModelCatalog, load_catalog
 from core.run_context import RunContext, knowledge_of
 from db.engine import session_scope
 from db.models import AgentVersion, AuditLog, MailAccount, Notification, User, Workflow, WorkflowRelease, WorkflowRun
-from permission.store import recipient_grade_denial
+from permission.store import recipient_denial
 
 UnsupportedGraph = GraphError  # 라우터가 422 로 돌려준다
 AUTOMATIC = {"schedule": "예약 실행", "mail": "메일 자동 실행", "document": "문서 자동 실행"}  # 사람이 누르지 않고 저절로 도는 실행
@@ -137,34 +137,44 @@ class _Resolver:
             raise GraphError(f"{node.name}: 메일 계정을 연결하지 않은 받는 사람이 있습니다 ({', '.join(map(str, missing))}).")
         return [rows[i] for i in ids]
 
-    async def _grade_denial(self, user_ids: Sequence[int], run_id: str | None, envelope: Mapping[str, Any],
-                            action: str) -> str | None:
-        """읽은 문서의 등급이 받는 사람보다 높으면 감사 기록(action)을 남기고 이유를 돌려준다. 보여도 되면 None."""
+    def _delivery_log(self, user_ids: Sequence[int], run_id: str | None, envelope: Mapping[str, Any], action: str,
+                      **result: Any) -> AuditLog:
+        """남에게 보낸(또는 막은) 기록: 받는 사람과 읽은 문서 번호. 글 내용은 남기지 않는다."""
+        return AuditLog(user_id=self.user.id, tool_name=action, run_id=UUID(run_id) if run_id else None,
+                        context={"envelope": dict(envelope), "to_user_ids": list(user_ids)}, **result)
+
+    async def _delivery_denial(self, session: AsyncSession, user_ids: Sequence[int], run_id: str | None,
+                               envelope: Mapping[str, Any], action: str) -> str | None:
+        """받는 사람이 볼 수 없는 문서를 읽은 실행이면 감사 기록(action)을 남기고 이유를 돌려준다. 보내도 되면 None."""
         others = [uid for uid in user_ids if uid != self.user.id]  # 본인은 이미 읽은 문서라 검사하지 않는다
-        if not others:
+        if not others or (denied := await recipient_denial(session, envelope, others, self.user.id, unreadable_docs)) is None:
             return None
-        async with self.sessions() as session:
-            grades = (await session.scalars(select(User.security_grade).where(User.id.in_(others)))).all()
-            if not grades or (denied := recipient_grade_denial(envelope, grades)) is None:
-                return None
-            session.add(AuditLog(event_type="tool_call", user_id=self.user.id, tool_name=action,
-                                 run_id=UUID(run_id) if run_id else None, decision=denied.decision.value,
-                                 reason=denied.reason, rule_id=denied.rule_id, executed=False,
-                                 context={"envelope": dict(envelope), "to_user_ids": list(user_ids)}))
-            await session.commit()
+        session.add(self._delivery_log(user_ids, run_id, envelope, action, event_type="tool_call", executed=False,
+                                       decision=denied.decision.value, reason=denied.reason, rule_id=denied.rule_id))
+        await session.commit()
         return denied.reason
 
+    def _delivered(self, user_ids: Sequence[int], run_id: str | None, envelope: Mapping[str, Any], action: str) -> list[AuditLog]:
+        """보낸 기록 (나에게만 보낸 것은 남기지 않는다)."""
+        if all(uid == self.user.id for uid in user_ids):
+            return []
+        return [self._delivery_log(user_ids, run_id, envelope, action, event_type="delivery_sent", executed=True, tool_ok=True)]
+
     async def _check_approver(self, user_id: int, run_id: str | None, envelope: Mapping[str, Any]) -> None:
-        if reason := await self._grade_denial([user_id], run_id, envelope, "workflow_approval"):
-            raise n.StepError(f"승인 요청: {reason} 승인자를 바꾸거나, 승인자에게 보일 설명에서 앞 단계 값을 빼 주세요.")
+        async with self.sessions() as session:
+            if reason := await self._delivery_denial(session, [user_id], run_id, envelope, "workflow_approval"):
+                raise n.StepError(f"승인 요청: {reason} 승인자를 바꾸거나, 승인자에게 보일 설명에서 앞 단계 값을 빼 주세요.")
+            session.add_all(self._delivered([user_id], run_id, envelope, "workflow_approval"))
+            await session.commit()
 
     async def _notify(self, user_ids: Sequence[int], title: str, body: str, run_id: str | None,
                       envelope: Mapping[str, Any]) -> None:
-        if reason := await self._grade_denial(user_ids, run_id, envelope, "notify_inbox"):
-            raise n.StepError(f"알림: {reason}")
         async with self.sessions() as session:
+            if reason := await self._delivery_denial(session, user_ids, run_id, envelope, "notify_inbox"):
+                raise n.StepError(f"알림: {reason}")
             session.add_all([Notification(user_id=uid, kind="workflow", title=title[:200], body=body,
                                           run_id=UUID(run_id) if run_id else None) for uid in user_ids])
+            session.add_all(self._delivered(user_ids, run_id, envelope, "notify_inbox"))
             await session.commit()
 
 
@@ -281,23 +291,17 @@ async def reopen_workflow_run(
 
 async def finish_workflow_run(run_id: UUID, outcome: RunOutcome | None, *, sessions: SessionFactory = session_scope,
                               error: str | None = None, log: WorkflowLog | None = None) -> None:
-    """실행 결과를 workflow_run 에 적는다. outcome 이 없으면 실패(error: 직원에게 보일 이유), 반려로 멈췄으면 cancelled.
+    """실행 결과를 workflow_run 에 적는다. outcome 이 없으면 실패(error: 직원에게 보일 이유), 있으면 outcome.ending() 대로.
     log: 이번에 돈 칸들의 기록. 저절로 돈 실행은 아무도 보고 있지 않으므로 끝나면 알림함에 넣는다."""
     async with sessions() as session:
         run = await session.get(WorkflowRun, run_id, with_for_update=True)
         if run is None or run.status == "cancelled":
             return
-        stopped = None
-        if outcome is None:
-            run.status = "failed"
-            run.error = error or "워크플로 단계 실행에 실패했습니다."
-        else:
-            stopped = outcome.state.get("stopped")
-            run.status = "cancelled" if stopped and outcome.status == "completed" else outcome.status
-            run.error = stopped.get("reason") if stopped else None
+        ending = outcome.ending() if outcome else Ending("failed", error or "워크플로 단계 실행에 실패했습니다.")
+        run.status, run.error = ending.status, ending.reason
         if run.status != "waiting":
             run.finished_at = datetime.now(timezone.utc)
-        await record_steps(session, run, log, stopped.get("node_id") if stopped else None)
+        await record_steps(session, run, log, ending.node_id)
         if outcome is not None:
             run.output = {**(run.output or {}), "result": outcome.state.get("result") or {}, "reply": outcome.reply,
                           "nodes": outcome.state.get("values") or {}}
@@ -307,7 +311,7 @@ async def finish_workflow_run(run_id: UUID, outcome: RunOutcome | None, *, sessi
 
 
 async def record_steps(session: AsyncSession, run: WorkflowRun, log: WorkflowLog | None, stopped_id: str | None = None) -> None:
-    """칸별 상태·시각과 어느 단계에서 멈췄는지를 run.output 에 남긴다 (커밋은 부른 쪽)."""
+    """칸별 상태·시각과 어느 단계에서 멈추거나 실패했는지를 run.output 에 남긴다 (커밋은 부른 쪽)."""
     if log is not None:
         if run.status != "waiting":
             log.close(run.status)
@@ -329,7 +333,7 @@ async def _result_notice(session: AsyncSession, run: WorkflowRun) -> Notificatio
     status = shown_status(run)
     if status == "failed":
         step = (run.output or {}).get("stopped_at")
-        where = f"워크플로가 ‘{step}’ 단계에서 멈췄습니다." if step else "워크플로를 시작하지 못했습니다."
+        where = f"워크플로의 ‘{step}’ 단계가 실패했습니다." if step else "워크플로를 시작하지 못했습니다."
         ended, body = "실패했어요", f"‘{name}’ {where}\n이유: {run.error}"
     elif status == "completed":
         ended, body = "끝났어요", f"‘{name}’ 결과가 나왔습니다."

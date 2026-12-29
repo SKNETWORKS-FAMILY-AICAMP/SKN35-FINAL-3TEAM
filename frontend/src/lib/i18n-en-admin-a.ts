@@ -83,6 +83,13 @@ export const EN_ADMIN_A: Record<string, string> = {
   '정책 변경': 'Policy change',
   '정책 판단': 'Policy evaluation',
   '기억 저장': 'Memory saved',
+  '문서 내용 전달': 'Document content delivered',
+  '승인 결정': 'Approval decided',
+  '공유 결정': 'Sharing decided',
+  '에이전트 게시': 'Agent published',
+  '워크플로 게시': 'Workflow published',
+  '워크플로 삭제됨': 'Workflow deleted',
+  '요청한 사람': 'Requested by',
   '실행 안 됨': 'Not run',
 
   // 정책 규칙 (pages/admin/policies.tsx)

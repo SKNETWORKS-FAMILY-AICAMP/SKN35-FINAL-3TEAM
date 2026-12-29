@@ -5,14 +5,17 @@ from hashlib import sha256
 from secrets import token_urlsafe
 
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 
 from app.main import app
-from app.services.auth import hash_password
+from app.services.auth import hash_password, principal_for
 from db.engine import get_session
 from db.models import (Agent, AgentShareRequest, AgentVersion, AuditLog, Dept, Doc, DocVersion, Notification, User,
                        UserRole)
-from db.seed_org import seed_org
+from db.seed_department_policy import seed_department_policy
+from db.seed_org import roster_login_ids, seed_org
+from permission.contracts import Decision, ToolCall
+from permission.store import build_permission_stores, load_permission_config
 from tests.conftest import needs_db
 
 PASSWORD = token_urlsafe(24)
@@ -112,6 +115,9 @@ async def test_guards_and_department_head_handover(db_sessions):
             share = AgentShareRequest(agent_id=agent.id, requester_id=asker.id, approver_id=old.id, requested_scope="dept",
                                       version_no=1)
             session.add(share)
+            # 예전 시드로 들어간 부서장은 '직원' 역할이 없다
+            await session.execute(delete(UserRole).where(UserRole.user_id == old.id, UserRole.role == "member"))
+            await seed_department_policy(session)
             await session.commit()
         other = next(d["id"] for d in (await admin.get("/api/admin/departments")).json() if d["id"] != old.dept_id)
         assert (await admin.patch(f"/api/admin/users/{old.id}", json={"dept_id": other})).status_code == 409
@@ -119,6 +125,12 @@ async def test_guards_and_department_head_handover(db_sessions):
         async with db_sessions() as session:
             assert (await session.get(Dept, new.dept_id)).head_user_id == new.id
             assert await session.get(UserRole, ("dept_head", old.id)) is None
+            principal = await principal_for(session, await session.get(User, old.id))
+        assert principal.roles == ("member",)  # 내려온 부서장도 직원이라 기본 도구를 쓴다
+        call = ToolCall(call_id="c", tool_name="calculate", arguments={}, principal=principal, session_id="",
+                        context={"tool": {"effect": "read", "domain": "계산"}, "agent": {"effects": None}})
+        assert (await build_permission_stores(load_permission_config(), db_sessions).checker.check(call)).decision == Decision.ALLOW
+        async with db_sessions() as session:
             assert (await session.get(AgentShareRequest, share.id)).approver_id == new.id
         detail = (await admin.get(f"/api/share-requests/{share.id}")).json()
         assert detail["submitted_spec"]["system_prompt"] == "제출한 지시문"
@@ -129,6 +141,20 @@ async def test_guards_and_department_head_handover(db_sessions):
         assert (await admin.patch(f"/api/admin/users/{new.id}", json={"is_active": False})).status_code == 200
         async with db_sessions() as session:
             assert (await session.get(Dept, new.dept_id)).head_user_id is None
+        assert (await admin.get(f"/api/admin/users/{new.id}")).json()["roles"] == ["member"]
+
+        # 관리자로 지정했다가 풀어도 직원으로 남는다
+        for on, roles in ((True, ["admin", "member"]), (False, ["member"])):
+            assert (await admin.patch(f"/api/admin/users/{asker.id}", json={"is_admin": on})).json()["roles"] == roles
+
+
+@needs_db
+async def test_seed_gives_everyone_the_member_role(db_sessions):
+    async with db_sessions() as session:
+        await seed_org(session)
+        people = dict((await session.execute(select(User.login_id, User.id).where(User.login_id.in_(roster_login_ids())))).all())
+        members = set(await session.scalars(select(UserRole.user_id).where(UserRole.role == "member")))
+    assert set(people.values()) <= members
 
 
 @needs_db

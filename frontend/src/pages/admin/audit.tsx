@@ -1,7 +1,7 @@
 // 관리자: 감사 로그 (audit_log). 추가만 되는 기록이라 보기만 한다.
 import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query'
 import type { LucideIcon } from 'lucide-react'
-import { Brain, CalendarDays, CircleDot, Copy, Download, FileText, KeyRound, LayoutTemplate, Play, Plug, ShieldCheck, Users, Wrench, X } from 'lucide-react'
+import { Brain, CalendarDays, CircleDot, Copy, Download, FileText, KeyRound, LayoutTemplate, Play, Plug, Rocket, Send, Share2, ShieldCheck, Trash2, Users, Wrench, X } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { api } from '@/api/client'
@@ -116,7 +116,7 @@ export default function AuditPage() {
           {!open ? (
             <p className="py-8 text-center text-sm text-muted-foreground">{t('기록을 누르면 자세한 내용이 여기 보여요.')}</p>
           ) : (
-            <div className="grid gap-4">
+            <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
               <div className="flex items-start gap-3">
                 <EventIcon event={eventOf(open.event_type, t)} big />
                 <div className="min-w-0 flex-1">
@@ -128,11 +128,12 @@ export default function AuditPage() {
               <dl className="divide-y overflow-hidden rounded-[10px] border text-[13px]">
                 {([
                   [t('사용자'), [open.user.name, open.user.dept_name].filter(Boolean).join(' · ')],
+                  ...(requesterOf(open) ? [[t('요청한 사람'), requesterOf(open)]] : []),
                   [t('에이전트', undefined, '하나'), open.agent_name ?? '—'],
                   [t('도구', undefined, '하나'), open.tool_name ?? '—'],
                   [t('판정'), open.decision ? `${t(DECISION[open.decision].label)}${open.rule_id ? ` (${open.rule_id})` : t(' (기본 결정)')}` : '—'],
                   [t('승인', undefined, '항목'), open.approval ? (APPROVAL_STATUS[open.approval] ? t(APPROVAL_STATUS[open.approval], undefined, '상태') : open.approval) : '—'],
-                  [t('실행'), open.executed ? (open.tool_ok === false ? t('실패') : t('됨')) : t('안 됨')],
+                  [t('실행'), isNote(open) ? '—' : open.executed ? (open.tool_ok === false ? t('실패') : t('됨')) : t('안 됨')],
                 ] as [string, string][]).map(([k, v]) => (
                   <div key={k} className="grid grid-cols-[72px_1fr] gap-2 px-3 py-2.5">
                     <dt className="text-xs text-muted-foreground">{k}</dt><dd className="min-w-0 [overflow-wrap:anywhere]">{v}</dd>
@@ -183,6 +184,13 @@ const EVENTS: Record<string, Event> = {
   screen_role_assigned: { label: '화면 권한', icon: KeyRound, tile: 'bg-tile-cyan' },
   screen_role_changed: { label: '화면 권한', icon: KeyRound, tile: 'bg-tile-cyan' },
   screen_role_revoked: { label: '화면 권한', icon: KeyRound, tile: 'bg-tile-cyan' },
+  delivery_sent: { label: '문서 내용 전달', icon: Send, tile: 'bg-tile-blue' },
+  approval_decided: { label: '승인 결정', icon: ShieldCheck, tile: 'bg-tile-green' },
+  share_decided: { label: '공유 결정', icon: Share2, tile: 'bg-tile-green' },
+  agent_published: { label: '에이전트 게시', icon: Rocket, tile: 'bg-tile-violet' },
+  workflow_published: { label: '워크플로 게시', icon: Rocket, tile: 'bg-tile-violet' },
+  workflow_deleted: { label: '워크플로 삭제됨', icon: Trash2, tile: 'bg-tile-orange' },
+  agent_share_stopped: { label: '에이전트 공유 종료', icon: Share2, tile: 'bg-tile-pink' },
   memory_write: { label: '기억 저장', icon: Brain, tile: 'bg-tile-green' },
   password_changed: { label: '비밀번호 변경', icon: KeyRound, tile: 'bg-tile-orange' },
   password_reset_issued: { label: '비밀번호 재설정', icon: KeyRound, tile: 'bg-tile-orange' },
@@ -211,6 +219,11 @@ function EventIcon({ event, big }: { event: Event; big?: boolean }) {
 }
 const EventChip = ({ event }: { event: Event }) => <span className="flex items-center gap-2 text-sm"><EventIcon event={event} />{event.label}</span>
 
+// 실행이 아니라 한 일을 적은 기록 (설정 변경, 승인·거절한 일 등). '실행 안 됨'으로 보이면 안 된다
+const isNote = (l: AuditLog) => l.event_type !== 'tool_call' && !l.decision && !l.executed
+// 결정 기록에 같이 남긴 요청한 사람
+const requesterOf = (l: AuditLog) => (l.context?.requester as { name?: string } | undefined)?.name
+
 // 결과 칩: 승인 대기 → 거부·거절 → 실행 결과 순서로 본다
 type Tone = 'success' | 'warning' | 'danger' | 'muted'
 const CHIP: Record<Tone, string> = { success: 'bg-success/10 text-success', warning: 'bg-warning/10 text-warning', danger: 'bg-destructive/10 text-destructive', muted: 'border bg-surface-2 text-muted-foreground' }
@@ -220,7 +233,7 @@ function resultOf(l: AuditLog, t: T): { label: string; tone: Tone } {
   if (l.decision === 'deny') return { label: t('거부'), tone: 'danger' }
   if (l.approval && l.approval !== 'approved') return { label: APPROVAL_STATUS[l.approval] ? t(APPROVAL_STATUS[l.approval], undefined, '상태') : l.approval, tone: 'muted' }
   if (l.executed) return l.tool_ok === false ? { label: t('실패'), tone: 'danger' } : { label: t('성공'), tone: 'success' }
-  if (l.event_type !== 'tool_call' && !l.decision) return { label: t('기록됨'), tone: 'muted' } // 설정 변경처럼 실행이 아닌 일
+  if (isNote(l)) return l.approval === 'approved' ? { label: t(APPROVAL_STATUS.approved, undefined, '상태'), tone: 'success' } : { label: t('기록됨'), tone: 'muted' }
   return { label: t('실행 안 됨'), tone: 'muted' }
 }
 const Chip = ({ tone, children }: { tone: Tone; children: ReactNode }) => (

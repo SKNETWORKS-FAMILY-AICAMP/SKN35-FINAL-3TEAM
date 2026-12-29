@@ -29,7 +29,7 @@ Live = Annotated[LiveRuns, Depends(live_runs)]
 
 class DecisionIn(BaseModel):
     outcome: Literal["approved", "rejected"]
-    comment: str | None = Field(default=None, max_length=2000)  # 지금은 저장할 칸이 없어 받기만 한다
+    comment: str | None = Field(default=None, max_length=2000)  # 결정한 사유. 요청한 사람도 본다
     edits: dict[str, str] | None = None  # 승인하면서 고친 글 인자 (payload.editable 에 있는 것만)
 
 
@@ -74,7 +74,7 @@ async def get_approval(approval_id: int, user: CurrentUser, session: Database):
 async def decide(approval_id: int, body: DecisionIn, user: CurrentUser, session: Database, live: Live):
     await _visible(session, user, approval_id)
     try:
-        decided = await live.execution.runner.approvals.decide(approval_id, user.login_id, body.outcome, body.edits)
+        decided = await live.execution.runner.approvals.decide(approval_id, user.login_id, body.outcome, body.edits, body.comment)
     except ApprovalEditError as error:
         raise HTTPException(422, str(error)) from error
     except ApprovalError as error:
@@ -87,16 +87,15 @@ async def decide(approval_id: int, body: DecisionIn, user: CurrentUser, session:
 
 
 async def _can_watch(session: Database, user: User, thread_id: str, live: LiveRuns) -> bool:
+    """실행한 본인만 본다. 이벤트에는 답과 각 단계의 결과(읽은 문서 내용)가 그대로 들어 있어 승인자에게도 열지 않는다.
+    승인자가 볼 것은 승인함의 요청 내용이다."""
     if live.test_owner(thread_id) == user.id:
         return True
     key = as_uuid(thread_id)
-    if key is not None:
-        if await session.scalar(select(ChatSession.id).where(ChatSession.id == key, ChatSession.user_id == user.id)):
-            return True
-        if await session.scalar(select(WorkflowRun.id).where(WorkflowRun.id == key, WorkflowRun.user_id == user.id)):
-            return True
-    return await session.scalar(select(ApprovalRequest.id).where(
-        ApprovalRequest.thread_id == thread_id, _sees(user)).limit(1)) is not None
+    if key is None:
+        return False
+    return any([await session.scalar(select(model.id).where(model.id == key, model.user_id == user.id))
+                for model in (ChatSession, WorkflowRun)])
 
 
 @router.get("/threads/{thread_id}/events")

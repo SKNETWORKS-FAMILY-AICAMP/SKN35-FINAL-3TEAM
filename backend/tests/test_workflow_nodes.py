@@ -17,6 +17,7 @@ from langgraph.types import Command
 from agents.deep.builder import AgentSpec, build_agent
 from agents.workflow import nodes as n
 from agents.workflow.compiler import EditorGraph, GraphError, Parts, WorkflowConfig, compile_workflow
+from app.services.runs import RunOutcome
 from core.middleware.stack import GuardDeps, load_middleware_config, middleware_factory, tool_middleware
 from core.run_context import RunContext
 from permission.contracts import Decision, Principal
@@ -472,6 +473,36 @@ async def test_subworkflow_result_and_its_approval_bubble_up():
     assert state.values["result"] == {"got": "안녕!"}
 
 
+async def test_subworkflow_that_could_not_deliver_still_returns_its_result():
+    """하위 워크플로의 알림이 막히면 결과는 넘기고 뒤 칸도 돌지만, 부른 실행에도 보내지 못한 것으로 남는다."""
+    env = Env()
+
+    async def deny(*_):
+        raise n.StepError("보낼 수 없습니다.")
+
+    child = compile_workflow(EditorGraph.parse(wf(node("in", "notify", channel="inbox", title="보고"),
+                                                  node("e", "end", outputs=[{"key": "echo", "value": "끝"}]), edges=[("s", "in"), ("in", "e")])),
+                             Parts(recipients={"in": [7]}, notifier=deny), config=CONFIG, checkpointer=None)
+    raw = wf(node("sub", "subworkflow", workflow_id=str(uuid.uuid4()), release_no=1, inputs=[]),
+             node("e", "end", outputs=[{"key": "got", "value": "{{sub.result.echo}}"}]), edges=[("s", "sub"), ("sub", "e")])
+    state = (await run(env.compile(raw, subworkflows={"sub": child}))).values
+    reason = "하위 워크플로에서 보내지 못했습니다 — 보낼 수 없습니다."
+    assert state["result"] == {"got": "끝"} and state["undelivered"] == {"sub": reason}
+    assert state["values"]["sub"] == {"result": {"echo": "끝"}, "error": reason}
+    assert RunOutcome("completed", state=state).ending() == ("failed", reason, "sub")
+
+
+def test_run_ending():
+    """끝까지 돌았어도 반려로 멈췄으면 중단, 보내지 못한 알림이 있으면 실패. 되돌아와 다시 보냈으면 완료."""
+    def ending(status="completed", **state):
+        return tuple(RunOutcome(status, state=state).ending())
+
+    assert ending() == ending(undelivered={"a": None}) == ("completed", None, None)
+    assert ending(undelivered={"a": None, "b": "막힘", "c": "거절", "d": "막힘"}) == ("failed", "막힘 / 거절", "b")
+    assert ending("waiting", undelivered={"b": "막힘"}) == ("waiting", None, None)  # 아직 끝나지 않았다
+    assert ending(stopped={"node_id": "ap", "reason": "반려"}, undelivered={"b": "막힘"}) == ("cancelled", "반려", "ap")
+
+
 async def test_notify_inbox_and_mail():
     env = Env({"send_mail": Decision.ASK})
     raw = wf(node("in", "notify", channel="inbox", title="{{input.t}} 완료", message="본문"),
@@ -483,6 +514,7 @@ async def test_notify_inbox_and_mail():
     state = await run(graph, resume={state.interrupts[0].id: {"outcome": "rejected"}})
     assert env.executed == [] and "거절" in state.values["values"]["ml"]["error"]  # 반려돼서 안 나감, 실행은 끝까지
     assert len(env.notified) == 1  # 이어 갈 때 알림함 칸은 다시 돌지 않는다
+    assert state.values["undelivered"] == {"in": None, "ml": state.values["values"]["ml"]["error"]}
 
 
 async def test_inbox_notice_carries_document_grade_and_denial_does_not_stop_the_run():
@@ -501,6 +533,7 @@ async def test_inbox_notice_carries_document_grade_and_denial_does_not_stop_the_
     values = (await graph.aget_state(config)).values
     assert seen == [{"label": 2, "sources": ["1"]}]
     assert values["values"]["in"] == {"error": "알림: 등급이 높아 보낼 수 없습니다."} and values["result"] == {"done": "끝"}
+    assert values["undelivered"] == {"in": "알림: 등급이 높아 보낼 수 없습니다."}
 
 
 async def test_progress_reports_each_step_as_it_starts_and_ends():

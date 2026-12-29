@@ -31,6 +31,8 @@ export function errorMessage(e: unknown) {
 }
 
 export const SCOPE: Record<"personal" | "dept" | "company", string> = { personal: "개인", dept: "부서", company: "전사" }
+// 도구가 하는 일. 승인이 필요한지는 여기서 말하지 않는다 (정책 규칙이 받는 사람·부서까지 보고 정한다)
+export const EFFECT: Record<"read" | "write" | "send", string> = { read: "읽기", write: "쓰기", send: "발송" }
 // 정책 결정 (policy_rule.decision, audit_log.decision)
 export const DECISION = { allow: { label: "허용", variant: "outline" }, ask: { label: "승인 필요", variant: "secondary" }, deny: { label: "거부", variant: "destructive" } } as const
 // 승인 결과 (approval_request.status, audit_log.approval)

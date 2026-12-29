@@ -5,33 +5,31 @@ import { Check, RotateCcw, Search } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { api } from '@/api/client'
 import { documentsApi, LIBRARY_SCOPES, type LibraryScope } from '@/api/documents'
-import type { AgentSpec, Catalog, KnowledgeDoc, McpStatus, MiddlewareChoice, ModelOption, PublishedAgentOption, ToolEffect } from '@/api/types'
+import type { AgentSpec, Catalog, KnowledgeDoc, McpStatus, MiddlewareChoice, ModelOption, PublishedAgentOption } from '@/api/types'
 import { QueryStatus } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { StatusPill } from '@/features/agents/agent-tile'
 import { SubagentIcon, ToolTile } from '@/features/templates/template-icon'
 import { useT } from '@/lib/i18n'
-import { cn, formatTime, SCOPE } from '@/lib/utils'
+import { cn, EFFECT, formatTime, SCOPE } from '@/lib/utils'
 
 export type StepKey = 'role' | 'model' | 'tools' | 'knowledge' | 'team' | 'safety' | 'test'
 
 export const STEPS: { key: StepKey; title: string; sub?: string; question: string; hint: string; filled?: (s: AgentSpec) => boolean }[] = [
   { key: 'role', title: '프롬프트', sub: 'System prompt', question: '어떤 일을 맡길까요?', hint: '에이전트가 할 일과 꼭 지킬 규칙을 적어요.', filled: (s) => !!s.system_prompt.trim() },
   { key: 'model', title: '모델', sub: 'LLM', question: '어떤 모델을 쓸까요?', hint: '다루는 문서 등급에 따라 골라요. 파라미터는 아래에서 조정해요.', filled: (s) => !!s.model_id },
-  { key: 'tools', title: '도구', sub: 'Tools · MCP', question: '어떤 도구를 연결할까요?', hint: '사내 도구와 관리자가 등록한 MCP 서버의 도구를 골라요. 쓰기·발송 도구는 실행 전에 항상 승인을 받아요.', filled: (s) => s.tools.length > 0 },
+  { key: 'tools', title: '도구', sub: 'Tools · MCP', question: '어떤 도구를 연결할까요?', hint: '사내 도구와 관리자가 등록한 MCP 서버의 도구를 골라요. 실행 전에 승인이 필요한지는 회사 정책 규칙이 정해요.', filled: (s) => s.tools.length > 0 },
   { key: 'knowledge', title: '지식', sub: 'RAG', question: '어떤 문서를 참고할까요?', hint: '고른 문서 안에서만 찾아 답해요. 비워 두면 권한 안의 전체 사내 문서를 찾아요.', filled: (s) => !!s.knowledge?.length },
   { key: 'team', title: '서브에이전트', sub: 'Subagents', question: '어떤 서브에이전트에게 일을 나눌까요?', hint: '메인 에이전트가 맡길 일이 있는 서브에이전트만 골라요.', filled: (s) => s.subagents.length > 0 },
-  { key: 'safety', title: '미들웨어', sub: 'Guardrails', question: '미들웨어를 더할까요?', hint: '권한 검사·문서 등급·개인정보 가리기·쓰기 전 승인은 늘 켜져 있어요. 여기서는 더할 것만 골라요.', filled: (s) => s.middleware.length > 0 },
+  { key: 'safety', title: '미들웨어', sub: 'Guardrails', question: '미들웨어를 더할까요?', hint: '권한 검사·문서 등급·개인정보 가리기는 늘 켜져 있어요. 여기서는 더할 것만 골라요.', filled: (s) => s.middleware.length > 0 },
   { key: 'test', title: '저장', question: '저장할까요?', hint: '오른쪽 시험 대화로 확인했으면 저장해요. 저장하면 채팅과 워크플로에서 쓸 수 있어요.' },
 ]
 
-const EFFECT: Record<ToolEffect, string> = { read: '읽기', write: '쓰기', send: '발송' }
 // 서브에이전트 카드 아이콘 색: 목록 순서로 고정 (옅은 바탕 + 같은 색 아이콘)
 const MATE_TONES = ['text-chart-1', 'text-chart-2', 'text-chart-3', 'text-chart-4', 'text-chart-5']
 const mateTone = (catalog: Catalog, id: string) => MATE_TONES[Math.max(0, catalog.subagents.findIndex((s) => s.id === id)) % MATE_TONES.length]
@@ -224,7 +222,7 @@ export function ToolBrowser({ catalog, selected, onChange }: { catalog: Catalog;
               <span className="min-w-0 flex-1">
                 <span className="flex min-w-0 flex-wrap items-center gap-1.5">
                   <span className="truncate text-[15px] font-semibold">{tool.display_name}</span>
-                  {(tool.needs_approval || tool.effect !== 'read') && <StatusPill tone="warning" className="h-5 px-2 text-[11px]">{t('{effect} · 승인', { effect: t(EFFECT[tool.effect]) })}</StatusPill>}
+                  {tool.effect !== 'read' && <StatusPill tone="warning" className="h-5 px-2 text-[11px]">{t(EFFECT[tool.effect])}</StatusPill>}
                   {tool.mcp_server && <span className="rounded-full border px-2 text-[11px] text-muted-foreground">MCP</span>}
                   {down(tool) && <span className="rounded-full bg-destructive/10 px-2 text-[11px] text-destructive">{t('연결 끊김')}</span>}
                 </span>
@@ -241,44 +239,9 @@ export function ToolBrowser({ catalog, selected, onChange }: { catalog: Catalog;
   )
 }
 
-// 단계형 편집(관리자 템플릿)에서 쓰는 도구 단계: 고르기 + 실행 전 승인
+// 단계형 편집(관리자 템플릿)에서 쓰는 도구 단계
 export function ToolsStep({ spec, catalog, onChange }: StepProps) {
-  const setTools = (tools: string[]) => onChange({ ...spec, tools, interrupt_on: spec.interrupt_on?.filter((id) => tools.includes(id)) })
-  return (
-    <div className="space-y-5">
-      <ToolBrowser catalog={catalog} selected={spec.tools} onChange={setTools} />
-      <ApprovalPanel spec={spec} catalog={catalog} onChange={onChange} />
-    </div>
-  )
-}
-
-// 실행 전 승인 (Human-in-the-loop): 쓰기·발송 도구는 늘 켜져 있고, 읽기 도구는 골라서 켠다 (spec.interrupt_on)
-export function ApprovalPanel({ spec, catalog, onChange }: StepProps) {
-  const t = useT()
-  const picked = catalog.tools.filter((tool) => spec.tools.includes(tool.id))
-  if (!picked.length) return null
-  const extra = spec.interrupt_on ?? []
-  return (
-    <div className="rounded-xl border bg-card">
-      <div className="border-b px-4 py-3">
-        <div className="font-semibold">{t('실행 전 승인 (Human-in-the-loop)')}</div>
-        <p className="text-xs text-muted-foreground">{t('켜 둔 도구는 실행하기 전에 멈추고 승인함에서 승인을 받아요. 쓰기·발송 도구는 항상 승인을 받아요.')}</p>
-      </div>
-      <ul className="divide-y">
-        {picked.map((tool) => {
-          const always = tool.effect !== 'read'
-          return (
-            <li key={tool.id} className="flex items-center gap-3 px-4 py-2.5 text-sm">
-              <span className="min-w-0 flex-1 truncate">{tool.display_name} <code className="text-xs text-muted-foreground">{tool.id}</code></span>
-              <span className="text-xs text-muted-foreground">{always ? t('{effect} · 항상', { effect: t(EFFECT[tool.effect]) }) : t(EFFECT[tool.effect])}</span>
-              <Switch aria-label={t('{name} 실행 전 승인', { name: tool.display_name })} checked={always || extra.includes(tool.id)} disabled={always}
-                onCheckedChange={(v) => onChange({ ...spec, interrupt_on: v ? [...extra, tool.id] : extra.filter((id) => id !== tool.id) })} />
-            </li>
-          )
-        })}
-      </ul>
-    </div>
-  )
+  return <ToolBrowser catalog={catalog} selected={spec.tools} onChange={(tools) => onChange({ ...spec, tools })} />
 }
 
 // 지식 (RAG): 에이전트가 참고할 문서를 고정한다. 문서 검색 도구가 이 안에서만 찾는다

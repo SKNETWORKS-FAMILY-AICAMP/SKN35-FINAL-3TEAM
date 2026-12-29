@@ -12,6 +12,7 @@ from app.routers import (admin, agents, attachments, auth, chat, collections, co
                          memories, runs, screen_roles, templates, workflows)
 from app.services.agent_execution import AgentExecution
 from app.services.agent_sharing import ShareDenied, ShareError, ShareNotFound
+from app.services.attachments import unreadable_docs
 from app.services.documents import DocumentStore, load_forms
 from app.services.file_forms import load_file_forms
 from app.services.form_fills import FormFills
@@ -62,7 +63,7 @@ async def lifespan(_app: FastAPI):
         _app.state.mcp_hub = McpHub(tools, wrap=wraps[0])  # 관리자가 등록한 MCP 서버의 툴을 같은 목록에 넣고 뺀다
         await _app.state.mcp_hub.start()
         models = load_catalog()
-        stores = build_permission_stores(load_permission_config())
+        stores = build_permission_stores(load_permission_config(), unreadable=unreadable_docs)
         _app.state.policy_checker = stores.checker  # 관리자가 규칙을 바꾸면 캐시를 비운다
         middleware_config = load_middleware_config()
         # 외부 모델 권한·외부 MCP 반출 검사. 툴 → 서버 표는 McpHub 가 관리자 설정대로 그 자리에서 고친다

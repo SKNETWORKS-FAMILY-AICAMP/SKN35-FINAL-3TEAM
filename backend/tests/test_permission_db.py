@@ -159,3 +159,16 @@ async def test_internal_mail_is_denied_when_document_grade_is_above_recipient(se
     unknown = await send("t-same", sources=["1"])
     assert (unknown.decision, unknown.rule_id) == (Decision.DENY, "org-recipient-grade")
     assert "등급을 확인할 수 없어" in unknown.reason
+
+    # 등급이 맞아도 받는 사람이 볼 수 없는 문서면 막는다. 확인할 함수를 넣지 않은 서버에서도 막는다
+    async def unreadable(session, reader_id, doc_ids, owner_id):
+        reader, owner = [await session.scalar(text("SELECT login_id FROM users WHERE id = :i"), {"i": i}) for i in (reader_id, owner_id)]
+        assert owner == "t-alice"
+        return set(doc_ids) if reader == "t-same" else set()
+
+    assert (await send("t-head", label=2, sources=["1"])).rule_id == "org-recipient-access"
+    checker = build_permission_stores(load_permission_config(), sessions, unreadable=unreadable).checker
+    assert (await send("t-head", label=2, sources=["1"])).approver == "t-head"
+    for to in (("t-same",), ("t-head", "t-same")):
+        denied = await send(*to, label=2, sources=["1"])
+        assert (denied.decision, denied.rule_id) == (Decision.DENY, "org-recipient-access")

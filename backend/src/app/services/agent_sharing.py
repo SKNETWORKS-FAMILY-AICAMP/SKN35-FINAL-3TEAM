@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Literal
 
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agents.deep.subagents import load_subagents
@@ -286,6 +286,18 @@ async def decide_share(
                   body=f"{person_label(actor)} 님이 '{agent.name}' 에이전트의 {scope_label} 공유 요청을 {outcome}했습니다.{note}",
                   request=request, agent=agent, status=request.status)
     return request
+
+
+async def stop_agent_sharing(session: AsyncSession, agent: Agent, actor: User) -> None:
+    """공유를 끝내고 만든 사람만 쓰는 에이전트로 되돌린다. 게시 버전과 승인 기록은 남는다."""
+    scope_label = "부서" if agent.scope == "dept" else "전사"
+    agent.scope = "personal"
+    await session.execute(delete(AgentAssignment).where(AgentAssignment.agent_id == agent.id))
+    if agent.owner_user_id != actor.id:
+        session.add(Notification(
+            user_id=agent.owner_user_id, kind="share_result", title="에이전트 공유 종료",
+            body=f"{person_label(actor)} 님이 '{agent.name}' 에이전트의 {scope_label} 공유를 그만뒀습니다. 이제 나만 쓸 수 있습니다.",
+            payload={"agent_id": agent.id, "status": "stopped"}))
 
 
 def _platform_preset(item: Mapping) -> bool:

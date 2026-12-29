@@ -22,7 +22,7 @@ from core.middleware.stack import GuardDeps, load_middleware_config, middleware_
 from core.models import load_catalog
 from core.tools.registry import tool_registry
 from db.engine import get_session
-from db.models import Agent, AgentVersion, Notification, User, WorkflowRun
+from db.models import Agent, AgentVersion, AuditLog, Notification, User, WorkflowRun
 from db.seed_department_policy import seed_department_policy
 from db.seed_org import seed_org
 from permission.store import build_permission_stores, load_permission_config
@@ -167,6 +167,17 @@ async def test_shared_workflow_runs_the_approved_version_as_the_caller(db_sessio
             told = [(n.user_id, n.title) for n in await session.scalars(select(Notification).where(
                 Notification.payload["share_request_id"].astext == share["id"]).order_by(Notification.id))]
         assert told == [(head_id, "워크플로 공유 요청"), (owner_id, "워크플로 공유 요청 승인")]
+
+        # 지우면 공유 요청도 같이 지워지지만, 누가 게시하고 결정하고 지웠는지는 감사 로그에 남는다
+        assert (await owner.delete(url)).status_code == 204
+        async with db_sessions() as session:
+            logs = (await session.scalars(select(AuditLog).where(
+                AuditLog.context["name"].astext == "부서 정리", AuditLog.user_id.in_((head_id, owner_id))).order_by(AuditLog.id))).all()
+        assert [(a.event_type, a.user_id, a.approval) for a in logs] == [
+            ("workflow_published", owner_id, None), ("share_decided", head_id, "approved"), ("workflow_published", owner_id, None),
+            ("share_decided", head_id, "approved"), ("workflow_deleted", owner_id, None)]
+        assert (logs[1].context["requester"]["id"], logs[1].context["version_no"], logs[1].context["scope"]) == (owner_id, 1, "dept")
+        assert all(a.decision is None for a in logs)  # 대시보드의 허용·승인·거부 수에 섞이지 않는다
 
 
 @needs_db
