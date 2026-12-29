@@ -283,6 +283,10 @@ def _knowledge(value: Any, current: list[int], documents: Sequence[Mapping[str, 
     return list(dict.fromkeys(picked))
 
 
+def _ids(value: Any) -> list[str]:
+    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+
+
 EDITABLE = ("system_prompt", "model_id", "tools", "subagents", "middleware", "knowledge")
 
 
@@ -308,8 +312,11 @@ async def draft_edit(model: BaseChatModel, spec: Mapping[str, Any], instruction:
     model_id = answer.get("model_id")
     if model_id in models.models and model_ready(models.models[model_id]):
         edited["model_id"] = model_id
-    if isinstance(answer.get("tools"), list):
-        edited["tools"] = list(dict.fromkeys(t for t in answer["tools"] if t in tools))
+    # 보내는 일을 맡는다고 하고는 tools 에 발송 도구를 빠뜨리는 때가 있어, sends 에 적은 발송 도구는 늘 넣는다
+    sends = [t for t in _ids(answer.get("sends")) if t in tools and (tools[t].metadata or {}).get("effect") == "send"]
+    if isinstance(answer.get("tools"), list) or sends:
+        chosen_tools = answer["tools"] if isinstance(answer.get("tools"), list) else spec.get("tools") or []
+        edited["tools"] = list(dict.fromkeys(t for t in [*_ids(chosen_tools), *sends] if t in tools))
     if isinstance(answer.get("subagents"), list):
         # 모델은 기본 서브에이전트 id 만 고른다. 직접 고른 게시 에이전트는 그대로 둔다
         edited["subagents"] = [*dict.fromkeys(s for s in answer["subagents"] if isinstance(s, str) and s in usable),
