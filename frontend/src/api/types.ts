@@ -66,7 +66,7 @@ export interface ToolOption {
   id: string // tools.yaml 의 키 (AgentSpec.tools 에 저장)
   display_name: string
   effect: ToolEffect
-  needs_approval: boolean // effect 가 approval_required_effects 에 들면 true
+  needs_approval: boolean // 발송 도구와, 스스로 승인을 요구하는 도구면 true. 실제 승인 여부는 정책 규칙이 정한다
   category?: string | null // 업무 분류 (예: 사내 문서·메일·여신). 빌더에서 묶어 보이고 검색한다
   description?: string | null // 한 줄 설명. 빌더에서 도구 이름 아래 보인다
   mcp_server?: string | null // 이 도구를 주는 MCP 서버 id. 사내 내장 도구면 null
@@ -148,7 +148,6 @@ export interface AgentSpec {
   middleware: MiddlewareChoice[]
   model_params?: ModelParams // temperature·최대 출력 토큰·추론 강도
   knowledge?: number[] // 지식(RAG): 고정한 doc.id. 문서 검색 도구가 이 안에서만 찾는다 (agent_knowledge). 비면 권한 안의 전체 문서
-  interrupt_on?: string[] // 실행 전 승인을 받을 읽기 도구 id. 쓰기·발송 도구는 늘 승인이라 여기 넣지 않는다
   icon?: string // 템플릿 spec 에만: 저장할 때 모델이 고른 카드 아이콘 키 (config/template_icons.yaml)
 }
 
@@ -539,7 +538,7 @@ export type LoopNodeData = RunPolicy & {
 export type WaitNodeData = { label: string; mode: 'duration'; minutes: number } | { label: string; mode: 'until'; until: string } // until: 시각 또는 {{…}}
 
 // ── 도구·데이터 ──
-// 도구 하나를 모델 없이 바로 부른다. 쓰기·발송 도구는 권한 미들웨어 승인을 그대로 거친다. 결과는 {{노드id.result}}
+// 도구 하나를 모델 없이 바로 부른다. 권한 검사와 정책 규칙의 승인을 그대로 거친다. 결과는 {{노드id.result}}
 export type ToolNodeData = RunPolicy & { label: string; tool_id: string; args: KeyValue[] }
 // 변수 설정: 값을 새 이름으로 만들거나 바꾼다. {{노드id.key}}
 export type TransformNodeData = { label: string; assignments: (KeyValue & { type: FieldDef['type'] })[] }

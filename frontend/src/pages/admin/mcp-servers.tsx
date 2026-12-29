@@ -15,7 +15,7 @@ import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetT
 import { Switch } from '@/components/ui/switch'
 import { McpHistoryDialog } from '@/features/admin/mcp-history-dialog'
 import { useT } from '@/lib/i18n'
-import { cn, errorMessage, formatTime, GRADES } from '@/lib/utils'
+import { cn, EFFECT, errorMessage, formatTime, GRADES } from '@/lib/utils'
 import { useConfirm } from '@/components/confirm-dialog'
 
 const STATUS: Record<McpStatus, { label: string }> = {
@@ -33,9 +33,6 @@ const TONE: Record<McpStatus, string> = {
   disabled: 'border bg-surface-2 text-muted-foreground',
 }
 const TILES = ['bg-tile-pink', 'bg-tile-yellow', 'bg-tile-orange', 'bg-tile-violet', 'bg-tile-blue', 'bg-tile-cyan', 'bg-tile-green']
-const EFFECTS: { value: ToolEffect; label: string }[] = [
-  { value: 'read', label: '읽기' }, { value: 'write', label: '쓰기 · 승인' }, { value: 'send', label: '발송 · 승인' },
-]
 const blank: McpServerSaveRequest = { id: '', label: '', profile: null, enabled: true, external: true, max_doc_grade: null, tools: [] }
 const NO_DOCS = 'none' // max_doc_grade null
 const failed = (s: McpServer) => s.enabled && s.status !== 'connected'
@@ -140,7 +137,7 @@ function ServerSheet({ server, onClose }: { server: McpServer | null; onClose: (
                 <div className="font-semibold">{t('도구 {n}개', { n: server.tools.length })}</div>
                 {server.error && <span className="text-xs text-destructive">{server.error}</span>}
               </div>
-              <p className="text-xs text-muted-foreground">{t('효과는 도구 이름으로 짐작한 값이에요. 쓰기·발송이면 실행 전에 항상 승인을 받아요. 모르면 쓰기로 두세요.')}</p>
+              <p className="text-xs text-muted-foreground">{t('효과는 도구 이름으로 짐작한 값이에요. 실행을 허용할지, 먼저 승인을 받을지는 정책 규칙이 이 값을 보고 정해요. 모르면 쓰기로 두세요.')}</p>
               <div className="overflow-hidden rounded-xl border">
                 <ul className="divide-y">
                   {server.tools.map((tl) => (
@@ -155,7 +152,7 @@ function ServerSheet({ server, onClose }: { server: McpServer | null; onClose: (
                       )}
                       <Select value={tool(tl.id)?.effect} disabled={server.builtin} onValueChange={(v) => setTool(tl.id, { effect: v as ToolEffect })}>
                         <SelectTrigger className="w-32"><SelectValue /></SelectTrigger>
-                        <SelectContent>{EFFECTS.map((e) => <SelectItem key={e.value} value={e.value}>{t(e.label)}</SelectItem>)}</SelectContent>
+                        <SelectContent>{Object.entries(EFFECT).map(([value, label]) => <SelectItem key={value} value={value}>{t(label)}</SelectItem>)}</SelectContent>
                       </Select>
                       <Switch aria-label={t('{name} 켜기', { name: tl.display_name })} checked={!!tool(tl.id)?.enabled} onCheckedChange={(on) => setTool(tl.id, { enabled: on })} />
                       {naming === tl.id && (
@@ -241,7 +238,7 @@ export default function McpServersPage() {
         <QueryStatus query={q} kind="rows" />
         {servers.map((s) => {
           const on = s.tools.filter((x) => x.enabled)
-          const gated = on.filter((x) => x.effect !== 'read').length
+          const writes = on.filter((x) => x.effect !== 'read').length
           return (
             <article key={s.id} className={cn('flex flex-wrap items-center gap-4 rounded-xl border bg-card px-5 py-4', failed(s) && 'border-warning/70', !s.enabled && 'opacity-60')}>
               <span aria-hidden className={cn('grid size-11 shrink-0 place-items-center rounded-[10px] text-white', TILES[[...s.id].reduce((n, c) => n + c.charCodeAt(0), 0) % TILES.length])}><Plug className="size-5" /></span>
@@ -251,7 +248,7 @@ export default function McpServersPage() {
                   <span className={cn('inline-flex h-6 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium', TONE[s.status])}>
                     <i aria-hidden className="size-1.5 rounded-full bg-current" />{t(STATUS[s.status].label)}
                   </span>
-                  <span className="text-xs text-muted-foreground">{t('도구 {on}/{total}', { on: on.length, total: s.tools.length })}{gated > 0 && ` · ${t('승인 필요 {n}', { n: gated })}`}</span>
+                  <span className="text-xs text-muted-foreground">{t('도구 {on}/{total}', { on: on.length, total: s.tools.length })}{writes > 0 && ` · ${t('쓰기·발송 {n}', { n: writes })}`}</span>
                 </div>
                 <div className="mt-2 flex flex-wrap gap-1.5">
                   {s.tools.slice(0, 6).map((x) => (

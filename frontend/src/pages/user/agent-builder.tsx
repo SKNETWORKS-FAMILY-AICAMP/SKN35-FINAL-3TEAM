@@ -25,11 +25,11 @@ import { agentGlyph } from '@/features/agents/agent-glyph'
 import { StatusPill, Tile } from '@/features/agents/agent-tile'
 import { ToolTile } from '@/features/templates/template-icon'
 import { NlEdit } from '@/features/agents/nl-edit'
-import { ApprovalPanel, KnowledgeStep, ModelParamsPanel, SafetyStep, TeamStep, ToolBrowser } from '@/features/agents/spec-steps'
+import { KnowledgeStep, ModelParamsPanel, SafetyStep, TeamStep, ToolBrowser } from '@/features/agents/spec-steps'
 import { ChatPanel } from '@/features/chat/chat-panel'
 import { ConnectionNotice } from '@/features/connections/connection-notice'
 import { KoreanOnly, useT } from '@/lib/i18n'
-import { cn, errorMessage, formatTime, SCOPE } from '@/lib/utils'
+import { cn, EFFECT, errorMessage, formatTime, SCOPE } from '@/lib/utils'
 
 interface Draft {
   name: string
@@ -305,7 +305,7 @@ function Builder({ agent, catalog, blockedReason }: { agent: AgentDetail; catalo
   const knowledgeDocs = useQuery({ queryKey: ['documents', ''], queryFn: () => api.documents(''), enabled: dialog === 'share' && !!spec.knowledge?.length })
   const personalDocs = knowledgeDocs.data?.filter((d) => d.scope === 'personal' && spec.knowledge?.includes(d.id)).length ?? 0
   const status = dirty ? t('저장 안 한 변경') : agent.has_unpublished_changes ? t('대화에 반영 안 한 변경') : t('저장됨')
-  const setTools = (ids: string[]) => setSpec({ ...spec, tools: ids, interrupt_on: spec.interrupt_on?.filter((id) => ids.includes(id)) })
+  const setTools = (ids: string[]) => setSpec({ ...spec, tools: ids })
 
   return (
     <div className="flex h-full min-h-0">
@@ -413,14 +413,11 @@ function Builder({ agent, catalog, blockedReason }: { agent: AgentDetail; catalo
               <CardHead icon={Wrench} title={t('도구')} sub={t('외부 시스템·사내 데이터 연결')}
                 action={canEdit && <AddButton onClick={() => setPicker('tools')} />} />
               <div className="mt-3 space-y-2">
-                {tools.map((tl) => {
-                  const approval = tl.effect !== 'read' || tl.needs_approval || spec.interrupt_on?.includes(tl.id)
-                  return (
-                    <Row key={tl.id} tile={<ToolTile tool={tl} catalog={catalog} />} title={tl.display_name} sub={tl.description}
-                      badge={approval && <StatusPill tone="warning" className="h-5 px-2 text-[11px]">{t('승인', undefined, '배지')}</StatusPill>}
-                      onRemove={canEdit ? () => setTools(spec.tools.filter((id) => id !== tl.id)) : undefined} />
-                  )
-                })}
+                {tools.map((tl) => (
+                  <Row key={tl.id} tile={<ToolTile tool={tl} catalog={catalog} />} title={tl.display_name} sub={tl.description}
+                    badge={tl.effect !== 'read' && <StatusPill tone="warning" className="h-5 px-2 text-[11px]">{t(EFFECT[tl.effect])}</StatusPill>}
+                    onRemove={canEdit ? () => setTools(spec.tools.filter((id) => id !== tl.id)) : undefined} />
+                ))}
                 {!tools.length && <Empty>{t('연결한 도구가 없어요')}</Empty>}
                 <ConnectionNotice tools={[...spec.tools, ...mates.flatMap((m) => m.tools)]} />
               </div>
@@ -437,7 +434,7 @@ function Builder({ agent, catalog, blockedReason }: { agent: AgentDetail; catalo
                     onRemove={canEdit ? () => setSpec({ ...spec, middleware: spec.middleware.filter((x) => x.key !== m.key) }) : undefined} />
                 ))}
                 {!middleware.length && <Empty>{t('더한 미들웨어가 없어요')}</Empty>}
-                <p className="truncate pt-1 text-xs text-muted-foreground" title={t('권한 검사·문서 등급·개인정보 가리기·쓰기 전 승인은 늘 켜져 있어요.')}>{t('권한·문서 등급·개인정보·쓰기 승인은 늘 켜져 있어요.')}</p>
+                <p className="truncate pt-1 text-xs text-muted-foreground" title={t('권한 검사·문서 등급·개인정보 가리기는 늘 켜져 있어요.')}>{t('권한 검사·문서 등급·개인정보 가리기는 늘 켜져 있어요.')}</p>
               </div>
             </Card>
           </div>
@@ -494,7 +491,6 @@ function Builder({ agent, catalog, blockedReason }: { agent: AgentDetail; catalo
         {side === 'settings' && (
           <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
             {model?.params ? <ModelParamsPanel spec={spec} model={model} onChange={setSpec} /> : <p className="text-[13px] text-muted-foreground">{t('이 모델은 조정할 파라미터가 없어요.')}</p>}
-            <ApprovalPanel spec={spec} catalog={catalog} onChange={setSpec} />
             {agent.latest_version_no && <ChatButton agentId={agent.id}>{t('대화하기')}</ChatButton>}
           </div>
         )}
@@ -505,7 +501,7 @@ function Builder({ agent, catalog, blockedReason }: { agent: AgentDetail; catalo
       <PickerDialog open={picker === 'team'} onOpenChange={(o) => setPicker(o ? 'team' : null)} title={t('서브에이전트')} description={t('메인 에이전트가 맡길 일이 있는 서브에이전트만 골라요.')}>
         <TeamStep spec={spec} catalog={catalog} onChange={setSpec} agentId={agent.id} />
       </PickerDialog>
-      <PickerDialog open={picker === 'middleware'} onOpenChange={(o) => setPicker(o ? 'middleware' : null)} title={t('미들웨어')} description={t('권한 검사·문서 등급·개인정보 가리기·쓰기 전 승인은 늘 켜져 있어요. 여기서는 더할 것만 골라요.')}>
+      <PickerDialog open={picker === 'middleware'} onOpenChange={(o) => setPicker(o ? 'middleware' : null)} title={t('미들웨어')} description={t('권한 검사·문서 등급·개인정보 가리기는 늘 켜져 있어요. 여기서는 더할 것만 골라요.')}>
         <SafetyStep spec={spec} catalog={catalog} onChange={setSpec} />
       </PickerDialog>
       <PickerDialog open={picker === 'knowledge'} onOpenChange={(o) => setPicker(o ? 'knowledge' : null)} title={t('지식 문서')} description={t('고른 문서 안에서만 찾아 답해요. 비워 두면 권한 안의 전체 사내 문서를 찾아요.')}>
@@ -663,7 +659,7 @@ function ToolPickerBody({ catalog, initial, onCancel, onApply }: { catalog: Cata
     <>
       <DialogHeader className="px-6 pt-6 pb-4">
         <DialogTitle className="text-xl">{t('도구 추가')}</DialogTitle>
-        <DialogDescription>{t('에이전트가 쓸 도구를 고르세요. 승인 필요 도구는 실행 직전에 사용자에게 먼저 물어봐요.')}</DialogDescription>
+        <DialogDescription>{t('에이전트가 쓸 도구를 고르세요. 실행 전에 승인이 필요한지는 회사 정책 규칙이 정해요.')}</DialogDescription>
       </DialogHeader>
       <div className="min-h-0 flex-1 overflow-y-auto border-t px-6 py-5">
         <ToolBrowser catalog={catalog} selected={picked} onChange={setPicked} />

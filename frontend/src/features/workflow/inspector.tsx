@@ -560,7 +560,7 @@ export function Inspector({ node, before, inputs, usedBy, newInput, agents, user
             <ToolPicker tools={tools} value={node.data.tool_id} onChange={(o) => set({
               tool_id: o.id, label: labelFor(tool?.display_name, o.display_name), args: node.data.args.filter((a) => o.params?.some((p) => p.name === a.key)), // 이름이 같은 값은 남긴다
             })} />
-            {tool?.needs_approval && <p className="rounded-md bg-warning/10 px-2 py-1.5 text-xs text-warning">{t('쓰기·발송 도구라 실행 전에 승인을 받아요.')}</p>}
+            {tool?.needs_approval && <p className="rounded-md bg-warning/10 px-2 py-1.5 text-xs text-warning">{t('이 도구는 실행 전에 승인을 받아요.')}</p>}
           </Section>
           {tool && (
             <Section title="도구에 넘길 값">
