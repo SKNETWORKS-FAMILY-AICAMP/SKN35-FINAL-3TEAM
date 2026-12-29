@@ -26,7 +26,7 @@ from app.services.workflow_sharing import request_workflow_share, share_states, 
 from app.services.workflow_triggers import EVENT_VALUES, next_schedule
 from core.models import load_catalog
 from db.models import (
-    ApprovalRequest, Dept, MailAccount, Notification, User, Workflow, WorkflowRelease, WorkflowRun,
+    ApprovalRequest, AuditLog, Dept, MailAccount, Notification, User, Workflow, WorkflowRelease, WorkflowRun,
     WorkflowShareRequest as Share, WorkflowTrigger,
 )
 
@@ -281,7 +281,7 @@ async def stop_workflow_run(run_id: UUID, run: MyRun, user: CurrentUser, session
 
 
 @router.delete("/{workflow_id}", status_code=204)
-async def delete_workflow(workflow: Owned, session: Database, live: Live):
+async def delete_workflow(workflow: Owned, user: CurrentUser, session: Database, live: Live):
     await session.refresh(workflow, with_for_update=True)
     runs = list(await session.execute(select(WorkflowRun.id, WorkflowRun.status)
                                      .where(WorkflowRun.workflow_id == workflow.id).with_for_update()))
@@ -290,6 +290,8 @@ async def delete_workflow(workflow: Owned, session: Database, live: Live):
     threads = [str(run_id) for run_id, _ in runs]
     if threads:
         await session.execute(delete(ApprovalRequest).where(ApprovalRequest.thread_id.in_(threads)))
+    session.add(AuditLog(event_type="workflow_deleted", user_id=user.id, target_type="workflow",
+                         context={"workflow_id": str(workflow.id), "name": workflow.name}))
     await session.delete(workflow)
     await session.flush()
     for thread_id in threads:
@@ -489,6 +491,8 @@ async def publish(workflow: Owned, user: CurrentUser, session: Database, body: R
     await session.refresh(release)
     result = release_out(release, {"id": user.id, "name": user.name, "dept_name": await session.scalar(
         select(Dept.name).where(Dept.id == user.dept_id))})
+    session.add(AuditLog(event_type="workflow_published", user_id=user.id, target_type="workflow",
+                         context={"workflow_id": str(workflow.id), "name": workflow.name, "release_no": release.release_no}))
     await session.commit()
     return result
 

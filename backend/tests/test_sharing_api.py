@@ -8,7 +8,7 @@ from sqlalchemy import select, update
 from app.main import app
 from app.services.auth import hash_password
 from db.engine import get_session
-from db.models import Agent, AgentShareRequest, User
+from db.models import Agent, AgentShareRequest, AuditLog, User
 from db.seed_org import seed_org
 from tests.conftest import needs_db
 
@@ -116,6 +116,10 @@ async def test_company_share_removes_creators_edit_permission(db_sessions, alrea
             owner_login = await session.scalar(select(User.login_id).where(User.id == agent.owner_user_id))
             assert agent.scope == "company" and owner_login == creator
             assert saved.dept_approved_at is None and saved.decided_at is not None
+            logs = await session.execute(select(AuditLog.event_type, User.login_id, AuditLog.approval).join(
+                User, User.id == AuditLog.user_id).where(AuditLog.agent_id == agent.id).order_by(AuditLog.id))
+            before = [("share_decided", head, "approved"), ("share_decided", admin, "rejected")] if already_shared else []
+            assert [tuple(log) for log in logs] == [("agent_published", creator, None), *before, ("share_decided", admin, "approved")]
     finally:
         app.dependency_overrides.pop(get_session)
 

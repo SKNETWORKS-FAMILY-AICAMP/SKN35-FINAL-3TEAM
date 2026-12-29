@@ -429,6 +429,7 @@ export interface Approval {
   created_at: ISODate
   decided_at: ISODate | null
   decided_by: UserRef | null
+  decision_comment: string | null // 결정한 사유 (요청한 사람도 본다)
 }
 
 // GET /api/approvals?box=to_decide|requested&status=pending|done

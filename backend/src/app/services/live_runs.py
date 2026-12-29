@@ -46,6 +46,7 @@ from core.run_context import RunContext, knowledge_of
 from db.engine import session_scope
 from db.models import (Agent, AgentVersion, ApprovalRequest, AuditLog, ChatSession, Dept, Notification, User, Workflow,
                        WorkflowRun)
+from permission.store import as_uuid
 
 logger = logging.getLogger(__name__)
 
@@ -127,13 +128,6 @@ class ThreadEvents:
 
 # ── 화면에 보낼 모양 ──
 
-def as_uuid(value: str) -> uuid.UUID | None:
-    try:
-        return uuid.UUID(value)
-    except ValueError:
-        return None
-
-
 async def notify_approvers(session: AsyncSession, approvals: Sequence[ApprovalRequest]) -> None:
     """워크플로 승인 단계가 열리면 결정할 사람 알림함에 남긴다. 알림을 열면 바로 승인·거절할 수 있다 (payload.approval_id).
     같은 승인으로 두 번 알리지 않는다."""
@@ -178,6 +172,7 @@ async def approvals_out(session: AsyncSession, approvals: Sequence[ApprovalReque
         "requester": users.get(a.requester_user_id), "approver": users.get(a.approver_user_id),
         "tool_name": a.tool_name, "title": a.title, "payload": a.payload, "reason": a.reason, "status": a.status,
         "created_at": a.created_at, "decided_at": a.decided_at, "decided_by": users.get(a.decided_by),
+        "decision_comment": a.payload.get("decision_comment"),
     } for a in approvals]
 
 

@@ -36,6 +36,7 @@ from core.run_context import RunContext, knowledge_of
 from db.models import (Agent, AgentShareRequest, AgentTemplate, AgentVersion, AuditLog, ChatSession, Dept, Doc, User,
                        Workflow, WorkflowRelease, WorkflowShareRequest)
 from permission.contracts import ADMIN, DEPT_HEAD, Decision
+from permission.store import audit_text
 
 router = APIRouter(prefix="/api", tags=["agent sharing"])
 
@@ -454,6 +455,8 @@ async def publish_agent(agent_id: int, user: CurrentUser, session: Database, req
     if screened and screened["flagged"]:  # 게시는 막지 않는다 (본인만 쓰는 버전). 공유 요청은 막는다 (agent_sharing)
         session.add(AuditLog(event_type="prompt_risk", user_id=user.id, agent_id=agent_id,
                              target_type="agent_version", target_id=version, context=screened))
+    session.add(AuditLog(event_type="agent_published", user_id=user.id, agent_id=agent_id, target_type="agent",
+                         target_id=agent_id, context={"name": agent.name, "version_no": version}))
     await session.commit()
     return {"agent_id": agent_id, "version_no": version, "safeguard": screened}
 
@@ -613,5 +616,11 @@ async def review_share(request_id: ShareId, body: DecisionIn, user: CurrentUser,
     else:
         share = await decide_share(session, int(request_id), user.login_id, body.approved, body.comment)
         (result,) = await shares_out(session, [share], user)
+    session.add(AuditLog(  # 에이전트·워크플로를 지우면 공유 요청도 지워지므로 결정은 감사 로그에도 남긴다
+        event_type="share_decided", user_id=user.id, agent_id=share.agent_id if result["kind"] == "agent" else None,
+        approval=share.status, reason=audit_text(share.decision_comment), target_type=f"{result['kind']}_share_request",
+        target_id=share.id, context={"kind": result["kind"], "name": result["name"], "version_no": result["version_no"],
+                                     "scope": share.requested_scope,
+                                     "requester": {"id": share.requester_id, "name": (result["requester"] or {}).get("name")}}))
     await session.commit()
     return result

@@ -12,6 +12,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, replace
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -204,11 +205,25 @@ class Clipper:
         return value
 
 
+def audit_clipper(config: PermissionConfig) -> Clipper:
+    return Clipper(config.audit_max_chars, config.mask_patterns, config.mask_text)
+
+
+@cache
+def _default_clipper() -> Clipper:
+    return audit_clipper(load_permission_config())
+
+
+def audit_text(value: str | None) -> str | None:
+    """사람이 적은 글(승인·거절 사유)을 감사 로그에 남길 모양으로. 고칠 수 없는 기록이라 개인정보를 가리고 남긴다."""
+    return _default_clipper()((value or "").strip()) or None
+
+
 def _as_int(value: str | None) -> int | None:
     return int(value) if value is not None and value.isdigit() else None
 
 
-def _as_uuid(value: str | None) -> uuid.UUID | None:
+def as_uuid(value: str | None) -> uuid.UUID | None:
     try:
         return uuid.UUID(value) if value else None
     except ValueError:
@@ -227,8 +242,8 @@ class DbAuditLogger:
         return {
             "event_type": record.event_type,
             "call_id": call.call_id,
-            "session_id": _as_uuid(call.session_id),
-            "run_id": _as_uuid(call.run_id),
+            "session_id": as_uuid(call.session_id),
+            "run_id": as_uuid(call.run_id),
             "user_id": user_pk,
             "agent_id": _as_int(call.agent_id),
             "tool_name": call.tool_name,
@@ -286,7 +301,7 @@ def build_permission_stores(config: PermissionConfig, sessions: SessionFactory =
     unreadable: 받는 사람이 볼 수 없는 문서를 찾는 함수. 없으면 사내 문서를 읽은 실행의 메일은 모두 막는다."""
     return PermissionStores(
         checker=DepartmentPolicyChecker(sessions, config, unreadable),
-        audit=DbAuditLogger(Clipper(config.audit_max_chars, config.mask_patterns, config.mask_text), sessions),
+        audit=DbAuditLogger(audit_clipper(config), sessions),
         doc_grades=db_doc_grades(sessions),
     )
 

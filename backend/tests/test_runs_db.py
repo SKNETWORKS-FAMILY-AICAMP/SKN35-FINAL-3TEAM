@@ -99,9 +99,42 @@ async def test_approve_or_reject_then_resume(sessions, outcome, sent, reply):
     assert (done.status, done.reply, executed) == ("completed", reply, sent)
     assert (await approval_rows(sessions, "th-1"))[0][2:] == (outcome, "메일 보내기 실행 승인", "send_mail", True)
     async with sessions() as s:
-        audit = (await s.execute(text("SELECT approval, executed FROM audit_log WHERE tool_name = 'send_mail' "
-                                    "AND user_id = (SELECT id FROM users WHERE login_id = 't-alice')"))).all()
-    assert [tuple(r) for r in audit] == [(outcome, outcome == "approved")]
+        audit = (await s.execute(text("SELECT event_type, approval, executed FROM audit_log WHERE tool_name = 'send_mail' "
+                                    "AND user_id = (SELECT id FROM users WHERE login_id = 't-alice') ORDER BY id"))).all()
+    assert [tuple(r) for r in audit] == [("approval_decided", outcome, False), ("tool_call", outcome, outcome == "approved")]
+
+
+@needs_db
+async def test_decision_and_reason_outlive_the_approval_request(sessions):
+    """승인 요청이 지워져도 누가·무엇을·왜 결정했는지 감사 로그에 남는다. 사유의 개인정보는 가리고, 실패한 결정은 남기지 않는다."""
+    store = DbApprovalStore(sessions)
+    thread = str(uuid.uuid4())
+    ids = [await store.open(ticket_from_interrupt(Interrupt(value={
+        "type": "approval", "tool": "send_mail", "display_name": "메일 보내기", "call_id": f"c{n}", "approver": "t-eve",
+        "arguments": {"subject": "초안"}, "editable": {"subject": {"max_length": 10}}}, id=f"i-{n}"), thread, ALICE)) for n in (1, 2)]
+    with pytest.raises(ApprovalError):
+        await store.decide(ids[0], "t-alice", "rejected", comment="권한 없는 사람")
+    await store.decide(ids[0], "t-eve", "rejected", comment="  받는 사람이 틀렸어요. 010-1234-5678 로 연락 주세요  ")
+    with pytest.raises(ApprovalError, match="이미"):
+        await store.decide(ids[0], "t-eve", "approved")
+    await store.decide(ids[1], "t-eve", "approved", {"subject": "고친 제목"}, comment="  ")
+
+    async with sessions() as s:
+        payloads = (await s.scalars(text("SELECT payload FROM approval_request WHERE thread_id = :t ORDER BY id")
+                                    .columns(payload=JSONB), {"t": thread})).all()
+        await s.execute(text("DELETE FROM approval_request WHERE thread_id = :t"), {"t": thread})
+        await s.commit()
+        logs = (await s.execute(text("""
+            SELECT u.login_id, a.tool_name, a.call_id, a.approval, a.reason, a.decision, a.executed, a.target_id, a.context
+            FROM audit_log a JOIN users u ON u.id = a.user_id WHERE a.run_id = CAST(:t AS UUID) ORDER BY a.id""")
+                                .columns(context=JSONB), {"t": thread})).all()
+        alice = (await s.execute(text("SELECT id, name FROM users WHERE login_id = 't-alice'"))).one()
+    assert payloads[0]["decision_comment"] == "받는 사람이 틀렸어요. 010-1234-5678 로 연락 주세요"  # 요청한 사람에게는 그대로
+    assert "decision_comment" not in payloads[1]
+    about = {"name": "메일 보내기 실행 승인", "requester": {"id": alice.id, "name": alice.name}}
+    assert [tuple(log) for log in logs] == [
+        ("t-eve", "send_mail", "c1", "rejected", "받는 사람이 틀렸어요. [가림] 로 연락 주세요", None, False, ids[0], about),
+        ("t-eve", "send_mail", "c2", "approved", None, None, False, ids[1], {**about, "approval_edits": ["subject"]})]
 
 
 @needs_db

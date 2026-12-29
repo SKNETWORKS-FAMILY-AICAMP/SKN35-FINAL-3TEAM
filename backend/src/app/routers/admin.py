@@ -401,11 +401,11 @@ async def audit_logs(
         output = StringIO(newline="")
         writer = csv.writer(output)
         writer.writerow(("id", "ts", "user_id", "user_name", "department", "agent", "event_type",
-                         "actor", "tool_name", "decision", "rule_id", "tool_ok"))
+                         "actor", "tool_name", "decision", "rule_id", "tool_ok", "approval", "reason"))
         for log, name, dept, agent in rows:
             writer.writerow(_csv_cell(value) for value in (
                 log.id, log.ts.isoformat(), log.user_id, name, dept, agent, log.event_type,
-                _actor_text(log.context), log.tool_name, log.decision, log.rule_id, log.tool_ok,
+                _actor_text(log.context), log.tool_name, log.decision, log.rule_id, log.tool_ok, log.approval, log.reason,
             ))
         return Response("\ufeff" + output.getvalue(), media_type="text/csv",
                         headers={"Content-Disposition": 'attachment; filename="audit-logs.csv"'})

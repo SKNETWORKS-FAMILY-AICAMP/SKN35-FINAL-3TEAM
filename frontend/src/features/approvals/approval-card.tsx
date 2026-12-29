@@ -246,7 +246,12 @@ function DecidedLine({ approval }: { approval: Approval }) {
   const lang = useLang()
   if (!approval.decided_by) return null
   const who = { name: approval.decided_by.name, time: formatTime(approval.decided_at, lang) }
-  return <p className="text-[13px] text-muted-foreground">{toolOf(approval).edits ? t('{name} 님이 {time}에 내용을 고쳐서 승인했어요.', who) : t('{name} 님이 {time}에 결정했어요.', who)}</p>
+  return (
+    <div className="grid gap-1.5 text-[13px]">
+      <p className="text-muted-foreground">{toolOf(approval).edits ? t('{name} 님이 {time}에 내용을 고쳐서 승인했어요.', who) : t('{name} 님이 {time}에 결정했어요.', who)}</p>
+      {approval.decision_comment && <p className="rounded-lg bg-surface-2 px-3 py-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{t('사유: {text}', { text: approval.decision_comment })}</p>}
+    </div>
+  )
 }
 
 // 채팅 안·워크플로 실행 화면의 카드
@@ -295,9 +300,9 @@ export function ApprovalCard({ approval: initial, compact }: { approval: Approva
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{t('이 요청을 거절할까요?')}</DialogTitle>
-            <DialogDescription>{t('이 작업은 실행되지 않아요. 적은 사유는 아직 요청자에게 전달되지 않으니 따로 알려 주세요.')}</DialogDescription>
+            <DialogDescription>{t('이 작업은 실행되지 않아요. 적은 사유는 요청한 사람도 볼 수 있어요.')}</DialogDescription>
           </DialogHeader>
-          <Textarea placeholder={t('거절 사유 (선택)')} value={comment} onChange={(e) => setComment(e.target.value)} />
+          <Textarea placeholder={t('거절 사유 (선택, 요청한 사람도 볼 수 있어요)')} value={comment} onChange={(e) => setComment(e.target.value)} />
           <DialogFooter>
             <Button variant="outline" onClick={() => setRejecting(false)}>{t('취소')}</Button>
             <Button variant="destructive" disabled={decide.isPending}
@@ -380,7 +385,7 @@ export function ApprovalDetail({ approval: initial }: { approval: Approval }) {
 
       {canDecide && (
         <footer className="flex items-center gap-2.5 border-t bg-surface-2/60 px-5 py-3.5">
-          <input value={comment} onChange={(e) => setComment(e.target.value)} placeholder={t('거절 사유 (선택, 요청자에게는 전달되지 않아요)')} aria-label={t('거절 사유')}
+          <input value={comment} onChange={(e) => setComment(e.target.value)} placeholder={t('거절 사유 (선택, 요청한 사람도 볼 수 있어요)')} aria-label={t('거절 사유')}
             className="h-9 min-w-0 flex-1 rounded-lg border bg-card px-3 text-[13px] outline-none placeholder:text-muted-foreground focus:border-ring" />
           <Button variant="ghost" disabled={decide.isPending} onClick={() => decide.mutate({ outcome: 'rejected', comment })}>{t('거절')}</Button>
           <EditButton approval={approval} editable={editable} decide={decide} />

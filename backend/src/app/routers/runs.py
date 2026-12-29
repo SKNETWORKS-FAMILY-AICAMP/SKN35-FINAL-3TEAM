@@ -29,7 +29,7 @@ Live = Annotated[LiveRuns, Depends(live_runs)]
 
 class DecisionIn(BaseModel):
     outcome: Literal["approved", "rejected"]
-    comment: str | None = Field(default=None, max_length=2000)  # 지금은 저장할 칸이 없어 받기만 한다
+    comment: str | None = Field(default=None, max_length=2000)  # 결정한 사유. 요청한 사람도 본다
     edits: dict[str, str] | None = None  # 승인하면서 고친 글 인자 (payload.editable 에 있는 것만)
 
 
@@ -74,7 +74,7 @@ async def get_approval(approval_id: int, user: CurrentUser, session: Database):
 async def decide(approval_id: int, body: DecisionIn, user: CurrentUser, session: Database, live: Live):
     await _visible(session, user, approval_id)
     try:
-        decided = await live.execution.runner.approvals.decide(approval_id, user.login_id, body.outcome, body.edits)
+        decided = await live.execution.runner.approvals.decide(approval_id, user.login_id, body.outcome, body.edits, body.comment)
     except ApprovalEditError as error:
         raise HTTPException(422, str(error)) from error
     except ApprovalError as error:

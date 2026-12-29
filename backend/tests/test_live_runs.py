@@ -26,7 +26,7 @@ from core.models import load_catalog
 from core.tools.registry import tool_registry
 from db.engine import get_session
 from db.models import (
-    Agent, AgentVersion, ApprovalRequest, ChatSession, Doc, DocVersion, Notification, User, Workflow, WorkflowRun,
+    Agent, AgentVersion, ApprovalRequest, AuditLog, ChatSession, Doc, DocVersion, Notification, User, Workflow, WorkflowRun,
 )
 from db.seed_org import seed_org
 from db.seed_department_policy import seed_department_policy
@@ -426,14 +426,24 @@ async def test_chat_waits_for_tool_approval_then_resumes_after_decision(db_sessi
             pending = (await client.get("/api/approvals?box=to_decide&status=pending")).json()
             assert [a["id"] for a in pending] == [required["id"]]
 
-            decided = await client.post(f"/api/approvals/{required['id']}/decision", json={"outcome": "approved"})
+            decided = await client.post(f"/api/approvals/{required['id']}/decision", json={"outcome": "approved", "comment": "확인했어요"})
             assert decided.status_code == 200 and decided.json()["resumed"] is True
+            mine = (await client.get("/api/approvals?box=requested&status=done")).json()
+            assert [(a["id"], a["decision_comment"]) for a in mine] == [(required["id"], "확인했어요")]
             assert decided.json()["approval"]["status"] == "approved"
             events = await events_until_finished(live, chat["id"], runs=2)
             assert events[-1] == {"type": "run_finished", "status": "completed"} and executed == ["send_mail"]
             assert [e["text"] for e in events if e["type"] == "message_delta"][-1] == "보냈어요"
             again = await client.post(f"/api/approvals/{required['id']}/decision", json={"outcome": "approved"})
             assert again.status_code == 409
+
+            # 대화를 지우면 승인 요청도 지워지지만, 누가 왜 승인했는지는 감사 로그에 남는다
+            assert (await client.delete(f"/api/chat/sessions/{chat['id']}")).status_code == 204
+            async with db_sessions() as session:
+                assert await session.get(ApprovalRequest, required["id"]) is None
+                log = (await session.scalars(select(AuditLog).where(AuditLog.event_type == "approval_decided",
+                                                                    AuditLog.run_id == UUID(chat["id"])))).one()
+            assert (log.user_id, log.tool_name, log.approval, log.reason) == (user.id, "send_mail", "approved", "확인했어요")
     finally:
         app.dependency_overrides.pop(get_session)
         app.state.live_runs = None
