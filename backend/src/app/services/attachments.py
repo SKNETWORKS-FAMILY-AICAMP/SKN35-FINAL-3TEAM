@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import and_, delete, exists, func, or_, select, update
@@ -17,10 +18,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.services.agent_sharing import ShareDenied, ShareError, ShareNotFound
+from app.services.auth import principal_for
 from app.services.doc_intake import PERSONAL
 from app.services.uploads import UNUSED_DAYS
 from core.safeguard import hide_flagged
 from db.models import MAX_GRADE, Chunk, Dept, Doc, DocFile, DocShare, DocVersion, IngestJob, User, UserRole
+from knowledge.retrieval import doc_conditions, principal_access
 from permission.contracts import DEPT_HEAD
 
 OPEN = ("pending", "active")
@@ -67,6 +70,27 @@ def knowledge_docs(login_id: str, dept_id: int | None, security_grade: int, dept
                    or_(Doc.owner_user_id == user_id, shared))
     return and_(visible,
                 or_(Doc.owner_user_id != user_id, Doc.category == LIBRARY_CATEGORY))
+
+
+async def unreadable_docs(session: AsyncSession, reader_id: int, doc_ids: Iterable[str], owner_id: int) -> set[str]:
+    """실행이 읽은 문서(doc_ids) 가운데 reader 가 지금 볼 수 없는 것. 검색과 같은 조건이라 부서·등급·공유·삭제가 바로 반영되고,
+    지운 문서나 모르는 번호도 볼 수 없는 것으로 본다.
+    owner 가 올린 개인 문서(첨부·내 문서)는 넣지 않는다: 부서 문서가 아니라 본인이 넘기는 것이므로 등급만 본다 (permission/store.py)."""
+    wanted = {str(i) for i in doc_ids}
+    numbers = {int(i) for i in wanted if i.isdecimal()}
+    reader = await session.get(User, reader_id)
+    if reader is None or not numbers:
+        return wanted
+    allowed = [and_(Doc.scope == PERSONAL, Doc.owner_user_id == owner_id), visible_to(reader)]
+    principal = await principal_for(session, reader)
+    if (access := principal_access(principal)) is not None:
+        personal = knowledge_docs(principal.user_id, access.dept_id, access.security_grade, access.dept_ids,
+                                  dict(access.dept_grades))
+        allowed.append(and_(*doc_conditions(**access._asdict(), personal=personal)))
+    found = await session.scalars(
+        select(Doc.id).outerjoin(DocVersion, and_(DocVersion.doc_id == Doc.id, DocVersion.is_current))
+        .where(Doc.id.in_(numbers), or_(*allowed)))
+    return wanted - {str(i) for i in found}
 
 
 def _rows():

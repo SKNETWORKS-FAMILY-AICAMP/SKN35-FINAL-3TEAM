@@ -83,6 +83,7 @@ export const EN_ADMIN_A: Record<string, string> = {
   '정책 변경': 'Policy change',
   '정책 판단': 'Policy evaluation',
   '기억 저장': 'Memory saved',
+  '문서 내용 전달': 'Document content delivered',
   '실행 안 됨': 'Not run',
 
   // 정책 규칙 (pages/admin/policies.tsx)

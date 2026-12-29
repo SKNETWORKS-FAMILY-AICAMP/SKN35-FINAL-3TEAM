@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -19,7 +19,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import load_yaml
-from db.models import AuditLog, Doc, PolicyRule as PolicyRuleRow
+from db.models import AuditLog, Doc, PolicyRule as PolicyRuleRow, User
 from permission.checker import CachedPolicyChecker, rule_matches
 from permission.contracts import AuditRecord, Condition, Decision, PermissionResult, PolicyRule, ToolCall
 
@@ -81,25 +81,38 @@ STRICTNESS = {Decision.ALLOW: 0, Decision.ASK: 1, Decision.DENY: 2}
 SUPERVISED_RULES = {"org-internal-mail", "org-credit-submit"}  # 이 규칙의 승인은 상급 승인자가 본다
 
 
-def recipient_grade_denial(envelope: Mapping[str, Any], recipient_grades: Iterable[int]) -> PermissionResult | None:
+# (세션, 볼 사람 users.id, 문서 번호들, 보내는 사람 users.id) → 그중 볼 수 없는 문서 번호 (app/services/attachments.unreadable_docs)
+UnreadableDocs = Callable[[AsyncSession, int, Iterable[str], int], Awaitable[Collection[str]]]
+
+
+async def recipient_denial(session: AsyncSession, envelope: Mapping[str, Any], recipient_ids: Collection[int], sender_id: int,
+                           unreadable: UnreadableDocs | None) -> PermissionResult | None:
     """이번 실행이 읽은 문서(envelope: label·sources)를 받는 사람에게 보내도 되는지. 안 되면 거부, 되면 None.
-    메일 발송과 워크플로 알림함이 같이 쓴다."""
-    grade = envelope.get("label")
-    if (grade is not None and type(grade) is not int) or (grade is None and envelope.get("sources")):
+    등급이 맞아도 받는 사람이 직접 찾아 볼 수 없는 문서(다른 부서 문서·지운 문서)면 막는다. unreadable 이 없으면 확인할 수 없으므로 막는다.
+    메일 발송과 워크플로 알림·승인 요청이 같이 쓴다."""
+    grade, sources = envelope.get("label"), envelope.get("sources") or []
+    recipient_grades = (await session.scalars(select(User.security_grade).where(User.id.in_(recipient_ids)))).all()
+    if (grade is not None and type(grade) is not int) or (grade is None and sources):
         return PermissionResult(Decision.DENY, "읽은 문서의 등급을 확인할 수 없어 보낼 수 없습니다.", "org-recipient-grade")
     if grade is not None and grade > min(recipient_grades):
         # 누구의 등급이 낮은지는 알리지 않는다 (남의 열람 등급을 떠볼 수 없게)
         return PermissionResult(Decision.DENY, "읽은 문서의 등급이 받는 사람의 열람 등급보다 높아 보낼 수 없습니다. "
                                 "받는 사람이 여러 명이면 한 명만 등급이 낮아도 보낼 수 없습니다.", "org-recipient-grade")
+    if sources:
+        for recipient_id in recipient_ids:
+            if unreadable is None or await unreadable(session, recipient_id, sources, sender_id):
+                return PermissionResult(Decision.DENY, "받는 사람이 볼 수 없는 문서를 읽은 내용이라 보낼 수 없습니다. "
+                                        "받는 사람이 여러 명이면 한 명만 볼 수 없어도 보낼 수 없습니다.", "org-recipient-access")
     return None
 
 
 class DepartmentPolicyChecker(CachedPolicyChecker):
     """Resolve department-policy approvals using current staff and mail records."""
 
-    def __init__(self, sessions: SessionFactory, config: PermissionConfig) -> None:
+    def __init__(self, sessions: SessionFactory, config: PermissionConfig, unreadable: UnreadableDocs | None = None) -> None:
         super().__init__(db_rule_source(sessions), config.default_decision, config.policy_cache_seconds)
         self.sessions = sessions
+        self.unreadable = unreadable
 
     async def _matching(self, call: ToolCall, modes: tuple[str, ...]) -> list[tuple[str, PolicyRule]]:
         async with self.sessions() as session:
@@ -135,16 +148,17 @@ class DepartmentPolicyChecker(CachedPolicyChecker):
                 recipients = [address for key in ("to", "cc", "bcc") for address in (call.arguments.get(key) or [])]
                 if not recipients or any(not isinstance(address, str) for address in recipients):
                     return PermissionResult(Decision.DENY, "내부 수신자를 확인할 수 없습니다.", "org-unverified-recipient")
-                grades = (await session.execute(text("""
-                    SELECT lower(m.email), min(u.security_grade)
+                owners = (await session.execute(text("""
+                    SELECT lower(m.email) AS email, u.id
                     FROM mail_account m JOIN users u ON u.id = m.owner_user_id
                     WHERE u.is_active AND lower(m.email) = ANY(:addresses)
-                    GROUP BY lower(m.email)
                 """), {"addresses": [address.strip().lower() for address in recipients]})).all()
-                recipient_grades = dict(grades)
-                if any(address.strip().lower() not in recipient_grades for address in recipients):
+                known = {row.email for row in owners}
+                if any(address.strip().lower() not in known for address in recipients):
                     return PermissionResult(Decision.DENY, "확인된 내부 메일 주소로만 발송할 수 있습니다.", "org-unverified-recipient")
-                if denied := recipient_grade_denial(call.context.get("envelope", {}), recipient_grades.values()):
+                sender_id = await session.scalar(select(User.id).where(User.login_id == call.principal.user_id))
+                if denied := await recipient_denial(session, call.context.get("envelope", {}), {row.id for row in owners},
+                                                    sender_id, self.unreadable):
                     return denied
 
             approver = await session.scalar(text("""
@@ -266,10 +280,12 @@ class PermissionStores:
     doc_grades: Callable
 
 
-def build_permission_stores(config: PermissionConfig, sessions: SessionFactory = _default_sessions) -> PermissionStores:
-    """서버가 뜰 때 한 번 만든다. GuardDeps(checker, audit, doc_grades=…) 에 넣는다."""
+def build_permission_stores(config: PermissionConfig, sessions: SessionFactory = _default_sessions, *,
+                            unreadable: UnreadableDocs | None = None) -> PermissionStores:
+    """서버가 뜰 때 한 번 만든다. GuardDeps(checker, audit, doc_grades=…) 에 넣는다.
+    unreadable: 받는 사람이 볼 수 없는 문서를 찾는 함수. 없으면 사내 문서를 읽은 실행의 메일은 모두 막는다."""
     return PermissionStores(
-        checker=DepartmentPolicyChecker(sessions, config),
+        checker=DepartmentPolicyChecker(sessions, config, unreadable),
         audit=DbAuditLogger(Clipper(config.audit_max_chars, config.mask_patterns, config.mask_text), sessions),
         doc_grades=db_doc_grades(sessions),
     )

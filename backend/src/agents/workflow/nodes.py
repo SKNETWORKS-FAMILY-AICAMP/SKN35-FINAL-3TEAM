@@ -475,7 +475,7 @@ def agent_node(node_id: str, data: AgentData, agent: PublishedAgent, timeout: fl
     return policy(node_id, data, run)
 
 
-# (승인자 users.id, run_id, 읽은 문서 label·sources). 승인자가 볼 수 없는 등급이면 StepError
+# (승인자 users.id, run_id, 읽은 문서 label·sources). 승인자가 볼 수 없는 문서면 StepError
 ApproverCheck = Callable[[int, str | None, Mapping[str, Any]], Awaitable[None]]
 
 
@@ -483,7 +483,7 @@ def approval_node(node_id: str, data: ApprovalData, approver: str | None, has_re
                   check: ApproverCheck | None = None) -> Node:
     """사람 승인. 승인 대기함(kind workflow_step)에 쌓이고, 결정이 오면 approved / rejected 갈래로 간다.
     기한(timeout_hours)이 지나면 반려와 같다. 반려 갈래를 잇지 않았으면 반려 때 실행을 멈춘다.
-    설명에 앞 칸의 값이 들어가면 읽은 문서 내용이 보일 수 있어, 승인자가 볼 수 있는 등급인지 먼저 본다."""
+    설명에 앞 칸의 값이 들어가면 읽은 문서 내용이 보일 수 있어, 승인자가 볼 수 있는 문서인지 먼저 본다."""
     shows_values = bool(data.message and TEMPLATE.search(data.message))
 
     async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
@@ -688,14 +688,14 @@ def subworkflow_node(node_id: str, data: SubworkflowData, child: CompiledStateGr
     return policy(node_id, data, run)
 
 
-# (받는 사람 users.id, 제목, 본문, run_id, 읽은 문서 label·sources). 받는 사람이 볼 수 없는 등급이면 StepError
+# (받는 사람 users.id, 제목, 본문, run_id, 읽은 문서 label·sources). 받는 사람이 볼 수 없는 문서면 StepError
 Notifier = Callable[[Sequence[int], str, str, str | None, Mapping[str, Any]], Awaitable[None]]
 
 
 def notify_node(node_id: str, data: NotifyData, *, recipients: Sequence[int], notifier: Notifier | None = None,
                 mail: tuple[BaseTool, Sequence[str], ToolGuards] | None = None) -> Node:
     """알림함에 넣거나 메일을 보낸다. 메일은 send_mail 툴을 툴 가드와 함께 불러 정책에 따라 승인을 받는다.
-    읽은 문서의 등급이 받는 사람보다 높으면 둘 다 보내지 않는다.
+    받는 사람이 볼 수 없는 문서를 읽은 실행이면 둘 다 보내지 않는다.
     거부·반려되면 실행을 멈추지 않고 이 칸에 오류로 남긴다 (진행 화면에 실패로 보인다)."""
     async def run(state: WorkflowState, runtime: Runtime[RunContext]) -> dict:
         title, body = _text(render(data.title, state)), _text(render(data.message, state)) if data.message else ""
