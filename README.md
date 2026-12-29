@@ -126,15 +126,15 @@ flowchart TB
 
 ## 기술 스택
 
-| 구분 | 사용 기술 |
-|---|---|
-| 화면 | React 19 · TypeScript · Vite · Tailwind CSS · TanStack Query · React Flow |
-| 백엔드 | Python 3.12 · FastAPI · SQLAlchemy · Alembic |
-| 에이전트 | Deep Agents · LangGraph · LangChain · MCP |
-| 모델 | 업무·인젝션 검사 KRAFTON Raon-1-mini · 지시문·발신 내용 검사 Kanana Safeguard (llama.cpp로 자체 서빙) |
-| 문서·검색 | Docling · syhwp · 자체 HWPX 파서 · KURE-v3 임베딩 · KURE-Reranker-nano |
-| 데이터베이스 | PostgreSQL 16 · pgvector |
-| 배포 | Docker Compose · Caddy · GitHub Actions · Amazon ECR · EC2 |
+| 구분 | 주요 기술 | 역할 |
+|---|---|---|
+| **화면** | ![React 19](https://img.shields.io/badge/React-19-087EA4?logo=react&logoColor=white) ![TypeScript 7.0](https://img.shields.io/badge/TypeScript-7.0-3178C6?logo=typescript&logoColor=white) ![Vite 8.4](https://img.shields.io/badge/Vite-8.4-646CFF?logo=vite&logoColor=white)<br>![Tailwind CSS 4.3](https://img.shields.io/badge/Tailwind_CSS-4.3-0891B2?logo=tailwindcss&logoColor=white) ![TanStack Query 5](https://img.shields.io/badge/TanStack_Query-5-E0364A?logo=reactquery&logoColor=white) ![React Flow 13](https://img.shields.io/badge/React_Flow-13-D6006C) | 업무 화면과 워크플로 편집기 |
+| **백엔드** | ![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white) ![FastAPI 0.167](https://img.shields.io/badge/FastAPI-0.167-009688?logo=fastapi&logoColor=white) ![SQLAlchemy 2.1](https://img.shields.io/badge/SQLAlchemy-2.1-D71F00) ![Alembic 1.20](https://img.shields.io/badge/Alembic-1.20-5B8C1A) | 서비스 API와 권한·승인 처리 |
+| **에이전트** | ![Deep Agents 0.7](https://img.shields.io/badge/Deep_Agents-0.7-1C3C3C?logo=langchain&logoColor=white) ![LangGraph 1.3](https://img.shields.io/badge/LangGraph-1.3-1C3C3C?logo=langgraph&logoColor=white) ![LangChain 1.6](https://img.shields.io/badge/LangChain-1.6-1C3C3C?logo=langchain&logoColor=white)<br>![MCP Connectors](https://img.shields.io/badge/MCP-Connectors-4B5563?logo=modelcontextprotocol&logoColor=white) | 에이전트·워크플로 실행, 도구 연결 |
+| **모델** | ![KRAFTON Raon-1-mini](https://img.shields.io/badge/KRAFTON-Raon--1--mini-5B3FB5) ![Kanana Safeguard](https://img.shields.io/badge/Kanana-Safeguard-B45309) ![llama.cpp Self-hosted](https://img.shields.io/badge/llama.cpp-Self--hosted-374151) | Raon: 업무 · 인젝션 검사<br>Kanana: 지시문 · 발신 내용 검사 |
+| **문서·검색** | ![Docling 2.150](https://img.shields.io/badge/Docling-2.150-2563EB) ![syhwp 0.0.8](https://img.shields.io/badge/syhwp-0.0.8-2563EB) ![HWPX Parser In-house](https://img.shields.io/badge/HWPX_Parser-In--house-2563EB)<br>![KURE-v3 Embedding](https://img.shields.io/badge/KURE--v3-Embedding-0F766E) ![KURE-Reranker-nano Rerank](https://img.shields.io/badge/KURE--Reranker--nano-Rerank-0F766E) | 문서 파싱과 근거 검색 |
+| **데이터** | ![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white) ![pgvector Vector Search](https://img.shields.io/badge/pgvector-Vector_Search-336791) | 업무 데이터 · 감사 로그 · 벡터 저장 |
+| **배포** | ![Docker Compose](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white) ![Caddy 2](https://img.shields.io/badge/Caddy-2-1F88C0?logo=caddy&logoColor=white) ![GitHub Actions CI/CD](https://img.shields.io/badge/GitHub_Actions-CI%2FCD-2088FF?logo=githubactions&logoColor=white)<br>![Amazon ECR](https://img.shields.io/badge/Amazon-ECR-E47911) ![Amazon EC2](https://img.shields.io/badge/Amazon-EC2-E47911) | 시험부터 서버 교체까지 자동 배포 |
 
 ## 평가 결과
 
