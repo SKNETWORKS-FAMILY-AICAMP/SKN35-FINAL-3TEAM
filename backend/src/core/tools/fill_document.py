@@ -128,7 +128,7 @@ class FillDocumentTool:
         if self.bundles is None:
             raise ValueError("이 서버에서는 조회 결과로 채우는 양식을 쓸 수 없습니다.")
         if not args.bundle_id:
-            raise ValueError(f"이 양식은 먼저 {'/'.join(form.bundle_tools)} 로 조회하고 그 bundle_id 를 넘겨야 합니다.")
+            raise ValueError(f"이 양식은 {'/'.join(form.bundle_tools)} 조회 결과의 bundle_id 로 채웁니다. 아직 bundle_id 가 없습니다.")
         bundle = await self.bundles.get_bundle(call.principal.user_id, args.bundle_id)
         if bundle is None:
             raise ValueError("열람 가능한 조회 결과를 찾을 수 없습니다. 다시 조회해 주세요.")

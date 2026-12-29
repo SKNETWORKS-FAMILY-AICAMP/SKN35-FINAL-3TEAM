@@ -465,7 +465,7 @@ def _check_period(question: str, checks: list[_Check], today: date) -> None:
 
     if not any(fits(low, high, first, last) for first, last in periods.values() for low, high in spans.values()):
         told = ", ".join(f"'{word}'은 {first}~{last}" for word, (first, last) in periods.items())
-        raise TableError(f"조건의 기간이 질문과 다릅니다. 오늘은 {today} 이고 질문의 {told} 입니다. 날짜 열에 op 는 =, value 는 '{next(iter(periods))}' 로 넣어 다시 부르세요.")
+        raise TableError(f"조건의 기간이 질문과 다릅니다. 오늘은 {today} 이고 질문의 {told} 입니다. 날짜 열 조건은 op 가 =, value 가 '{next(iter(periods))}' 이면 질문과 맞습니다.")
 
 
 def query(tables: list[Table], *, conditions: list | None = None, columns: list[str] | None = None, number_columns: list[str] | None = None,
@@ -506,8 +506,8 @@ def query(tables: list[Table], *, conditions: list | None = None, columns: list[
         _check_period(question, checks, today)
         if missed:  # 결과에 알림만 붙이면 조건이 빠진 숫자를 그대로 답했다 (12-23 실측) → 고친 뒤에 준다
             add = json.dumps([{"column": m["column"], "op": "in" if len(m["values"]) > 1 else "=", "value": ",".join(m["values"])} for m in missed], ensure_ascii=False)
-            raise TableError(f"질문에 나온 값이 조건에 없습니다. conditions 에 {add} 를 더해 다시 부르세요. "
-                             "줄을 고르는 조건이 아닌 말이면 skip_question_check 를 true 로 넣으세요.")
+            raise TableError(f"질문에 나온 값이 조건에 없습니다. conditions 에 빠진 조건: {add}. "
+                             "줄을 고르는 조건이 아닌 말이면 skip_question_check 가 true 일 때 그대로 조회됩니다.")
     hits = [(where, row) for where, row in every if all(c.holds(row[at[c.column]], where, cells) for c in checks)]
     if not numbers:  # 요청이 없어도 숫자 열은 집계해 준다 (모델이 스스로 더하면 틀린다)
         numbers = [name for name in dict.fromkeys(picked or used[0].columns)
@@ -629,10 +629,10 @@ class TableQueryTool:
             if found is None:  # 없는 첨부와 권한 없는 첨부를 같은 문구로
                 return ToolResult(call.call_id, False, NOT_FOUND)
             if found["parsed"] is None:
-                return ToolResult(call.call_id, False, "이 서류는 표를 따로 조회할 수 없습니다. parse_doc 으로 읽어 주세요.")
+                return ToolResult(call.call_id, False, "이 서류는 표를 따로 조회할 수 없습니다. 표 조회 대상이 아닌 서류는 parse_doc 도구가 읽습니다.")
             tables = read_tables(found["parsed"])
             if not tables:
-                return ToolResult(call.call_id, False, "이 서류에서 표를 찾지 못했습니다. parse_doc 으로 읽어 주세요.")
+                return ToolResult(call.call_id, False, "이 서류에서 표를 찾지 못했습니다. 표가 없는 서류는 parse_doc 도구가 읽습니다.")
             ask = {"conditions": _list(args.get("conditions")), "columns": [str(c) for c in _list(args.get("columns"))],
                    "number_columns": [str(c) for c in _list(args.get("number_columns"))], "computed": _list(args.get("computed")),
                    "limit": limit, "group_by": _column(args.get("group_by")), "sort_by": _column(args.get("sort_by"))}

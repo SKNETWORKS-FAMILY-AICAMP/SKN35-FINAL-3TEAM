@@ -187,8 +187,8 @@ class SaveFileTool:
         # 같은 차례의 도구는 동시에 돌아, 함께 부른 쓰기·서식이 저장 뒤에 끝날 수 있다 → 다 끝난 다음 차례에 다시 부르게 한다
         busy = [name for name in (call.context or {}).get("turn_tools") or () if folder.owns(name)]
         if busy:
-            return ToolResult(call.call_id, False, f"같은 차례에 부른 {', '.join(busy)} 가 끝난 뒤, 다음 차례에 이 도구만 "
-                                                   "다시 불러 주세요. 그래야 마지막 내용이 저장돼요.")
+            return ToolResult(call.call_id, False, f"같은 차례에 부른 {', '.join(busy)} 가 아직 끝나지 않아 저장하지 않았어요. "
+                                                   "그 도구가 끝난 다음 차례에 이 도구만 부르면 마지막 내용이 저장돼요.")
         mime = folder.file_types.get(file.suffix.lower())
         if mime is None:
             return ToolResult(call.call_id, False, f"저장할 수 있는 파일은 {', '.join(folder.file_types)} 이에요.")

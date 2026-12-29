@@ -19,7 +19,7 @@ from permission.contracts import ToolCall
 
 log = logging.getLogger(__name__)
 PAGE_SIZE = 8  # 한 번에 돌려줄 문단 수 (문단 하나가 최대 512토큰)
-NOT_FOUND = "열람 가능한 첨부 파일을 찾을 수 없습니다. 첨부 목록의 file_id 를 그대로 사용해 주세요."
+NOT_FOUND = "열람 가능한 첨부 파일을 찾을 수 없습니다. 이 도구는 첨부 목록에 적힌 file_id 로만 파일을 찾습니다."
 
 ATTACHMENT_SPEC = ToolSpec(
     name="parse_doc",
