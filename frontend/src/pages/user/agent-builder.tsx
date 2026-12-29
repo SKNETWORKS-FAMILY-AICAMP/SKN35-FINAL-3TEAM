@@ -134,7 +134,6 @@ function ReadOnlyAgent({ agent }: { agent: AgentDetail }) {
   const { can } = useCan()
   const navigate = useNavigate()
   const [copyOpen, setCopyOpen] = useState(false)
-  const pendingShare = agent.versions.length > 0 && !agent.can_request_share
   const [copyName, setCopyName] = useState(`${agent.name} 사본`)
   const copy = useMutation({
     mutationFn: () => api.agents.create({ name: copyName.trim(), description: agent.description ?? undefined, from_agent_id: agent.id }),
@@ -151,7 +150,7 @@ function ReadOnlyAgent({ agent }: { agent: AgentDetail }) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['agent', agent.id] })
       qc.invalidateQueries({ queryKey: ['share-requests'] })
-      toast.success(t('소속 팀장에게 전사 공유 승인을 요청했습니다.'))
+      toast.success(t('관리자에게 전사 공유 승인을 요청했어요.'))
     },
     onError: (e) => toast.error(errorMessage(e)),
   })
@@ -175,7 +174,7 @@ function ReadOnlyAgent({ agent }: { agent: AgentDetail }) {
           {agent.scope === 'dept' && agent.can_request_share &&
             <Button variant="outline" disabled={promotion.isPending} onClick={() => promotion.mutate()}>{t('전사 공유 요청')}</Button>}
         </div>
-        {pendingShare && <p className="mt-3 rounded-lg bg-warning/10 px-3 py-2 text-sm text-warning">{t('공유 승인 대기 중에는 원본 설정을 바꿀 수 없어요. 승인이 끝나면 만든 사람과 관리자가 다시 수정할 수 있어요.')}</p>}
+        {agent.share_pending && <p className="mt-3 rounded-lg bg-warning/10 px-3 py-2 text-sm text-warning">{t('전사 공유 승인을 기다리는 중이라 원본 설정을 바꿀 수 없어요. 승인되면 관리자가, 거절되면 부서장이 고칠 수 있어요.')}</p>}
       </section>
       <Dialog open={copyOpen} onOpenChange={setCopyOpen}>
         <DialogContent>

@@ -348,7 +348,7 @@ async def get_agent(agent_id: int, user: CurrentUser, session: Database):
     result = await agent_out(session, agent)
     return {**result, "can_manage": manages, "can_edit": manages and pending is None,
             "edit_block_reason": ("공유 승인 대기 중에는 설정을 변경할 수 없습니다." if manages and pending else None),
-            "draft_spec": agent.draft_spec if manages else None,
+            "draft_spec": agent.draft_spec if manages else None, "share_pending": pending is not None,
             "can_request_share": bool(versions and pending is None and may_request and dept
                                       and dept.head_user_id not in (None, user.id)),
             "latest_version_no": versions[0][0].version_no if versions else None,

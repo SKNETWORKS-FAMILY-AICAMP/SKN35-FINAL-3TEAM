@@ -90,6 +90,7 @@ async def test_company_share_removes_creators_edit_permission(db_sessions, alrea
             assert not any(s["can_decide"] for s in mine((await manager.get("/api/share-requests")).json()))
             approval = f"/api/share-requests/{started.json()['id']}/decision"
             assert (await owner.patch(url, json={"name": "승인 대기 중 수정"})).status_code == owner_status_while_pending
+            assert (await owner.get(url)).json()["share_pending"] is True
             if already_shared:
                 assert (await manager.patch(url, json={"name": "승격 대기 중 부서장 수정"})).status_code == 409
                 assert (await owner.post(f"{url}/share-requests", json={"scope": "company"})).status_code == 409
@@ -106,6 +107,8 @@ async def test_company_share_removes_creators_edit_permission(db_sessions, alrea
             assert (await platform.patch(url, json={"name": "관리자 수정"})).status_code == 200
             public = (await manager.get(url)).json()
             assert public["scope"] == "company" and public["created_by"] == creator
+            # 전사 에이전트는 더 요청할 수 없을 뿐 승인을 기다리는 중이 아니다
+            assert public["share_pending"] is False and public["can_request_share"] is False
             assert public["creator_name"] == "김도영"
             assert (await owner.post("/api/auth/logout")).status_code == 204
             assert (await owner.get("/api/auth/me")).status_code == 401

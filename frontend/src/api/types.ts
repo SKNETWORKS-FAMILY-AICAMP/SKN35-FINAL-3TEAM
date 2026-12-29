@@ -200,6 +200,7 @@ export interface AgentDetail extends AgentSummary {
   can_edit?: boolean
   can_manage?: boolean
   edit_block_reason?: string | null
+  share_pending?: boolean // 공유 승인을 기다리는 중 (can_request_share 가 거짓인 것과 다르다. 전사 에이전트는 더 요청할 것이 없다)
   can_request_share?: boolean
 }
 
