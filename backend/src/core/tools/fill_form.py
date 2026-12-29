@@ -9,6 +9,7 @@ fill_document 와 다른 점: 그쪽은 조회 결과로 새 문서를 만들고
 from __future__ import annotations
 
 import logging
+import re
 
 from app.services.form_fills import FormFills
 from core.tools.contracts import ToolResult, ToolSpec
@@ -19,6 +20,12 @@ log = logging.getLogger(__name__)
 
 def listed(fills: FormFills) -> str:
     return "; ".join(f"{form.title}(form_id: {form.form_id})" for form in fills.forms.values())
+
+
+def _other_name(said: str, title: str) -> bool:
+    """직원이 말한 문서 이름에 양식 이름에는 없는 낱말이 있는지. 연도·분기 같은 숫자 낱말은 따지지 않는다."""
+    title = title.replace(" ", "")
+    return any(word not in title for word in re.findall(r"[^\W\d_]{2,}", re.sub(r"\d+\S*", " ", said)))
 
 
 class FillFormTool:
@@ -34,10 +41,12 @@ class FillFormTool:
                 "직원이 아래 양식의 문서를 만들어 달라고 할 때, 그리고 채우는 중인 양식을 두고 직원이 답하거나 고쳐 달라고 할 때마다 부르세요. "
                 "직원의 말은 이 도구가 직접 읽으므로 내용을 넘기지 말고, 정보가 모자라도 먼저 묻지 말고 바로 부르세요. "
                 "이 도구의 결과가 그대로 직원에게 답으로 나가고 차례가 끝나므로, 함께 맡은 다른 일이 있으면 먼저 하고 마지막에 부르세요. "
-                f"쓸 수 있는 양식: {listed(fills)}. 직원이 말한 문서가 여기 없으면 비슷한 양식을 대신 열지 말고 없다고 답하세요. "
+                f"쓸 수 있는 양식: {listed(fills)}. 직원이 말한 문서가 여기 없으면 비슷한 양식을 대신 열지 마세요. "
+                "그 글은 문서로 저장하는 도구로 만들고, 그런 도구가 없으면 그 양식은 없다고 답하세요. "
                 "직원에게 양식을 알려 줄 때는 한국어 이름만 적고 form_id 는 적지 않습니다."
             ),
-            parameters={"type": "object", "required": ["form_id"], "additionalProperties": False, "properties": {
+            parameters={"type": "object", "required": ["document_name", "form_id"], "additionalProperties": False, "properties": {
+                "document_name": {"type": "string", "description": "직원이 만들어 달라고 한 문서 이름. 직원이 말한 그대로"},
                 "form_id": {"type": "string", "enum": list(fills.forms), "description": "양식 id"}}},
         )
 
@@ -47,6 +56,11 @@ class FillFormTool:
             return ToolResult(call.call_id, False, f"없는 양식입니다. 쓸 수 있는 양식: {listed(self.fills)}")
         if not said:
             return ToolResult(call.call_id, False, "이 도구는 직원과 대화하는 채팅에서만 쓸 수 있습니다.")
+        name, title = str(call.arguments.get("document_name") or ""), self.fills.forms[form_id].title
+        if (_other_name(name, title) and self.spec.name not in (call.context.get("earlier_tools") or ())
+                and not await self.fills.started(call.principal.user_id, call.session_id, form_id)):
+            return ToolResult(call.call_id, False, f"직원이 말한 '{name}'과 '{title}' 양식은 이름이 달라 아직 열지 않았습니다. 다른 문서면 이 양식을 "
+                                                   "쓰지 말고 글을 문서로 저장하는 도구로 만드세요. 같은 문서를 다르게 부른 것이면 한 번 더 부르세요.")
         try:
             report = await self.fills.say(call.principal.user_id, call.session_id, form_id, said,
                                           earlier=call.context.get("earlier") or ())

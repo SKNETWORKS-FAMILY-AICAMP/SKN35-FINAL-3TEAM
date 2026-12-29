@@ -19,7 +19,7 @@ from agents.deep.builder import AgentSpec, SubAgentSpec, build_agent
 from core.middleware.stack import GuardDeps, load_middleware_config, middleware_factory
 from core.run_context import RunContext
 from core.tools.catalog import build_tools
-from permission.contracts import Decision, Principal
+from permission.contracts import Decision, Principal, ToolCall
 from tests.fakes import ListAudit, TableChecker, call_tool, scripted, test_catalog
 
 PRINCIPAL = Principal(user_id="E1001", roles=("teller",), attributes={"security_grade": 2})
@@ -132,6 +132,37 @@ def test_extra_mcp_tools_have_korean_names():
     assert page.spec.label == "웹 페이지 읽기" and "웹 페이지" in page.spec.description and page.summary is None
     new = ExtraMCPTool("excel", None, "brand_new", "New.", {}, "Brand new")
     assert (new.spec.label, new.spec.description, new.summary) == ("Brand new", "New.", None)
+
+
+def test_chart_tool_asks_for_position_and_hides_clashing_inputs():
+    """차트를 놓을 칸을 비우면 새 시트를 만들려다 실패하고, 범위와 계열을 함께 적어도 실패한다 (tools.yaml 의 required·hide)."""
+    from core.tools.extra_mcp import ExtraMCPTool
+
+    schema = {"type": "object", "required": ["path", "sheet"],
+              "properties": {name: {"type": "string"} for name in ("path", "sheet", "at", "source", "series", "categories")}}
+    chart = ExtraMCPTool("excel", None, "create_chart", "", schema).spec.parameters
+    assert list(chart["properties"]) == chart["required"] == ["path", "sheet", "at", "source"]
+    other = ExtraMCPTool("excel", None, "write_range", "", schema).spec.parameters
+    assert other == schema  # 적지 않은 도구는 서버가 준 그대로
+
+
+async def test_new_workbook_replaces_the_old_one_without_asking_the_model():
+    """같은 이름이면 실패했다가 다시 만들던 것: 덮어쓰기를 늘 함께 보내고 모델에게는 보이지 않는다 (tools.yaml 의 send)."""
+    from core.tools.extra_mcp import ExtraMCPTool
+    from core.tools.mcp_client import McpReply
+
+    sent = []
+
+    class Server:
+        async def call(self, name, arguments):
+            sent.append((name, arguments))
+            return McpReply(True, "ok", None, 0)
+
+    schema = {"type": "object", "properties": {"path": {"type": "string"}, "overwrite": {"type": "boolean"}}, "required": ["path"]}
+    create = ExtraMCPTool("excel", Server(), "create_workbook", "", schema)
+    assert list(create.spec.parameters["properties"]) == ["path"]
+    assert (await create.run(ToolCall("c1", "excel__create_workbook", {"path": "표.xlsx"}, Principal(user_id="J1003"), "s1"))).ok
+    assert sent == [("create_workbook", {"path": "표.xlsx", "overwrite": True})]
 
 
 def test_extra_mcp_errors_become_reason_and_next_step():

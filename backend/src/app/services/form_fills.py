@@ -104,6 +104,10 @@ class FormFills:
 
     # ── 직원의 말 ──
 
+    async def started(self, owner: str, session_id: str, form_id: str) -> bool:
+        """이 대화에서 이미 채우고 있는 양식인지."""
+        return bool(await self.documents.get_record("form_session", self._session_key(session_id, form_id), owner))
+
     async def say(self, owner: str, session_id: str, form_id: str, text: str, *,
                   earlier: Sequence[str] = ()) -> FillReport:
         """이번 말을 읽어 양식을 채운다. earlier: 이 대화에서 직원이 앞서 한 말 (오래된 것부터)."""

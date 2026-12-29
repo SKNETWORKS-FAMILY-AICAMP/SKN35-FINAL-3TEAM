@@ -8,7 +8,7 @@ from langchain.messages import HumanMessage, ToolMessage
 from app.services.document_render import render_docx
 from app.services.documents import DocumentStore
 from core.tools.registry import earlier_tools
-from core.tools.save_document import SaveDocumentTool, text_blocks
+from core.tools.save_document import SaveDocumentTool, text_blocks, wrong_totals
 from permission.contracts import Principal, ToolCall
 
 BODY = """# 11월 민원 요약
@@ -35,6 +35,9 @@ def test_text_becomes_document_blocks():
     ]
     assert text_blocks("- 하나\n\n- 둘\n값 | 뜻") == [
         {"type": "list", "items": ["하나"]}, {"type": "list", "items": ["둘"]}, {"type": "paragraph", "text": "값 | 뜻"}]
+    # 모델이 제목 줄 밑의 |---|---| 를 빼먹어도 표다
+    assert text_blocks("| 유형 | 건수 |\n| 창구 | 12 |\n\n| 한 줄뿐 | 글 |\n가 | 나") == [
+        {"type": "table", "columns": ["유형", "건수"], "rows": [["창구", "12"]]}, {"type": "paragraph", "text": "| 한 줄뿐 | 글 |\n가 | 나"}]
 
 
 async def test_saved_text_goes_to_the_owners_documents(tmp_path):
@@ -78,3 +81,31 @@ def test_tools_called_before_the_last_question_are_left_out():
     done = [ToolMessage("ok", tool_call_id=str(i), name=name) for i, name in enumerate(("excel__create_workbook", "excel__read_range"))]
     assert earlier_tools({"messages": [HumanMessage("엑셀 만들어"), done[0], HumanMessage("읽어 줘"), done[1]]}) == ["excel__read_range"]
     assert earlier_tools({"messages": []}) == []
+
+
+def test_wrong_totals_are_found_only_where_numbers_should_add_up():
+    def wrong(*lines: str):
+        head, *rows = lines
+        return wrong_totals(text_blocks("\n".join([head, "|" + "-|" * head.count(" "), *rows])))
+
+    assert wrong("구분 | 대수 | 정상", "PC | 420 | 398", "프린터 | 86대 | 81", "합계 | 506 | 608") == [
+        "'정상'의 합계는 479인데 608(으)로 적혀 있습니다"]
+    assert wrong("지점 | 10월 | 11월 | 합계", "강남 | 120 | 135 | 255", "종로 | 98 | 101 | 299") == [
+        "'종로'의 합계는 199인데 299(으)로 적혀 있습니다"]
+    assert not wrong("계좌 | 금액 | 평균", "가 | 1,300 | 10", "나 | 200 | 20", "합계 | 1,500 | 15")
+    assert not wrong("점 | 억 | 비율 | 비고", "가 | 1.3 | 40% | 신규", "나 | 2.3 | 60% | ", "합계 | 3.7 | 100% | ")  # 반올림
+    assert not wrong("점 | 값", "가 | 1", "소계 | 1", "나 | 2", "합계 | 3")
+
+
+async def test_wrong_total_is_sent_back_once_then_saved_with_a_warning(tmp_path):
+    store = DocumentStore(tmp_path / "documents.sqlite3")
+    body = "| 구분 | 대수 |\n|---|---|\n| PC | 398 |\n| 프린터 | 81 |\n| 합계 | 608 |"
+
+    async def save(*before: str):
+        return await SaveDocumentTool(store, 1000).run(
+            ToolCall("c", "save_document", {"title": "점검", "body": body}, Principal("G1002"), "s", context={"earlier_tools": list(before)}))
+
+    asked = await save()
+    assert not asked.ok and "479" in asked.content and await store.list("G1002") == []
+    saved = await save("save_document")  # 직원이 준 값일 수도 있어 막지는 않는다
+    assert saved.ok and "479" in saved.content

@@ -42,6 +42,20 @@ async def test_draft_edit_keeps_published_agents_the_person_picked():
     assert edited["subagents"] == ["calculator", ref]
 
 
+async def test_draft_edit_always_adds_the_send_tools_it_says_it_needs():
+    """보내는 일을 맡는다고(sends) 하고 tools 에는 빠뜨려도 발송 도구가 들어간다. 발송 도구가 아닌 것은 sends 로 넣지 못한다."""
+    async def tools_after(answer, before=()):
+        edited, _ = await draft_edit(scripted(AIMessage(content=json.dumps({"summary": "s", **answer}))),
+                                     {**SPEC, "tools": list(before)}, "x", make_tools([]), test_catalog())
+        return edited["tools"]
+
+    assert await tools_after({"sends": ["send_mail"], "tools": ["search_doc"]}) == ["search_doc", "send_mail"]
+    assert await tools_after({"sends": ["send_mail"]}, before=["search_doc"]) == ["search_doc", "send_mail"]
+    assert await tools_after({"sends": ["search_doc", "없는것", 3], "tools": []}) == []
+    assert await tools_after({"sends": [], "tools": ["search_doc"]}, before=["send_mail"]) == ["search_doc"]
+    assert await tools_after({"sends": []}, before=["send_mail"]) == ["send_mail"]
+
+
 async def test_draft_edit_rejects_non_json_answer():
     model = scripted(AIMessage(content="잘 모르겠어요"), AIMessage(content="여전히 모르겠어요"))
     with pytest.raises(DraftAnswerError):

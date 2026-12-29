@@ -52,6 +52,16 @@ def _tool_texts() -> dict[str, dict[str, str]]:
     return load_yaml("tools.yaml")["mcp_servers"]["extra"].get("tool_texts") or {}
 
 
+def _inputs(schema: dict, texts: dict) -> dict:
+    """모델에게 보일 입력값. tools.yaml 의 hide·send 는 빼고, required 는 꼭 적게 한다. 적지 않은 도구는 서버가 준 그대로."""
+    hide, need = [*(texts.get("hide") or ()), *(texts.get("send") or ())], texts.get("required") or ()
+    if not hide and not need:
+        return schema
+    shown = {name: field for name, field in schema["properties"].items() if name not in hide}
+    return {**schema, "properties": shown,
+            "required": [name for name in shown if name in need or name in schema.get("required", ())]}
+
+
 def _friendly(text: str) -> str:
     """서버가 준 영어 오류 → 이유와 다음에 할 일 (tools.yaml 의 error_texts, 위에서부터 처음 맞는 것). 없으면 받은 글 그대로."""
     return next((friendly for pattern, friendly in _error_texts() if pattern.search(text)), text)
@@ -66,7 +76,7 @@ def _result_text(reply: McpReply) -> str:
 
 
 class ExtraMCPTool:
-    """외부 MCP 도구 하나. 받은 인자를 그대로 MCP 서버에 넘기고 결과를 돌려준다."""
+    """외부 MCP 도구 하나. 받은 인자를 그대로 (tools.yaml 의 send 가 있으면 더해) MCP 서버에 넘기고 결과를 돌려준다."""
 
     def __init__(self, server_name: str, server: McpServer, mcp_name: str, description: str, schema: dict,
                  title: str | None = None, read_only: bool | None = None, destructive: bool | None = None):
@@ -78,14 +88,15 @@ class ExtraMCPTool:
         params = schema if isinstance(schema, dict) and schema.get("type") == "object" else {"type": "object", "properties": {}}
         texts = _tool_texts().get(name, {})
         self.summary = texts.get("summary")  # 직원이 보는 한 줄
+        self.send = texts.get("send") or {}  # 모델이 고르지 않고 늘 함께 보내는 값
         effect = _effect(mcp_name) if read_only is None else ("read" if read_only else "write")
-        self.spec = ToolSpec(name, (texts.get("description") or description or mcp_name)[:1000], params,
+        self.spec = ToolSpec(name, (texts.get("description") or description or mcp_name)[:1000], _inputs(params, texts),
                              texts.get("name") or title or f"{server_name}: {mcp_name}", effect, "외부 MCP",
                              destructive=bool(destructive) and effect != "read")
 
     async def run(self, call: ToolCall) -> ToolResult:
         try:
-            reply = await self.server.call(self.mcp_name, dict(call.arguments or {}))
+            reply = await self.server.call(self.mcp_name, {**(call.arguments or {}), **self.send})
         except Exception as exc:
             log.warning("외부 MCP 호출 실패 (%s): %s", self.spec.name, type(exc).__name__)
             return ToolResult(call.call_id, False, f"외부 MCP 서버 '{self.server_name}'에 연결하지 못했습니다. 서버 실행 상태를 확인해 주세요.")

@@ -4,6 +4,7 @@ from dataclasses import replace
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from langchain.agents.middleware import ModelResponse
 from langchain.messages import AIMessage
 
 from app.main import app
@@ -13,13 +14,17 @@ from app.routers.screen_roles import enforce_screen
 from app.services.documents import DocumentStore
 from app.services.mcp_servers import EXTRA_DOMAIN
 from core.config import load_yaml
+from core.middleware.tool_order import ToolOrderMiddleware
 from core.tools.contracts import ToolResult, ToolSpec
 from core.tools.mcp_client import McpReply
-from core.tools.registry import same_turn_tools
+from core.tools.registry import same_turn_tools, tool_registry
 from core.tools.user_files import (
     SaveFileTool,
     UserFolder,
+    split_cells,
+    squeezed_cell,
     target_range,
+    typed,
     user_folders,
     wrap_user_folder,
 )
@@ -128,6 +133,98 @@ def test_same_turn_tools_are_the_other_calls_of_that_answer():
     assert same_turn_tools(state, "b") == ["excel__format_range"]
     assert same_turn_tools(state, "z") == []
     assert same_turn_tools({}, "b") == []
+
+
+def test_numbers_written_as_text_become_numbers():
+    """글자로 적은 숫자는 합계·차트에서 빠진다. 엑셀에 직접 칠 때처럼 숫자로 넣고, 번호·수식·날짜는 그대로 둔다."""
+    rows = [["여신", "30", "1,250,000", "-3.5", "0", 7], ["007", "110123456789", "12,000,000,000", "=SUM(B2:B3)", "2026-01-31", None],
+            ["12%", "3개", "1,20", "", True, "010-1234-5678"]]
+    assert typed(rows, 12) == ([["여신", 30, 1250000, -3.5, 0, 7],
+                                ["007", "110123456789", 12000000000, "=SUM(B2:B3)", "2026-01-31", None],
+                                ["12%", "3개", "1,20", "", True, "010-1234-5678"]], 5)
+
+
+@pytest.mark.parametrize(("row", "found"), [
+    (["여신", "30, 28", None], "30, 28"), (["여신", "30, 28"], "30, 28"), (["여신", "30, 28", "28"], "30, 28"),
+    (["여신", "1,250, 30", 30], "1,250, 30"), (["여신", "30, 28", "25, 25"], "30, 28"),
+    (["여신", "30, 28", "수신", "25, 25"], "30, 28"),
+    (["여신", "1,250", None], None),  # 쉼표 찍은 숫자 하나
+    (["여신", 30, "1, 3"], None), (["여신", "1, 3", "확인"], None), (["가, 나", None, None], None),
+])
+def test_values_squeezed_into_one_cell_are_found(row, found):
+    assert squeezed_cell([["부서", "대상", "이수"], row]) == found
+
+
+HEAD = ["부서", "대상", "이수"]
+
+
+@pytest.mark.parametrize(("rows", "split"), [
+    ([HEAD, ["여신", "30, 28", "28"], ["감사", "8, 8", 8]], [HEAD, ["여신", "30", "28"], ["감사", "8", 8]]),
+    ([HEAD, ["여신", "1,250, 30", 30], ["감사", "8,7", "7"], ["합계", "=SUM(B2:B3)", None]],
+     [HEAD, ["여신", "1,250", 30], ["감사", "8", "7"], ["합계", "=SUM(B2:B3)", None]]),
+    ([["직원", "참석 회차", "비고"], ["김하나", "1, 3", ""], ["박두리", "2, 5", ""]], None),  # 원래 한 칸에 두 개를 적는 표
+    ([["직원", "참석 회차", "횟수"], ["김하나", "1, 2", 2], ["박두리", "3", 1]], None),  # 우연히 같은 값
+    ([["직원", "참석 회차", "횟수"], ["김하나", "1, 2", 2]], None),  # 한 줄로는 모른다
+    ([HEAD, ["여신", "30, 28", "25"], ["수신", "25, 25", "25"]], None),  # 다른 줄 값이 섞였다
+    ([HEAD, ["여신", "30, 28", "25, 25"], ["외환", "12, 10", "8, 8"]], None),
+])
+def test_squeezed_numbers_are_split_only_when_repeated_in_the_next_cell(rows, split):
+    before = [list(row) for row in rows]
+    assert split_cells(rows) == split and rows == before
+
+
+async def test_write_range_sends_numbers_and_returns_squeezed_values(tmp_path):
+    folders = {"excel": replace(folder(tmp_path), cells=load_yaml("tools.yaml")["user_folders"]["excel"]["cells"])}
+    echo = Echo("excel__write_range", ["path", "rows"])
+    write = wrap_user_folder(echo, folders)
+    result = await write.run(call("excel__write_range", {"path": "표.xlsx", "rows": [["대상", "이수"], ["30", 28]]}))
+    assert result.ok and echo.seen["rows"] == [["대상", "이수"], [30, 28]] and "숫자 1개" in result.content  # 바꾼 것을 알린다
+    split = await write.run(call("excel__write_range", {"path": "표.xlsx", "rows": [HEAD, ["여신", "25, 24", "24"], ["감사", "8, 7", "7"]]}))
+    assert split.ok and echo.seen["rows"] == [HEAD, ["여신", 25, 24], ["감사", 8, 7]] and "'25, 24'" in split.content  # 나눈 것도 알린다
+    refused = await write.run(call("excel__write_range", {"path": "표.xlsx", "rows": [HEAD, ["여신", "9, 8", None]]}))
+    assert not refused.ok and "9, 8" in refused.content and echo.seen["rows"][1] == ["여신", 25, 24]  # 서버에 가지 않는다
+
+
+async def test_table_sent_again_unchanged_is_written_as_is(tmp_path):
+    """원래 한 칸에 '1, 3' 을 적는 표도 있다. 한 번 되묻고, 그대로 다시 보내면 그대로 쓴다."""
+    folders = {"excel": replace(folder(tmp_path), cells=load_yaml("tools.yaml")["user_folders"]["excel"]["cells"])}
+    echo = Echo("excel__write_range", ["path", "rows"])
+    write = wrap_user_folder(echo, folders)
+    lists = [["직원", "참석 회차", "비고"], ["김하나", "1, 3", None], ["박두리", "2, 5", None]]
+    again = [["직원", "참석 회차", "비고"], ["김하나", "1, 3", ""], ["박두리", "2, 5", ""]]
+    asked = await write.run(call("excel__write_range", {"path": "표.xlsx", "rows": lists}))
+    assert not asked.ok and "'1, 3'" in asked.content and echo.seen is None
+    other = await write.run(replace(call("excel__write_range", {"path": "표.xlsx", "rows": lists}), session_id="다른 대화"))
+    assert not other.ok and echo.seen is None  # 다른 대화에서 온 같은 표는 따로 묻는다
+    assert (await write.run(call("excel__write_range", {"path": "표.xlsx", "rows": again}))).ok and echo.seen["rows"] == again
+    assert not (await write.run(call("excel__write_range", {"path": "표.xlsx", "rows": lists}))).ok  # 다음 표는 다시 묻는다
+
+
+async def test_folder_tools_run_in_order(tmp_path):
+    """한 답에서 함께 부른 도구는 동시에 돈다: 파일 만들기는 먼저 끝내고, 문서함 저장은 쓰기가 끝난 다음 차례로 미룬다."""
+    folders = {"excel": replace(folder(tmp_path), alone=tuple(load_yaml("tools.yaml")["user_folders"]["excel"]["alone"]))}
+    names = ("excel__create_workbook", "excel__write_range", "excel__format_range", "fetch__fetch")
+    tools = tool_registry([*(wrap_user_folder(Echo(n, ["path"]), folders) for n in names), SaveFileTool(folders, None, 1)])
+    guard = ToolOrderMiddleware(tools)
+
+    async def kept(*called):
+        calls = [{"name": name, "args": {}, "id": str(i)} for i, name in enumerate(called)]
+
+        async def model(_):
+            return ModelResponse(result=[AIMessage("만들게요", tool_calls=calls, additional_kwargs={"tool_calls": ["원본"]})])
+
+        message = (await guard.awrap_model_call(None, model)).result[0]
+        assert message.text == "만들게요"
+        assert len(message.tool_calls) == len(calls) or not message.additional_kwargs  # 뺀 호출이 원본에 남지 않는다
+        return [c["name"].split("__")[-1] for c in message.tool_calls]
+
+    create, write, style, fetch = names
+    assert await kept(create, write, style) == ["create_workbook"]
+    assert await kept(write, style) == ["write_range", "format_range"]  # 이미 있는 파일에는 함께 써도 된다
+    assert await kept(write, style, "save_file_to_documents") == ["write_range", "format_range"]
+    assert await kept(write, create, style) == ["write_range"]
+    assert await kept("save_file_to_documents") == ["save_file_to_documents"]
+    assert await kept(create, fetch, write, "unknown") == ["create_workbook", "fetch", "unknown"]  # 상관없는 도구는 그대로
 
 
 @pytest.mark.parametrize(("args", "area"), [

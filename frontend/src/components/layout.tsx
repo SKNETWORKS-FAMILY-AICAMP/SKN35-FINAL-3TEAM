@@ -7,12 +7,12 @@ import { cn, errorMessage } from '@/lib/utils'
 
 export function PageHeader({ title, description, children }: { title: ReactNode; description?: ReactNode; children?: ReactNode }) {
   return (
-    <div className="flex items-start justify-between gap-4 px-8 pt-7 pb-5">
-      <div className="min-w-0">
+    <div className="flex flex-wrap items-start justify-between gap-4 px-8 pt-7 pb-5">
+      <div className="min-w-0 flex-1 basis-64">
         <h1 className="truncate text-[22px] leading-tight font-bold tracking-tight">{title}</h1>
         {description && <div className="mt-1.5 max-w-3xl text-[13px] text-muted-foreground">{description}</div>}
       </div>
-      {children && <div className="flex shrink-0 items-center gap-2">{children}</div>}
+      {children && <div className="flex flex-wrap items-center gap-2">{children}</div>}
     </div>
   )
 }
