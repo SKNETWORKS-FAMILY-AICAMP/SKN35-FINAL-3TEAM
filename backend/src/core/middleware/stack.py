@@ -1,7 +1,7 @@
 """에이전트 하나에 붙일 미들웨어 묶음 만들기.
 
 순서 (앞이 바깥쪽):
-  A. 서버가 항상 거는 가드 — 모델 재시도 · 모델 호출 제한 · 틀이 붙이는 툴 숨기기 · 개인정보 가리기(redact 등. placeholder 는 모델이 한다) · 반출 검사(외부 모델 권한·외부 MCP)
+  A. 서버가 항상 거는 가드 — 모델 재시도 · 모델 호출 제한 · 순서를 지켜야 하는 툴은 하나씩 · 틀이 붙이는 툴 숨기기 · 개인정보 가리기(redact 등. placeholder 는 모델이 한다) · 반출 검사(외부 모델 권한·외부 MCP)
      · 문서 등급 라벨(외부 전송 검사) · 주입 거르기 · URL 검사(사내망·허용 도메인) · 권한 · 읽기 툴 재시도 · 툴 시간 제한
   B. 사용자가 빌더에서 고른 미들웨어 (config/middleware.yaml 의 selectable 안에서만).
      그 뒤에 사용자 기억(core/middleware/memory.py) — memory=True 로 부른 메인 에이전트에만, GuardDeps.memory 가 있을 때 붙는다.
@@ -37,6 +37,7 @@ from core.middleware.memory import UserMemoryBackend, UserMemoryMiddleware
 from core.middleware.permission import PermissionMiddleware
 from core.middleware.pii import applies as pii_applies
 from core.middleware.reply_language import ReplyLanguageMiddleware
+from core.middleware.tool_order import ToolOrderMiddleware
 from core.middleware.tool_reply import ToolReplyMiddleware
 from core.middleware.tool_timeout import ToolTimeoutMiddleware
 from core.middleware.url_guard import UrlGuardMiddleware, UrlPolicy
@@ -103,6 +104,7 @@ def always_middleware(config: MiddlewareConfig, deps: GuardDeps, model: ModelSpe
         ModelRetryMiddleware(**a["model_retry"]),
         CallLimitMiddleware(**a["model_call_limit"]),
         ToolReplyMiddleware(deps.tools),
+        ToolOrderMiddleware(deps.tools),
         *hidden_tools(a),
         *_pii(a["pii"], model),
         *tool_middleware(config, deps, model, pii_masked=pii_applies(a["pii"], external=model.external), actor=actor),

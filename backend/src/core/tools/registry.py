@@ -111,6 +111,8 @@ def as_langchain_tool(tool: Tool) -> BaseTool:
                 "editable": {name: {"max_length": properties[name].get("maxLength")} for name in spec.editable}}
     if hasattr(tool, "timeout"):  # 툴만의 실행 제한시간(초). None 이면 제한 없음 (core/middleware/tool_timeout.py)
         metadata["timeout"] = tool.timeout
+    if hasattr(tool, "alone"):  # 직원 작업 폴더의 툴. True 면 그 폴더의 다른 툴과 한 차례에 돌리지 않는다 (core/middleware/tool_order.py)
+        metadata["alone"] = tool.alone
     if hasattr(tool, "pinned_docs"):  # 에이전트 지식(고정 문서) 안에서 찾는 툴 (core/tools/db_docs._PinnedScope). 빌더가 지식 안내에 쓴다
         metadata["uses_knowledge"] = True
     return BusinessTool(

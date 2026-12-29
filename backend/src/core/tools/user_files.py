@@ -39,6 +39,7 @@ class UserFolder:
     file_types: dict[str, str]  # 문서함에 저장할 수 있는 확장자 → MIME
     preview: dict[str, Any] | None = None  # 승인 전에 지금 값을 읽는 방법 (tools.yaml 의 preview)
     makers: tuple[str, ...] = ()  # 파일을 만들거나 고치는 도구 (서버 이름을 뺀 이름)
+    alone: tuple[str, ...] = ()  # 이 폴더의 다른 도구보다 먼저 끝나야 하는 도구 (서버 이름을 뺀 이름)
 
     def owns(self, tool_name: str) -> bool:
         return tool_name.startswith(f"{self.server}__")
@@ -89,7 +90,8 @@ def user_folders(config: dict, base: Path) -> dict[str, UserFolder]:
         root = Path(raw) if Path(raw).is_absolute() else base / raw
         folders[server] = UserFolder(server, root, tuple(entry.get("path_args") or ()),
                                      tuple(entry.get("folder_args") or ()), dict(entry.get("file_types") or {}),
-                                     entry.get("preview"), tuple(entry.get("makers") or ()))
+                                     entry.get("preview"), tuple(entry.get("makers") or ()),
+                                     tuple(entry.get("alone") or ()))
     return folders
 
 
@@ -118,6 +120,7 @@ class UserFolderTool:
     def __init__(self, tool: Tool, folder: UserFolder) -> None:
         self.spec, self.tool, self.folder = tool.spec, tool, folder
         self.accepts = set((tool.spec.parameters or {}).get("properties") or {})
+        self.alone = tool.spec.name.removeprefix(f"{folder.server}__") in folder.alone
 
     async def approval_preview(self, call: ToolCall) -> ApprovalPreview | None:
         how, args = self.folder.preview, call.arguments or {}
@@ -160,6 +163,8 @@ def wrap_user_folder(tool: Tool, folders: dict[str, UserFolder]) -> Tool:
 
 class SaveFileTool:
     """직원 폴더에서 만든 파일을 문서함에 저장한다. 문서함에서 받은 그대로 내려받는다."""
+
+    alone = True  # 쓰기·서식이 다 끝난 다음에 저장한다
 
     def __init__(self, folders: dict[str, UserFolder], documents, max_bytes: int) -> None:
         self.folders, self.documents, self.max_bytes = folders, documents, max_bytes

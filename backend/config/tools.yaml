@@ -269,6 +269,7 @@ user_folders:
     path_args: [path, csv_path, image_path]  # 있으면 직원 폴더 안으로
     folder_args: [directory]  # 비어 있어도 직원 폴더로 (목록이 남의 파일을 보지 않게)
     makers: [create_workbook, write_range, create_chart]  # 파일을 만들거나 고치는 도구. 부른 뒤 파일을 저장하지 않고 글 문서로 저장하려 하면 한 번 되묻는다
+    alone: [create_workbook, import_workbook]  # 파일이 생긴 다음에 다른 도구를 부르게, 한 차례에 이 도구만 돌린다
     file_types:  # save_file_to_documents 로 내 문서에 저장할 수 있는 파일
       .xlsx: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
       .csv: text/csv

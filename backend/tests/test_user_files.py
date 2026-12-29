@@ -4,6 +4,7 @@ from dataclasses import replace
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from langchain.agents.middleware import ModelResponse
 from langchain.messages import AIMessage
 
 from app.main import app
@@ -13,9 +14,10 @@ from app.routers.screen_roles import enforce_screen
 from app.services.documents import DocumentStore
 from app.services.mcp_servers import EXTRA_DOMAIN
 from core.config import load_yaml
+from core.middleware.tool_order import ToolOrderMiddleware
 from core.tools.contracts import ToolResult, ToolSpec
 from core.tools.mcp_client import McpReply
-from core.tools.registry import same_turn_tools
+from core.tools.registry import same_turn_tools, tool_registry
 from core.tools.user_files import (
     SaveFileTool,
     UserFolder,
@@ -128,6 +130,33 @@ def test_same_turn_tools_are_the_other_calls_of_that_answer():
     assert same_turn_tools(state, "b") == ["excel__format_range"]
     assert same_turn_tools(state, "z") == []
     assert same_turn_tools({}, "b") == []
+
+
+async def test_folder_tools_run_in_order(tmp_path):
+    """한 답에서 함께 부른 도구는 동시에 돈다: 파일 만들기는 먼저 끝내고, 문서함 저장은 쓰기가 끝난 다음 차례로 미룬다."""
+    folders = {"excel": replace(folder(tmp_path), alone=tuple(load_yaml("tools.yaml")["user_folders"]["excel"]["alone"]))}
+    names = ("excel__create_workbook", "excel__write_range", "excel__format_range", "fetch__fetch")
+    tools = tool_registry([*(wrap_user_folder(Echo(n, ["path"]), folders) for n in names), SaveFileTool(folders, None, 1)])
+    guard = ToolOrderMiddleware(tools)
+
+    async def kept(*called):
+        calls = [{"name": name, "args": {}, "id": str(i)} for i, name in enumerate(called)]
+
+        async def model(_):
+            return ModelResponse(result=[AIMessage("만들게요", tool_calls=calls, additional_kwargs={"tool_calls": ["원본"]})])
+
+        message = (await guard.awrap_model_call(None, model)).result[0]
+        assert message.text == "만들게요"
+        assert len(message.tool_calls) == len(calls) or not message.additional_kwargs  # 뺀 호출이 원본에 남지 않는다
+        return [c["name"].split("__")[-1] for c in message.tool_calls]
+
+    create, write, style, fetch = names
+    assert await kept(create, write, style) == ["create_workbook"]
+    assert await kept(write, style) == ["write_range", "format_range"]  # 이미 있는 파일에는 함께 써도 된다
+    assert await kept(write, style, "save_file_to_documents") == ["write_range", "format_range"]
+    assert await kept(write, create, style) == ["write_range"]
+    assert await kept("save_file_to_documents") == ["save_file_to_documents"]
+    assert await kept(create, fetch, write, "unknown") == ["create_workbook", "fetch", "unknown"]  # 상관없는 도구는 그대로
 
 
 @pytest.mark.parametrize(("args", "area"), [
