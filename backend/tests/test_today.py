@@ -93,3 +93,16 @@ async def test_counts_days_between_two_dates(monkeypatch):
     assert "business_days" not in (await run(TodayTool(), until_date="2027-01-08")).data  # 휴일 목록이 없으면 달력일만
     for bad in ({"until_date": "2026-12-01"}, {"until_date": "1월 8일"}, {"until_date": "2027-01-08", "days": 3}, {"until_date": "2099-01-01"}):
         assert not (await run(**bad)).ok
+
+
+async def test_business_date_also_counts_up_to_the_same_calendar_day():
+    """'1월 8일까지 영업일로 며칠?' 을 10영업일 뒤로 잘못 물어도 결과에서 맞는 일수(7일)를 찾을 수 있다 (12-29 서버: 일수를 지어냈다)."""
+    tool = TodayTool(holiday_path=config_dir() / "holidays.json")
+
+    async def answer(**args):
+        return (await tool.run(ToolCall("c", "today", args, Principal("u"), "s"))).data["answer"]
+
+    assert await answer(base_date="2026-12-29", days=10, mode="business") == (
+        "달력으로 10일 뒤(2027-01-08 금요일): 영업일, 2026-12-29부터 2027-01-08까지 영업일로 7일. 10영업일 뒤: 2027-01-13 수요일")
+    assert await answer(base_date="2027-01-08", days=-10, mode="business") == (
+        "달력으로 10일 전(2026-12-29 화요일): 영업일, 2026-12-29부터 2027-01-08까지 영업일로 7일. 10영업일 전: 2026-12-23 수요일")  # 신정·성탄절·주말을 뺀다

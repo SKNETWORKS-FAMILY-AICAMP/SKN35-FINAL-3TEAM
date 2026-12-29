@@ -23,23 +23,20 @@ TODAY_SPEC = ToolSpec(
     effect="read",
     domain="날짜",
     description=(
-        "한국 시간 기준 오늘 날짜와 요일을 확인하고, 기준일에서 N일 뒤 날짜와 두 날짜 사이의 일수를 계산합니다. "
-        "달력일 계산과 영업일 계산(주말과 휴일 제외)을 모두 할 수 있습니다. "
-        f"days 없이 부르면 오늘(date·weekday·day_type)과 앞으로 {AHEAD_DAYS}일 안의 쉬는 날(days_off_ahead)을 주고, "
-        "days를 넣으면 기준일(base_ 로 시작)과 계산 결과(target_ 으로 시작)의 날짜·요일·영업일 여부(day_type)를 줍니다. "
-        "내일이나 어떤 날이 영업일인지, 그날 일정을 잡아도 되는지 물으면 mode 없이 그 날짜를 계산해 target_day_type을 봅니다 (내일은 {\"days\": 1}). "
-        "mode가 business이면 쉬는 날을 건너뛴 결과를 주고, 건너뛴 날은 skipped_days에 있습니다. "
-        "오늘 날짜와 요일만 물으면 반드시 빈 객체 {}로 호출하세요. "
-        "'며칠 뒤가 언제인지'처럼 날짜를 구할 때는 days를 넣으세요. "
-        "'그날까지 며칠인지·영업일로 며칠인지'처럼 일수를 구할 때는 끝 날짜를 until_date에 넣으세요. "
+        "한국 시간 기준 오늘 날짜와 요일을 확인하고, 두 날짜 사이의 일수와 기준일에서 N일 뒤 날짜를 계산합니다. "
+        "쓰는 법은 세 가지입니다. "
+        "(1) 끝 날짜를 알고 그날까지 며칠인지·영업일로 며칠인지 셀 때: 끝 날짜를 until_date에 넣습니다. "
         "달력일과 영업일 수를 함께 세어 주므로 days와 mode는 넣지 않습니다. "
-        "mode를 지정할 때는 days도, base_date를 지정할 때는 days나 until_date도 함께 넣어야 합니다. "
-        "호출 예시: 오늘 조회는 {}; "
-        "3일 뒤는 {\"days\": 3}; "
-        "3영업일 뒤는 {\"days\": 3, \"mode\": \"business\"}; "
-        "기한 2영업일 전은 {\"base_date\": \"2027-01-11\", \"days\": -2, \"mode\": \"business\"}; "
-        "오늘부터 3월 26일까지 며칠인지·영업일로 며칠인지는 {\"until_date\": \"2027-03-26\"}; "
+        "예: 오늘부터 3월 26일까지 며칠인지·영업일로 며칠인지는 {\"until_date\": \"2027-03-26\"}; "
         "3월 2일부터 3월 26일까지 영업일이 며칠인지는 {\"base_date\": \"2027-03-02\", \"until_date\": \"2027-03-26\"}. "
+        "(2) 일수를 알고 그날이 언제인지 구할 때: days를 넣습니다. mode가 business이면 쉬는 날(주말과 휴일)을 건너뛰고 셉니다. "
+        "예: 3일 뒤는 {\"days\": 3}; 3영업일 뒤는 {\"days\": 3, \"mode\": \"business\"}; "
+        "기한 2영업일 전은 {\"base_date\": \"2027-01-11\", \"days\": -2, \"mode\": \"business\"}. "
+        "결과는 기준일(base_ 로 시작)과 계산한 날(target_ 으로 시작)의 날짜·요일·영업일 여부(day_type)이고, 건너뛴 날은 skipped_days에 있습니다. "
+        "(3) 오늘 날짜와 요일만 물을 때: 반드시 빈 객체 {}로 호출하세요. "
+        f"오늘(date·weekday·day_type)과 앞으로 {AHEAD_DAYS}일 안의 쉬는 날(days_off_ahead)을 줍니다. "
+        "내일이나 어떤 날이 영업일인지, 그날 일정을 잡아도 되는지 물으면 mode 없이 그 날짜를 계산해 target_day_type을 봅니다 (내일은 {\"days\": 1}). "
+        "mode를 지정할 때는 days도, base_date를 지정할 때는 days나 until_date도 함께 넣어야 합니다."
     ),
     parameters={
         "type": "object",
@@ -48,14 +45,14 @@ TODAY_SPEC = ToolSpec(
                 "type": "string",
                 "description": "계산 기준일. YYYY-MM-DD 형식이며 생략하면 한국 기준 오늘",
             },
+            "until_date": {
+                "type": "string",
+                "description": "끝 날짜 YYYY-MM-DD. 기준일(생략하면 오늘)부터 이날까지 달력으로 며칠, 영업일로 며칠인지 센다. days와 함께 쓰지 않는다",
+            },
             "days": {
                 "type": "integer",
                 "description": "더할 일수. 음수면 기준일 이전으로 센다 (calendar·business 모두). "
                                "끝 날짜를 알고 그 사이가 며칠인지 물은 것이면 여기에 짐작한 수를 넣지 말고 until_date를 쓴다",
-            },
-            "until_date": {
-                "type": "string",
-                "description": "끝 날짜 YYYY-MM-DD. 기준일(생략하면 오늘)부터 이날까지 달력으로 며칠, 영업일로 며칠인지 센다. days와 함께 쓰지 않는다",
             },
             "mode" : {
                 "type": "string",
@@ -278,12 +275,16 @@ class TodayTool:
                 skipped = skipped_days(base_date, target_date, holidays)
                 payload["skipped_days"] = skipped if len(skipped) <= MAX_SKIPPED_DAYS else f"쉬는 날 {len(skipped)}일"
                 plain = date.fromisoformat(calculate_target_date(base_date, days))
-                if days and (plain.weekday() >= 5 or plain in holidays):
+                if abs(days) > 1 or days and (plain.weekday() >= 5 or plain in holidays):
+                    # 그대로 옮기면 되는 문장을 맨 앞에 준다. 모델이 달력일을 영업일로 잘못 넣어도 맞는 값을 찾을 수 있게 한다:
                     # '내일 영업일이야?' 를 1영업일 뒤로 물어보고 그 결과(다음 영업일)를 내일이라고 답했다 (12-24 서버: 7번 중 5번).
-                    # 그대로 옮기면 되는 문장을 맨 앞에 준다
+                    # '1월 8일까지 영업일로 며칠?' 을 10영업일 뒤로 물어보고 일수를 지어냈다 (12-29 서버)
                     spoken = RELATIVE_DAYS.get(days) if base_date == get_today()["date"] else None
+                    first, last = sorted((date.fromisoformat(base_date), plain))
+                    between = days_between(first, last, holidays)["business_days"]
+                    counted = f", {first}부터 {last}까지 영업일로 {between}일" if abs(days) > 1 else ""
                     payload = {"answer": (f"{spoken or f'달력으로 {abs(days)}일 ' + ('뒤' if days > 0 else '전')}({plain} {WEEKDAYS[plain.weekday()]}): "
-                                          f"{day_type(plain, holidays)}. {abs(days)}영업일 {'뒤' if days > 0 else '전'}: "
+                                          f"{day_type(plain, holidays)}{counted}. {abs(days)}영업일 {'뒤' if days > 0 else '전'}: "
                                           f"{target_date} {payload['target_weekday']}"), **payload}
 
         payload.update(await asyncio.to_thread(self._business_days, payload))

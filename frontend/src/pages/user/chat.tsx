@@ -83,7 +83,8 @@ export default function ChatPage() {
   useEffect(() => {
     if ((location.state as { firstMessage?: string } | null)?.firstMessage) navigate(location.pathname, { replace: true, state: null })
   }, [location.state, location.pathname, navigate])
-  const messages = useQuery({ queryKey: ['chat-messages', sessionId], queryFn: () => api.chat.messages(sessionId!), enabled: !!sessionId })
+  // gcTime 0: 대화 칸은 열릴 때 받은 내용을 한 번만 읽는다. 지난번에 받은 것을 남겨 두면 다른 화면에 갔다 왔을 때 그 뒤의 질문·답이 빠져 보인다
+  const messages = useQuery({ queryKey: ['chat-messages', sessionId], queryFn: () => api.chat.messages(sessionId!), enabled: !!sessionId, gcTime: 0 })
   const session = sessions.find((s) => s.id === sessionId)
   const { can } = useCan()
   useCrumb(session && (session.title ?? '새 대화'))
