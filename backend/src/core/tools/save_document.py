@@ -7,7 +7,8 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from decimal import Decimal
 
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -22,6 +23,10 @@ TITLE_CHARS = 200  # output_file.title 의 길이
 _HEADING = re.compile(r"(#{1,6})\s+(.+)")
 _BULLET = re.compile(r"\s*[-*•]\s+(.+)")
 _TABLE_RULE = re.compile(r"\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?")  # 표 제목 줄 밑의 |---|---|
+_ROW = re.compile(r"\|[^|]*\|.*\|")  # 양쪽이 | 로 닫힌 두 칸 이상의 줄
+_TOTAL = re.compile(r"(전체\s*)?(합계|총계|총합|계)")
+_SUBTOTAL = re.compile("소계|누계|합계|총계")
+_NUMBER = re.compile(r"([+-]?\d[\d,]*(?:\.\d+)?)\s*[가-힣]{0,3}")  # 1,320 · 22대 · 3.5억원. %는 더해서 합계가 되지 않으니 뺀다
 _EMPHASIS = re.compile(r"(\*\*|__|`)(.+?)\1")  # 내려받은 문서에 기호가 그대로 보이지 않게 뺀다
 
 
@@ -61,10 +66,12 @@ def text_blocks(body: str, title: str = "") -> list[dict]:
                 blocks[-1]["items"].append(_plain(bullet[1]))
             else:
                 blocks.append({"type": "list", "items": [_plain(bullet[1])]})
-        elif "|" in line and index < len(lines) and "|" in lines[index] and _TABLE_RULE.fullmatch(lines[index].strip()):
+        elif "|" in line and index < len(lines) and "|" in lines[index] and (
+                (ruled := bool(_TABLE_RULE.fullmatch(lines[index].strip())))
+                or _ROW.fullmatch(line.strip()) and _ROW.fullmatch(lines[index].strip())):  # 모델이 |---| 줄을 자주 빼먹는다
             close()
             columns, rows = _cells(line), []
-            index += 1
+            index += ruled
             while index < len(lines) and "|" in lines[index]:
                 row = _cells(lines[index])
                 rows.append((row + [""] * len(columns))[:len(columns)])
@@ -74,6 +81,28 @@ def text_blocks(body: str, title: str = "") -> list[dict]:
             paragraph.append(_plain(line))
     close()
     return blocks
+
+
+def wrong_totals(blocks: Sequence[dict]) -> list[str]:
+    """표의 합계 줄·합계 칸 가운데 위(왼쪽) 숫자를 더한 값과 다른 것. 소계가 섞였거나 숫자가 아닌 칸이 있으면 따지지 않는다."""
+    wrong: list[str] = []
+    for table in (block for block in blocks if block["type"] == "table"):
+        grid = [table["columns"], *table["rows"]]
+        for lines in (grid, list(zip(*grid, strict=True))):  # 줄 방향, 칸 방향
+            names, *items = lines
+            if len(items) < 3 or not _TOTAL.fullmatch(items[-1][0]) or any(_SUBTOTAL.search(item[0]) for item in items[:-1]):
+                continue
+            for name, *cells in list(zip(names, *items, strict=True))[1:]:
+                numbers = [found and Decimal(found[1].replace(",", "")) for found in map(_NUMBER.fullmatch, cells)]
+                if None in numbers:
+                    continue
+                *parts, total = numbers
+                if min(parts) >= 0 and 0 < total <= max(parts):
+                    continue  # 평균·단가처럼 더하지 않는 칸
+                rounding = Decimal(0) if all(part == int(part) for part in numbers) else Decimal(len(parts)) / 20
+                if abs(sum(parts) - total) > rounding:
+                    wrong.append(f"'{name}'의 {items[-1][0]}는 {sum(parts):,}인데 {total:,}(으)로 적혀 있습니다")
+    return wrong
 
 
 class SaveDocumentTool:
@@ -109,6 +138,10 @@ class SaveDocumentTool:
         blocks = text_blocks(body, title)
         if not blocks:
             return ToolResult(call.call_id, False, "저장할 글이 없습니다. body 에 글 전체를 넣어 주세요.")
+        wrong = wrong_totals(blocks)
+        if wrong and self.spec.name not in before:
+            return ToolResult(call.call_id, False, f"표의 합계가 맞지 않아 아직 저장하지 않았습니다. {'. '.join(wrong)}. 직원이 준 값이면 "
+                                                   "그대로 두고, 직접 더한 값이면 고쳐서 한 번 더 부르세요.")
         customer = any(re.search(pattern, f"{title}\n{body}") for pattern in load_permission_config().mask_patterns.values())
         try:
             record = await self.documents.put({
@@ -118,5 +151,6 @@ class SaveDocumentTool:
         except (OSError, ValueError, SQLAlchemyError):
             return ToolResult(call.call_id, False, "문서를 저장하지 못했습니다. 잠시 뒤 다시 시도해 주세요.")
         data = {"document_id": record["document_id"], "document_title": title}
+        warn = f" 다만 표의 합계가 맞지 않으니 직원에게 알려 주세요: {'. '.join(wrong)}." if wrong else ""
         return ToolResult(call.call_id, True, f"'{title}'을(를) 문서함에 저장했습니다. 직원은 채팅 답 아래 카드나 문서함에서 "
-                                              "PDF·DOCX 로 받습니다.", data=data)
+                                              f"PDF·DOCX 로 받습니다.{warn}", data=data)
