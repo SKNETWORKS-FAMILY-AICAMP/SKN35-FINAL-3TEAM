@@ -24,7 +24,7 @@ from core.tools.today import calculate_business_date, load_holidays
 from core.tools.gmail import resolve_gmail_requester_id
 from core.tools.mcp_client import McpServer, user_map_from_env
 from db.engine import session_scope
-from db.models import ChatSession, ScheduledAction, User, WorkflowRun
+from db.models import ChatSession, Notification, ScheduledAction, User, WorkflowRun
 from permission.contracts import ToolCall
 
 log = logging.getLogger(__name__)
@@ -328,6 +328,15 @@ async def complete_scheduled_notifications(thread_id: str, result_text: str, run
             await session.commit()
 
 
+def _unsent_mail_notice(row: ScheduledAction) -> Notification:
+    """예약한 메일이 나가지 않았거나(failed) 나갔는지 모를 때(unknown) 예약한 직원에게 넣는 알림. 그 시각에 화면을 보고 있지 않다."""
+    title = "예약한 메일을 보내지 못했어요" if row.status == "failed" else "예약한 메일이 나갔는지 확인할 수 없어요"
+    lines = [f"제목: {row.payload['subject']}", f"받는 사람: {', '.join([*row.payload['to'], *row.payload['cc']])}",
+             f"예약 시각: {row.due_at.astimezone(settings().timezone):%Y-%m-%d %H:%M}", f"이유: {row.result['detail']}"]
+    return Notification(user_id=row.user_id, kind="agent_reminder", title=f"{title} · {row.payload['subject']}"[:200],
+                        body="\n".join(lines), payload={"scheduled_action_id": str(row.id)})
+
+
 async def dispatch_scheduled_action_once(server: McpServer | None, *, enabled_mail: Callable[[], bool] = lambda: True,
                                          sessions: SessionFactory = session_scope,
                                          inbox: DbInboxStore | None = None,
@@ -396,8 +405,25 @@ async def dispatch_scheduled_action_once(server: McpServer | None, *, enabled_ma
             current.status, current.result, current.updated_at = status, result, datetime.now(timezone.utc)
             if status == "sent":
                 current.sent_at = datetime.now(timezone.utc)
+            elif kind == "mail":
+                session.add(_unsent_mail_notice(current))
             await session.commit()
     return True
+
+
+async def close_interrupted_actions(sessions: SessionFactory = session_scope) -> None:
+    """보내는 중에 서버가 꺼져 결과를 모르는 작업을 닫는다. 나갔을 수도 있어 다시 보내지 않는다."""
+    now = datetime.now(timezone.utc)
+    async with sessions() as session:
+        rows = (await session.scalars(select(ScheduledAction).where(
+            ScheduledAction.status == "sending", ScheduledAction.updated_at < now - timedelta(minutes=10),
+        ).with_for_update(skip_locked=True))).all()
+        for row in rows:
+            row.status, row.updated_at = "unknown", now
+            row.result = {"detail": "서버 재시작 전 처리 시도가 끝나지 않아 결과를 확인할 수 없습니다."
+                                    + (" 보낸편지함을 확인해 주세요." if row.kind == "mail" else "")}
+        session.add_all([_unsent_mail_notice(row) for row in rows if row.kind == "mail"])
+        await session.commit()
 
 
 async def scheduled_action_worker(server: McpServer | None, *, interval: float = 15, sessions: SessionFactory = session_scope,
@@ -405,14 +431,7 @@ async def scheduled_action_worker(server: McpServer | None, *, interval: float =
     """Run due internal alerts and connected Gmail sends. Never automatically retry uncertain sends."""
     while True:
         try:
-            now = datetime.now(timezone.utc)
-            async with sessions() as session:
-                await session.execute(update(ScheduledAction).where(
-                    ScheduledAction.status == "sending",
-                    ScheduledAction.updated_at < now - timedelta(minutes=10),
-                ).values(status="unknown", updated_at=now,
-                         result={"detail": "서버 재시작 전 처리 시도가 끝나지 않아 결과를 확인할 수 없습니다."}))
-                await session.commit()
+            await close_interrupted_actions(sessions)
             count = 0
             while count < 30 and await dispatch_scheduled_action_once(
                 server, enabled_mail=enabled_mail, sessions=sessions):
