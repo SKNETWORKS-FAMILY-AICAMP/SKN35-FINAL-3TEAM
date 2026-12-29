@@ -11,7 +11,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResponse, ToolCallRequest
@@ -164,10 +164,12 @@ class PermissionMiddleware(AgentMiddleware):
 
         response = await handler(request)
         ok = not (isinstance(response, ToolMessage) and response.status == "error")
+        masked = next((rule for mode, rule in matches if mode == "mask"), None)
+        if not ok and masked is None:  # 실패한 이유. 개인정보 가리기와 길이 제한은 기록할 때 한다 (permission/store.Clipper)
+            call = replace(call, context={**call.context, "failure": response.text})
         await self.audit.log(AuditRecord(call=call, result=result, approval=approval, executed=True, tool_ok=ok))
         if edits and isinstance(response, ToolMessage):
             response = _with_edits(response, edits)
-        masked = next((rule for mode, rule in matches if mode == "mask"), None)
         if isinstance(response, ToolMessage) and masked is not None:
             await self.audit.log(AuditRecord(call=call, result=PermissionResult(
                 Decision.ALLOW, masked.reason, rule_id=masked.id), event_type="policy_masked"))

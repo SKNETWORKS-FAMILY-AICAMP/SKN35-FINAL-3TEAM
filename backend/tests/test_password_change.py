@@ -34,6 +34,9 @@ async def test_change_my_password(db_sessions):
         async with db_sessions() as session:
             assert await session.scalar(select(func.count()).select_from(AuditLog).where(
                 AuditLog.event_type == "password_changed", AuditLog.target_id == user.id)) >= 1
+            [failed] = (await session.scalars(select(AuditLog).where(  # 옛 비밀번호로 로그인한 것
+                AuditLog.event_type == "login_failed", AuditLog.user_id == user.id))).all()
+            assert failed.context == {"failures": 1, "locked": False}
 
         # 계속 틀리면 로그인과 같은 한도로 잠기고, 그동안은 맞는 비밀번호로도 바꾸지 못한다
         for _ in range(settings().auth.max_failed_logins):
