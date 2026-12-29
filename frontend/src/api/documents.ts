@@ -56,6 +56,7 @@ export interface ManagedDoc {
   file_name: string
   registered_at: string
   status: ParseStatus | string
+  hidden_passages: number // 지시문 검사에 걸려 검색·답에 쓰지 않는 조각 수
   parsing: {
     status: string
     attempts: number

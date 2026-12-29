@@ -17,6 +17,7 @@ from app.services.attachments import knowledge_docs
 from app.services.auth import principal_for
 from app.services.doc_intake import read_upload, register
 from app.settings import settings
+from core.safeguard import hide_flagged
 from db.models import (MAX_GRADE, Agent, AgentTemplate, AgentVersion, AuditLog, Dept, Doc, DocFile, DocVersion, IngestJob, Notification,
                        User, UserAdditionalDept, UserRole)
 from knowledge.retrieval import doc_conditions, principal_access
@@ -300,6 +301,8 @@ def _document_out(doc: Doc, version: DocVersion, job: IngestJob | None, departme
             "enabled": doc.status == "active", "version": version.version, "file_name": version.file_name,
             "delete_requested": doc.status == "pending_delete",
             "registered_at": version.registered_at, "status": version.status,
+            # 지시문 판정에 걸려 검색·답에 쓰지 않는 조각 수 (한 조각에서 여러 문장이 걸려도 하나로 센다)
+            "hidden_passages": len({f.get("chunk_index") for f in (version.safeguard or {}).get("flagged", ())}) if hide_flagged() else 0,
             "parsing": {"status": job.status, "attempts": job.attempts, "pages": job.pages,
                         "missing_pages": job.missing_pages or [], "error": job.error,
                         "finished_at": job.finished_at} if job else None}

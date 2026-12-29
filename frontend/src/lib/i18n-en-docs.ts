@@ -184,6 +184,7 @@ export const EN_DOCS: Record<string, string> = {
   '열리지 않음': 'Not opened',
   '올렸어요. 다 읽으면 부서 칸에 나와요.': 'Uploaded. It appears under Department once processed.',
   '우리 부서 사람만 볼 수 있는 문서로 올라가요. 다 읽으면 문서함 부서 칸과 에이전트 지식 고르기에 나와요.': 'Uploaded as a document only your department can see. Once processed, it appears under Department and in agent knowledge.',
+  '보안 검사로 {n}곳 숨김': '{n} hidden by the security check',
   '이 문서의 공유': 'Shares of this document',
   '이름이나 부서로 찾기': 'Search by name or department',
   '취소함': 'Revoked',

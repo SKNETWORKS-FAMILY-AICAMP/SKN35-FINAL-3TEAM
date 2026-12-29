@@ -2,7 +2,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.ingest_worker import Job, now, run_job
 from app.main import app
@@ -84,7 +84,13 @@ async def test_library_upload_retry_download_and_search(db_sessions, monkeypatch
         assert partial["status"] == "partial" and partial["parsing"]["missing_pages"] == [3]
         assert (await client.post(f"{path}/retry")).status_code == 202
         await ingest(doc_id, FakeParser(parsed()))
-        assert (await client.get(path)).json()["status"] == "ready"
+        ready = (await client.get(path)).json()
+        assert ready["status"] == "ready" and ready["hidden_passages"] == 0
+        async with db_sessions() as session:  # 한 조각에서 두 문장이 걸려도 숨긴 조각은 하나
+            await session.execute(update(DocVersion).where(DocVersion.doc_id == doc_id).values(
+                safeguard={"checked": 2, "unchecked": 0, "flagged": [{"chunk_index": 0}, {"chunk_index": 0}]}))
+            await session.commit()
+        assert (await client.get(path)).json()["hidden_passages"] == 1
         assert (await client.get(f"{path}/files/original")).content == original
         assert (await client.get(f"{path}/files/parsed")).status_code == 200
         async with db_sessions() as session:

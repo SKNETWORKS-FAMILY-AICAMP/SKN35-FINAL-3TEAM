@@ -286,6 +286,7 @@ export const EN_ADMIN_A: Record<string, string> = {
   '제출한 내용 보기': 'View submission',
   '{scope} 공유로 제출한 내용이에요.': 'Submitted for {scope} sharing.',
   '제출한 버전을 찾을 수 없어요.': 'The submitted version was not found.',
+  '이 버전은 지시문 자동 검사를 다 하지 못했어요. 아래 지시문을 직접 읽고 결정해 주세요.': 'The automatic prompt check did not finish for this version. Read the prompt below before you decide.',
   '지시문에 모델을 속이려는 것으로 의심되는 문장이 있어요. 아래 지시문을 꼭 읽어 보세요.': 'The prompt has text that may be trying to manipulate the model. Please read it below.',
   '적은 내용이 없어요.': 'Nothing written.',
   '기본 모델': 'Default model',

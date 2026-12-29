@@ -12,7 +12,7 @@ import json
 from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import and_, delete, exists, func, or_, select, update
+from sqlalchemy import and_, delete, exists, func, or_, select, true, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -201,24 +201,28 @@ async def expire(session: AsyncSession) -> int:
 
 async def read_chunks(session: AsyncSession, doc_id: int, user: User, *, qvec: list[float] | None, offset: int,
                       limit: int) -> dict | None:
-    """첨부 안에서 뜻이 가까운 순(qvec) 또는 문서 순서로 청크를 읽는다. 볼 수 없으면 None."""
+    """첨부 안에서 뜻이 가까운 순(qvec) 또는 문서 순서로 청크를 읽는다. 볼 수 없으면 None.
+    total 은 읽을 수 있는 청크 수, hidden 은 지시문 판정에 걸려 숨긴 청크 수다."""
     version = (await session.execute(
         select(DocVersion).join(Doc, DocVersion.doc_id == Doc.id)
         .where(Doc.id == doc_id, DocVersion.is_current, DocVersion.status == "ready", visible_to(user)))).scalar()
     if version is None:
         return None
+    readable = Chunk.flagged.is_(None) if hide_flagged() else true()  # 지시문 판정에 걸린 청크는 숨긴다
     query = select(Chunk.id, Chunk.chunk_index, Chunk.page, Chunk.heading_path, Chunk.content).where(
-        Chunk.doc_version_id == version.id, *([Chunk.flagged.is_(None)] if hide_flagged() else []))  # 지시문 판정에 걸린 청크
+        Chunk.doc_version_id == version.id, readable)
     order = Chunk.chunk_index
     if qvec is not None:
         # 문서 하나 안의 청크만 정확히 비교한다. (+0 을 더해 벡터 색인을 쓰지 않게 한다: 색인은 다른 문서의 청크를 먼저 찾는다)
         order = Chunk.embedding.cosine_distance(qvec) + 0
         query = query.where(Chunk.embedding.is_not(None))
-    total = await session.scalar(select(func.count()).select_from(Chunk).where(Chunk.doc_version_id == version.id))
+    total, hidden = (await session.execute(select(func.count().filter(readable), func.count().filter(~readable))
+                                           .select_from(Chunk).where(Chunk.doc_version_id == version.id))).one()
     rows = (await session.execute(query.order_by(order, Chunk.id).offset(offset).limit(limit))).mappings().all()
     missing = await session.scalar(select(IngestJob.missing_pages).where(IngestJob.doc_version_id == version.id))
     await touch(session, [doc_id])
-    return {"filename": version.file_name, "total": total, "rows": [dict(r) for r in rows], "missing_pages": missing or []}
+    return {"filename": version.file_name, "total": total, "hidden": hidden, "rows": [dict(r) for r in rows],
+            "missing_pages": missing or []}
 
 
 async def read_parsed(session: AsyncSession, doc_id: int, user: User) -> dict | None:

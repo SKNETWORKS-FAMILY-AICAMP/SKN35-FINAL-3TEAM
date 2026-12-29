@@ -121,7 +121,7 @@ export default function CompanyDocsPage() {
                       <TableCell className="tabular-nums">v{d.version}</TableCell>
                       <TableCell className="tabular-nums">{t('{n}등급', { n: d.security_grade })}</TableCell>
                       <TableCell><Badge variant={d.enabled ? 'outline' : 'secondary'}>{d.enabled ? t('켜짐') : t('꺼짐')}</Badge></TableCell>
-                      <TableCell><ParseState status={d.status} /></TableCell>
+                      <TableCell><ParseState status={d.status} />{d.hidden_passages > 0 && <div className="text-xs text-warning">{t('{n}곳 숨김', { n: d.hidden_passages })}</div>}</TableCell>
                       <TableCell className="text-muted-foreground tabular-nums">{formatDate(d.registered_at)}</TableCell>
                     </TableRow>
                   ))}
@@ -267,6 +267,7 @@ function Detail({ doc: row }: { doc: ManagedDoc }) {
             {p?.pages != null && <span className="ml-auto text-muted-foreground">{t('{n}쪽', { n: p.pages })}{p.attempts > 1 ? ` · ${t('{n}번째 시도', { n: p.attempts })}` : ''}</span>}
           </div>
           {doc.status === 'partial' && p?.missing_pages.length ? <p className="text-warning">{t('못 읽은 쪽: {pages}', { pages: p.missing_pages.join(', ') })}</p> : null}
+          {doc.hidden_passages > 0 && <p className="text-warning">{t('AI를 속이려는 글로 의심되는 {n}곳은 보안 검사가 숨겨서 검색과 답변에 쓰지 않아요. 원본을 받아 확인해 주세요.', { n: doc.hidden_passages })}</p>}
           {p?.error && <p className="break-words text-destructive">{p.error}</p>}
           <p className="text-muted-foreground">
             {doc.status === 'failed' ? t('문서를 읽지 못해 답변 근거로 쓰이지 않아요. 파일을 확인하고 다시 처리해 주세요.')
