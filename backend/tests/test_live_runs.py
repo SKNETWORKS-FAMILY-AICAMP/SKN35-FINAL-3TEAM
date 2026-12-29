@@ -286,6 +286,57 @@ async def test_missing_tool_is_named_and_past_chat_stays_readable(db_sessions):
 
 
 @needs_db
+async def test_approval_after_the_requester_left_ends_the_run_and_tells_the_approver(db_sessions):
+    """승인을 기다리는 동안 요청자의 계정이 꺼지면 이어서 실행하지 않는다. '대기 중'으로 남기지 않고 승인한 사람에게 이유를 알린다."""
+    async with db_sessions() as session:
+        await seed_org(session)
+        await session.execute(text("INSERT INTO policy_rule (policy_rule_id, priority, tool, decision, reason)"
+                                   " VALUES ('t-ask-send', 0, 'send_mail', 'ask', '확인')"))
+        me, boss = [await session.scalar(select(User).where(User.login_id == login)) for login in ("G1002", "H1002")]
+        spec = {"name": "메일", "system_prompt": "", "model_id": None, "tools": ["send_mail"], "subagents": [], "middleware": []}
+        agent = Agent(owner_user_id=me.id, name="메일", draft_spec=spec)
+        session.add(agent)
+        await session.flush()
+        session.add(AgentVersion(agent_id=agent.id, version_no=1, spec=spec))
+        await session.commit()
+
+    executed: list[str] = []
+    model = scripted(*[calls("send_mail", {"to": "x"}, f"m{n}") for n in range(2)])
+    async with serving(db_sessions, make_tools(executed), model) as (live, login):
+        client, approver = await login("G1002"), await login("H1002")
+        chat = (await client.post("/api/chat/sessions", json={"agent_id": agent.id})).json()["id"]
+        await client.post(f"/api/chat/sessions/{chat}/messages", json={"text": "메일 써줘"})
+        test = (await client.post(f"/api/agents/{agent.id}/test-runs", json={"message": "메일 써줘"})).json()["thread_id"]
+        workflow = (await client.post("/api/workflows", json={"name": "보고"})).json()["id"]
+        ask = {"id": "ask", "type": "approval", "position": {"x": 0, "y": 0},
+               "data": {"label": "부서장 확인", "approver_user_id": boss.id, "message": "진행할까요?"}}
+        graph = editor_graph(ask, edges=[("start", "ask")])
+        graph["edges"] += [{"id": b, "source": "ask", "target": "end", "branch": b} for b in ("approved", "rejected")]
+        await client.put(f"/api/workflows/{workflow}", json={"name": "보고", "draft_graph": graph})
+        await client.post(f"/api/workflows/{workflow}/releases", json={})
+        run = (await client.post(f"/api/workflows/{workflow}/runs", json={"inputs": {"month": "3월"}})).json()["thread_id"]
+        for thread in (chat, test, run):
+            assert (await events_until_finished(live, thread))[-1]["status"] == "waiting"
+        async with db_sessions() as session:
+            await session.execute(update(ApprovalRequest).values(approver_user_id=boss.id))
+            await session.execute(update(User).where(User.id == me.id).values(is_active=False))
+            await session.commit()
+
+        waiting = (await approver.get("/api/approvals?box=to_decide&status=pending")).json()
+        assert {a["thread_id"] for a in waiting} == {chat, test, run}
+        for approval in waiting:
+            assert (await approver.post(f"/api/approvals/{approval['id']}/decision", json={"outcome": "approved"})).status_code == 200
+            last = (await events_until_finished(live, approval["thread_id"], runs=2))[-1]
+            assert last["status"] == "failed" and "계정이 꺼져" in last["error"]
+        async with db_sessions() as session:
+            ended = await session.get(WorkflowRun, UUID(run))
+            told = (await session.scalars(select(Notification).where(
+                Notification.user_id == boss.id, Notification.title.startswith("승인한 일이 실행되지 않았어요")))).all()
+        assert executed == [] and (ended.status, ended.output["stopped_at"]) == ("failed", "부서장 확인") and ended.finished_at
+        assert len(told) == 3 and all("계정이 꺼져" in n.body for n in told)
+
+
+@needs_db
 async def test_only_the_requester_follows_run_events(db_sessions):
     """승인자는 승인함에서 결정만 한다. 요청한 직원의 대화나 워크플로 실행 이벤트는 받지 못한다."""
     async with db_sessions() as session:

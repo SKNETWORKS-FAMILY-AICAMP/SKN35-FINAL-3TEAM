@@ -31,10 +31,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.agent_drafts import resolve_agent_refs
 from app.services.agent_execution import AgentExecution, with_attachment_reader
-from app.services.agent_sharing import ShareNotFound, can_use_agent
+from app.services.agent_sharing import ShareError, ShareNotFound, can_use_agent
 from app.services.attachments import unreadable_docs
 from app.services.auth import principal_for
-from agents.workflow.compiler import loop_ids
+from agents.deep.builder import MissingTools
+from agents.workflow.compiler import GraphError, loop_ids
 from agents.workflow.nodes import error_text
 from app.services.run_steps import StepLabels, StepTracker, WorkflowLog, steps_from_messages, workflow_progress
 from app.services.runs import TEST_PREFIX, OnUpdate, Runner, RunOutcome, SessionFactory, run_usage
@@ -140,6 +141,23 @@ async def notify_approvers(session: AsyncSession, approvals: Sequence[ApprovalRe
         user_id=a.approver_user_id or a.requester_user_id, kind="workflow", title=f"승인 요청 · {a.title}"[:200],
         body=a.reason or "", payload={"approval_id": a.id}, run_id=as_uuid(a.thread_id),
     ) for a in asks if a.id not in sent])
+    await session.commit()
+
+
+async def requester_denial(session: AsyncSession, thread_id: str) -> str | None:
+    """승인이나 대기가 끝난 실행을 이어 가도 되는지. 요청한 직원의 계정이 꺼져 있으면 그 이유, 괜찮으면 None."""
+    active = await session.scalar(select(User.is_active).join(ApprovalRequest, ApprovalRequest.requester_user_id == User.id)
+                                  .where(ApprovalRequest.thread_id == thread_id).limit(1))
+    return "요청한 직원의 계정이 꺼져 있어 이어서 실행하지 않았습니다." if active is False else None
+
+
+async def notify_not_resumed(session: AsyncSession, thread_id: str, interrupt_ids: Sequence[str], reason: str) -> None:
+    """승인했는데 실행을 이어 가지 못했으면 승인한 사람에게 알린다. 승인한 사람은 실행 화면을 볼 수 없어 된 줄로 안다."""
+    approved = await session.scalars(select(ApprovalRequest).where(
+        ApprovalRequest.thread_id == thread_id, ApprovalRequest.interrupt_id.in_(interrupt_ids),
+        ApprovalRequest.status == "approved", ApprovalRequest.decided_by.is_not(None)))
+    session.add_all([Notification(user_id=a.decided_by, kind="workflow", title=f"승인한 일이 실행되지 않았어요 · {a.title}"[:200],
+                                  body=f"이유: {reason}", run_id=as_uuid(thread_id)) for a in approved])
     await session.commit()
 
 
@@ -369,22 +387,33 @@ class LiveRuns:
 
     async def _resume(self, thread_id: str, decisions: dict) -> None:
         try:
-            kind, graph, ctx = await self._reopen(thread_id)
-            if kind == "chat":  # 승인을 기다리는 동안 공유가 끝났거나 부서를 옮겼을 수 있다
+            async with self.sessions() as session:
+                denied = await requester_denial(session, thread_id)
+            if denied is None:
+                kind, graph, ctx = await self._reopen(thread_id)
+            if denied is None and kind == "chat":  # 승인을 기다리는 동안 공유가 끝났거나 부서를 옮겼을 수 있다
                 test = self.tests.get(thread_id)
                 async with self.sessions() as session:
                     denied = await (docs_denial(session, graph, thread_id, test.user_id) if test else
                                     chat_denial(session, await session.get(ChatSession, as_uuid(thread_id)), graph))
-                if denied:
-                    self.events.publish(thread_id, {"type": "run_finished", "status": "failed", "error": denied})
-                    return
-        except Exception:
+        except Exception as error:
             logger.exception("이어 갈 실행을 다시 만들지 못했습니다: %s", thread_id)
-            self.events.publish(thread_id, {"type": "run_finished", "status": "failed", "error": "이어 갈 실행을 찾지 못했습니다."})
+            denied = str(error) if isinstance(error, (ShareError, GraphError, MissingTools)) else "이어 갈 실행을 찾지 못했습니다."
+        if denied:
+            await self._not_resumed(thread_id, decisions, denied)
             return
         go = lambda on_update: self.execution.runner.resume(graph, thread_id=thread_id, ctx=ctx,  # noqa: E731
                                                             decisions=decisions, on_update=on_update)
         await self._drive(thread_id, kind, go, ctx=ctx, graph=graph if kind == "workflow" else None)
+
+    async def _not_resumed(self, thread_id: str, decisions: dict, reason: str) -> None:
+        """이어 가지 못한 실행을 '대기 중'으로 남기지 않는다: 워크플로는 '실패'로 끝내고, 승인한 사람에게 알린다."""
+        if (run_id := as_uuid(thread_id)) is not None:  # 대화면 workflow_run 에 없어 아무것도 하지 않는다
+            await finish_workflow_run(run_id, None, sessions=self.sessions, error=reason)
+        async with self.sessions() as session:
+            await notify_not_resumed(session, thread_id, list(decisions), reason)
+        await self._complete_scheduled_notifications(thread_id, reason, "failed")
+        self.events.publish(thread_id, {"type": "run_finished", "status": "failed", "error": reason})
 
     async def _reopen(self, thread_id: str) -> tuple[Kind, Any, RunContext]:
         if (test := self.tests.get(thread_id)) is not None:

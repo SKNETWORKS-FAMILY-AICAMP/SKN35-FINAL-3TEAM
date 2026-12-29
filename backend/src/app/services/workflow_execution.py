@@ -321,11 +321,12 @@ async def record_steps(session: AsyncSession, run: WorkflowRun, log: WorkflowLog
         run.output = log.merge(run.output)
     steps = (run.output or {}).get("steps") or {}
     if run.status in ("failed", "cancelled"):
-        broken = {"failed"} if run.status == "failed" else {"skipped", "waiting"}
+        broken = ("failed", "waiting") if run.status == "failed" else ("skipped", "waiting")  # 앞의 것부터. waiting: 승인 뒤 이어 가지 못함
         labels = {node["id"]: (node.get("data") or {}).get("label") or node["id"]
                   for node in (await run_graph(session, run) or {}).get("nodes") or []}
         # 지난 실행에서 이어받은 칸(carry_over)은 이번에 돈 것이 아니라 그래프에 없다
-        stopped_id = stopped_id or next((key for key, step in steps.items() if key in labels and step["status"] in broken), None)
+        stopped_id = stopped_id or next((key for state in broken for key, step in steps.items()
+                                         if key in labels and step["status"] == state), None)
         run.output = {**(run.output or {}), "stopped_at": labels.get(stopped_id)}
 
 
