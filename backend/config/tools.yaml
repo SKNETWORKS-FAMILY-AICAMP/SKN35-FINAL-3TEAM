@@ -197,7 +197,7 @@ mcp_servers:
       excel__list_workbooks: {name: 엑셀 파일 목록, description: '엑셀 작업 폴더에 있는 파일 목록과 크기를 봅니다.'}
       excel__write_range: {name: 엑셀에 값 쓰기, description: '지정한 시트·칸부터 표 형태의 값을 씁니다. 기존 값은 덮어씁니다.'}
       excel__format_range: {name: 엑셀 서식 지정, description: '칸 범위의 글꼴·채우기·테두리·정렬·숫자 형식을 바꿉니다.'}
-      excel__create_chart: {name: 엑셀 차트 넣기, description: '시트의 데이터 범위로 막대·선·원형 등 차트를 만들어 넣습니다.'}
+      excel__create_chart: {name: 엑셀 차트 넣기, description: '시트의 데이터 범위로 막대·선·원형 등 차트를 만들어 넣습니다. source에는 제목 줄과 이름 칸을 포함한 표 범위를 적되, 합계 줄과 합계 칸은 뺍니다. 예: 표가 A1:E6이고 마지막 줄과 칸이 합계면 A1:D5. series와 categories는 비웁니다.'}
       mermaid__generate_mermaid_diagram: {name: 흐름도 그리기, description: 'Mermaid 문법으로 흐름도·순서도·조직도 같은 그림을 만듭니다.'}
       screenshot__capture_screenshot: {name: 웹 화면 캡처, description: '웹 페이지 화면을 이미지로 캡처합니다. 일부 영역을 가릴 수 있습니다.'}
       excel__describe_workbook: {name: 엑셀 파일 살펴보기, summary: '파일에 어떤 시트와 이름이 있는지 봐요.'}
