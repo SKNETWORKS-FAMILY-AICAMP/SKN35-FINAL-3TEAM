@@ -65,8 +65,10 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
     bottom.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages, approvals])
 
-  const updateAssistant = (id: string, fn: (m: Shown) => Shown) =>
+  // savedId: 답이 이미 저장된 번호. 그 답이 화면에 있으면(끝나는 순간 연 대화) 거기에 붙이고, 진행 단계로 만든 말풍선은 지운다
+  const updateAssistant = (id: string, fn: (m: Shown) => Shown, savedId?: string | null) =>
     setMessages((ms) => {
+      if (savedId && ms.some((m) => m.id === savedId)) return ms.filter((m) => m.id !== id).map((m) => (m.id === savedId ? fn(m) : m))
       const found = ms.some((m) => m.id === id)
       const base: Shown = { id, role: 'assistant', content: '', steps: [], created_at: new Date().toISOString() }
       return found ? ms.map((m) => (m.id === id ? fn(m) : m)) : [...ms, fn(base)]
@@ -86,8 +88,8 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
         return
       case 'message_delta':
         setAnswered(true)
-        return updateAssistant(e.message_id, (m) => ({ ...m, content: m.content + e.text,
-          seconds: m.seconds ?? (sentAtRef.current ? (Date.now() - sentAtRef.current) / 1000 : undefined) }))
+        return updateAssistant(e.message_id, (m) => (m.id === e.saved_id ? m : { ...m, content: m.content + e.text,
+          seconds: m.seconds ?? (sentAtRef.current ? (Date.now() - sentAtRef.current) / 1000 : undefined) }), e.saved_id)
       case 'step': {
         const now = Date.now()
         const askedAt = sentAtRef.current
@@ -95,11 +97,11 @@ export function ChatPanel({ threadId: initialThreadId, initialMessages = NO_MESS
       }
       case 'memory_updated':
         qc.invalidateQueries({ queryKey: ['memories'] })
-        return updateAssistant(e.message_id, (m) => ({ ...m, memory: { saved: e.saved, reason: e.reason } }))
+        return updateAssistant(e.message_id, (m) => ({ ...m, memory: { saved: e.saved, reason: e.reason } }), e.saved_id)
       case 'documents':
         qc.invalidateQueries({ queryKey: ['library'] }) // 문서함 목록
         qc.invalidateQueries({ queryKey: ['form-fill'] }) // 채우는 중인 양식 카드
-        return updateAssistant(e.message_id, (m) => ({ ...m, documents: e.documents }))
+        return updateAssistant(e.message_id, (m) => ({ ...m, documents: e.documents }), e.saved_id)
       case 'approval_required':
         qc.invalidateQueries({ queryKey: ['approvals'] })
         setApprovals((a) => ({ ...a, [e.approval.id]: e.approval }))

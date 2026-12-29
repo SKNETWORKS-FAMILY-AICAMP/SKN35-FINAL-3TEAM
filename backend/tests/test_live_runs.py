@@ -463,9 +463,11 @@ async def test_workflow_and_chat_run_in_background_and_stream_events(db_sessions
             sent = await client.post(f"/api/chat/sessions/{chat['id']}/messages", json={"text": "이번 달 정리해 줘"})
             assert sent.status_code == 202
             events = await events_until_finished(live, chat["id"])
-            assert [e["text"] for e in events if e["type"] == "message_delta"] == ["단계 완료"]
+            (answer,) = [e for e in events if e["type"] == "message_delta"]
+            assert answer["text"] == "단계 완료"
             history = (await client.get(f"/api/chat/sessions/{chat['id']}/messages")).json()
             assert [(m["role"], m["content"]) for m in history] == [("user", "이번 달 정리해 줘"), ("assistant", "단계 완료")]
+            assert answer["saved_id"] == history[1]["id"]  # 끝나는 순간 연 대화가 같은 답을 두 번 보이지 않게
             sessions = (await client.get("/api/chat/sessions")).json()
             assert sessions[0]["title"] == "이번 달 정리해 줘" and sessions[0]["agent_name"] == "정리"
             fresh = (await client.post("/api/chat/sessions", json={"agent_id": agents[0].id})).json()

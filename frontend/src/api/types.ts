@@ -633,12 +633,13 @@ export interface StartWorkflowRunRequest {
 
 export type StreamEvent =
   | { type: 'run_started'; thread_id: string }
-  | { type: 'message_delta'; message_id: string; text: string } // AI 답 조각
+  // saved_id: 저장된 답의 번호 (대화 내용 API 의 id). 답이 저장된 뒤 끝 신호가 오기 전에 연 대화에서 같은 답인지 가린다
+  | { type: 'message_delta'; message_id: string; saved_id: string | null; text: string } // AI 답 조각
   | { type: 'step'; message_id: string; step: RunStep } // 진행 상황 (같은 step.id 면 갱신)
   | { type: 'approval_required'; message_id: string | null; approval: Approval }
   | { type: 'node'; node_id: string; status: 'running' | 'done' | 'waiting' | 'failed' | 'skipped'; output?: Record<string, unknown>; activity?: string } // 워크플로 노드
-  | ({ type: 'memory_updated'; message_id: string } & MemoryResult) // 기억해 달라고 한 말을 저장한 결과
-  | { type: 'documents'; message_id: string; documents: MadeDocument[] } // 이 답 중에 도구가 만든 문서
+  | ({ type: 'memory_updated'; message_id: string; saved_id: string | null } & MemoryResult) // 기억해 달라고 한 말을 저장한 결과
+  | { type: 'documents'; message_id: string; saved_id: string | null; documents: MadeDocument[] } // 이 답 중에 도구가 만든 문서
   | { type: 'run_finished'; status: 'completed' | 'waiting' | 'failed' | 'cancelled'; error?: string }
 
 // ── 관리자 ──

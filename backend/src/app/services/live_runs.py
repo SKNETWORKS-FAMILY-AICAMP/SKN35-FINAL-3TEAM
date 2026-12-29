@@ -494,8 +494,12 @@ class LiveRuns:
 
         if steps:
             steps.finish(outcome.status)
+        messages = outcome.state.get("messages") or []
+        # 답은 이미 저장됐다. 저장된 번호(chat_history 의 id)도 같이 보내, 이 순간 대화를 연 화면이 같은 답을 두 번 보이지 않게 한다
+        saved = next((m.id for m in reversed(messages) if is_answer(m)), None) if kind == "chat" and outcome.reply else None
+        answer = {"message_id": message_id, "saved_id": saved}
         if kind == "chat" and outcome.reply:
-            publish({"type": "message_delta", "message_id": message_id, "text": outcome.reply})
+            publish({"type": "message_delta", **answer, "text": outcome.reply})
         if kind == "workflow":
             for node_id, value in (outcome.state.get("values") or {}).items():
                 if node_id not in graph.nodes:  # 지난 실행에서 이어받은 값
@@ -512,9 +516,9 @@ class LiveRuns:
                 await notify_approvers(session, approvals)
             # 승인 대기로 멈췄으면 아직 저장 전이다 (state 에는 앞 차례 결과가 남아 있다)
             if outcome.status == "completed" and (memory := outcome.state.get("memory_result")):
-                publish({"type": "memory_updated", "message_id": message_id, **memory})
-            if kind == "chat" and (docs := documents_made(last_turn(outcome.state.get("messages") or []))):
-                publish({"type": "documents", "message_id": message_id, "documents": docs})
+                publish({"type": "memory_updated", **answer, **memory})
+            if kind == "chat" and (docs := documents_made(last_turn(messages))):
+                publish({"type": "documents", **answer, "documents": docs})
             if kind == "chat" and (key := as_uuid(thread_id)) and (chat := await session.get(ChatSession, key)):
                 chat.updated_at = datetime.now(timezone.utc)
                 await session.commit()
