@@ -100,4 +100,4 @@ if __name__ == "__main__":
     except ImportError:
         pass
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
-    asyncio.run(main())
+    asyncio.run(main(), loop_factory=asyncio.SelectorEventLoop)  # Windows 기본 루프로는 psycopg 가 DB 에 붙지 못한다

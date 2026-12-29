@@ -1,6 +1,6 @@
 """조직 기초 데이터(부서·직원·플랫폼 관리자)를 넣는다. 이미 있으면 확인만 한다.
 
-    cd backend && uv run python -m src.db.seed_org
+    uv run --directory backend/src python -m db.seed_org
 """
 
 import asyncio
