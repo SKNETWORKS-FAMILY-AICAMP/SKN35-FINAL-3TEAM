@@ -302,7 +302,7 @@ async def draft_edit_agent(body: DraftEditIn, user: CurrentUser, session: Databa
         await admit_draft_model(execution.egress, await principal_for(session, user), models, model_id)
     except PermissionError as error:
         raise HTTPException(403, str(error)) from error
-    documents = await readable_documents(session, user, limit=50)  # 지식으로 고를 후보
+    documents = await readable_documents(session, user)  # 지식으로 고를 후보
     try:
         async with execution.runner.measure("draft", user.login_id):
             spec, summary = await draft_edit(execution.resolve_model(model_id), body.spec, body.instruction,

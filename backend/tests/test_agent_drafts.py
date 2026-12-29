@@ -14,7 +14,7 @@ from app.services.auth import hash_password
 from app.services.live_runs import LiveRuns
 from app.services.runs import DbApprovalStore, Runner
 from db.engine import get_session
-from db.models import Agent, AgentTemplate, AgentVersion, User
+from db.models import Agent, AgentTemplate, AgentVersion, Doc, DocVersion, User
 from db.seed_org import seed_org
 from tests.conftest import needs_db
 from core.models import ModelCatalog, ModelSpec
@@ -115,6 +115,43 @@ def test_spec_ready_reasons_identifies_missing_tool_and_model():
     tools, models = make_tools([]), test_catalog()
     assert "등록되지 않은 모델: 없는모델" in spec_ready_reasons({**SPEC, "model_id": "없는모델"}, tools, models)
     assert "등록되지 않은 도구: 없는_도구" in spec_ready_reasons({**SPEC, "tools": ["없는_도구"]}, tools, models)
+
+
+@needs_db
+async def test_draft_edit_can_pick_a_document_late_in_the_list(db_sessions):
+    """문서가 많아도 이름이 뒤에 오는 문서까지 후보로 보낸다 (문서 목록 화면과 같은 한도)."""
+    password = token_urlsafe(24)
+    async with db_sessions() as session:
+        await seed_org(session)
+        await session.execute(update(User).where(User.login_id == "G1002").values(
+            password_hash=hash_password(password), failed_login_count=0, locked_until=None))
+        owner = await session.scalar(select(User).where(User.login_id == "G1002"))
+        docs = [Doc(title=title, category="내규", scope="company", owner_dept_id=owner.dept_id, owner_user_id=owner.id,
+                    security_grade=1) for title in (*(f"가 시험 {n:03d}" for n in range(60)), "힣 시험 규정")]
+        session.add_all(docs)
+        await session.flush()
+        session.add_all(DocVersion(doc_id=doc.id, version=1, is_current=True, status="ready", file_name="a.txt",
+                                   mime_type="text/plain", storage_path="test/none", sha256=f"{doc.id:064d}") for doc in docs)
+        last = docs[-1].id
+        await session.commit()
+
+    async def test_session():
+        async with db_sessions() as session:
+            yield session
+
+    answer = json.dumps({"system_prompt": "규정을 찾아 답하세요.", "knowledge": [last], "summary": "연결했어요."})
+    execution = AgentExecution(make_tools([]), lambda _: scripted(AIMessage(content=answer)), lambda *a, **k: [],
+                               InMemorySaver(), Runner(DbApprovalStore(db_sessions)))
+    app.dependency_overrides[get_session] = test_session
+    app.state.agent_execution = execution
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+            assert (await client.post("/api/auth/login", json={"login_id": "G1002", "password": password})).status_code == 200
+            edited = await client.post("/api/agents/draft-edit", json={"spec": SPEC, "instruction": "힣 시험 규정을 보고 답하는 에이전트"})
+            assert edited.status_code == 200 and edited.json()["spec"]["knowledge"] == [last]
+    finally:
+        app.dependency_overrides.pop(get_session)
+        app.state.agent_execution = None
 
 
 @needs_db
