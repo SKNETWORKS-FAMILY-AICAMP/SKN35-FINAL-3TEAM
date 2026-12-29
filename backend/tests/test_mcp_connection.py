@@ -134,6 +134,18 @@ def test_extra_mcp_tools_have_korean_names():
     assert (new.spec.label, new.spec.description, new.summary) == ("Brand new", "New.", None)
 
 
+def test_chart_tool_asks_for_position_and_hides_clashing_inputs():
+    """차트를 놓을 칸을 비우면 새 시트를 만들려다 실패하고, 범위와 계열을 함께 적어도 실패한다 (tools.yaml 의 required·hide)."""
+    from core.tools.extra_mcp import ExtraMCPTool
+
+    schema = {"type": "object", "required": ["path", "sheet"],
+              "properties": {name: {"type": "string"} for name in ("path", "sheet", "at", "source", "series", "categories")}}
+    chart = ExtraMCPTool("excel", None, "create_chart", "", schema).spec.parameters
+    assert list(chart["properties"]) == chart["required"] == ["path", "sheet", "at", "source"]
+    other = ExtraMCPTool("excel", None, "write_range", "", schema).spec.parameters
+    assert other == schema  # 적지 않은 도구는 서버가 준 그대로
+
+
 def test_extra_mcp_errors_become_reason_and_next_step():
     """영어 오류를 직원이 읽을 말로 바꾼다 (tools.yaml 의 error_texts). 모르는 오류는 받은 글 그대로 둔다."""
     from core.tools.extra_mcp import _friendly

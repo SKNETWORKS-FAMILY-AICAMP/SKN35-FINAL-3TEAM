@@ -191,13 +191,15 @@ mcp_servers:
     # 외부 MCP 도구의 한국어 이름("서버__도구" 기준). 관리자가 MCP 화면에서 이름·설명을 적으면 그것이 먼저다. 없는 도구는 서버가 준 이름을 쓴다
     #   summary      직원이 보는 한 줄. 모델은 서버가 준 설명을 그대로 읽는다
     #   description  직원과 모델이 함께 읽는 설명 (서버가 준 설명 대신 쓴다)
+    #   required     모델이 꼭 적어야 하는 입력값 (서버는 비워도 된다고 하지만 비우면 잘못되는 것)
+    #   hide         모델에게 보이지 않을 입력값 (함께 적으면 실패하는 것)
     tool_texts:
       fetch__fetch: {name: 웹 페이지 읽기, description: '인터넷 주소(URL)의 웹 페이지를 읽어 본문을 마크다운 텍스트로 가져옵니다.'}
       excel__create_workbook: {name: 엑셀 파일 만들기, description: '빈 엑셀 파일(xlsx)을 새로 만듭니다.'}
       excel__list_workbooks: {name: 엑셀 파일 목록, description: '엑셀 작업 폴더에 있는 파일 목록과 크기를 봅니다.'}
       excel__write_range: {name: 엑셀에 값 쓰기, description: '지정한 시트·칸부터 표 형태의 값을 씁니다. 기존 값은 덮어씁니다.'}
       excel__format_range: {name: 엑셀 서식 지정, description: '칸 범위의 글꼴·채우기·테두리·정렬·숫자 형식을 바꿉니다.'}
-      excel__create_chart: {name: 엑셀 차트 넣기, description: '시트의 데이터 범위로 막대·선·원형 등 차트를 만들어 넣습니다. source에는 제목 줄과 이름 칸을 포함한 표 범위를 적되, 합계 줄과 합계 칸은 뺍니다. 예: 표가 A1:E6이고 마지막 줄과 칸이 합계면 A1:D5. at에는 차트를 놓을 칸을 꼭 적습니다. 표를 가리지 않게 표 오른쪽의 빈 칸으로 합니다(표가 A1:E6이면 G2). series와 categories는 비웁니다.'}
+      excel__create_chart: {name: 엑셀 차트 넣기, description: '시트의 데이터 범위로 막대·선·원형 등 차트를 만들어 넣습니다. source에는 제목 줄과 이름 칸을 포함한 표 범위를 적되, 합계 줄과 합계 칸은 뺍니다. 예: 표가 A1:E6이고 마지막 줄과 칸이 합계면 A1:D5. at에는 차트를 놓을 칸을 꼭 적습니다. 표를 가리지 않게 표 오른쪽의 빈 칸으로 합니다(표가 A1:E6이면 G2).', required: [source, at], hide: [series, categories]}
       mermaid__generate_mermaid_diagram: {name: 흐름도 그리기, description: 'Mermaid 문법으로 흐름도·순서도·조직도 같은 그림을 만듭니다.'}
       screenshot__capture_screenshot: {name: 웹 화면 캡처, description: '웹 페이지 화면을 이미지로 캡처합니다. 일부 영역을 가릴 수 있습니다.'}
       excel__describe_workbook: {name: 엑셀 파일 살펴보기, summary: '파일에 어떤 시트와 이름이 있는지 봐요.'}
