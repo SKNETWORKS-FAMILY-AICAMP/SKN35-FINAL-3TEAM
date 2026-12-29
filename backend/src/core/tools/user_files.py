@@ -27,6 +27,7 @@ from permission.contracts import ToolCall
 log = logging.getLogger(__name__)
 _USER_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 SAVE_FILE = "save_file_to_documents"
+_NUMBER = re.compile(r"-?(?:0|[1-9]\d*|[1-9]\d{0,2}(?:,\d{3})+)(?:\.\d+)?")  # 0 으로 시작하는 번호(007)는 숫자가 아니다
 BAD_PATH = "파일 경로는 내 작업 폴더 안의 상대 경로(예: 보고서.xlsx)로만 쓸 수 있어요."
 
 
@@ -39,6 +40,7 @@ class UserFolder:
     file_types: dict[str, str]  # 문서함에 저장할 수 있는 확장자 → MIME
     preview: dict[str, Any] | None = None  # 승인 전에 지금 값을 읽는 방법 (tools.yaml 의 preview)
     makers: tuple[str, ...] = ()  # 파일을 만들거나 고치는 도구 (서버 이름을 뺀 이름)
+    cells: dict[str, Any] | None = None  # 칸 값을 적는 도구와 인자 (tools.yaml 의 cells)
     alone: tuple[str, ...] = ()  # 이 폴더의 다른 도구보다 먼저 끝나야 하는 도구 (서버 이름을 뺀 이름)
 
     def owns(self, tool_name: str) -> bool:
@@ -91,8 +93,40 @@ def user_folders(config: dict, base: Path) -> dict[str, UserFolder]:
         folders[server] = UserFolder(server, root, tuple(entry.get("path_args") or ()),
                                      tuple(entry.get("folder_args") or ()), dict(entry.get("file_types") or {}),
                                      entry.get("preview"), tuple(entry.get("makers") or ()),
-                                     tuple(entry.get("alone") or ()))
+                                     entry.get("cells"), tuple(entry.get("alone") or ()))
     return folders
+
+
+def squeezed_cell(rows: list[list]) -> str | None:
+    """여러 숫자가 한 칸에 몰린 값 ('30, 28'). 오른쪽 칸이 비었거나 같은 숫자가 또 적혔을 때, 한 줄에 그런 칸이 둘 이상일 때만
+    잘못으로 본다 (비고에 적은 '1, 3' 은 둔다)."""
+    def parts(value: Any) -> list[str]:
+        found = re.split(r",\s*", value) if isinstance(value, str) and not _NUMBER.fullmatch(value) else []
+        return found if len(found) > 1 and all(map(_NUMBER.fullmatch, found)) else []
+
+    width = max(map(len, rows), default=0)
+    for row in rows:
+        squeezed = [i for i, value in enumerate(row) if parts(value)]
+        for i in squeezed:
+            right = row[i + 1] if i + 1 < len(row) else None
+            if len(squeezed) > 1 or (i < width - 1 and (right in (None, "") or str(right) in parts(row[i]))):
+                return row[i]
+    return None
+
+
+def typed(rows: list[list], text_digits: int) -> tuple[list[list], int]:
+    """글자로 적은 숫자를 엑셀에 직접 칠 때처럼 숫자로 → (바꾼 줄들, 바꾼 칸 수)."""
+    changed = 0
+
+    def cell(value: Any) -> Any:
+        nonlocal changed
+        if not isinstance(value, str) or not _NUMBER.fullmatch(value) or (value.isdigit() and len(value) >= text_digits):
+            return value
+        changed += 1
+        plain = value.replace(",", "")
+        return float(plain) if "." in plain else int(plain)
+
+    return [[cell(value) for value in row] for row in rows], changed
 
 
 def target_range(args: dict) -> str | None:
@@ -120,7 +154,9 @@ class UserFolderTool:
     def __init__(self, tool: Tool, folder: UserFolder) -> None:
         self.spec, self.tool, self.folder = tool.spec, tool, folder
         self.accepts = set((tool.spec.parameters or {}).get("properties") or {})
-        self.alone = tool.spec.name.removeprefix(f"{folder.server}__") in folder.alone
+        name = tool.spec.name.removeprefix(f"{folder.server}__")
+        self.alone = name in folder.alone
+        self.cells = ((folder.cells or {}).get("args") or {}).get(name)  # 칸 값이 든 인자
 
     async def approval_preview(self, call: ToolCall) -> ApprovalPreview | None:
         how, args = self.folder.preview, call.arguments or {}
@@ -149,7 +185,15 @@ class UserFolderTool:
             return ToolResult(call.call_id, False, str(error))
         except OSError:
             log.warning("직원 폴더를 만들지 못함 (%s)", self.folder.server, exc_info=True)
+        changed, rows = 0, arguments.get(self.cells) if self.cells else None
+        if isinstance(rows, list) and all(isinstance(row, list) for row in rows):
+            if squeezed := squeezed_cell(rows):
+                return ToolResult(call.call_id, False, f"여러 값이 한 칸에 들어 있어 이번 표는 한 칸도 쓰지 않았어요: '{squeezed}'. 칸마다 값을 하나씩 "
+                                                       "나누고, 같은 시작 칸에 첫 줄부터 다시 적으면 저장돼요. 한 칸에 함께 둘 값은 쉼표 대신 '·'로 이어 적어요.")
+            arguments[self.cells], changed = typed(rows, self.folder.cells["text_digits"])
         result = await self.tool.run(replace(call, arguments=arguments))
+        if changed and result.ok:
+            result = replace(result, content=f"{result.content}\n(글자로 적힌 숫자 {changed}개는 숫자로 넣었어요.)")
         data = result.data
         if data is not None:
             data = json.loads(self.folder.hide(user, json.dumps(data, ensure_ascii=False)))

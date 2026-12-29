@@ -21,7 +21,9 @@ from core.tools.registry import same_turn_tools, tool_registry
 from core.tools.user_files import (
     SaveFileTool,
     UserFolder,
+    squeezed_cell,
     target_range,
+    typed,
     user_folders,
     wrap_user_folder,
 )
@@ -130,6 +132,36 @@ def test_same_turn_tools_are_the_other_calls_of_that_answer():
     assert same_turn_tools(state, "b") == ["excel__format_range"]
     assert same_turn_tools(state, "z") == []
     assert same_turn_tools({}, "b") == []
+
+
+def test_numbers_written_as_text_become_numbers():
+    """글자로 적은 숫자는 합계·차트에서 빠진다. 엑셀에 직접 칠 때처럼 숫자로 넣고, 번호·수식·날짜는 그대로 둔다."""
+    rows = [["여신", "30", "1,250,000", "-3.5", "0", 7], ["007", "110123456789", "12,000,000,000", "=SUM(B2:B3)", "2026-01-31", None],
+            ["12%", "3개", "1,20", "", True, "010-1234-5678"]]
+    assert typed(rows, 12) == ([["여신", 30, 1250000, -3.5, 0, 7],
+                                ["007", "110123456789", 12000000000, "=SUM(B2:B3)", "2026-01-31", None],
+                                ["12%", "3개", "1,20", "", True, "010-1234-5678"]], 5)
+
+
+@pytest.mark.parametrize(("row", "found"), [
+    (["여신", "30, 28", None], "30, 28"), (["여신", "30, 28"], "30, 28"), (["여신", "30, 28", "28"], "30, 28"),
+    (["여신", "1,250, 30", 30], "1,250, 30"), (["여신", "30, 28", "25, 25"], "30, 28"),
+    (["여신", "30, 28", "수신", "25, 25"], "30, 28"),
+    (["여신", "1,250", None], None),  # 쉼표 찍은 숫자 하나
+    (["여신", 30, "1, 3"], None), (["여신", "1, 3", "확인"], None), (["가, 나", None, None], None),
+])
+def test_values_squeezed_into_one_cell_are_found(row, found):
+    assert squeezed_cell([["부서", "대상", "이수"], row]) == found
+
+
+async def test_write_range_sends_numbers_and_returns_squeezed_values(tmp_path):
+    folders = {"excel": replace(folder(tmp_path), cells=load_yaml("tools.yaml")["user_folders"]["excel"]["cells"])}
+    echo = Echo("excel__write_range", ["path", "rows"])
+    write = wrap_user_folder(echo, folders)
+    result = await write.run(call("excel__write_range", {"path": "표.xlsx", "rows": [["대상", "이수"], ["30", 28]]}))
+    assert result.ok and echo.seen["rows"] == [["대상", "이수"], [30, 28]] and "숫자 1개" in result.content  # 바꾼 것을 알린다
+    refused = await write.run(call("excel__write_range", {"path": "표.xlsx", "rows": [["대상", "이수"], ["30, 28"]]}))
+    assert not refused.ok and "30, 28" in refused.content and echo.seen["rows"][1] == [30, 28]  # 서버에 가지 않는다
 
 
 async def test_folder_tools_run_in_order(tmp_path):

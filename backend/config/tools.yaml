@@ -270,6 +270,9 @@ user_folders:
     path_args: [path, csv_path, image_path]  # 있으면 직원 폴더 안으로
     folder_args: [directory]  # 비어 있어도 직원 폴더로 (목록이 남의 파일을 보지 않게)
     makers: [create_workbook, write_range, create_chart]  # 파일을 만들거나 고치는 도구. 부른 뒤 파일을 저장하지 않고 글 문서로 저장하려 하면 한 번 되묻는다
+    cells:  # 칸 값을 적는 도구. 글자로 적은 숫자("30")는 엑셀에 직접 칠 때처럼 숫자로 넣는다 (글자면 합계·차트에서 빠진다)
+      args: {write_range: rows}  # 도구: 칸 값이 든 인자
+      text_digits: 12  # 쉼표 없이 이 자리수부터는 계좌번호로 보고 글자로 둔다 (엑셀이 1.1E+11 로 보여 준다)
     alone: [create_workbook, import_workbook]  # 파일이 생긴 다음에 다른 도구를 부르게, 한 차례에 이 도구만 돌린다
     file_types:  # save_file_to_documents 로 내 문서에 저장할 수 있는 파일
       .xlsx: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
